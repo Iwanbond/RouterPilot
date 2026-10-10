@@ -12,7 +12,66 @@ enum RouterHelperScript {
 CMD=$1
 [ -n "$CMD" ] && shift
 
+SECRETS=/etc/vpnsplit/secrets
+BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
+BLOCK_LIST=/etc/vpnsplit/blocked-ips
+
+# Drop a LAN device's external flows. Established connections are pinned by
+# conntrack + flow offload and would otherwise keep the old path (or keep
+# working after a block) until they end on their own. LAN-local flows stay.
+drop_flows() {
+	dip=$1
+	dropped=0
+	command -v conntrack >/dev/null 2>&1 || { echo 0; return; }
+	for d in $(conntrack -L 2>/dev/null | grep -E "src=$dip " | awk '{for(i=1;i<=NF;i++) if($i ~ /^dst=/){sub("dst=","",$i); print $i; break}}' | sort -u); do
+		case "$d" in 192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|224.*|239.*|255.*) continue ;; esac
+		n=$(conntrack -D -s "$dip" -d "$d" 2>&1 | grep -oE '[0-9]+ flow entries' | grep -oE '[0-9]+')
+		dropped=$((dropped + ${n:-0}))
+	done
+	echo $dropped
+}
+
+# Rewrite the nftables include for blocked devices and make the live ruleset
+# match. fw4 reload is only needed when the chain does not exist yet.
+write_block_nft() {
+	list=$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')
+	{
+		echo "# Managed by RouterPilot: LAN devices with internet switched off."
+		if [ -n "$(echo $list)" ]; then
+			echo "set pilot_block4 { type ipv4_addr; elements = { $(echo $list | sed 's/ *$//; s/ /, /g') } }"
+		else
+			echo "set pilot_block4 { type ipv4_addr; }"
+		fi
+		echo 'chain pilot_block {'
+		echo '	type filter hook forward priority -10; policy accept;'
+		echo '	iifname "br-lan" ip saddr @pilot_block4 counter reject with icmpx type admin-prohibited'
+		echo '}'
+	} > $BLOCK_NFT
+	if ! nft list set inet fw4 pilot_block4 >/dev/null 2>&1; then
+		fw4 reload >/dev/null 2>&1
+	fi
+}
+
 case "$CMD" in
+
+stats)
+	# Cheap counters for the live charts; safe to call every few seconds.
+	echo "ts=$(date +%s)"
+	read l1 l5 l15 rest < /proc/loadavg
+	echo "load=$l1 $l5 $l15"
+	awk '/^cpu /{print "cpu_busy=" $2+$3+$4+$7+$8; print "cpu_idle=" $5+$6}' /proc/stat
+	awk '/MemTotal/{print "mem_total_kb=" $2} /MemAvailable/{print "mem_avail_kb=" $2}' /proc/meminfo
+	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
+	echo "conns=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"
+	for i in wan awg0 awg1 br-lan; do
+		[ -d /sys/class/net/$i ] || continue
+		echo "if_${i}_rx=$(cat /sys/class/net/$i/statistics/rx_bytes)"
+		echo "if_${i}_tx=$(cat /sys/class/net/$i/statistics/tx_bytes)"
+	done
+	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+	echo "clients=$(awk 'NF>=3' /tmp/dhcp.leases 2>/dev/null | wc -l)"
+	echo "wifi_clients=$(for p in phy0-ap0 phy1-ap0; do iwinfo $p assoclist 2>/dev/null | grep -c dBm; done | awk '{s+=$1} END{print s+0}')"
+	;;
 
 status)
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
@@ -59,11 +118,15 @@ status)
 devices)
 	F=/etc/hotplug.d/iface/30-pc-bypass
 	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
+	BL=$(cat $BLOCK_LIST 2>/dev/null)
 	inlist() { for x in $BY; do [ "$x" = "$1" ] && return 0; done; return 1; }
+	blocked() { for x in $BL; do [ "$x" = "$1" ] && return 0; done; return 1; }
+	# ip|mac|name|bypass|blocked|online   (online = has a DHCP lease right now)
 	while read exp mac ip name rest; do
 		[ -n "$ip" ] || continue
 		if inlist "$ip"; then b=1; else b=0; fi
-		echo "$ip|$mac|$name|$b"
+		if blocked "$ip"; then k=1; else k=0; fi
+		echo "$ip|$mac|$name|$b|$k|1"
 	done < /tmp/dhcp.leases
 	i=0
 	while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
@@ -72,13 +135,56 @@ devices)
 		name=$(uci -q get dhcp.@host[$i].name)
 		if [ -n "$ip" ]; then
 			if inlist "$ip"; then b=1; else b=0; fi
-			echo "$ip|$mac|$name|$b"
+			if blocked "$ip"; then k=1; else k=0; fi
+			echo "$ip|$mac|$name|$b|$k|0"
 		fi
 		i=$((i + 1))
 	done
-	for x in $BY; do
-		grep -q " $x " /tmp/dhcp.leases 2>/dev/null || echo "$x|||1"
+	for x in $BY $BL; do
+		grep -q " $x " /tmp/dhcp.leases 2>/dev/null || echo "$x|||$(inlist $x && echo 1 || echo 0)|$(blocked $x && echo 1 || echo 0)|0"
 	done
+	;;
+
+set-block)
+	ip=$1
+	mode=$2
+	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	NEW=""
+	for x in $(cat $BLOCK_LIST 2>/dev/null); do [ "$x" != "$ip" ] && NEW="$NEW$x
+"; done
+	[ "$mode" = on ] && NEW="$NEW$ip
+"
+	printf '%s' "$NEW" > $BLOCK_LIST
+	write_block_nft
+	if [ "$mode" = on ]; then
+		nft add element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
+	else
+		nft delete element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
+	fi
+	echo "ok dropped=$(drop_flows $ip)"
+	;;
+
+set-name)
+	# set-name <ip> <mac> <name>: static lease with a readable name.
+	ip=$1; mac=$2; name=$3
+	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	case "$mac" in *[!0-9a-fA-F:]*|"") echo "bad mac" >&2; exit 1 ;; esac
+	case "$name" in *[!A-Za-z0-9-]*|"") echo "name: latin letters, digits and dash only" >&2; exit 1 ;; esac
+	i=0; found=""
+	while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+		if [ "$(uci -q get dhcp.@host[$i].mac | tr 'A-F' 'a-f')" = "$(echo $mac | tr 'A-F' 'a-f')" ]; then found=$i; break; fi
+		i=$((i + 1))
+	done
+	if [ -z "$found" ]; then
+		uci add dhcp host >/dev/null
+		found=-1
+	fi
+	uci set dhcp.@host[$found].name="$name"
+	uci set dhcp.@host[$found].mac="$mac"
+	uci set dhcp.@host[$found].ip="$ip"
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	echo ok
 	;;
 
 set-bypass)
@@ -96,18 +202,7 @@ set-bypass)
 	ip rule del from $ip/32 table 200 2>/dev/null
 	[ "$mode" = on ] && ip rule add from $ip/32 table 200 priority 100
 	ip route flush cache 2>/dev/null
-	# Existing flows are pinned by conntrack + flow offload and would keep the
-	# old path until they end on their own. Drop them so the device re-routes
-	# immediately. Local LAN traffic (printer, AirPlay, the router itself) is kept.
-	dropped=0
-	if command -v conntrack >/dev/null 2>&1; then
-		for d in $(conntrack -L 2>/dev/null | grep -E "src=$ip " | awk '{for(i=1;i<=NF;i++) if($i ~ /^dst=/){sub("dst=","",$i); print $i; break}}' | sort -u); do
-			case "$d" in 192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|224.*|239.*|255.*) continue ;; esac
-			n=$(conntrack -D -s "$ip" -d "$d" 2>&1 | grep -oE '[0-9]+ flow entries' | grep -oE '[0-9]+')
-			dropped=$((dropped + ${n:-0}))
-		done
-	fi
-	echo "ok dropped=$dropped"
+	echo "ok dropped=$(drop_flows $ip)"
 	;;
 
 domains)
@@ -206,6 +301,86 @@ apply-key)
 	echo "address=$ADDR"
 	;;
 
+keys)
+	# One line per saved config: file|endpoint|address|active_iface|mtime
+	# A config is "active" on awg0/awg1 when its private key is the one in uci.
+	k0=$(uci -q get network.awg0.private_key)
+	k1=$(uci -q get network.awg1.private_key)
+	for f in $SECRETS/*.conf; do
+		[ -f "$f" ] || continue
+		pk=$(awk -F ' = ' '/^PrivateKey/{print $2; exit}' "$f")
+		ep=$(awk -F ' = ' '/^Endpoint/{print $2; exit}' "$f")
+		ad=$(awk -F ' = ' '/^Address/{print $2; exit}' "$f")
+		act=""
+		[ -n "$pk" ] && [ "$pk" = "$k0" ] && act="awg0"
+		[ -n "$pk" ] && [ "$pk" = "$k1" ] && act="${act:+$act,}awg1"
+		echo "$(basename "$f")|$ep|$ad|$act|$(date -r "$f" +%s 2>/dev/null)"
+	done
+	;;
+
+export-key)
+	# export-key <awg0|awg1> <name>: write the live uci tunnel config as a .conf
+	# so it can be picked again later after switching to another key.
+	IF=$1
+	NAME=$2
+	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	case "$NAME" in *[!A-Za-z0-9_.-]*|"") echo "bad name" >&2; exit 1 ;; esac
+	[ -n "$(uci -q get network.$IF.private_key)" ] || { echo "$IF has no key" >&2; exit 1; }
+	mkdir -p $SECRETS; chmod 700 $SECRETS
+	OUT=$SECRETS/${NAME%.conf}.conf
+	umask 077
+	{
+		echo "[Interface]"
+		echo "PrivateKey = $(uci -q get network.$IF.private_key)"
+		echo "Address = $(uci -q get network.$IF.addresses)"
+		echo "Jc = $(uci -q get network.$IF.awg_jc)"
+		echo "Jmin = $(uci -q get network.$IF.awg_jmin)"
+		echo "Jmax = $(uci -q get network.$IF.awg_jmax)"
+		for n in 1 2 3 4; do echo "S$n = $(uci -q get network.$IF.awg_s$n)"; done
+		for n in 1 2 3 4; do echo "H$n = $(uci -q get network.$IF.awg_h$n)"; done
+		i1=$(uci -q get network.$IF.awg_i1); [ -n "$i1" ] && echo "I1 = $i1"
+		hp=$(uci -q get network.$IF.awg_header_protection_key); [ -n "$hp" ] && echo "HeaderProtectionKey = $hp"
+		echo ""
+		echo "[Peer]"
+		echo "PublicKey = $(uci -q get network.${IF}_peer.public_key)"
+		psk=$(uci -q get network.${IF}_peer.preshared_key); [ -n "$psk" ] && echo "PresharedKey = $psk"
+		echo "AllowedIPs = 0.0.0.0/0"
+		echo "Endpoint = $(uci -q get network.${IF}_peer.endpoint_host):$(uci -q get network.${IF}_peer.endpoint_port)"
+		ka=$(uci -q get network.${IF}_peer.persistent_keepalive); [ -n "$ka" ] && echo "PersistentKeepalive = $ka"
+	} > "$OUT"
+	echo "$(basename "$OUT")"
+	;;
+
+delete-key)
+	f=$SECRETS/$(basename "$1")
+	[ -f "$f" ] || { echo "no such config" >&2; exit 1; }
+	pk=$(awk -F ' = ' '/^PrivateKey/{print $2; exit}' "$f")
+	for IF in awg0 awg1; do
+		[ -n "$pk" ] && [ "$pk" = "$(uci -q get network.$IF.private_key)" ] && { echo "this config is in use on $IF" >&2; exit 1; }
+	done
+	rm -f "$f"
+	echo ok
+	;;
+
+restart-tunnel)
+	IF=$1
+	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	ifdown $IF; sleep 1; ifup $IF; sleep 6
+	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	now=$(date +%s)
+	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then echo "hs_age=$((now - hs))"; else echo "hs_age=-1"; fi
+	;;
+
+usage)
+	# Persistent traffic accounting from vnstat (wan, awg0, awg1).
+	# Two JSON documents separated by a line "---".
+	command -v vnstat >/dev/null 2>&1 || { echo "vnstat is not installed" >&2; exit 1; }
+	vnstat --json d 31 2>/dev/null
+	echo "---"
+	vnstat --json m 12 2>/dev/null
+	;;
+
 journal)
 	tail -n 300 /overlay/persistlog/failover.log 2>/dev/null
 	;;
@@ -219,7 +394,7 @@ restart-watchdog)
 
 settings)
 	f=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	case "$f" in awg0|awg1|wan) echo "mode=$f" ;; *) echo "mode=auto" ;; esac
+	case "$f" in awg0|awg1|wan|direct) echo "mode=$f" ;; *) echo "mode=auto" ;; esac
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "zonename=$(uci -q get system.@system[0].zonename)"
 	echo "timezone=$(uci -q get system.@system[0].timezone)"
@@ -249,8 +424,8 @@ set-mode)
 	m=$1
 	case "$m" in
 		auto) rm -f /etc/vpnsplit/force ;;
-		awg0|awg1|wan) echo "$m" > /etc/vpnsplit/force ;;
-		*) echo "mode must be auto, awg0, awg1 or wan" >&2; exit 1 ;;
+		awg0|awg1|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
+		*) echo "mode must be auto, awg0, awg1, wan or direct" >&2; exit 1 ;;
 	esac
 	# Restart so the loop picks the new mode up right away instead of in 20 s.
 	/etc/init.d/vpnfailover restart

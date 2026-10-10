@@ -44,10 +44,13 @@ struct RouterStatus {
         switch activePath {
         case "awg0": return "Основной туннель"
         case "awg1": return "Запасной туннель"
-        case "wan": return "Напрямую, без VPN"
+        case "wan": return "Напрямую + zapret"
+        case "direct": return "Напрямую, без VPN"
         default: return activePath
         }
     }
+
+    var isDirect: Bool { activePath == "wan" || activePath == "direct" }
 
     static func parse(_ text: String) -> RouterStatus {
         var kv: [String: String] = [:]
@@ -90,9 +93,11 @@ struct RouterStatus {
 struct LANDevice: Identifiable, Hashable {
     var id: String { ip }
     let ip: String
-    let mac: String
+    var mac: String
     var name: String
     var bypass: Bool
+    var blocked: Bool
+    var online: Bool
 
     var displayName: String { name.isEmpty || name == "*" ? "Без имени" : name }
 
@@ -101,12 +106,20 @@ struct LANDevice: Identifiable, Hashable {
         for line in text.split(whereSeparator: \.isNewline) {
             let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 4, !f[0].isEmpty else { continue }
-            let d = LANDevice(ip: f[0], mac: f[1], name: f[2], bypass: f[3] == "1")
-            if let existing = byIP[f[0]] {
-                // Prefer the entry that carries a name.
-                if existing.displayName == "Без имени", d.displayName != "Без имени" {
-                    byIP[f[0]] = LANDevice(ip: d.ip, mac: d.mac.isEmpty ? existing.mac : d.mac, name: d.name, bypass: existing.bypass || d.bypass)
-                }
+            let d = LANDevice(
+                ip: f[0], mac: f[1], name: f[2],
+                bypass: f[3] == "1",
+                blocked: f.count > 4 && f[4] == "1",
+                online: f.count > 5 && f[5] == "1"
+            )
+            if var existing = byIP[f[0]] {
+                // Merge: keep a name from whichever line has one, OR the flags.
+                if existing.displayName == "Без имени", d.displayName != "Без имени" { existing.name = d.name }
+                if existing.mac.isEmpty { existing.mac = d.mac }
+                existing.bypass = existing.bypass || d.bypass
+                existing.blocked = existing.blocked || d.blocked
+                existing.online = existing.online || d.online
+                byIP[f[0]] = existing
             } else {
                 byIP[f[0]] = d
             }
@@ -123,7 +136,7 @@ struct LANDevice: Identifiable, Hashable {
 
 /// How the router chooses the path. `auto` = the watchdog decides.
 enum PathMode: String, CaseIterable, Identifiable {
-    case auto, awg0, awg1, wan
+    case auto, awg0, awg1, direct, wan
     var id: String { rawValue }
 
     var title: String {
@@ -131,7 +144,8 @@ enum PathMode: String, CaseIterable, Identifiable {
         case .auto: return "Автоматически"
         case .awg0: return "Только основной туннель"
         case .awg1: return "Только запасной туннель"
-        case .wan: return "Без VPN"
+        case .direct: return "Без VPN"
+        case .wan: return "Только zapret"
         }
     }
 
@@ -140,8 +154,142 @@ enum PathMode: String, CaseIterable, Identifiable {
         case .auto: return "Сторож сам выбирает: основной, если жив; иначе запасной; если оба молчат — напрямую с zapret."
         case .awg0: return "Держать основной туннель, даже если он не отвечает. Сторож не переключает."
         case .awg1: return "Держать запасной туннель, даже если он не отвечает. Сторож не переключает."
-        case .wan: return "Весь трафик напрямую через провайдера, zapret включён. Туннели не используются."
+        case .direct: return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
+        case .wan: return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         }
+    }
+}
+
+/// A tunnel config saved on the router under /etc/vpnsplit/secrets.
+struct SavedKey: Identifiable, Hashable {
+    let file: String
+    let endpoint: String
+    let address: String
+    let activeOn: [String]
+    let modified: Date?
+    var id: String { file }
+    var title: String { file.hasSuffix(".conf") ? String(file.dropLast(5)) : file }
+
+    static func parse(_ text: String) -> [SavedKey] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 4, !f[0].isEmpty else { return nil }
+            let ts = f.count > 4 ? TimeInterval(f[4]) : nil
+            return SavedKey(
+                file: f[0], endpoint: f[1], address: f[2],
+                activeOn: f[3].split(separator: ",").map(String.init),
+                modified: ts.map { Date(timeIntervalSince1970: $0) }
+            )
+        }
+        .sorted { ($0.activeOn.isEmpty ? 1 : 0, $0.title) < ($1.activeOn.isEmpty ? 1 : 0, $1.title) }
+    }
+}
+
+/// One `stats` reading from the router. Rates are derived from two samples.
+struct StatsSample {
+    let time: Date
+    let load1: Double
+    let cpuBusy: Int
+    let cpuIdle: Int
+    let memTotalKB: Int
+    let memAvailKB: Int
+    let tempC: Int?
+    let conns: Int
+    let rx: [String: Int]   // interface -> bytes
+    let tx: [String: Int]
+    let state: String
+    let clients: Int
+    let wifiClients: Int
+
+    static func parse(_ text: String) -> StatsSample? {
+        var kv: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
+        }
+        guard kv["ts"] != nil else { return nil }
+        var rx: [String: Int] = [:], tx: [String: Int] = [:]
+        for (k, v) in kv where k.hasPrefix("if_") {
+            let name = String(k.dropFirst(3).dropLast(3))
+            if k.hasSuffix("_rx") { rx[name] = Int(v) ?? 0 } else if k.hasSuffix("_tx") { tx[name] = Int(v) ?? 0 }
+        }
+        let load = (kv["load"] ?? "").split(separator: " ").first.flatMap { Double($0) } ?? 0
+        return StatsSample(
+            time: Date(),
+            load1: load,
+            cpuBusy: Int(kv["cpu_busy"] ?? "") ?? 0,
+            cpuIdle: Int(kv["cpu_idle"] ?? "") ?? 0,
+            memTotalKB: Int(kv["mem_total_kb"] ?? "") ?? 0,
+            memAvailKB: Int(kv["mem_avail_kb"] ?? "") ?? 0,
+            tempC: Int(kv["temp_mc"] ?? "").map { $0 / 1000 },
+            conns: Int(kv["conns"] ?? "") ?? 0,
+            rx: rx, tx: tx,
+            state: kv["state"] ?? "",
+            clients: Int(kv["clients"] ?? "") ?? 0,
+            wifiClients: Int(kv["wifi_clients"] ?? "") ?? 0
+        )
+    }
+}
+
+/// A point on the live charts, computed from two consecutive samples.
+struct RatePoint: Identifiable {
+    let id = UUID()
+    let time: Date
+    let vpnDown: Double      // Mbit/s through tunnels (awg0 + awg1)
+    let vpnUp: Double
+    let directDown: Double   // Mbit/s on WAN that was not tunnel traffic
+    let directUp: Double
+    let cpuPercent: Double
+    let memUsedPercent: Double
+    let load1: Double
+    let tempC: Int?
+    let conns: Int
+}
+
+/// Per-interface traffic for a calendar period, from vnstat on the router.
+struct UsagePeriod: Identifiable {
+    let date: Date
+    let rx: Int
+    let tx: Int
+    var id: Date { date }
+    var total: Int { rx + tx }
+}
+
+struct UsageReport {
+    var daily: [String: [UsagePeriod]] = [:]    // interface -> last days
+    var monthly: [String: [UsagePeriod]] = [:]
+    var totals: [String: (rx: Int, tx: Int)] = [:]
+
+    /// Parses `vnstat --json d N` / `--json m N` output.
+    static func parse(daily dailyJSON: Data, monthly monthlyJSON: Data) -> UsageReport {
+        var r = UsageReport()
+        r.daily = parseInterfaces(dailyJSON, key: "day", totals: &r.totals)
+        var ignored: [String: (rx: Int, tx: Int)] = [:]
+        r.monthly = parseInterfaces(monthlyJSON, key: "month", totals: &ignored)
+        return r
+    }
+
+    private static func parseInterfaces(_ data: Data, key: String, totals: inout [String: (rx: Int, tx: Int)]) -> [String: [UsagePeriod]] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let ifaces = root["interfaces"] as? [[String: Any]] else { return [:] }
+        var out: [String: [UsagePeriod]] = [:]
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .current
+        for i in ifaces {
+            guard let name = i["name"] as? String, let traffic = i["traffic"] as? [String: Any] else { continue }
+            if let t = traffic["total"] as? [String: Any] {
+                totals[name] = (t["rx"] as? Int ?? 0, t["tx"] as? Int ?? 0)
+            }
+            let rows = traffic[key] as? [[String: Any]] ?? []
+            out[name] = rows.compactMap { row in
+                guard let d = row["date"] as? [String: Any], let y = d["year"] as? Int, let m = d["month"] as? Int else { return nil }
+                let day = d["day"] as? Int ?? 1
+                guard let date = cal.date(from: DateComponents(year: y, month: m, day: day)) else { return nil }
+                return UsagePeriod(date: date, rx: row["rx"] as? Int ?? 0, tx: row["tx"] as? Int ?? 0)
+            }
+            .sorted { $0.date < $1.date }
+        }
+        return out
     }
 }
 
@@ -262,5 +410,21 @@ enum Format {
 
     static func megabytes(_ kb: Int) -> String {
         "\(kb / 1024) МБ"
+    }
+
+    static func bytes(_ b: Int) -> String {
+        let d = Double(b)
+        if d >= 1_099_511_627_776 { return String(format: "%.2f ТБ", d / 1_099_511_627_776) }
+        if d >= 1_073_741_824 { return String(format: "%.2f ГБ", d / 1_073_741_824) }
+        if d >= 1_048_576 { return String(format: "%.1f МБ", d / 1_048_576) }
+        if d >= 1024 { return String(format: "%.0f КБ", d / 1024) }
+        return "\(b) Б"
+    }
+
+    static func mbit(_ v: Double) -> String {
+        if v >= 100 { return String(format: "%.0f Мбит/с", v) }
+        if v >= 10 { return String(format: "%.1f Мбит/с", v) }
+        if v >= 1 { return String(format: "%.2f Мбит/с", v) }
+        return String(format: "%.0f кбит/с", v * 1000)
     }
 }

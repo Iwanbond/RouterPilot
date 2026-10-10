@@ -86,7 +86,7 @@ struct SettingsView: View {
 
     private func modeCard(_ s: RouterSettings) -> some View {
         Card(title: "Куда пускать трафик") {
-            Text("Обычно это решает сторож. Ручной режим нужен, когда надо принудительно проверить туннель или на время отключить VPN совсем.")
+            Text("Обычно это решает сторож. Ручной режим нужен, когда надо принудительно проверить туннель, отключить VPN совсем или оставить только zapret.")
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PathMode.allCases) { m in
@@ -151,6 +151,8 @@ struct SettingsView: View {
         switch m {
         case .wan:
             return "Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный режим — не забудьте вернуть «Автоматически»."
+        case .direct:
+            return "VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Не забудьте вернуть «Автоматически»."
         case .awg1 where tunnelHint(for: .awg1)?.contains("не отвечает") == true:
             return "Запасной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
         case .awg0 where tunnelHint(for: .awg0)?.contains("не отвечает") == true:

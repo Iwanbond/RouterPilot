@@ -1,42 +1,30 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// VPN page: both tunnels, the configs stored on the router, and switching
+/// between them. A config file is read once, sent to the router and stays
+/// there; the app itself keeps nothing.
 struct KeysView: View {
     @Environment(RouterService.self) private var service
     @State private var importing = false
-    @State private var targetIface = "awg1"
+    @State private var importMode: ImportMode = .apply("awg1")
     @State private var pending: (config: AWGConfig, name: String)?
     @State private var readError: String?
+    @State private var confirmUse: (key: SavedKey, iface: String)?
+    @State private var confirmDelete: SavedKey?
+    @State private var loaded = false
+
+    enum ImportMode {
+        case apply(String)   // put on this tunnel right away
+        case store           // just save on the router
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Выберите файл .conf от провайдера VPN. Ключ уедет на роутер и сохранится там, в приложении он не остаётся.")
-                    .foregroundStyle(.secondary)
-
                 HStack(alignment: .top, spacing: 16) {
                     ForEach(service.status?.tunnels ?? placeholderTunnels) { t in
-                        Card(title: "\(t.role) · \(t.id)") {
-                            if t.present {
-                                HStack(spacing: 8) {
-                                    StatusDot(ok: t.alive)
-                                    Text(t.alive ? "Живой" : "Не отвечает")
-                                    Spacer()
-                                }
-                                Text(t.endpoint).font(.callout.monospaced())
-                                Text(t.handshakeText).font(.callout).foregroundStyle(.secondary)
-                            } else {
-                                Text("Не настроен").foregroundStyle(.secondary)
-                            }
-                            Button {
-                                targetIface = t.id
-                                importing = true
-                            } label: {
-                                Label("Заменить ключ…", systemImage: "key.horizontal")
-                            }
-                            .disabled(service.connection != .connected || service.isBusy)
-                            .padding(.top, 4)
-                        }
+                        tunnelCard(t)
                     }
                 }
 
@@ -49,16 +37,13 @@ struct KeysView: View {
                         }
                         Text("Сервер \(r.endpoint), адрес \(r.address).").font(.callout)
                         if !r.ok {
-                            Text("Ключ записан, но сервер не отвечает. Сторож на этот туннель не переключится, пока нет рукопожатия.")
+                            Text("Конфигурация записана, но сервер не отвечает. Сторож на этот туннель не переключится, пока нет рукопожатия.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
 
-                Card(title: "Что произойдёт") {
-                    Text("Туннель перезапустится с новым ключом. Если меняется основной, интернет пропадёт секунд на десять. Старый конфиг роутера сохраняется в /root/pilot-backups.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
+                savedCard
 
                 if let readError {
                     Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -66,27 +51,164 @@ struct KeysView: View {
             }
             .padding(20)
         }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    Task { await service.loadKeys(); await service.refresh() }
+                } label: {
+                    Label("Обновить", systemImage: "arrow.clockwise")
+                }
+                .disabled(service.connection != .connected)
+            }
+        }
+        .task {
+            if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }
+        }
+        .onChange(of: service.connection) { _, new in
+            if new == .connected, !loaded { Task { await service.loadKeys(); loaded = true } }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             switch result {
-            case .success(let url):
-                readConfig(url)
-            case .failure(let e):
-                readError = e.localizedDescription
+            case .success(let url): readConfig(url)
+            case .failure(let e): readError = e.localizedDescription
             }
         }
         .sheet(isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
             if let p = pending {
-                ConfirmKeySheet(config: p.config, fileName: p.name, iface: targetIface) {
-                    let cfg = p.config
-                    let name = p.name
-                    pending = nil
-                    Task { await service.applyKey(cfg, to: targetIface, originalName: name) }
-                } cancel: {
-                    pending = nil
+                switch importMode {
+                case .apply(let iface):
+                    ConfirmKeySheet(title: "Поставить эту конфигурацию на \(ifaceName(iface)) туннель?",
+                                    rows: rows(for: p.config, file: p.name), iface: iface, action: "Поставить") {
+                        let cfg = p.config, name = p.name
+                        pending = nil
+                        Task { await service.applyKey(cfg, to: iface, originalName: name) }
+                    } cancel: { pending = nil }
+                case .store:
+                    ConfirmKeySheet(title: "Сохранить конфигурацию на роутере?",
+                                    rows: rows(for: p.config, file: p.name), iface: nil, action: "Сохранить") {
+                        let cfg = p.config, name = p.name
+                        pending = nil
+                        Task { await service.saveKeyOnly(cfg, originalName: name) }
+                    } cancel: { pending = nil }
                 }
             }
         }
+        .sheet(isPresented: Binding(get: { confirmUse != nil }, set: { if !$0 { confirmUse = nil } })) {
+            if let c = confirmUse {
+                ConfirmKeySheet(title: "Переключить \(ifaceName(c.iface)) туннель на «\(c.key.title)»?",
+                                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
+                                iface: c.iface, action: "Переключить") {
+                    let k = c.key, i = c.iface
+                    confirmUse = nil
+                    Task { await service.useKey(k, on: i) }
+                } cancel: { confirmUse = nil }
+            }
+        }
+        .confirmationDialog(
+            confirmDelete.map { "Удалить «\($0.title)» с роутера?" } ?? "",
+            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Удалить", role: .destructive) {
+                if let k = confirmDelete { Task { await service.deleteKey(k) } }
+                confirmDelete = nil
+            }
+            Button("Отмена", role: .cancel) { confirmDelete = nil }
+        } message: {
+            Text("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново.")
+        }
     }
+
+    // MARK: Cards
+
+    private func tunnelCard(_ t: TunnelStatus) -> some View {
+        let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
+        return Card(title: "\(t.role) туннель", trailing: t.id) {
+            if t.present {
+                HStack(spacing: 8) {
+                    StatusDot(ok: t.alive)
+                    Text(t.alive ? "Живой" : "Не отвечает").fontWeight(.medium)
+                    Spacer()
+                }
+                row("Конфигурация", current?.title ?? "не из сохранённых")
+                row("Сервер", t.endpoint)
+                row("Адрес", t.address)
+                row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
+            } else {
+                Text("Не настроен").foregroundStyle(.secondary)
+            }
+            HStack {
+                Button {
+                    importMode = .apply(t.id)
+                    importing = true
+                } label: {
+                    Label("Из файла…", systemImage: "doc.badge.plus")
+                }
+                Button {
+                    Task { await service.restartTunnel(t.id) }
+                } label: {
+                    Label("Перезапустить", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(!t.present)
+            }
+            .disabled(service.connection != .connected || service.isBusy)
+            .padding(.top, 4)
+        }
+    }
+
+    private var savedCard: some View {
+        Card(title: "Сохранённые конфигурации", trailing: "на роутере, /etc/vpnsplit/secrets") {
+            Text("Любую из них можно поставить на основной или запасной туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
+                .font(.callout).foregroundStyle(.secondary)
+            if service.savedKeys.isEmpty {
+                Text(loaded ? "Пока ничего не сохранено." : "Загружаю…").foregroundStyle(.secondary)
+            }
+            ForEach(service.savedKeys) { k in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: k.activeOn.isEmpty ? "doc.text" : "checkmark.seal.fill")
+                        .foregroundStyle(k.activeOn.isEmpty ? Color.secondary : Color.green)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(k.title).fontWeight(.medium)
+                            ForEach(k.activeOn, id: \.self) { i in
+                                Text(i == "awg0" ? "основной" : "запасной")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.18), in: Capsule())
+                            }
+                        }
+                        Text("\(k.endpoint)  ·  \(k.address)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("→ основной") { confirmUse = (k, "awg0") }
+                        .disabled(k.activeOn.contains("awg0"))
+                    Button("→ запасной") { confirmUse = (k, "awg1") }
+                        .disabled(k.activeOn.contains("awg1"))
+                    Button {
+                        confirmDelete = k
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(!k.activeOn.isEmpty)
+                    .help(k.activeOn.isEmpty ? "Удалить с роутера" : "Используется — удалить нельзя")
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+                .padding(.vertical, 3)
+                Divider()
+            }
+            Button {
+                importMode = .store
+                importing = true
+            } label: {
+                Label("Добавить конфигурацию…", systemImage: "plus")
+            }
+            .disabled(service.connection != .connected || service.isBusy)
+        }
+    }
+
+    // MARK: Helpers
 
     private func readConfig(_ url: URL) {
         readError = nil
@@ -104,6 +226,27 @@ struct KeysView: View {
         pending = (cfg, url.lastPathComponent)
     }
 
+    private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
+        [
+            ("Файл", file),
+            ("Сервер", c.endpoint),
+            ("Адрес в туннеле", c.address),
+            ("Параметры AWG", "Jc \(c.jc)" + (c.hasHeaderKey ? ", защита заголовка" : "")),
+            ("Ключи", c.hasPresharedKey ? "приватный, пира, preshared" : "приватный, пира"),
+        ]
+    }
+
+    private func ifaceName(_ i: String) -> String { i == "awg0" ? "основной" : "запасной" }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).foregroundStyle(.secondary)
+            Spacer()
+            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+        }
+        .font(.callout)
+    }
+
     private var placeholderTunnels: [TunnelStatus] {
         [("awg0", "Основной"), ("awg1", "Запасной")].map {
             TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, rx: "", tx: "")
@@ -112,22 +255,23 @@ struct KeysView: View {
 }
 
 struct ConfirmKeySheet: View {
-    let config: AWGConfig
-    let fileName: String
-    let iface: String
+    let title: String
+    let rows: [(String, String)]
+    let iface: String?
+    let action: String
     let confirm: () -> Void
     let cancel: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Поставить этот ключ на \(iface == "awg0" ? "основной" : "запасной") туннель?")
-                .font(.title3.weight(.semibold))
+            Text(title).font(.title3.weight(.semibold))
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                GridRow { Text("Файл").foregroundStyle(.secondary); Text(fileName) }
-                GridRow { Text("Сервер").foregroundStyle(.secondary); Text(config.endpoint).monospaced() }
-                GridRow { Text("Адрес в туннеле").foregroundStyle(.secondary); Text(config.address).monospaced() }
-                GridRow { Text("Параметры AWG").foregroundStyle(.secondary); Text("Jc \(config.jc)" + (config.hasHeaderKey ? ", защита заголовка" : "")) }
-                GridRow { Text("Ключи").foregroundStyle(.secondary); Text(config.hasPresharedKey ? "приватный, пира, preshared" : "приватный, пира") }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
+                    GridRow {
+                        Text(r.0).foregroundStyle(.secondary)
+                        Text(r.1).monospaced()
+                    }
+                }
             }
             if iface == "awg0" {
                 Label("Основной туннель перезапустится, интернет пропадёт на несколько секунд.", systemImage: "exclamationmark.triangle")
@@ -136,10 +280,10 @@ struct ConfirmKeySheet: View {
             HStack {
                 Spacer()
                 Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
-                Button("Поставить", action: confirm).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button(action, action: confirm).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }
         }
         .padding(22)
-        .frame(width: 460)
+        .frame(width: 480)
     }
 }

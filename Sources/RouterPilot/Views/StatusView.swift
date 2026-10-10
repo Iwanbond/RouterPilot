@@ -8,11 +8,14 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
+                    SpeedChart()
                     HStack(alignment: .top, spacing: 16) {
                         ForEach(s.tunnels) { t in
                             tunnelCard(t, active: s.activePath == t.id)
                         }
                     }
+                    LoadChart()
+                    UsageChart()
                     HStack(alignment: .top, spacing: 16) {
                         routerCard(s)
                         guardsCard(s)
@@ -44,9 +47,9 @@ struct StatusView: View {
     private func pathCard(_ s: RouterStatus) -> some View {
         Card(title: "Куда идёт трафик", trailing: refreshedText) {
             HStack(spacing: 14) {
-                Image(systemName: s.activePath == "wan" ? "exclamationmark.shield" : "lock.shield")
+                Image(systemName: s.isDirect ? "exclamationmark.shield" : "lock.shield")
                     .font(.system(size: 34))
-                    .foregroundStyle(s.activePath == "wan" ? .orange : .green)
+                    .foregroundStyle(s.isDirect ? .orange : .green)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(s.pathTitle).font(.title2.weight(.semibold))
                     Text(pathDetail(s)).foregroundStyle(.secondary)
@@ -70,12 +73,15 @@ struct StatusView: View {
     private func pathDetail(_ s: RouterStatus) -> String {
         if !s.forcedMode.isEmpty {
             switch s.activePath {
-            case "wan": return "VPN отключён вручную. Всё идёт напрямую через провайдера" + (s.zapretRunning ? ", zapret включён." : ".")
+            case "wan": return "Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret" + (s.zapretRunning ? "." : " (zapret ещё запускается).")
+            case "direct": return "Режим «Без VPN»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются."
             case "awg1": return "Запасной туннель закреплён вручную."
             default: return "Основной туннель закреплён вручную."
             }
         }
         switch s.activePath {
+        case "direct":
+            return "Всё идёт напрямую через провайдера, без VPN и без zapret."
         case "wan":
             return s.zapretRunning
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."

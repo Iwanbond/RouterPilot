@@ -46,10 +46,18 @@ final class RouterService {
     var lastSuccess: String?
     var keyResult: KeyApplyResult?
     var activity: [ActivityEntry] = []
+    var savedKeys: [SavedKey] = []
+    var rates: [RatePoint] = []
+    var latestStats: StatsSample?
+    var usage: UsageReport?
+    var usageLoadedAt: Date?
 
     private var pollTask: Task<Void, Never>?
+    private var statsTask: Task<Void, Never>?
     private var successTask: Task<Void, Never>?
     private var pollFailures = 0
+    private var previousStats: StatsSample?
+    private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
     private var ssh: SSHClient { SSHClient(host: host) }
 
@@ -73,6 +81,7 @@ final class RouterService {
             note(.info, "Подключено к \(host)", "помощник pilot.sh обновлён на роутере")
             await refresh()
             startPolling()
+            startStats()
         } catch {
             connection = .failed(error.localizedDescription)
             lastError = error.localizedDescription
@@ -87,7 +96,64 @@ final class RouterService {
         connection = .disconnected
         status = nil
         settings = nil
+        latestStats = nil
+        previousStats = nil
         note(.info, "Отключено", "")
+    }
+
+    // MARK: Live stats (every 3 s, cheap)
+
+    private func startStats() {
+        statsTask?.cancel()
+        previousStats = nil
+        statsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.connection == .connected, !self.isBusy {
+                    await self.sampleStats()
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    private func sampleStats() async {
+        guard let out = try? await ssh.helper("stats"), let s = StatsSample.parse(out) else { return }
+        defer { previousStats = s; latestStats = s }
+        guard let p = previousStats else { return }
+        let dt = s.time.timeIntervalSince(p.time)
+        guard dt > 0.5 else { return }
+        func mbps(_ a: Int, _ b: Int) -> Double {
+            let d = Double(max(0, a - b))
+            return d * 8 / dt / 1_000_000
+        }
+        let vpnDown = mbps(s.rx["awg0"] ?? 0, p.rx["awg0"] ?? 0) + mbps(s.rx["awg1"] ?? 0, p.rx["awg1"] ?? 0)
+        let vpnUp = mbps(s.tx["awg0"] ?? 0, p.tx["awg0"] ?? 0) + mbps(s.tx["awg1"] ?? 0, p.tx["awg1"] ?? 0)
+        let wanDown = mbps(s.rx["wan"] ?? 0, p.rx["wan"] ?? 0)
+        let wanUp = mbps(s.tx["wan"] ?? 0, p.tx["wan"] ?? 0)
+        let busy = Double(s.cpuBusy - p.cpuBusy)
+        let idle = Double(s.cpuIdle - p.cpuIdle)
+        let cpu = busy + idle > 0 ? busy / (busy + idle) * 100 : 0
+        let mem = s.memTotalKB > 0 ? Double(s.memTotalKB - s.memAvailKB) / Double(s.memTotalKB) * 100 : 0
+        rates.append(RatePoint(
+            time: s.time,
+            vpnDown: vpnDown, vpnUp: vpnUp,
+            directDown: max(0, wanDown - vpnDown), directUp: max(0, wanUp - vpnUp),
+            cpuPercent: cpu, memUsedPercent: mem, load1: s.load1, tempC: s.tempC, conns: s.conns
+        ))
+        if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
+    }
+
+    func loadUsage() async {
+        do {
+            let out = try await ssh.helper("usage")
+            let parts = out.components(separatedBy: "\n---\n")
+            guard parts.count == 2 else { throw SSHError.failed("vnstat вернул неожиданный ответ") }
+            usage = UsageReport.parse(daily: Data(parts[0].utf8), monthly: Data(parts[1].utf8))
+            usageLoadedAt = Date()
+        } catch {
+            fail("Статистика потребления", error)
+        }
     }
 
     private func startPolling() {
@@ -104,6 +170,8 @@ final class RouterService {
     private func stopPolling() {
         pollTask?.cancel()
         pollTask = nil
+        statsTask?.cancel()
+        statsTask = nil
     }
 
     // MARK: Discovery
@@ -187,25 +255,106 @@ final class RouterService {
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
-        _ = await busy("Новый ключ для \(iface) из \(originalName)", "Ставлю ключ на \(iface)… туннель перезапустится") {
+        _ = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится") {
+            if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
+                _ = try? await ssh.helper("export-key \(iface) \(iface)-before-\(stamp)")
+            }
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(remote) && sh \(RouterHelperScript.path) apply-key \(iface) \(remote)"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
-            var kv: [String: String] = [:]
-            for line in r.out.split(whereSeparator: \.isNewline) {
-                if let eq = line.firstIndex(of: "=") {
-                    kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
-                }
-            }
-            let age = Int(kv["hs_age"] ?? "") ?? -1
-            keyResult = KeyApplyResult(
-                iface: iface,
-                endpoint: kv["endpoint"] ?? config.endpoint,
-                address: kv["address"] ?? config.address,
-                handshakeAge: age >= 0 ? age : nil
-            )
+            keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
+            await loadKeys()
             await refresh()
         }
+    }
+
+    /// Stores a config on the router without applying it to any tunnel.
+    func saveKeyOnly(_ config: AWGConfig, originalName: String) async {
+        let base = originalName
+            .replacingOccurrences(of: ".conf", with: "")
+            .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let remote = "/etc/vpnsplit/secrets/\(base).conf"
+        _ = await busy("Сохранена конфигурация «\(base)»", "Сохраняю конфигурацию на роутер…") {
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(remote) && echo ok"
+            let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
+            guard r.ok else { throw SSHError.failed(friendly(r.err)) }
+            await loadKeys()
+        }
+    }
+
+    func loadKeys() async {
+        do {
+            savedKeys = SavedKey.parse(try await ssh.helper("keys"))
+        } catch {
+            fail("Список сохранённых конфигураций", error)
+        }
+    }
+
+    /// Switches a tunnel to a config already stored on the router.
+    func useKey(_ key: SavedKey, on iface: String) async {
+        keyResult = nil
+        _ = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится") {
+            // Keep the current config retrievable before replacing it.
+            if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
+                _ = try? await ssh.helper("export-key \(iface) \(iface)-before-\(Self.stamp())")
+            }
+            let out = try await ssh.helper("apply-key \(iface) /etc/vpnsplit/secrets/\(key.file)")
+            keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
+            await loadKeys()
+            await refresh()
+        }
+    }
+
+    func deleteKey(_ key: SavedKey) async {
+        _ = await busy("Удалить «\(key.title)»", "Удаляю конфигурацию…") {
+            _ = try await ssh.helper("delete-key \(key.file)")
+            await loadKeys()
+        }
+    }
+
+    func restartTunnel(_ iface: String) async {
+        _ = await busy("Перезапуск \(iface)", "Перезапускаю туннель \(iface)…") {
+            let out = try await ssh.helper("restart-tunnel \(iface)")
+            let age = Int(out.split(separator: "=").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? -1
+            note(.info, "\(iface) после перезапуска", age >= 0 && age < 180 ? "рукопожатие есть" : "рукопожатия пока нет")
+            await refresh()
+        }
+    }
+
+    func setBlocked(_ device: LANDevice, on: Bool) async {
+        let idx = devices.firstIndex(where: { $0.ip == device.ip })
+        if let idx { devices[idx].blocked = on }
+        let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
+        let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
+            let out = try await ssh.helper("set-block \(device.ip) \(on ? "on" : "off")")
+            if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
+                note(.info, "Сброшено соединений устройства: \(n)", "")
+            }
+        }
+        if !ok, let idx { devices[idx].blocked = !on }
+    }
+
+    func renameDevice(_ device: LANDevice, to name: String) async {
+        _ = await busy("\(device.ip) → «\(name)»", "Сохраняю имя устройства…") {
+            _ = try await ssh.helper("set-name \(device.ip) \(device.mac) \(name)")
+            if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].name = name }
+        }
+    }
+
+    private static func parseApply(_ out: String, iface: String, fallbackEndpoint: String, fallbackAddress: String) -> KeyApplyResult {
+        var kv: [String: String] = [:]
+        for line in out.split(whereSeparator: \.isNewline) {
+            if let eq = line.firstIndex(of: "=") {
+                kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
+            }
+        }
+        let age = Int(kv["hs_age"] ?? "") ?? -1
+        return KeyApplyResult(
+            iface: iface,
+            endpoint: kv["endpoint"] ?? fallbackEndpoint,
+            address: kv["address"] ?? fallbackAddress,
+            handshakeAge: age >= 0 ? age : nil
+        )
     }
 
     // MARK: Journal

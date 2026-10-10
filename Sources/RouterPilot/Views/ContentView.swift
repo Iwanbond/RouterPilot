@@ -2,7 +2,7 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
-    case keys = "Ключи VPN"
+    case keys = "VPN"
     case split = "Раздельный туннель"
     case settings = "Настройки роутера"
     case journal = "Журналы"
@@ -31,6 +31,7 @@ struct ContentView: View {
             List(Page.allCases, selection: $page) { s in
                 Label(s.rawValue, systemImage: s.icon).tag(s)
             }
+            .scrollContentBackground(.hidden)
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
             .safeAreaInset(edge: .bottom) {
                 ConnectionBadge()
@@ -47,9 +48,12 @@ struct ContentView: View {
                 case .connection: ConnectView()
                 }
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle(page.rawValue)
             .overlay(alignment: .bottom) { BusyBanner() }
         }
+        .background(GlassBackground().ignoresSafeArea())
+        .background(WindowChrome())
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) sends the user
             // to the connection page. A hiccup mid-session stays where it is.
@@ -73,7 +77,7 @@ struct ConnectionBadge: View {
             Spacer()
         }
         .padding(10)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .glassCard(cornerRadius: 10)
     }
 
     private var color: Color {
@@ -151,8 +155,7 @@ struct Card<Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary))
+        .glassCard()
     }
 }
 

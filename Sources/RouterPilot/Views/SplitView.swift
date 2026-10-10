@@ -57,32 +57,14 @@ struct SplitView: View {
         List {
             Section {
                 ForEach(service.devices) { d in
-                    HStack {
-                        Image(systemName: d.bypass ? "arrow.up.right" : "lock.shield")
-                            .foregroundStyle(d.bypass ? .orange : .green)
-                            .frame(width: 20)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(d.displayName)
-                            Text("\(d.ip)" + (d.mac.isEmpty ? "" : "  ·  \(d.mac)"))
-                                .font(.caption.monospaced()).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Toggle("Напрямую", isOn: Binding(
-                            get: { d.bypass },
-                            set: { on in Task { await service.setBypass(d, on: on) } }
-                        ))
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .disabled(service.isBusy)
-                        Text(d.bypass ? "напрямую" : "через VPN")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .frame(width: 84, alignment: .leading)
-                    }
-                    .padding(.vertical, 2)
+                    DeviceRow(device: d)
                 }
             } header: {
-                Text("Устройство целиком идёт мимо туннеля, если включить переключатель. По умолчанию все новые устройства идут через VPN. Переключение действует сразу: открытые соединения устройства сбрасываются и переоткрываются по новому пути — страницу на устройстве нужно просто обновить.")
-                    .textCase(nil)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения устройства сбрасываются, на устройстве достаточно обновить страницу.")
+                    Text("Имя устройства можно поменять по двойному щелчку — заодно за ним закрепится адрес.")
+                }
+                .textCase(nil)
             }
         }
         .overlay {
@@ -175,5 +157,90 @@ struct SplitView: View {
             Text(t)
         }
         .font(.callout)
+    }
+}
+
+/// One LAN device: name (editable), address, direct/VPN switch, internet switch.
+private struct DeviceRow: View {
+    @Environment(RouterService.self) private var service
+    let device: LANDevice
+    @State private var editing = false
+    @State private var nameDraft = ""
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .foregroundStyle(iconColor)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 2) {
+                if editing {
+                    TextField("Имя (латиница)", text: $nameDraft, onCommit: commit)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .onExitCommand { editing = false }
+                } else {
+                    HStack(spacing: 6) {
+                        Text(device.displayName)
+                            .foregroundStyle(device.blocked ? .secondary : .primary)
+                        if !device.online {
+                            Text("не в сети").font(.caption2).foregroundStyle(.secondary)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                        }
+                    }
+                    .onTapGesture(count: 2) {
+                        guard !device.mac.isEmpty else { return }
+                        nameDraft = device.displayName == "Без имени" ? "" : device.name
+                        editing = true
+                    }
+                }
+                Text("\(device.ip)" + (device.mac.isEmpty ? "" : "  ·  \(device.mac)"))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                Toggle("Напрямую", isOn: Binding(
+                    get: { device.bypass },
+                    set: { on in Task { await service.setBypass(device, on: on) } }
+                ))
+                .toggleStyle(.switch).labelsHidden()
+                Text(device.bypass ? "напрямую" : "через VPN")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(width: 80, alignment: .leading)
+            }
+            HStack(spacing: 6) {
+                Toggle("Интернет", isOn: Binding(
+                    get: { !device.blocked },
+                    set: { on in Task { await service.setBlocked(device, on: !on) } }
+                ))
+                .toggleStyle(.switch).labelsHidden()
+                .tint(.green)
+                Text(device.blocked ? "интернет выкл." : "интернет вкл.")
+                    .font(.callout).foregroundStyle(device.blocked ? .red : .secondary)
+                    .frame(width: 96, alignment: .leading)
+            }
+        }
+        .disabled(service.isBusy)
+        .padding(.vertical, 3)
+    }
+
+    private var icon: String {
+        if device.blocked { return "nosign" }
+        return device.bypass ? "arrow.up.right" : "lock.shield"
+    }
+
+    private var iconColor: Color {
+        if device.blocked { return .red }
+        return device.bypass ? .orange : .green
+    }
+
+    private func commit() {
+        editing = false
+        let n = nameDraft.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty, n != device.name, n.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil else {
+            if !n.isEmpty { service.lastError = "Имя устройства: только латинские буквы, цифры и дефис." }
+            return
+        }
+        Task { await service.renameDevice(device, to: n) }
     }
 }
