@@ -162,7 +162,10 @@ final class RouterService {
         if let idx { devices[idx].bypass = on }
         let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через VPN"
         let ok = await busy(title, on ? "Пускаю \(device.ip) напрямую…" : "Возвращаю \(device.ip) в туннель…") {
-            _ = try await ssh.helper("set-bypass \(device.ip) \(on ? "on" : "off")")
+            let out = try await ssh.helper("set-bypass \(device.ip) \(on ? "on" : "off")")
+            if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
+                note(.info, "Сброшено соединений устройства: \(n)", "они переоткроются уже по новому пути")
+            }
         }
         if !ok, let idx { devices[idx].bypass = !on }
     }

@@ -95,7 +95,19 @@ set-bypass)
 	sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F
 	ip rule del from $ip/32 table 200 2>/dev/null
 	[ "$mode" = on ] && ip rule add from $ip/32 table 200 priority 100
-	echo ok
+	ip route flush cache 2>/dev/null
+	# Existing flows are pinned by conntrack + flow offload and would keep the
+	# old path until they end on their own. Drop them so the device re-routes
+	# immediately. Local LAN traffic (printer, AirPlay, the router itself) is kept.
+	dropped=0
+	if command -v conntrack >/dev/null 2>&1; then
+		for d in $(conntrack -L 2>/dev/null | grep -E "src=$ip " | awk '{for(i=1;i<=NF;i++) if($i ~ /^dst=/){sub("dst=","",$i); print $i; break}}' | sort -u); do
+			case "$d" in 192.168.*|10.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|224.*|239.*|255.*) continue ;; esac
+			n=$(conntrack -D -s "$ip" -d "$d" 2>&1 | grep -oE '[0-9]+ flow entries' | grep -oE '[0-9]+')
+			dropped=$((dropped + ${n:-0}))
+		done
+	fi
+	echo "ok dropped=$dropped"
 	;;
 
 domains)
