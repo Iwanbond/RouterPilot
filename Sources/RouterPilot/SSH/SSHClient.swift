@@ -6,6 +6,7 @@ struct SSHResult {
     let err: String
 
     var ok: Bool { code == 0 }
+    var authFailed: Bool { code == 255 && err.contains("Permission denied") }
 }
 
 enum SSHError: LocalizedError {
@@ -20,16 +21,20 @@ enum SSHError: LocalizedError {
     }
 }
 
-/// Thin wrapper around the system `ssh`. The router runs Dropbear and lets
-/// root in without a password, so BatchMode is enough.
+/// Thin wrapper around the system `ssh`. The router runs Dropbear.
+///
+/// Authentication: with no password the client runs in BatchMode and relies
+/// on the router letting root in with a blank password. With a password it
+/// hands it to ssh through SSH_ASKPASS (ssh never reads a tty here), so the
+/// same code path works whether or not the router has a password set.
 ///
 /// Connections are multiplexed through a control socket: the first call opens
-/// the TCP/SSH session and keeps it for a minute, every following call rides
-/// on it and completes in tens of milliseconds instead of a full handshake.
-/// Transient failures (the Mac has two interfaces in the router's subnet and
-/// occasionally picks the wrong one) are retried once.
+/// the TCP/SSH session and keeps it, every following call rides on it and
+/// completes in tens of milliseconds instead of a full handshake. Transient
+/// failures are retried once.
 struct SSHClient {
     let host: String
+    var password: String? = nil
 
     private var controlPath: String {
         NSTemporaryDirectory() + "routerpilot-\(host).sock"
@@ -38,7 +43,6 @@ struct SSHClient {
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true) async throws -> SSHResult {
         let r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout)
         if r.code == 255, retry, Self.isTransient(r.err) {
-            // A dead control socket or a routing hiccup. Drop the master and go again.
             dropMaster()
             try? await Task.sleep(for: .milliseconds(400))
             return try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout)
@@ -77,13 +81,29 @@ struct SSHClient {
             || err.contains("control socket")
     }
 
+    // MARK: askpass
+
+    /// A tiny script that prints the password from an environment variable.
+    /// Written once into Application Support with 0700 permissions.
+    private static let askpassPath: String = {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RouterPilot", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let url = dir.appendingPathComponent("askpass.sh")
+        let body = "#!/bin/sh\nprintf '%s\\n' \"$ROUTERPILOT_PW\"\n"
+        if (try? String(contentsOf: url, encoding: .utf8)) != body {
+            try? body.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        return url.path
+    }()
+
     private func runOnce(_ command: String, stdin: Data?, connectTimeout: Int) async throws -> SSHResult {
         try await withCheckedThrowingContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-                p.arguments = [
-                    "-o", "BatchMode=yes",
+                var args: [String] = [
                     "-o", "ConnectTimeout=\(connectTimeout)",
                     "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "LogLevel=ERROR",
@@ -91,9 +111,21 @@ struct SSHClient {
                     "-o", "ControlPath=\(controlPath)",
                     "-o", "ControlPersist=60",
                     "-o", "ServerAliveInterval=10",
-                    "root@\(host)",
-                    command,
+                    "-o", "NumberOfPasswordPrompts=1",
                 ]
+                var env = ProcessInfo.processInfo.environment
+                if let pw = password, !pw.isEmpty {
+                    args += ["-o", "PreferredAuthentications=publickey,password"]
+                    env["SSH_ASKPASS"] = Self.askpassPath
+                    env["SSH_ASKPASS_REQUIRE"] = "force"
+                    env["DISPLAY"] = env["DISPLAY"] ?? ":0"
+                    env["ROUTERPILOT_PW"] = pw
+                } else {
+                    args += ["-o", "BatchMode=yes"]
+                }
+                args += ["root@\(host)", command]
+                p.arguments = args
+                p.environment = env
                 let outPipe = Pipe()
                 let errPipe = Pipe()
                 let inPipe = Pipe()
@@ -111,7 +143,6 @@ struct SSHClient {
                 }
                 try? inPipe.fileHandleForWriting.close()
 
-                // Read both pipes concurrently so a chatty stderr cannot stall stdout.
                 var errData = Data()
                 let group = DispatchGroup()
                 group.enter()

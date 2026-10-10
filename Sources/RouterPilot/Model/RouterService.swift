@@ -32,11 +32,21 @@ final class RouterService {
         didSet { UserDefaults.standard.set(host, forKey: "routerHost") }
     }
     var connection: ConnectionState = .disconnected
+    /// Set when the router refused a blank login: the Connect page asks for one.
+    var needsPassword = false
+    var password: String? = nil
+    var rememberPassword: Bool = UserDefaults.standard.object(forKey: "rememberPassword") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword") }
+    }
     var status: RouterStatus?
     var settings: RouterSettings?
+    var dns: DNSSettings?
     var lastRefresh: Date?
     var devices: [LANDevice] = []
-    var domains: [String] = []
+    var devicesRefreshedAt: Date?
+    var domains: [String] = []          // user list: bypass the tunnel
+    var vpnDomains: [String] = []       // user list: force through the tunnel
+    var builtinDomains: [String] = []   // read-only rules shipped with the router
     var journal: String = ""
     var discovered: [DiscoveredRouter] = []
     var isScanning = false
@@ -59,26 +69,50 @@ final class RouterService {
     private var previousStats: StatsSample?
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
-    private var ssh: SSHClient { SSHClient(host: host) }
+    private var ssh: SSHClient { SSHClient(host: host, password: password) }
 
     func start() async {
+        if password == nil, rememberPassword { password = Keychain.password(for: host) }
         await connect()
     }
 
     // MARK: Connection
 
-    func connect() async {
+    /// Tries the stored password (or none). If the router wants a password we
+    /// do not have, stops with `needsPassword` so the user can type one.
+    func connect(with typed: String? = nil) async {
         connection = .connecting
         lastError = nil
+        needsPassword = false
         pollFailures = 0
+        if let typed { password = typed.isEmpty ? nil : typed }
+        if password == nil, rememberPassword { password = Keychain.password(for: host) }
         do {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
-            let r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            if r.authFailed, password != nil {
+                // Stored password is stale; try a blank login before giving up.
+                let blank = SSHClient(host: host, password: nil)
+                let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
+                if r2.ok { password = nil; Keychain.delete(for: host); r = r2 }
+            }
+            if r.authFailed {
+                needsPassword = true
+                if password != nil { Keychain.delete(for: host) }
+                password = nil
+                connection = .failed("Роутер требует пароль.")
+                note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
+                stopPolling()
+                return
+            }
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
             }
+            if let pw = password {
+                if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+            }
             connection = .connected
-            note(.info, "Подключено к \(host)", "помощник pilot.sh обновлён на роутере")
+            note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
             await refresh()
             startPolling()
             startStats()
@@ -88,6 +122,25 @@ final class RouterService {
             note(.fail, "Подключение к \(host)", error.localizedDescription)
             stopPolling()
         }
+    }
+
+    /// Sets (or clears, when empty) the router's root password. The app then
+    /// re-authenticates with the new one so the session is never lost.
+    func setRouterPassword(_ new: String) async {
+        let title = new.isEmpty ? "Пароль роутера снят" : "Пароль роутера установлен"
+        let ok = await busy(title, new.isEmpty ? "Снимаю пароль…" : "Ставлю пароль…") {
+            _ = try await ssh.helper("set-password", stdin: Data((new + "\n").utf8))
+        }
+        guard ok else { return }
+        ssh.dropMaster()
+        password = new.isEmpty ? nil : new
+        if let pw = password, rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+        await loadSettings()
+    }
+
+    func forgetPassword() {
+        Keychain.delete(for: host)
+        note(.info, "Пароль удалён из Связки ключей", "при следующем запуске приложение спросит его снова")
     }
 
     func disconnect() {
@@ -218,9 +271,60 @@ final class RouterService {
             async let d = ssh.helper("devices")
             async let dom = ssh.helper("domains")
             devices = LANDevice.parse(try await d)
-            domains = (try await dom).split(whereSeparator: \.isNewline).map(String.init)
+            devicesRefreshedAt = Date()
+            var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
+            for line in (try await dom).split(whereSeparator: \.isNewline) {
+                guard let c = line.firstIndex(of: ":") else { continue }
+                let kind = line[..<c], name = String(line[line.index(after: c)...])
+                switch kind {
+                case "direct": direct.append(name)
+                case "vpn": vpn.append(name)
+                case "builtin": builtin.append(name)
+                default: break
+                }
+            }
+            domains = direct
+            vpnDomains = vpn
+            builtinDomains = builtin
+            note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
+        }
+    }
+
+    func saveDomainLists(direct: [String], vpn: [String]) async {
+        func clean(_ l: [String]) -> [String] {
+            var seen = Set<String>()
+            return l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                .filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        let d = clean(direct), v = clean(vpn).filter { !d.contains($0) }
+        var body = ""
+        for x in d { body += "direct=\(x)\n" }
+        for x in v { body += "vpn=\(x)\n" }
+        _ = await busy("Домены: напрямую \(d.count), через VPN \(v.count)", "Сохраняю списки доменов…") {
+            _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+            domains = d
+            vpnDomains = v
+        }
+    }
+
+    // MARK: DNS
+
+    func loadDNS() async {
+        do {
+            dns = DNSSettings.parse(try await ssh.helper("dns"))
+        } catch {
+            fail("Настройки DNS", error)
+        }
+    }
+
+    func saveDNS(ru: [String], global: [String]) async {
+        let body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
+        _ = await busy("DNS: российские \(ru.count), глобальные \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
+            _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
+            await loadDNS()
+            await refresh()
         }
     }
 
@@ -236,14 +340,6 @@ final class RouterService {
             }
         }
         if !ok, let idx { devices[idx].bypass = !on }
-    }
-
-    func saveDomains(_ list: [String]) async {
-        let clean = list.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
-        _ = await busy("Домены напрямую: \(clean.count) шт.", "Сохраняю домены…") {
-            _ = try await ssh.helper("set-domains", stdin: Data((clean.joined(separator: "\n") + "\n").utf8))
-            domains = clean
-        }
     }
 
     // MARK: Keys

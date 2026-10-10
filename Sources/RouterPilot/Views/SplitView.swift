@@ -3,9 +3,12 @@ import SwiftUI
 struct SplitView: View {
     @Environment(RouterService.self) private var service
     @State private var tab = 0
-    @State private var domainDraft: [String] = []
-    @State private var newDomain = ""
+    @State private var directDraft: [String] = []
+    @State private var vpnDraft: [String] = []
+    @State private var newDirect = ""
+    @State private var newVPN = ""
     @State private var loaded = false
+    @State private var reloading = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,13 +29,22 @@ struct SplitView: View {
             }
         }
         .toolbar {
-            ToolbarItem {
+            ToolbarItemGroup {
+                if let t = service.devicesRefreshedAt {
+                    Text("обновлено " + t.formatted(date: .omitted, time: .standard))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button {
                     Task { await reload() }
                 } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
+                    if reloading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Label("Обновить", systemImage: "arrow.clockwise")
+                    }
                 }
-                .disabled(service.connection != .connected)
+                .disabled(service.connection != .connected || reloading)
+                .help("Перечитать устройства и домены с роутера")
             }
         }
         .task {
@@ -46,8 +58,11 @@ struct SplitView: View {
     }
 
     private func reload() async {
+        reloading = true
+        defer { reloading = false }
         await service.loadSplit()
-        domainDraft = service.domains
+        directDraft = service.domains
+        vpnDraft = service.vpnDomains
         loaded = true
     }
 
@@ -76,56 +91,105 @@ struct SplitView: View {
 
     // MARK: Domains
 
+    private var dirty: Bool { directDraft != service.domains || vpnDraft != service.vpnDomains }
+
     private var domains: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Сайты из этого списка идут напрямую со всех устройств, даже если они не российские. Пригодится для сервиса, который не любит зарубежный адрес.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                TextField("example.com", text: $newDomain)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addDomain)
-                Button("Добавить", action: addDomain).disabled(newDomain.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            List {
-                ForEach(domainDraft, id: \.self) { d in
-                    HStack {
-                        Text(d).monospaced()
-                        Spacer()
-                        Button {
-                            domainDraft.removeAll { $0 == d }
-                        } label: {
-                            Image(systemName: "minus.circle")
-                        }
-                        .buttonStyle(.plain)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д.")
+                    .font(.callout).foregroundStyle(.secondary)
+                HStack(alignment: .top, spacing: 16) {
+                    domainList(
+                        title: "Напрямую, мимо VPN",
+                        icon: "arrow.up.right", tint: .orange,
+                        hint: "Для сервисов, которые не любят зарубежный адрес: банки, госуслуги, маркетплейсы, стриминг с региональной подпиской.",
+                        draft: $directDraft, field: $newDirect
+                    )
+                    domainList(
+                        title: "Через VPN принудительно",
+                        icon: "lock.shield", tint: .green,
+                        hint: "Для сайтов, которые по адресу попадают в «российский» список и идут напрямую, хотя должны идти через туннель. Например, если сайт лежит на российском хостинге, но у провайдера заблокирован.",
+                        draft: $vpnDraft, field: $newVPN
+                    )
+                }
+                HStack {
+                    if dirty {
+                        Text("Есть несохранённые изменения").font(.callout).foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
+                        .disabled(!dirty)
+                    Button("Сохранить на роутер") {
+                        Task { await service.saveDomainLists(direct: directDraft, vpn: vpnDraft) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!dirty || service.isBusy)
+                }
+                if !service.builtinDomains.isEmpty {
+                    Card(title: "Встроенные правила", trailing: "менять из приложения нельзя") {
+                        Text("Эти имена идут напрямую всегда — они прописаны в роутере отдельно (PlayStation Network, чтобы загрузки игр не упирались в туннель).")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Text(service.builtinDomains.joined(separator: "  ·  "))
+                            .font(.callout.monospaced()).textSelection(.enabled)
                     }
                 }
-            }
-            .frame(minHeight: 200)
-            HStack {
-                if domainDraft != service.domains {
-                    Text("Есть несохранённые изменения").font(.callout).foregroundStyle(.orange)
+                Card(title: "Что идёт напрямую само") {
+                    bullet("Все российские сети — список адресов обновляется каждую ночь.")
+                    bullet("Зоны .ru, .su, .рф, их DNS — через российский резолвер.")
+                    bullet("Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587).")
+                    bullet("Устройства с переключателем «Напрямую» во вкладке «Устройства».")
                 }
-                Spacer()
-                Button("Отменить") { domainDraft = service.domains }
-                    .disabled(domainDraft == service.domains)
-                Button("Сохранить на роутер") {
-                    Task { await service.saveDomains(domainDraft) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(domainDraft == service.domains || service.isBusy)
             }
+            .padding(20)
         }
-        .padding(20)
     }
 
-    private func addDomain() {
-        let d = newDomain.trimmingCharacters(in: .whitespaces).lowercased()
+    private func domainList(title: String, icon: String, tint: Color, hint: String, draft: Binding<[String]>, field: Binding<String>) -> some View {
+        Card(title: title, trailing: "\(draft.wrappedValue.count)") {
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                TextField("example.com", text: field)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { add(field, to: draft) }
+                Button("Добавить") { add(field, to: draft) }
+                    .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if draft.wrappedValue.isEmpty {
+                Text("Список пуст.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
+            }
+            ForEach(draft.wrappedValue, id: \.self) { d in
+                HStack(spacing: 8) {
+                    Image(systemName: icon).foregroundStyle(tint).frame(width: 16)
+                    Text(d).monospaced()
+                    Spacer()
+                    Button {
+                        draft.wrappedValue.removeAll { $0 == d }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.plain)
+                    .help("Убрать")
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func add(_ field: Binding<String>, to draft: Binding<[String]>) {
+        var d = field.wrappedValue.trimmingCharacters(in: .whitespaces).lowercased()
             .replacingOccurrences(of: "https://", with: "")
             .replacingOccurrences(of: "http://", with: "")
-            .split(separator: "/").first.map(String.init) ?? ""
-        guard !d.isEmpty, !domainDraft.contains(d) else { return }
-        domainDraft.append(d)
-        newDomain = ""
+        d = d.split(separator: "/").first.map(String.init) ?? ""
+        if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
+        guard !d.isEmpty, d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
+            service.lastError = "Введите домен вида example.com (латиница, без пути и протокола)."
+            return
+        }
+        guard !draft.wrappedValue.contains(d) else { field.wrappedValue = ""; return }
+        directDraft.removeAll { $0 == d }
+        vpnDraft.removeAll { $0 == d }
+        draft.wrappedValue.append(d)
+        field.wrappedValue = ""
     }
 
     // MARK: Explain

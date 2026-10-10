@@ -22,6 +22,10 @@ struct SettingsView: View {
                         routerCard(s)
                         guardCard(s)
                     }
+                    HStack(alignment: .top, spacing: 16) {
+                        AdminCard(settings: s)
+                        DNSCard()
+                    }
                     maintenanceCard(s)
                 }
                 .padding(20)
@@ -74,6 +78,7 @@ struct SettingsView: View {
 
     private func reload() async {
         await service.loadSettings()
+        await service.loadDNS()
         if let s = service.settings {
             hostnameDraft = s.hostname
             zoneDraft = TimeZoneChoice.common.first { $0.zonename == s.zonename }
@@ -289,6 +294,211 @@ struct SettingsView: View {
             Text(v.isEmpty ? "—" : v).textSelection(.enabled)
         }
         .font(.callout)
+    }
+}
+
+/// Router administrator password (root: SSH and the web interface).
+private struct AdminCard: View {
+    @Environment(RouterService.self) private var service
+    let settings: RouterSettings
+    @State private var pw1 = ""
+    @State private var pw2 = ""
+    @State private var show = false
+    @State private var confirmClear = false
+
+    var body: some View {
+        Card(title: "Администратор") {
+            HStack(spacing: 8) {
+                StatusDot(ok: settings.passwordSet, neutral: !settings.passwordSet)
+                Text(settings.passwordSet ? "Пароль установлен" : "Пароля нет — вход свободный")
+                    .fontWeight(.medium)
+                Spacer()
+            }
+            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. Приложение после смены само перелогинится" + (service.rememberPassword ? " и запомнит пароль в Связке ключей." : "."))
+                .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(settings.passwordSet ? "Новый пароль" : "Пароль").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Group {
+                        if show {
+                            TextField("не меньше 6 символов", text: $pw1)
+                        } else {
+                            SecureField("не меньше 6 символов", text: $pw1)
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    Button {
+                        show.toggle()
+                    } label: {
+                        Image(systemName: show ? "eye.slash" : "eye")
+                    }
+                    .buttonStyle(.borderless)
+                }
+                Text("Ещё раз").font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if show {
+                        TextField("повторите пароль", text: $pw2)
+                    } else {
+                        SecureField("повторите пароль", text: $pw2)
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                if let p = problem {
+                    Text(p).font(.caption).foregroundStyle(.red)
+                }
+            }
+            HStack {
+                Button(settings.passwordSet ? "Сменить пароль" : "Установить пароль") {
+                    let p = pw1
+                    pw1 = ""; pw2 = ""
+                    Task { await service.setRouterPassword(p) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(problem != nil || pw1.isEmpty || service.isBusy)
+                if settings.passwordSet {
+                    Button("Снять пароль", role: .destructive) { confirmClear = true }
+                        .disabled(service.isBusy)
+                }
+                Spacer()
+            }
+            .confirmationDialog("Снять пароль с роутера?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Снять", role: .destructive) { Task { await service.setRouterPassword("") } }
+            } message: {
+                Text("Вход по SSH и в веб‑интерфейс станет свободным для всех в локальной сети.")
+            }
+        }
+    }
+
+    private var problem: String? {
+        guard !pw1.isEmpty || !pw2.isEmpty else { return nil }
+        if pw1.count < 6 { return "Пароль короче 6 символов." }
+        if pw1.contains(where: { $0.isWhitespace }) { return "Без пробелов." }
+        if pw1 != pw2 { return "Пароли не совпадают." }
+        return nil
+    }
+}
+
+/// Upstream resolvers: Russian zones go to the RU list through the ISP,
+/// everything else to the global list through the tunnel.
+private struct DNSCard: View {
+    @Environment(RouterService.self) private var service
+    @State private var ru: [String] = []
+    @State private var global: [String] = []
+    @State private var newRU = ""
+    @State private var newGlobal = ""
+    @State private var seeded = false
+
+    var body: some View {
+        Card(title: "DNS", trailing: service.dns.map { $0.mode == "direct" ? "сейчас: всё через российские" : "сейчас: раздельно" }) {
+            if service.dns == nil {
+                HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
+            } else {
+                list(title: "Российские зоны (.ru, .su, .рф) — напрямую через провайдера",
+                     items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
+                Divider()
+                list(title: "Остальные имена — через туннель, параллельно несколько служб",
+                     items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
+                Text("Несколько адресов в каждом списке — страховка: если один резолвер умрёт, остальные ответят, и сторож не примет это за мёртвый VPN. Когда оба туннеля лежат, все имена временно идут через российский список.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    if dirty { Text("Есть несохранённые изменения").font(.callout).foregroundStyle(.orange) }
+                    Spacer()
+                    Button("Отменить") { seed() }.disabled(!dirty)
+                    Button("Применить") {
+                        Task { await service.saveDNS(ru: ru, global: global) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!dirty || ru.isEmpty || global.isEmpty || service.isBusy)
+                }
+            }
+        }
+        .onAppear { if !seeded { seed() } }
+        .onChange(of: service.dns?.ru) { _, _ in seed() }
+        .onChange(of: service.dns?.global) { _, _ in seed() }
+    }
+
+    private var dirty: Bool { ru != service.dns?.ru ?? [] || global != service.dns?.global ?? [] }
+
+    private func seed() {
+        guard let d = service.dns else { return }
+        ru = d.ru
+        global = d.global
+        seeded = true
+    }
+
+    private func list(title: String, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.callout).fontWeight(.medium)
+            FlowRow(spacing: 6) {
+                ForEach(items.wrappedValue, id: \.self) { ip in
+                    HStack(spacing: 4) {
+                        Text(ip).font(.callout.monospaced())
+                        Button {
+                            items.wrappedValue.removeAll { $0 == ip }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.quaternary.opacity(0.6), in: Capsule())
+                }
+            }
+            HStack {
+                TextField("адрес, например 1.1.1.1", text: field)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                    .onSubmit { add(field, items) }
+                Button("Добавить") { add(field, items) }
+                    .disabled(field.wrappedValue.isEmpty)
+                Menu("Готовые") {
+                    ForEach(presets) { p in
+                        Button("\(p.name) — \(p.servers.joined(separator: ", "))") {
+                            for s in p.servers where !items.wrappedValue.contains(s) { items.wrappedValue.append(s) }
+                        }
+                    }
+                }
+                .frame(maxWidth: 120)
+            }
+        }
+    }
+
+    private func add(_ field: Binding<String>, _ items: Binding<[String]>) {
+        let v = field.wrappedValue.trimmingCharacters(in: .whitespaces)
+        let parts = v.split(separator: ".")
+        guard parts.count == 4, parts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) else {
+            service.lastError = "Нужен IPv4-адрес вида 1.1.1.1."
+            return
+        }
+        if !items.wrappedValue.contains(v) { items.wrappedValue.append(v) }
+        field.wrappedValue = ""
+    }
+}
+
+/// Simple wrapping HStack for chips.
+private struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x + sz.width > width, x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: width, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
     }
 }
 

@@ -143,6 +143,15 @@ devices)
 	for x in $BY $BL; do
 		grep -q " $x " /tmp/dhcp.leases 2>/dev/null || echo "$x|||$(inlist $x && echo 1 || echo 0)|$(blocked $x && echo 1 || echo 0)|0"
 	done
+	# Devices with a fixed address never show up in the lease file; the
+	# neighbour table sees everything that talked to the router recently.
+	ip -4 neigh show dev br-lan 2>/dev/null | awk '$NF=="REACHABLE" || $NF=="STALE" || $NF=="DELAY" || $NF=="PROBE" {print $1, $3}' | while read nip nmac; do
+		case "$nip" in 192.168.*|10.*|172.*) ;; *) continue ;; esac
+		grep -q " $nip " /tmp/dhcp.leases 2>/dev/null && continue
+		if inlist "$nip"; then b=1; else b=0; fi
+		if blocked "$nip"; then k=1; else k=0; fi
+		echo "$nip|$nmac||$b|$k|1"
+	done
 	;;
 
 set-block)
@@ -206,30 +215,110 @@ set-bypass)
 	;;
 
 domains)
-	# user-direct.conf is ours; bypass-vpn-domains.conf is the older hand-made
-	# list. Show both, de-duplicated. Saving migrates everything into ours.
-	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null | awk '!seen[$0]++'
+	# direct:<name>  — user list, bypasses the tunnel (user-direct.conf; the
+	#                  older hand-made bypass-vpn-domains.conf is shown too)
+	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf)
+	# builtin:<name> — read-only rules that ship with the router (PSN etc.)
+	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null | awk '!seen[$0]++ {print "direct:" $0}'
+	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null | awk '!seen[$0]++ {print "vpn:" $0}'
+	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null | awk '!seen[$0]++ {print "builtin:" $0}'
 	;;
 
 set-domains)
-	F=/etc/dnsmasq.d/user-direct.conf
+	# stdin: lines "direct=<name>" and "vpn=<name>". Rewrites both user files.
+	RU_DNS="77.88.8.8 77.88.8.1"
+	GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	ru1=${RU_DNS%% *}
+	gl1=${GLOBAL_DNS%% *}
 	mkdir -p /root/pilot-backups
+	DL=""; VL=""
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d ' \r\t')
+		k=${line%%=*}; d=${line#*=}
+		[ -n "$d" ] || continue
+		case "$d" in *[!A-Za-z0-9.-]*) continue ;; esac
+		case "$k" in
+			direct) DL="$DL $d" ;;
+			vpn) VL="$VL $d" ;;
+		esac
+	done
+	F=/etc/dnsmasq.d/user-direct.conf
 	{
 		echo "# Managed by RouterPilot. These names bypass the tunnel."
-		echo "# Resolved through Yandex so the answer comes from a Russian vantage point."
+		echo "# Resolved through the RU resolver so the answer comes from a Russian vantage point."
 		list=""
-		while read d; do
-			d=$(echo "$d" | tr -d ' \r\t')
-			[ -n "$d" ] || continue
-			case "$d" in *[!A-Za-z0-9.-]*) continue ;; esac
-			echo "server=/$d/77.88.8.8"
-			list="$list/$d"
-		done
+		for d in $DL; do echo "server=/$d/$ru1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "nftset=$list/inet#fw4#direct4"
 	} > $F.tmp && mv $F.tmp $F
+	F=/etc/dnsmasq.d/user-vpn.conf
+	{
+		echo "# Managed by RouterPilot. These names are forced through the tunnel"
+		echo "# even if they resolve into Russian / direct ranges."
+		list=""
+		for d in $VL; do echo "server=/$d/$gl1"; list="$list/$d"; done
+		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"
+	} > $F.tmp && mv $F.tmp $F
 	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null
+	nft list set inet fw4 vpn4 >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1
+	# Drop cached answers so the new policy applies to the next lookup.
+	nft flush set inet fw4 direct4 2>/dev/null
+	nft flush set inet fw4 vpn4 2>/dev/null
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1
 	echo ok
+	;;
+
+dns)
+	RU_DNS="77.88.8.8 77.88.8.1"
+	GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 149.112.112.112 94.140.14.14"
+	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	echo "ru=$RU_DNS"
+	echo "global=$GLOBAL_DNS"
+	echo "mode=$(cat /tmp/vpnsplit.dns-mode 2>/dev/null)"
+	echo "active=$(uci -q get dhcp.@dnsmasq[0].server)"
+	;;
+
+set-dns)
+	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>
+	RU=""; GL=""
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d '\r')
+		k=${line%%=*}; v=${line#*=}
+		v=$(echo "$v" | tr -s ' ,' '  ' | sed 's/^ *//; s/ *$//')
+		for ip in $v; do
+			case "$ip" in *[!0-9.]*|"") echo "bad address: $ip" >&2; exit 1 ;; esac
+		done
+		case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
+	done
+	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
+	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
+	mkdir -p /root/pilot-backups
+	[ -f /etc/vpnsplit/dns.conf ] && cp /etc/vpnsplit/dns.conf /root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)
+	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\n' "$RU" "$GL" > /etc/vpnsplit/dns.conf
+	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
+	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	st=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
+	/etc/vpnsplit/dns-mode.sh $mode force >/dev/null 2>&1
+	# User domain lists reference the first resolver of each list; refresh them.
+	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
+	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	echo ok
+	;;
+
+set-password)
+	# stdin: the new password (one line). Empty = remove the password.
+	IFS= read -r pw
+	pw=$(echo "$pw" | tr -d '\r')
+	if [ -z "$pw" ]; then
+		passwd -d root >/dev/null 2>&1 || { echo "could not clear password" >&2; exit 1; }
+		echo "password=0"
+		exit 0
+	fi
+	[ ${#pw} -ge 6 ] || { echo "password shorter than 6 characters" >&2; exit 1; }
+	printf '%s\n%s\n' "$pw" "$pw" | passwd root >/dev/null 2>&1 || { echo "passwd failed" >&2; exit 1; }
+	echo "password=1"
 	;;
 
 apply-key)
@@ -404,6 +493,9 @@ settings)
 	echo "dhcp_limit=$(uci -q get dhcp.lan.limit)"
 	echo "dhcp_lease=$(uci -q get dhcp.lan.leasetime)"
 	if /etc/init.d/vpnfailover enabled 2>/dev/null; then echo "watchdog_enabled=1"; else echo "watchdog_enabled=0"; fi
+	if [ -n "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" ]; then echo "password=1"; else echo "password=0"; fi
+	echo "ssh_port=$(uci -q get dropbear.@dropbear[0].Port)"
+	echo "ssh_wan=$(uci -q get dropbear.@dropbear[0].Interface | grep -c wan)"
 	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
 	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
 	for r in 0 1; do

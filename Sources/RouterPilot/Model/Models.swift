@@ -339,8 +339,55 @@ struct TimeZoneChoice: Identifiable, Hashable {
     ]
 }
 
+struct DNSSettings {
+    var ru: [String] = []
+    var global: [String] = []
+    var mode = ""        // tunnel | direct | "" (unknown yet)
+    var active: [String] = []
+
+    static func parse(_ text: String) -> DNSSettings {
+        var s = DNSSettings()
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let k = line[..<eq], v = String(line[line.index(after: eq)...])
+            switch k {
+            case "ru": s.ru = v.split(separator: " ").map(String.init)
+            case "global": s.global = v.split(separator: " ").map(String.init)
+            case "mode": s.mode = v
+            case "active": s.active = v.split(separator: " ").map(String.init)
+            default: break
+            }
+        }
+        return s
+    }
+
+    struct Preset: Identifiable {
+        let name: String
+        let servers: [String]
+        var id: String { name }
+    }
+
+    static let ruPresets: [Preset] = [
+        .init(name: "Яндекс", servers: ["77.88.8.8", "77.88.8.1"]),
+        .init(name: "Яндекс Безопасный", servers: ["77.88.8.88", "77.88.8.2"]),
+        .init(name: "Яндекс Семейный", servers: ["77.88.8.7", "77.88.8.3"]),
+        .init(name: "SkyDNS", servers: ["193.58.251.251"]),
+    ]
+
+    static let globalPresets: [Preset] = [
+        .init(name: "Cloudflare", servers: ["1.1.1.1", "1.0.0.1"]),
+        .init(name: "Google", servers: ["8.8.8.8", "8.8.4.4"]),
+        .init(name: "Quad9", servers: ["9.9.9.9", "149.112.112.112"]),
+        .init(name: "AdGuard (режет рекламу)", servers: ["94.140.14.14", "94.140.15.15"]),
+        .init(name: "AdGuard без фильтров", servers: ["94.140.14.140", "94.140.14.141"]),
+        .init(name: "OpenDNS", servers: ["208.67.222.222", "208.67.220.220"]),
+    ]
+}
+
 struct RouterSettings {
     var mode: PathMode = .auto
+    var passwordSet = false
+    var sshPort = "22"
     var hostname = ""
     var zonename = ""
     var timezone = ""
@@ -371,6 +418,8 @@ struct RouterSettings {
         s.dhcpLimit = kv["dhcp_limit"] ?? ""
         s.dhcpLease = kv["dhcp_lease"] ?? ""
         s.watchdogEnabled = kv["watchdog_enabled"] != "0"
+        s.passwordSet = kv["password"] == "1"
+        s.sshPort = kv["ssh_port"] ?? "22"
         s.watchdogRunning = (Int(kv["watchdog_running"] ?? "") ?? 0) > 0
         s.zapretInstalled = kv["zapret_installed"] == "1"
         for r in 0...3 where kv["wifi\(r)_ssid"] != nil || kv["wifi\(r)_on"] != nil {
