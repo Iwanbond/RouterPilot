@@ -1,0 +1,150 @@
+import SwiftUI
+
+struct StatusView: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        ScrollView {
+            if let s = service.status {
+                VStack(alignment: .leading, spacing: 16) {
+                    pathCard(s)
+                    HStack(alignment: .top, spacing: 16) {
+                        ForEach(s.tunnels) { t in
+                            tunnelCard(t, active: s.activePath == t.id)
+                        }
+                    }
+                    HStack(alignment: .top, spacing: 16) {
+                        routerCard(s)
+                        guardsCard(s)
+                    }
+                    dnsCard(s)
+                }
+                .padding(20)
+            } else {
+                ContentUnavailableView(
+                    service.connection == .connecting ? "Подключаюсь к роутеру…" : "Нет данных",
+                    systemImage: "wifi.router",
+                    description: Text(service.connection == .connected ? "Обновите статус." : "Подключитесь к роутеру в разделе «Подключение».")
+                )
+                .padding(40)
+            }
+        }
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    Task { await service.refresh() }
+                } label: {
+                    Label("Обновить", systemImage: "arrow.clockwise")
+                }
+                .disabled(service.connection != .connected)
+            }
+        }
+    }
+
+    private func pathCard(_ s: RouterStatus) -> some View {
+        Card(title: "Куда идёт трафик", trailing: refreshedText) {
+            HStack(spacing: 14) {
+                Image(systemName: s.activePath == "wan" ? "exclamationmark.shield" : "lock.shield")
+                    .font(.system(size: 34))
+                    .foregroundStyle(s.activePath == "wan" ? .orange : .green)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(s.pathTitle).font(.title2.weight(.semibold))
+                    Text(pathDetail(s)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
+                    Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
+                }
+            }
+        }
+    }
+
+    private func pathDetail(_ s: RouterStatus) -> String {
+        switch s.activePath {
+        case "wan":
+            return s.zapretRunning
+                ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
+                : "Оба туннеля молчат, zapret не запущен."
+        case "awg1":
+            return "Основной туннель упал, работает запасной. Сторож вернёт основной, когда тот оживёт."
+        default:
+            return "Российские сайты идут напрямую, остальное через туннель. Почта напрямую."
+        }
+    }
+
+    private func tunnelCard(_ t: TunnelStatus, active: Bool) -> some View {
+        Card(title: "\(t.role) · \(t.id)", trailing: active ? "активен" : nil) {
+            if !t.present {
+                Text("Интерфейс не поднят").foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    StatusDot(ok: t.alive)
+                    Text(t.alive ? "Живой" : "Не отвечает").fontWeight(.medium)
+                    Spacer()
+                }
+                row("Сервер", t.endpoint)
+                row("Адрес", t.address)
+                row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
+                row("Зонд", t.probeOK ? "отвечает" : "молчит")
+                row("Трафик", "↓ \(t.rx)  ↑ \(t.tx)")
+            }
+        }
+    }
+
+    private func routerCard(_ s: RouterStatus) -> some View {
+        Card(title: "Роутер") {
+            row("Имя", s.hostname)
+            row("Работает", Format.age(s.uptimeSeconds))
+            row("Свободно памяти", Format.megabytes(s.memAvailKB))
+            if let t = s.tempC { row("Температура", "\(t) °C") }
+            row("Маршрут по умолчанию", s.defaultDevice)
+        }
+    }
+
+    private func guardsCard(_ s: RouterStatus) -> some View {
+        Card(title: "Защита") {
+            HStack(spacing: 8) {
+                StatusDot(ok: s.watchdogRunning)
+                Text("Сторож туннелей")
+                Spacer()
+                Text(s.watchdogRunning ? "работает" : "остановлен").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                StatusDot(ok: !s.zapretRunning, neutral: !s.zapretRunning)
+                Text("zapret")
+                Spacer()
+                Text(s.zapretRunning ? "включён" : "выключен").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                StatusDot(ok: s.ruReachable)
+                Text("Российский интернет")
+                Spacer()
+                Text(s.ruReachable ? "доступен" : "недоступен").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func dnsCard(_ s: RouterStatus) -> some View {
+        Card(title: "DNS") {
+            let ru = s.dnsServers.filter { $0.hasPrefix("/") }
+            let global = s.dnsServers.filter { !$0.hasPrefix("/") }
+            row("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
+            row("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
+        }
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).foregroundStyle(.secondary)
+            Spacer()
+            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+        }
+        .font(.callout)
+    }
+
+    private var refreshedText: String? {
+        guard let d = service.lastRefresh else { return nil }
+        return "обновлено " + d.formatted(date: .omitted, time: .standard)
+    }
+}
