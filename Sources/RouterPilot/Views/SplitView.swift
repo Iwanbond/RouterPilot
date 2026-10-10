@@ -73,6 +73,8 @@ struct SplitView: View {
             Section {
                 ForEach(service.devices) { d in
                     DeviceRow(device: d)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.visible)
                 }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -80,8 +82,11 @@ struct SplitView: View {
                     Text("Имя устройства можно поменять по двойному щелчку — заодно за ним закрепится адрес.")
                 }
                 .textCase(nil)
+                .padding(.bottom, 6)
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .overlay {
             if service.devices.isEmpty {
                 ContentUnavailableView("Список пуст", systemImage: "network", description: Text("Подключитесь к роутеру и нажмите «Обновить»."))

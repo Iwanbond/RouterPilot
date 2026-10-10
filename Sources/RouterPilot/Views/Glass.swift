@@ -1,24 +1,78 @@
 import SwiftUI
 import AppKit
 
+/// How see-through the window is. Stored in UserDefaults, switchable from
+/// the View menu.
+enum GlassLevel: Int, CaseIterable, Identifiable {
+    case clear = 0      // maximum transparency, almost no card fills
+    case light = 1      // light frost
+    case solid = 2      // ordinary opaque window
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .clear: return "Прозрачный"
+        case .light: return "Лёгкое стекло"
+        case .solid: return "Непрозрачный"
+        }
+    }
+
+    var material: NSVisualEffectView.Material {
+        switch self {
+        case .clear: return .hudWindow
+        case .light: return .sidebar
+        case .solid: return .windowBackground
+        }
+    }
+
+    /// Card fill opacity. Clear mode keeps only a hairline so the content
+    /// floats on the glass; solid mode gets a normal grouped background.
+    var cardFill: Double {
+        switch self {
+        case .clear: return 0.04
+        case .light: return 0.08
+        case .solid: return 0.0
+        }
+    }
+
+    var cardStroke: Double {
+        switch self {
+        case .clear: return 0.14
+        case .light: return 0.16
+        case .solid: return 0.0
+        }
+    }
+
+    static let key = "glassLevel"
+    static var current: GlassLevel {
+        GlassLevel(rawValue: UserDefaults.standard.integer(forKey: key)) ?? .clear
+    }
+}
+
 /// Window-wide frosted background: the desktop shows through the whole
 /// window, the sidebar and the detail area alike.
 struct GlassBackground: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .underWindowBackground
-    var blending: NSVisualEffectView.BlendingMode = .behindWindow
+    let level: GlassLevel
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = blending
+        v.blendingMode = .behindWindow
         v.state = .active
-        v.isEmphasized = true
+        apply(v)
         return v
     }
 
     func updateNSView(_ v: NSVisualEffectView, context: Context) {
-        v.material = material
-        v.blendingMode = blending
+        apply(v)
+    }
+
+    private func apply(_ v: NSVisualEffectView) {
+        v.material = level.material
+        v.isEmphasized = level == .clear
+        // hudWindow is a dark material; let the system appearance decide the
+        // text colours but keep the vibrancy of the glass.
+        v.appearance = nil
     }
 }
 
@@ -41,20 +95,35 @@ struct WindowChrome: NSViewRepresentable {
         w.isOpaque = false
         w.backgroundColor = .clear
         w.styleMask.insert(.fullSizeContentView)
-        w.isMovableByWindowBackground = false
+        w.toolbarStyle = .unified
     }
 }
 
 extension View {
-    /// Card chrome shared by every page: translucent fill, hairline border.
-    func glassCard(cornerRadius: CGFloat = 14) -> some View {
-        self
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.8)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+    /// Card chrome shared by every page. One flat fill and a hairline, no
+    /// material and no shadow: the glass behind the window is the only
+    /// "texture" on screen.
+    func glassCard(cornerRadius: CGFloat = 12) -> some View {
+        modifier(GlassCardModifier(cornerRadius: cornerRadius))
+    }
+}
+
+private struct GlassCardModifier: ViewModifier {
+    @AppStorage(GlassLevel.key) private var levelRaw = GlassLevel.clear.rawValue
+    let cornerRadius: CGFloat
+
+    private var level: GlassLevel { GlassLevel(rawValue: levelRaw) ?? .clear }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return content
+            .background {
+                if level == .solid {
+                    shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                } else {
+                    shape.fill(Color.primary.opacity(level.cardFill))
+                }
+            }
+            .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
     }
 }

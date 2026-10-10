@@ -25,6 +25,7 @@ enum Page: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @Environment(RouterService.self) private var service
     @State private var page: Page = .status
+    @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 
     var body: some View {
         NavigationSplitView {
@@ -52,7 +53,7 @@ struct ContentView: View {
             .navigationTitle(page.rawValue)
             .overlay(alignment: .bottom) { BusyBanner() }
         }
-        .background(GlassBackground().ignoresSafeArea())
+        .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) sends the user
@@ -76,8 +77,7 @@ struct ConnectionBadge: View {
             }
             Spacer()
         }
-        .padding(10)
-        .glassCard(cornerRadius: 10)
+        .padding(.horizontal, 6)
     }
 
     private var color: Color {

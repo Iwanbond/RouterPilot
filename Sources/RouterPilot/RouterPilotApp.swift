@@ -14,7 +14,18 @@ struct RouterPilotApp: App {
                 .task { await service.start() }
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandMenu("Вид") {
+                Picker("Прозрачность", selection: $glassRaw) {
+                    ForEach(GlassLevel.allCases) { l in
+                        Text(l.title).tag(l.rawValue)
+                    }
+                }
+            }
+        }
     }
+
+    @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
