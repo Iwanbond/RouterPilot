@@ -57,10 +57,24 @@ struct StatusView: View {
                     Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
                 }
             }
+            if !s.forcedMode.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                    Text("Ручной режим: путь выбран вручную, сторож не переключает. Вернуть автоматику можно в «Настройках роутера».")
+                        .font(.callout)
+                }
+            }
         }
     }
 
     private func pathDetail(_ s: RouterStatus) -> String {
+        if !s.forcedMode.isEmpty {
+            switch s.activePath {
+            case "wan": return "VPN отключён вручную. Всё идёт напрямую через провайдера" + (s.zapretRunning ? ", zapret включён." : ".")
+            case "awg1": return "Запасной туннель закреплён вручную."
+            default: return "Основной туннель закреплён вручную."
+            }
+        }
         switch s.activePath {
         case "wan":
             return s.zapretRunning

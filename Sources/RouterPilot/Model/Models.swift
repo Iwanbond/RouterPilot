@@ -30,6 +30,8 @@ struct RouterStatus {
     var memAvailKB = 0
     var tempC: Int?
     var activePath = "awg0"
+    /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan).
+    var forcedMode = ""
     var defaultDevice = ""
     var watchdogRunning = false
     var zapretRunning = false
@@ -59,6 +61,7 @@ struct RouterStatus {
         s.memAvailKB = Int(kv["mem_avail_kb"] ?? "") ?? 0
         if let mc = Int(kv["temp_mc"] ?? "") { s.tempC = mc / 1000 }
         s.activePath = kv["state"].flatMap { $0.isEmpty ? nil : $0 } ?? "awg0"
+        s.forcedMode = kv["force"] ?? ""
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
@@ -116,6 +119,137 @@ struct LANDevice: Identifiable, Hashable {
     private static func lastOctet(_ ip: String) -> Int {
         Int(ip.split(separator: ".").last ?? "") ?? 0
     }
+}
+
+/// How the router chooses the path. `auto` = the watchdog decides.
+enum PathMode: String, CaseIterable, Identifiable {
+    case auto, awg0, awg1, wan
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "Автоматически"
+        case .awg0: return "Только основной туннель"
+        case .awg1: return "Только запасной туннель"
+        case .wan: return "Без VPN"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: return "Сторож сам выбирает: основной, если жив; иначе запасной; если оба молчат — напрямую с zapret."
+        case .awg0: return "Держать основной туннель, даже если он не отвечает. Сторож не переключает."
+        case .awg1: return "Держать запасной туннель, даже если он не отвечает. Сторож не переключает."
+        case .wan: return "Весь трафик напрямую через провайдера, zapret включён. Туннели не используются."
+        }
+    }
+}
+
+struct WiFiRadio: Identifiable, Equatable {
+    let id: Int
+    var on: Bool
+    var band: String
+    var channel: String
+    var ssid: String
+    var key: String
+    var encryption: String
+    var clients: Int
+
+    var bandTitle: String {
+        switch band {
+        case "2g": return "2,4 ГГц"
+        case "5g": return "5 ГГц"
+        case "6g": return "6 ГГц"
+        default: return band
+        }
+    }
+}
+
+struct TimeZoneChoice: Identifiable, Hashable {
+    let zonename: String
+    let tz: String
+    let title: String
+    var id: String { zonename }
+
+    static let common: [TimeZoneChoice] = [
+        .init(zonename: "Europe/Kaliningrad", tz: "EET-2", title: "Калининград (UTC+2)"),
+        .init(zonename: "Europe/Moscow", tz: "MSK-3", title: "Москва (UTC+3)"),
+        .init(zonename: "Europe/Samara", tz: "<+04>-4", title: "Самара (UTC+4)"),
+        .init(zonename: "Asia/Yekaterinburg", tz: "<+05>-5", title: "Екатеринбург (UTC+5)"),
+        .init(zonename: "Asia/Omsk", tz: "<+06>-6", title: "Омск (UTC+6)"),
+        .init(zonename: "Asia/Krasnoyarsk", tz: "<+07>-7", title: "Красноярск (UTC+7)"),
+        .init(zonename: "Asia/Irkutsk", tz: "<+08>-8", title: "Иркутск (UTC+8)"),
+        .init(zonename: "Asia/Yakutsk", tz: "<+09>-9", title: "Якутск (UTC+9)"),
+        .init(zonename: "Asia/Vladivostok", tz: "<+10>-10", title: "Владивосток (UTC+10)"),
+        .init(zonename: "Asia/Magadan", tz: "<+11>-11", title: "Магадан (UTC+11)"),
+        .init(zonename: "Asia/Kamchatka", tz: "<+12>-12", title: "Камчатка (UTC+12)"),
+        .init(zonename: "Europe/Minsk", tz: "<+03>-3", title: "Минск (UTC+3)"),
+        .init(zonename: "Asia/Almaty", tz: "<+05>-5", title: "Алматы (UTC+5)"),
+        .init(zonename: "Europe/Berlin", tz: "CET-1CEST,M3.5.0,M10.5.0/3", title: "Берлин (UTC+1/+2)"),
+        .init(zonename: "America/New_York", tz: "EST5EDT,M3.2.0,M11.1.0", title: "Нью‑Йорк (UTC−5/−4)"),
+        .init(zonename: "UTC", tz: "UTC0", title: "UTC"),
+    ]
+}
+
+struct RouterSettings {
+    var mode: PathMode = .auto
+    var hostname = ""
+    var zonename = ""
+    var timezone = ""
+    var routerTime = ""
+    var lanIP = ""
+    var dhcpStart = ""
+    var dhcpLimit = ""
+    var dhcpLease = ""
+    var watchdogEnabled = true
+    var watchdogRunning = false
+    var zapretInstalled = false
+    var radios: [WiFiRadio] = []
+
+    static func parse(_ text: String) -> RouterSettings {
+        var kv: [String: String] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
+        }
+        var s = RouterSettings()
+        s.mode = PathMode(rawValue: kv["mode"] ?? "") ?? .auto
+        s.hostname = kv["hostname"] ?? ""
+        s.zonename = kv["zonename"] ?? ""
+        s.timezone = kv["timezone"] ?? ""
+        s.routerTime = kv["router_time"] ?? ""
+        s.lanIP = kv["lan_ip"] ?? ""
+        s.dhcpStart = kv["dhcp_start"] ?? ""
+        s.dhcpLimit = kv["dhcp_limit"] ?? ""
+        s.dhcpLease = kv["dhcp_lease"] ?? ""
+        s.watchdogEnabled = kv["watchdog_enabled"] != "0"
+        s.watchdogRunning = (Int(kv["watchdog_running"] ?? "") ?? 0) > 0
+        s.zapretInstalled = kv["zapret_installed"] == "1"
+        for r in 0...3 where kv["wifi\(r)_ssid"] != nil || kv["wifi\(r)_on"] != nil {
+            s.radios.append(WiFiRadio(
+                id: r,
+                on: kv["wifi\(r)_on"] != "0",
+                band: kv["wifi\(r)_band"] ?? "",
+                channel: kv["wifi\(r)_channel"] ?? "",
+                ssid: kv["wifi\(r)_ssid"] ?? "",
+                key: kv["wifi\(r)_key"] ?? "",
+                encryption: kv["wifi\(r)_enc"] ?? "",
+                clients: Int(kv["wifi\(r)_clients"] ?? "") ?? 0
+            ))
+        }
+        return s
+    }
+}
+
+/// One line in the app's own activity log: what was sent to the router and
+/// how it ended. Lets the user see that a click actually reached the router.
+struct ActivityEntry: Identifiable {
+    enum Kind { case ok, fail, info }
+    let id = UUID()
+    let time: Date
+    let kind: Kind
+    let title: String
+    let detail: String
 }
 
 enum Format {

@@ -20,6 +20,7 @@ status)
 	echo "mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(ps w | grep -c '[f]ailover.sh')"
 	echo "zapret=$(ps w | grep -c '[n]fqws2')"
@@ -199,6 +200,131 @@ journal)
 
 restart-watchdog)
 	/etc/init.d/vpnfailover restart
+	echo ok
+	;;
+
+# ---- settings -------------------------------------------------------------
+
+settings)
+	f=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	case "$f" in awg0|awg1|wan) echo "mode=$f" ;; *) echo "mode=auto" ;; esac
+	echo "hostname=$(uci -q get system.@system[0].hostname)"
+	echo "zonename=$(uci -q get system.@system[0].zonename)"
+	echo "timezone=$(uci -q get system.@system[0].timezone)"
+	echo "router_time=$(date '+%H:%M %d.%m.%Y')"
+	echo "lan_ip=$(uci -q get network.lan.ipaddr)"
+	echo "dhcp_start=$(uci -q get dhcp.lan.start)"
+	echo "dhcp_limit=$(uci -q get dhcp.lan.limit)"
+	echo "dhcp_lease=$(uci -q get dhcp.lan.leasetime)"
+	if /etc/init.d/vpnfailover enabled 2>/dev/null; then echo "watchdog_enabled=1"; else echo "watchdog_enabled=0"; fi
+	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
+	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	for r in 0 1; do
+		[ -n "$(uci -q get wireless.radio$r)" ] || continue
+		dis=$(uci -q get wireless.radio$r.disabled)
+		[ "$dis" = 1 ] && on=0 || on=1
+		echo "wifi${r}_on=$on"
+		echo "wifi${r}_band=$(uci -q get wireless.radio$r.band)"
+		echo "wifi${r}_channel=$(uci -q get wireless.radio$r.channel)"
+		echo "wifi${r}_ssid=$(uci -q get wireless.default_radio$r.ssid)"
+		echo "wifi${r}_key=$(uci -q get wireless.default_radio$r.key)"
+		echo "wifi${r}_enc=$(uci -q get wireless.default_radio$r.encryption)"
+		echo "wifi${r}_clients=$(iwinfo phy$r-ap0 assoclist 2>/dev/null | grep -c 'dBm')"
+	done
+	;;
+
+set-mode)
+	m=$1
+	case "$m" in
+		auto) rm -f /etc/vpnsplit/force ;;
+		awg0|awg1|wan) echo "$m" > /etc/vpnsplit/force ;;
+		*) echo "mode must be auto, awg0, awg1 or wan" >&2; exit 1 ;;
+	esac
+	# Restart so the loop picks the new mode up right away instead of in 20 s.
+	/etc/init.d/vpnfailover restart
+	sleep 3
+	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+	;;
+
+set-wifi)
+	# set-wifi <0|1>; stdin: on=0|1, ssid=..., key=...  (missing lines keep current)
+	r=$1
+	case "$r" in 0|1) ;; *) echo "radio must be 0 or 1" >&2; exit 1 ;; esac
+	[ -n "$(uci -q get wireless.radio$r)" ] || { echo "radio$r not found" >&2; exit 1; }
+	W_ON=""; W_SSID=""; W_KEY=""; HAS_SSID=0; HAS_KEY=0
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d '\r')
+		k=${line%%=*}
+		v=${line#*=}
+		case "$k" in
+			on) W_ON=$v ;;
+			ssid) W_SSID=$v; HAS_SSID=1 ;;
+			key) W_KEY=$v; HAS_KEY=1 ;;
+		esac
+	done
+	# Validate everything before touching uci, so a bad value leaves nothing staged.
+	if [ "$HAS_SSID" = 1 ]; then
+		[ -n "$W_SSID" ] || { echo "ssid is empty" >&2; exit 1; }
+		[ ${#W_SSID} -le 32 ] || { echo "ssid longer than 32 characters" >&2; exit 1; }
+	fi
+	if [ "$HAS_KEY" = 1 ]; then
+		[ ${#W_KEY} -ge 8 ] || { echo "password shorter than 8 characters" >&2; exit 1; }
+		[ ${#W_KEY} -le 63 ] || { echo "password longer than 63 characters" >&2; exit 1; }
+	fi
+	case "$W_ON" in
+		1) uci set wireless.radio$r.disabled=0 ;;
+		0) uci set wireless.radio$r.disabled=1 ;;
+	esac
+	[ "$HAS_SSID" = 1 ] && uci set wireless.default_radio$r.ssid="$W_SSID"
+	[ "$HAS_KEY" = 1 ] && uci set wireless.default_radio$r.key="$W_KEY"
+	mkdir -p /root/pilot-backups
+	uci export wireless > /root/pilot-backups/wireless-$(date +%Y%m%d-%H%M%S).uci
+	uci commit wireless
+	wifi reload >/dev/null 2>&1
+	echo ok
+	;;
+
+set-hostname)
+	n=$1
+	case "$n" in
+		""|*[!A-Za-z0-9-]*) echo "name: latin letters, digits and dash only" >&2; exit 1 ;;
+	esac
+	uci set system.@system[0].hostname="$n"
+	uci commit system
+	echo "$n" > /proc/sys/kernel/hostname
+	/etc/init.d/system reload >/dev/null 2>&1
+	echo ok
+	;;
+
+set-timezone)
+	# set-timezone <zonename> <posix tz>
+	zn=$1
+	tz=$2
+	[ -n "$zn" ] && [ -n "$tz" ] || { echo "zonename and tz are required" >&2; exit 1; }
+	uci set system.@system[0].zonename="$zn"
+	uci set system.@system[0].timezone="$tz"
+	uci commit system
+	/etc/init.d/system reload >/dev/null 2>&1
+	echo "$tz" > /tmp/TZ
+	echo "router_time=$(date '+%H:%M %d.%m.%Y')"
+	;;
+
+set-watchdog)
+	case "$1" in
+		on) /etc/init.d/vpnfailover enable; /etc/init.d/vpnfailover start ;;
+		off) /etc/init.d/vpnfailover stop; /etc/init.d/vpnfailover disable ;;
+		*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo ok
+	;;
+
+restart-wifi)
+	wifi reload >/dev/null 2>&1
+	echo ok
+	;;
+
+reboot)
+	( sleep 2; reboot ) >/dev/null 2>&1 &
 	echo ok
 	;;
 

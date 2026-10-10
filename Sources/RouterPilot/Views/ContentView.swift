@@ -4,7 +4,8 @@ enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case keys = "Ключи VPN"
     case split = "Раздельный туннель"
-    case journal = "Журнал сторожа"
+    case settings = "Настройки роутера"
+    case journal = "Журналы"
     case connection = "Подключение"
 
     var id: String { rawValue }
@@ -14,6 +15,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .status: return "gauge.with.dots.needle.33percent"
         case .keys: return "key.horizontal"
         case .split: return "arrow.triangle.branch"
+        case .settings: return "slider.horizontal.3"
         case .journal: return "list.bullet.rectangle"
         case .connection: return "wifi.router"
         }
@@ -40,6 +42,7 @@ struct ContentView: View {
                 case .status: StatusView()
                 case .keys: KeysView()
                 case .split: SplitView()
+                case .settings: SettingsView()
                 case .journal: JournalView()
                 case .connection: ConnectView()
                 }
@@ -48,7 +51,9 @@ struct ContentView: View {
             .overlay(alignment: .bottom) { BusyBanner() }
         }
         .onChange(of: service.connection) { _, new in
-            if case .failed = new, page != .connection {
+            // Only the very first failure (nothing loaded yet) sends the user
+            // to the connection page. A hiccup mid-session stays where it is.
+            if case .failed = new, page != .connection, service.status == nil {
                 page = .connection
             }
         }
@@ -94,6 +99,15 @@ struct BusyBanner: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
+            if let ok = service.lastSuccess, !service.isBusy {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Готово: \(ok)")
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: 560)
+            }
             if let err = service.lastError {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -114,6 +128,7 @@ struct BusyBanner: View {
         .padding(16)
         .animation(.default, value: service.isBusy)
         .animation(.default, value: service.lastError)
+        .animation(.default, value: service.lastSuccess)
     }
 }
 
