@@ -91,10 +91,12 @@ final class RouterService {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
             var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
             if r.authFailed, password != nil {
-                // Stored password is stale; try a blank login before giving up.
+                // Stored password is stale or the router currently has none.
+                // Blank login is only a session fallback — keep the Keychain
+                // copy so the user can type the same password again.
                 let blank = SSHClient(host: host, password: nil)
                 let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
-                if r2.ok { password = nil; Keychain.delete(for: host); r = r2 }
+                if r2.ok { password = nil; r = r2 }
             }
             if r.authFailed {
                 needsPassword = true
@@ -124,23 +126,32 @@ final class RouterService {
         }
     }
 
-    /// Sets (or clears, when empty) the router's root password. The app then
-    /// re-authenticates with the new one so the session is never lost.
-    func setRouterPassword(_ new: String) async {
-        let title = new.isEmpty ? "Пароль роутера снят" : "Пароль роутера установлен"
-        let ok = await busy(title, new.isEmpty ? "Снимаю пароль…" : "Ставлю пароль…") {
-            _ = try await ssh.helper("set-password", stdin: Data((new + "\n").utf8))
+    /// Sets (or clears, when empty) the router's root password. If a password
+    /// is already set, `old` must match it. The app then re-authenticates
+    /// with the new one so the session is never lost.
+    @discardableResult
+    func setRouterPassword(_ new: String, old: String = "") async -> Bool {
+        if settings?.passwordSet == true, old.isEmpty {
+            lastError = "Введите текущий пароль."
+            note(.fail, new.isEmpty ? "Пароль роутера снят" : "Пароль роутера установлен", lastError ?? "")
+            return false
         }
-        guard ok else { return }
+        let title = new.isEmpty ? "Пароль роутера снят" : (settings?.passwordSet == true ? "Пароль роутера изменён" : "Пароль роутера установлен")
+        let ok = await busy(title, new.isEmpty ? "Снимаю пароль…" : "Ставлю пароль…") {
+            let payload = old + "\n" + new + "\n"
+            _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
+        }
+        guard ok else { return false }
         ssh.dropMaster()
         password = new.isEmpty ? nil : new
         if let pw = password, rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
         await loadSettings()
+        return true
     }
 
     func forgetPassword() {
         Keychain.delete(for: host)
-        note(.info, "Пароль удалён из Связки ключей", "при следующем запуске приложение спросит его снова")
+        note(.info, "Сохранённый пароль удалён", "при следующем запуске приложение спросит его снова")
     }
 
     func disconnect() {
@@ -602,6 +613,12 @@ final class RouterService {
         let e = err.trimmingCharacters(in: .whitespacesAndNewlines)
         if e.contains("No route to host") {
             return "Роутер не отвечает по адресу \(host). Проверьте, что Mac в сети роутера, и что к нему не подключены сразу два интерфейса в одной подсети."
+        }
+        if e.contains("current password is wrong") {
+            return "Текущий пароль неверный."
+        }
+        if e.contains("current password required") {
+            return "Введите текущий пароль."
         }
         if e.contains("Permission denied") {
             return "Роутер требует пароль. Приложение рассчитано на вход root без пароля или по ключу."

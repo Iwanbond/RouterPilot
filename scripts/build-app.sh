@@ -39,9 +39,15 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIconName</key><string>AppIcon</string>
 </dict>
 </plist>
 EOF
+
+if [ -f Resources/AppIcon.icns ]; then
+	cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
 
 codesign --force --sign - "$APP" >/dev/null 2>&1 || true
 echo "built: $APP"

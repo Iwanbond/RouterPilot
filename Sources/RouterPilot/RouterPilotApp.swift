@@ -13,6 +13,8 @@ struct RouterPilotApp: App {
                 .frame(minWidth: 860, minHeight: 560)
                 .task { await service.start() }
         }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1100, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             CommandMenu("Вид") {

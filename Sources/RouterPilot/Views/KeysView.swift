@@ -51,16 +51,6 @@ struct KeysView: View {
             }
             .padding(20)
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { await service.loadKeys(); await service.refresh() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                }
-                .disabled(service.connection != .connected)
-            }
-        }
         .task {
             if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }
         }

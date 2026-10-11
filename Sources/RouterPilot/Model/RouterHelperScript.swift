@@ -52,6 +52,26 @@ write_block_nft() {
 	fi
 }
 
+# True if $1 matches the given /etc/shadow hash (crypt(3) via LuCI's nixio).
+check_root_pw() {
+	pw=$1
+	hash=$2
+	[ -n "$pw" ] && [ -n "$hash" ] || return 1
+	printf '%s\n%s\n' "$hash" "$pw" | lua -e '
+		local h=io.read("*l")
+		local p=io.read("*l")
+		local ok, n = pcall(require, "nixio")
+		if not ok or not h or not p or n.crypt(p, h) ~= h then os.exit(1) end
+	' 2>/dev/null
+}
+
+root_has_password() {
+	hash=$(awk -F: '$1=="root"{print $2}' /etc/shadow)
+	[ -n "$hash" ] || return 1
+	case "$hash" in "!"|"*"|"!!") return 1 ;; esac
+	return 0
+}
+
 case "$CMD" in
 
 stats)
@@ -308,16 +328,24 @@ set-dns)
 	;;
 
 set-password)
-	# stdin: the new password (one line). Empty = remove the password.
-	IFS= read -r pw
-	pw=$(echo "$pw" | tr -d '\r')
-	if [ -z "$pw" ]; then
+	# stdin: line 1 = current password (empty if none is set),
+	#        line 2 = new password (empty = remove).
+	IFS= read -r old
+	IFS= read -r new
+	old=$(printf '%s' "$old" | tr -d '\r')
+	new=$(printf '%s' "$new" | tr -d '\r')
+	hash=$(awk -F: '$1=="root"{print $2}' /etc/shadow)
+	if root_has_password; then
+		[ -n "$old" ] || { echo "current password required" >&2; exit 1; }
+		check_root_pw "$old" "$hash" || { echo "current password is wrong" >&2; exit 1; }
+	fi
+	if [ -z "$new" ]; then
 		passwd -d root >/dev/null 2>&1 || { echo "could not clear password" >&2; exit 1; }
 		echo "password=0"
 		exit 0
 	fi
-	[ ${#pw} -ge 6 ] || { echo "password shorter than 6 characters" >&2; exit 1; }
-	printf '%s\n%s\n' "$pw" "$pw" | passwd root >/dev/null 2>&1 || { echo "passwd failed" >&2; exit 1; }
+	[ ${#new} -ge 6 ] || { echo "password shorter than 6 characters" >&2; exit 1; }
+	printf '%s\n%s\n' "$new" "$new" | passwd root >/dev/null 2>&1 || { echo "passwd failed" >&2; exit 1; }
 	echo "password=1"
 	;;
 

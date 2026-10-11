@@ -48,7 +48,7 @@ struct ConnectView: View {
                         if service.connection == .connected {
                             Button("Отключиться") { service.disconnect() }
                         }
-                        Toggle("Запомнить пароль в Связке ключей", isOn: $service.rememberPassword)
+                        Toggle("Запомнить пароль", isOn: $service.rememberPassword)
                             .toggleStyle(.checkbox)
                         Spacer()
                     }

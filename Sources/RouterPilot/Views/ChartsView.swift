@@ -32,7 +32,7 @@ struct SpeedChart: View {
                 ])
                 .chartYAxis {
                     AxisMarks(position: .leading) { v in
-                        AxisGridLine()
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                         AxisValueLabel {
                             if let d = v.as(Double.self) { Text(Format.mbit(abs(d))).font(.caption2) }
                         }
@@ -40,11 +40,12 @@ struct SpeedChart: View {
                 }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .minute, count: 2)) { _ in
-                        AxisGridLine()
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                         AxisValueLabel(format: .dateTime.hour().minute(), centered: false)
                     }
                 }
                 .chartLegend(position: .top, alignment: .leading)
+                .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 170)
                 HStack(spacing: 16) {
                     legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
@@ -101,7 +102,7 @@ struct LoadChart: View {
                 .chartYScale(domain: 0...100)
                 .chartYAxis {
                     AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { v in
-                        AxisGridLine()
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                         AxisValueLabel {
                             if let d = v.as(Double.self) { Text("\(Int(d))%").font(.caption2) }
                         }
@@ -109,11 +110,12 @@ struct LoadChart: View {
                 }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .minute, count: 2)) { _ in
-                        AxisGridLine()
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                         AxisValueLabel(format: .dateTime.hour().minute())
                     }
                 }
                 .chartLegend(position: .top, alignment: .leading)
+                .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 140)
                 HStack(spacing: 18) {
                     stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
@@ -172,13 +174,14 @@ struct UsageChart: View {
                     .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
                     .chartYAxis {
                         AxisMarks(position: .leading) { v in
-                            AxisGridLine()
+                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                             AxisValueLabel {
                                 if let d = v.as(Int.self) { Text(Format.bytes(d)).font(.caption2) }
                             }
                         }
                     }
                     .chartLegend(position: .top, alignment: .leading)
+                    .chartPlotStyle { $0.background(.clear) }
                     .frame(height: 170)
                 }
                 totals(u)

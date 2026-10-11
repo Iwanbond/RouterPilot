@@ -7,26 +7,16 @@ struct JournalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("Сторож на роутере").tag(0)
-                Text("Команды приложения").tag(1)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
-            .frame(maxWidth: 440)
-
-            if tab == 0 { watchdogJournal } else { activityLog }
-        }
-        .toolbar {
-            ToolbarItemGroup {
+            HStack {
+                Picker("", selection: $tab) {
+                    Text("Сторож на роутере").tag(0)
+                    Text("Команды приложения").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 360)
+                Spacer()
                 if tab == 0 {
-                    Button {
-                        Task { await service.loadJournal() }
-                    } label: {
-                        Label("Обновить", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(service.connection != .connected)
                     Button {
                         Task { await service.restartWatchdog() }
                     } label: {
@@ -42,6 +32,9 @@ struct JournalView: View {
                     .disabled(service.activity.isEmpty)
                 }
             }
+            .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
+
+            if tab == 0 { watchdogJournal } else { activityLog }
         }
         .task {
             if service.connection == .connected {

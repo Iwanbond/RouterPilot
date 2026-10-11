@@ -22,23 +22,22 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
+/// One sheet of glass for the whole window. The sidebar is drawn by hand so
+/// it shares the same background as the content instead of getting its own
+/// system material.
 struct ContentView: View {
     @Environment(RouterService.self) private var service
     @State private var page: Page = .status
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 
     var body: some View {
-        NavigationSplitView {
-            List(Page.allCases, selection: $page) { s in
-                Label(s.rawValue, systemImage: s.icon).tag(s)
-            }
-            .scrollContentBackground(.hidden)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220)
-            .safeAreaInset(edge: .bottom) {
-                ConnectionBadge()
-                    .padding(12)
-            }
-        } detail: {
+        HStack(spacing: 0) {
+            Sidebar(page: $page)
+                .frame(width: 208)
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 0.5)
+                .ignoresSafeArea()
             Group {
                 switch page {
                 case .status: StatusView()
@@ -49,8 +48,9 @@ struct ContentView: View {
                 case .connection: ConnectView()
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scrollContentBackground(.hidden)
-            .navigationTitle(page.rawValue)
+            .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
             .overlay(alignment: .bottom) { BusyBanner() }
         }
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
@@ -65,19 +65,103 @@ struct ContentView: View {
     }
 }
 
+private struct Sidebar: View {
+    @Environment(RouterService.self) private var service
+    @Binding var page: Page
+    @State private var hovering: Page?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Spacer().frame(height: 36)   // room for the traffic lights
+            Text("RouterPilot")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+            ForEach(Page.allCases) { p in
+                Button {
+                    page = p
+                } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: p.icon)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 18)
+                            .foregroundStyle(page == p ? Color.accentColor : .secondary)
+                        Text(p.rawValue)
+                            .font(.system(size: 13, weight: page == p ? .medium : .regular))
+                        Spacer(minLength: 0)
+                        if p == .connection, case .failed = service.connection {
+                            Circle().fill(.red).frame(width: 6, height: 6)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 ? p : (hovering == p ? nil : hovering) }
+                .padding(.horizontal, 8)
+            }
+            Spacer()
+            ConnectionBadge()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 14)
+        }
+    }
+}
+
+/// Refresh sits in the title-bar band on the right, with no toolbar strip.
+private struct PageRefresh: View {
+    @Environment(RouterService.self) private var service
+    let page: Page
+
+    var body: some View {
+        if page != .connection {
+            Button {
+                Task { await run() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(service.connection != .connected)
+            .help("Обновить")
+            .padding(.top, 6)
+            .padding(.trailing, 14)
+        }
+    }
+
+    private func run() async {
+        switch page {
+        case .status: await service.refresh()
+        case .keys: await service.loadKeys(); await service.refresh()
+        case .split: await service.loadSplit()
+        case .settings: await service.loadSettings(); await service.loadDNS()
+        case .journal: await service.loadJournal()
+        case .connection: break
+        }
+    }
+}
+
 struct ConnectionBadge: View {
     @Environment(RouterService.self) private var service
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle().fill(color).frame(width: 9, height: 9)
+            Circle().fill(color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(service.connection.title).font(.callout.weight(.medium))
-                Text(service.host).font(.caption).foregroundStyle(.secondary)
+                Text(service.connection.title).font(.caption.weight(.medium))
+                Text(service.host).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
         }
-        .padding(.horizontal, 6)
     }
 
     private var color: Color {
@@ -100,16 +184,16 @@ struct BusyBanner: View {
                     ProgressView().controlSize(.small)
                     Text(service.busyText)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.thinMaterial, in: Capsule())
             }
             if let ok = service.lastSuccess, !service.isBusy {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     Text("Готово: \(ok)")
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.thinMaterial, in: Capsule())
                 .frame(maxWidth: 560)
             }
             if let err = service.lastError {
@@ -125,7 +209,7 @@ struct BusyBanner: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .frame(maxWidth: 560)
             }
         }
@@ -136,7 +220,9 @@ struct BusyBanner: View {
     }
 }
 
-/// Shared card chrome for the detail pages.
+/// Section chrome shared by every page: a small muted title, then content
+/// directly on the glass. The fill is invisible in the clear level and only
+/// appears in "light glass" / opaque modes.
 struct Card<Content: View>: View {
     let title: String
     var trailing: String? = nil
@@ -144,16 +230,20 @@ struct Card<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.headline)
+            HStack(alignment: .firstTextBaseline) {
+                Text(title.uppercased())
+                    .font(.caption.weight(.semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(.secondary)
                 Spacer()
                 if let trailing {
-                    Text(trailing).font(.caption).foregroundStyle(.secondary)
+                    Text(trailing).font(.caption).foregroundStyle(.tertiary)
                 }
             }
             content
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
     }
@@ -165,6 +255,6 @@ struct StatusDot: View {
     var body: some View {
         Circle()
             .fill(neutral ? Color.gray : (ok ? Color.green : Color.red))
-            .frame(width: 10, height: 10)
+            .frame(width: 8, height: 8)
     }
 }

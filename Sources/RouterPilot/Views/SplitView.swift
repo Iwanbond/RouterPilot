@@ -12,39 +12,30 @@ struct SplitView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("Устройства").tag(0)
-                Text("Домены").tag(1)
-                Text("Как это работает").tag(2)
+            HStack {
+                Picker("", selection: $tab) {
+                    Text("Устройства").tag(0)
+                    Text("Домены").tag(1)
+                    Text("Как это работает").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 420)
+                Spacer()
+                if let t = service.devicesRefreshedAt {
+                    Text("обновлено " + t.formatted(date: .omitted, time: .standard))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if reloading {
+                    ProgressView().controlSize(.small)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
             .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
-            .frame(maxWidth: 520)
 
             switch tab {
             case 0: devices
             case 1: domains
             default: explain
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                if let t = service.devicesRefreshedAt {
-                    Text("обновлено " + t.formatted(date: .omitted, time: .standard))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Button {
-                    Task { await reload() }
-                } label: {
-                    if reloading {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Label("Обновить", systemImage: "arrow.clockwise")
-                    }
-                }
-                .disabled(service.connection != .connected || reloading)
-                .help("Перечитать устройства и домены с роутера")
             }
         }
         .task {
@@ -54,6 +45,13 @@ struct SplitView: View {
         }
         .onChange(of: service.connection) { _, new in
             if new == .connected, !loaded { Task { await reload() } }
+        }
+        .onChange(of: service.devicesRefreshedAt) { _, _ in
+            if !dirty {
+                directDraft = service.domains
+                vpnDraft = service.vpnDomains
+                loaded = true
+            }
         }
     }
 
@@ -87,6 +85,7 @@ struct SplitView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .listRowSeparatorTint(Color.primary.opacity(0.08))
         .overlay {
             if service.devices.isEmpty {
                 ContentUnavailableView("Список пуст", systemImage: "network", description: Text("Подключитесь к роутеру и нажмите «Обновить»."))

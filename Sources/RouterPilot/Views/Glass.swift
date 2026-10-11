@@ -20,8 +20,8 @@ enum GlassLevel: Int, CaseIterable, Identifiable {
 
     var material: NSVisualEffectView.Material {
         switch self {
-        case .clear: return .hudWindow
-        case .light: return .sidebar
+        case .clear: return .fullScreenUI
+        case .light: return .hudWindow
         case .solid: return .windowBackground
         }
     }
@@ -30,16 +30,16 @@ enum GlassLevel: Int, CaseIterable, Identifiable {
     /// floats on the glass; solid mode gets a normal grouped background.
     var cardFill: Double {
         switch self {
-        case .clear: return 0.04
-        case .light: return 0.08
+        case .clear: return 0.0
+        case .light: return 0.05
         case .solid: return 0.0
         }
     }
 
     var cardStroke: Double {
         switch self {
-        case .clear: return 0.14
-        case .light: return 0.16
+        case .clear: return 0.0
+        case .light: return 0.08
         case .solid: return 0.0
         }
     }
@@ -92,10 +92,14 @@ struct WindowChrome: NSViewRepresentable {
     private func apply(_ w: NSWindow?) {
         guard let w else { return }
         w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
         w.isOpaque = false
         w.backgroundColor = .clear
+        w.isMovableByWindowBackground = true
         w.styleMask.insert(.fullSizeContentView)
-        w.toolbarStyle = .unified
+        w.toolbarStyle = .unifiedCompact
+        w.titlebarSeparatorStyle = .none
+        w.toolbar?.showsBaselineSeparator = false
     }
 }
 

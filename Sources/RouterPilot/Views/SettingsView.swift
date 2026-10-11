@@ -38,21 +38,14 @@ struct SettingsView: View {
                 .padding(40)
             }
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { await reload() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                }
-                .disabled(service.connection != .connected)
-            }
-        }
         .task {
             if service.connection == .connected { await reload() }
         }
         .onChange(of: service.connection) { _, new in
             if new == .connected, !loaded { Task { await reload() } }
+        }
+        .onChange(of: service.settings?.hostname) { _, new in
+            if let new { hostnameDraft = new }
         }
         .confirmationDialog("Перезагрузить роутер?", isPresented: $confirmReboot, titleVisibility: .visible) {
             Button("Перезагрузить", role: .destructive) {
@@ -301,6 +294,7 @@ struct SettingsView: View {
 private struct AdminCard: View {
     @Environment(RouterService.self) private var service
     let settings: RouterSettings
+    @State private var old = ""
     @State private var pw1 = ""
     @State private var pw2 = ""
     @State private var show = false
@@ -314,66 +308,89 @@ private struct AdminCard: View {
                     .fontWeight(.medium)
                 Spacer()
             }
-            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. Приложение после смены само перелогинится" + (service.rememberPassword ? " и запомнит пароль в Связке ключей." : "."))
+            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. Приложение после смены само перелогинится" + (service.rememberPassword ? " и запомнит пароль." : "."))
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
-                Text(settings.passwordSet ? "Новый пароль" : "Пароль").font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    Group {
-                        if show {
-                            TextField("не меньше 6 символов", text: $pw1)
-                        } else {
-                            SecureField("не меньше 6 символов", text: $pw1)
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    Button {
-                        show.toggle()
-                    } label: {
-                        Image(systemName: show ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.borderless)
+                if settings.passwordSet {
+                    Text("Текущий пароль").font(.caption).foregroundStyle(.secondary)
+                    secretField("чтобы сменить или снять", text: $old, showsToggle: true)
+                    Text("Новый пароль").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Пароль").font(.caption).foregroundStyle(.secondary)
                 }
+                secretField("не меньше 6 символов", text: $pw1, showsToggle: !settings.passwordSet)
                 Text("Ещё раз").font(.caption).foregroundStyle(.secondary)
-                Group {
-                    if show {
-                        TextField("повторите пароль", text: $pw2)
-                    } else {
-                        SecureField("повторите пароль", text: $pw2)
-                    }
-                }
-                .textFieldStyle(.roundedBorder)
+                secretField("повторите пароль", text: $pw2)
                 if let p = problem {
                     Text(p).font(.caption).foregroundStyle(.red)
                 }
             }
             HStack {
                 Button(settings.passwordSet ? "Сменить пароль" : "Установить пароль") {
-                    let p = pw1
-                    pw1 = ""; pw2 = ""
-                    Task { await service.setRouterPassword(p) }
+                    let o = old, p = pw1
+                    Task {
+                        if await service.setRouterPassword(p, old: o) {
+                            old = ""; pw1 = ""; pw2 = ""; show = false
+                        }
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(problem != nil || pw1.isEmpty || service.isBusy)
+                .disabled(!canChange || service.isBusy)
                 if settings.passwordSet {
                     Button("Снять пароль", role: .destructive) { confirmClear = true }
-                        .disabled(service.isBusy)
+                        .disabled(old.isEmpty || service.isBusy)
                 }
                 Spacer()
             }
             .confirmationDialog("Снять пароль с роутера?", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Снять", role: .destructive) { Task { await service.setRouterPassword("") } }
+                Button("Снять", role: .destructive) {
+                    let o = old
+                    Task {
+                        if await service.setRouterPassword("", old: o) {
+                            old = ""; pw1 = ""; pw2 = ""; show = false
+                        }
+                    }
+                }
             } message: {
-                Text("Вход по SSH и в веб‑интерфейс станет свободным для всех в локальной сети.")
+                Text("Вход по SSH и в веб‑интерфейс станет свободным для всех в локальной сети. Нужен текущий пароль — он уже введён в поле выше.")
             }
         }
     }
 
+    private func secretField(_ prompt: String, text: Binding<String>, showsToggle: Bool = false) -> some View {
+        HStack {
+            Group {
+                if show {
+                    TextField(prompt, text: text)
+                } else {
+                    SecureField(prompt, text: text)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            if showsToggle {
+                Button {
+                    show.toggle()
+                } label: {
+                    Image(systemName: show ? "eye.slash" : "eye")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var canChange: Bool {
+        problem == nil && !pw1.isEmpty && (!settings.passwordSet || !old.isEmpty)
+    }
+
     private var problem: String? {
+        if settings.passwordSet, old.isEmpty, (!pw1.isEmpty || !pw2.isEmpty) {
+            return "Сначала введите текущий пароль."
+        }
         guard !pw1.isEmpty || !pw2.isEmpty else { return nil }
         if pw1.count < 6 { return "Пароль короче 6 символов." }
         if pw1.contains(where: { $0.isWhitespace }) { return "Без пробелов." }
         if pw1 != pw2 { return "Пароли не совпадают." }
+        if settings.passwordSet, !old.isEmpty, old == pw1 { return "Новый пароль совпадает с текущим." }
         return nil
     }
 }

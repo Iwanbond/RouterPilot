@@ -32,16 +32,6 @@ struct StatusView: View {
                 .padding(40)
             }
         }
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { await service.refresh() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
-                }
-                .disabled(service.connection != .connected)
-            }
-        }
     }
 
     private func pathCard(_ s: RouterStatus) -> some View {
