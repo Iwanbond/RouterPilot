@@ -2,9 +2,16 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
-    case keys = "VPN"
-    case split = "Раздельный туннель"
-    case settings = "Настройки роутера"
+    case traffic = "Трафик"
+    case mode = "Режим работы"
+    case tunnels = "VPN-туннели"
+    case rules = "Сайты и правила"
+    case dns = "DNS и реклама"
+    case devices = "Устройства"
+    case wifi = "Wi‑Fi"
+    case lan = "Локальная сеть"
+    case system = "Система"
+    case diagnostics = "Диагностика"
     case journal = "Журналы"
     case connection = "Подключение"
 
@@ -13,11 +20,36 @@ enum Page: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .status: return "gauge.with.dots.needle.33percent"
-        case .keys: return "key.horizontal"
-        case .split: return "arrow.triangle.branch"
-        case .settings: return "slider.horizontal.3"
+        case .traffic: return "chart.xyaxis.line"
+        case .mode: return "point.3.connected.trianglepath.dotted"
+        case .tunnels: return "lock.shield"
+        case .rules: return "arrow.triangle.branch"
+        case .dns: return "shield.lefthalf.filled"
+        case .devices: return "laptopcomputer.and.iphone"
+        case .wifi: return "wifi"
+        case .lan: return "network"
+        case .system: return "gearshape"
+        case .diagnostics: return "stethoscope"
         case .journal: return "list.bullet.rectangle"
         case .connection: return "wifi.router"
+        }
+    }
+}
+
+enum PageGroup: String, CaseIterable, Identifiable {
+    case overview = "Обзор"
+    case internet = "Интернет и VPN"
+    case home = "Домашняя сеть"
+    case router = "Роутер"
+
+    var id: String { rawValue }
+
+    var pages: [Page] {
+        switch self {
+        case .overview: return [.status, .traffic]
+        case .internet: return [.mode, .tunnels, .rules, .dns]
+        case .home: return [.devices, .wifi, .lan]
+        case .router: return [.system, .diagnostics, .journal, .connection]
         }
     }
 }
@@ -27,12 +59,21 @@ enum Page: String, CaseIterable, Identifiable {
 /// system material.
 struct ContentView: View {
     @Environment(RouterService.self) private var service
-    @State private var page: Page = .status
+    @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
+
+    private var page: Page {
+        get { Page(rawValue: pageRaw) ?? .status }
+        nonmutating set { pageRaw = newValue.rawValue }
+    }
+
+    private var pageBinding: Binding<Page> {
+        Binding(get: { page }, set: { page = $0 })
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            Sidebar(page: $page)
+            Sidebar(page: pageBinding)
                 .frame(width: 208)
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
@@ -40,10 +81,17 @@ struct ContentView: View {
                 .ignoresSafeArea()
             Group {
                 switch page {
-                case .status: StatusView()
-                case .keys: KeysView()
-                case .split: SplitView()
-                case .settings: SettingsView()
+                case .status: StatusView(page: pageBinding)
+                case .traffic: TrafficView()
+                case .mode: ModeView()
+                case .tunnels: KeysView()
+                case .rules: RulesView()
+                case .dns: DNSView()
+                case .devices: DevicesView()
+                case .wifi: WiFiView()
+                case .lan: LANView()
+                case .system: SystemView()
+                case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()
                 case .connection: ConnectView()
                 }
@@ -71,46 +119,58 @@ private struct Sidebar: View {
     @State private var hovering: Page?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: 36)   // room for the traffic lights
-            Text("RouterPilot")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
-            ForEach(Page.allCases) { p in
-                Button {
-                    page = p
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: p.icon)
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 18)
-                            .foregroundStyle(page == p ? Color.accentColor : .secondary)
-                        Text(p.rawValue)
-                            .font(.system(size: 13, weight: page == p ? .medium : .regular))
-                        Spacer(minLength: 0)
-                        if p == .connection, case .failed = service.connection {
-                            Circle().fill(.red).frame(width: 6, height: 6)
-                        }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(PageGroup.allCases) { g in
+                        Text(g.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 18)
+                            .padding(.top, g == .overview ? 0 : 12)
+                            .padding(.bottom, 4)
+                        ForEach(g.pages) { p in item(p) }
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
-                    )
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 ? p : (hovering == p ? nil : hovering) }
-                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
             }
-            Spacer()
+            .scrollIndicators(.never)
             ConnectionBadge()
                 .padding(.horizontal, 16)
-                .padding(.bottom, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+                .onTapGesture { page = .connection }
         }
+    }
+
+    private func item(_ p: Page) -> some View {
+        Button {
+            page = p
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: p.icon)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18)
+                    .foregroundStyle(page == p ? Color.accentColor : .secondary)
+                Text(p.rawValue)
+                    .font(.system(size: 13, weight: page == p ? .medium : .regular))
+                Spacer(minLength: 0)
+                if p == .connection, case .failed = service.connection {
+                    Circle().fill(.red).frame(width: 6, height: 6)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 ? p : (hovering == p ? nil : hovering) }
+        .padding(.horizontal, 8)
     }
 }
 
@@ -141,11 +201,16 @@ private struct PageRefresh: View {
     private func run() async {
         switch page {
         case .status: await service.refresh()
-        case .keys: await service.loadKeys(); await service.refresh()
-        case .split: await service.loadSplit()
-        case .settings: await service.loadSettings(); await service.loadDNS()
+        case .traffic: await service.loadUsage()
+        case .mode: await service.loadSettings(); await service.refresh()
+        case .tunnels: await service.loadKeys(); await service.refresh()
+        case .rules: await service.loadSplit()
+        case .dns: await service.loadDNS(); await service.loadAdblock()
+        case .devices: await service.loadSplit()
+        case .wifi, .system: await service.loadSettings()
+        case .lan: await service.loadSettings(); await service.loadLeases()
+        case .diagnostics, .connection: break
         case .journal: await service.loadJournal()
-        case .connection: break
         }
     }
 }

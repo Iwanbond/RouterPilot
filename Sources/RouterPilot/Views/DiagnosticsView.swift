@@ -1,0 +1,166 @@
+import SwiftUI
+
+/// Tools that run on the router itself: which path a site takes, ping,
+/// traceroute and a DNS lookup.
+struct DiagnosticsView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                PathCheckCard()
+                NetToolsCard()
+            }
+            .padding(20)
+        }
+    }
+}
+
+private struct PathCheckCard: View {
+    @Environment(RouterService.self) private var service
+    @State private var host = ""
+    @State private var result: PathCheck?
+    @State private var running = false
+
+    var body: some View {
+        Card(title: "Как открывается сайт") {
+            Text("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого роутера.")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                TextField("например, youtube.com", text: $host)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 300)
+                    .onSubmit { Task { await run() } }
+                Button("Проверить") { Task { await run() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(cleanHost.isEmpty || running || service.connection != .connected)
+                if running { ProgressView().controlSize(.small) }
+            }
+            if let r = result {
+                Divider()
+                if !r.resolved {
+                    Label("Имя «\(r.host)» не нашлось в DNS. Проверьте написание.", systemImage: "questionmark.circle")
+                        .foregroundStyle(.orange)
+                } else {
+                    let direct = r.hits.allSatisfy(\.direct)
+                    let mixed = !direct && r.hits.contains(where: \.direct)
+                    HStack(spacing: 10) {
+                        Image(systemName: direct ? "arrow.up.right" : "lock.shield")
+                            .font(.title2)
+                            .foregroundStyle(direct ? .orange : .green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через VPN" : "\(r.host) идёт через VPN"))
+                                .fontWeight(.medium)
+                            if !direct {
+                                Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    ForEach(r.hits) { h in
+                        HStack {
+                            Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
+                            Text(h.title).font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Изменить путь сайта можно в разделе «Сайты и правила». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var cleanHost: String {
+        var h = host.trimmingCharacters(in: .whitespaces).lowercased()
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+        h = h.split(separator: "/").first.map(String.init) ?? ""
+        return h
+    }
+
+    private func tunnelNote(_ active: String) -> String {
+        switch active {
+        case "awg1": return "Сейчас работает запасной туннель."
+        case "wan": return "Сейчас оба туннеля молчат: такой трафик идёт напрямую через zapret."
+        case "direct": return "Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую."
+        default: return "Сейчас работает основной туннель."
+        }
+    }
+
+    private func run() async {
+        let h = cleanHost
+        guard !h.isEmpty else { return }
+        running = true
+        defer { running = false }
+        result = await service.checkPath(h)
+    }
+}
+
+private struct NetToolsCard: View {
+    @Environment(RouterService.self) private var service
+    @State private var tool = "ping"
+    @State private var host = ""
+    @State private var via = ""
+    @State private var output = ""
+    @State private var running = false
+
+    var body: some View {
+        Card(title: "Проверка связи с роутера") {
+            HStack(spacing: 10) {
+                Picker("", selection: $tool) {
+                    Text("Ping").tag("ping")
+                    Text("Трассировка").tag("trace")
+                    Text("DNS-запрос").tag("lookup")
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 300)
+                if tool != "lookup" {
+                    Picker("Через", selection: $via) {
+                        Text("Как обычно").tag("")
+                        Text("Основной туннель").tag("awg0")
+                        Text("Запасной туннель").tag("awg1")
+                        Text("Напрямую").tag("wan")
+                    }
+                    .frame(maxWidth: 240)
+                }
+                Spacer()
+            }
+            HStack {
+                TextField(tool == "lookup" ? "имя, например google.com" : "адрес или имя, например 1.1.1.1", text: $host)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 300)
+                    .onSubmit { Task { await run() } }
+                Button("Запустить") { Task { await run() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || running || service.connection != .connected)
+                if running {
+                    ProgressView().controlSize(.small)
+                    Text(tool == "trace" ? "трассировка может идти до 40 с…" : "жду ответа…")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text(hint).font(.caption).foregroundStyle(.secondary)
+            if !output.isEmpty {
+                ScrollView(.horizontal) {
+                    Text(output)
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private var hint: String {
+        switch tool {
+        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, жив ли VPN, независимо от текущего режима."
+        case "trace": return "Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь."
+        default: return "Какие адреса роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы)."
+        }
+    }
+
+    private func run() async {
+        running = true
+        defer { running = false }
+        output = ""
+        output = await service.diagnose(tool, host: host, via: tool == "lookup" ? "" : via) ?? ""
+    }
+}

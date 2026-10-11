@@ -537,7 +537,213 @@ settings)
 		echo "wifi${r}_key=$(uci -q get wireless.default_radio$r.key)"
 		echo "wifi${r}_enc=$(uci -q get wireless.default_radio$r.encryption)"
 		echo "wifi${r}_clients=$(iwinfo phy$r-ap0 assoclist 2>/dev/null | grep -c 'dBm')"
+		echo "wifi${r}_htmode=$(uci -q get wireless.radio$r.htmode)"
+		echo "wifi${r}_hidden=$(uci -q get wireless.default_radio$r.hidden)"
+		echo "wifi${r}_txpower=$(uci -q get wireless.radio$r.txpower)"
+		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+		if [ -n "$p" ]; then
+			echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
+			echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
+		fi
 	done
+	echo "upnp=$(uci -q get upnpd.config.enabled)"
+	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
+	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
+	sed -n 's/^\(INTERVAL\|FAILS_NEEDED\|OK_NEEDED\)=\([0-9]*\).*/wd_\1=\2/p' /etc/vpnsplit/failover.sh
+	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
+	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
+	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
+	echo "kernel=$(uname -r)"
+	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
+	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	;;
+
+leases)
+	# Reserved addresses: name|mac|ip
+	i=0
+	while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+		echo "$(uci -q get dhcp.@host[$i].name)|$(uci -q get dhcp.@host[$i].mac)|$(uci -q get dhcp.@host[$i].ip)"
+		i=$((i + 1))
+	done
+	;;
+
+delete-lease)
+	mac=$(echo "$1" | tr 'A-F' 'a-f')
+	case "$mac" in *[!0-9a-f:]*|"") echo "bad mac" >&2; exit 1 ;; esac
+	i=0; found=""
+	while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+		if [ "$(uci -q get dhcp.@host[$i].mac | tr 'A-F' 'a-f')" = "$mac" ]; then found=$i; break; fi
+		i=$((i + 1))
+	done
+	[ -n "$found" ] || { echo "no reservation for this device" >&2; exit 1; }
+	uci delete dhcp.@host[$found]
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	echo ok
+	;;
+
+set-dhcp)
+	# set-dhcp <start> <limit> <leasetime>
+	s=$1; l=$2; t=$3
+	case "$s$l" in *[!0-9]*|"") echo "start and limit must be numbers" >&2; exit 1 ;; esac
+	[ "$s" -ge 2 ] && [ "$s" -le 254 ] || { echo "start must be 2..254" >&2; exit 1; }
+	[ "$l" -ge 1 ] && [ $((s + l - 1)) -le 254 ] || { echo "pool goes past .254" >&2; exit 1; }
+	echo "$t" | grep -qE '^([0-9]+[mhd]|infinite)$' || { echo "bad lease time" >&2; exit 1; }
+	mkdir -p /root/pilot-backups
+	uci export dhcp > /root/pilot-backups/dhcp-$(date +%Y%m%d-%H%M%S).uci
+	uci set dhcp.lan.start="$s"
+	uci set dhcp.lan.limit="$l"
+	uci set dhcp.lan.leasetime="$t"
+	uci commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	echo ok
+	;;
+
+set-upnp)
+	[ -x /etc/init.d/miniupnpd ] || { echo "UPnP (miniupnpd) is not installed" >&2; exit 1; }
+	case "$1" in
+		on) uci set upnpd.config.enabled=1; uci commit upnpd; /etc/init.d/miniupnpd enable; /etc/init.d/miniupnpd restart >/dev/null 2>&1 ;;
+		off) uci set upnpd.config.enabled=0; uci commit upnpd; /etc/init.d/miniupnpd stop >/dev/null 2>&1; /etc/init.d/miniupnpd disable ;;
+		*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo ok
+	;;
+
+set-leds)
+	# Night mode: every LED dark, survives a reboot through /etc/init.d/pilot-leds.
+	case "$1" in
+	off)
+		touch /etc/vpnsplit/leds-off
+		cat > /etc/init.d/pilot-leds << 'EOS'
+#!/bin/sh /etc/rc.common
+# RouterPilot: keep all LEDs dark while /etc/vpnsplit/leds-off exists.
+START=99
+start() {
+	[ -f /etc/vpnsplit/leds-off ] || return 0
+	/etc/init.d/led-internet stop >/dev/null 2>&1
+	for l in /sys/class/leds/*; do echo none > "$l/trigger" 2>/dev/null; echo 0 > "$l/brightness" 2>/dev/null; done
+}
+EOS
+		chmod 755 /etc/init.d/pilot-leds
+		/etc/init.d/pilot-leds enable
+		[ -x /etc/init.d/led-internet ] && { /etc/init.d/led-internet stop >/dev/null 2>&1; /etc/init.d/led-internet disable; }
+		/etc/init.d/pilot-leds start
+		;;
+	on)
+		rm -f /etc/vpnsplit/leds-off
+		[ -x /etc/init.d/pilot-leds ] && /etc/init.d/pilot-leds disable
+		/etc/init.d/led start >/dev/null 2>&1
+		[ -x /etc/init.d/led-internet ] && { /etc/init.d/led-internet enable; /etc/init.d/led-internet start >/dev/null 2>&1; }
+		;;
+	*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo ok
+	;;
+
+set-watchdog-params)
+	# set-watchdog-params <interval s> <misses before switching> <successes before returning>
+	iv=$1; fl=$2; ok=$3
+	case "$iv$fl$ok" in *[!0-9]*|"") echo "numbers only" >&2; exit 1 ;; esac
+	[ "$iv" -ge 10 ] && [ "$iv" -le 60 ] || { echo "interval must be 10..60 s" >&2; exit 1; }
+	[ "$fl" -ge 2 ] && [ "$fl" -le 6 ] || { echo "misses must be 2..6" >&2; exit 1; }
+	[ "$ok" -ge 2 ] && [ "$ok" -le 6 ] || { echo "successes must be 2..6" >&2; exit 1; }
+	F=/etc/vpnsplit/failover.sh
+	mkdir -p /root/pilot-backups
+	cp $F /root/pilot-backups/failover.sh.$(date +%Y%m%d-%H%M%S)
+	sed -i "s/^INTERVAL=[0-9]*/INTERVAL=$iv/; s/^FAILS_NEEDED=[0-9]*/FAILS_NEEDED=$fl/; s/^OK_NEEDED=[0-9]*/OK_NEEDED=$ok/" $F
+	/etc/init.d/vpnfailover restart
+	echo ok
+	;;
+
+set-reboot-schedule)
+	# set-reboot-schedule off | <minute> <hour> <weekday|*>
+	C=/etc/crontabs/root
+	m=$1; h=$2; d=$3
+	if [ "$m" != off ]; then
+		case "$m$h" in *[!0-9]*|"") echo "bad time" >&2; exit 1 ;; esac
+		[ "$m" -le 59 ] && [ "$h" -le 23 ] || { echo "bad time" >&2; exit 1; }
+		case "$d" in "*"|[0-6]) ;; *) echo "bad weekday" >&2; exit 1 ;; esac
+	fi
+	touch $C
+	sed -i '/# pilot-reboot/d' $C
+	# The sleep keeps a router whose clock is not synced yet from rebooting twice.
+	[ "$m" != off ] && echo "$m $h * * $d sleep 70 && touch /etc/banner && reboot # pilot-reboot" >> $C
+	/etc/init.d/cron restart >/dev/null 2>&1
+	echo ok
+	;;
+
+adblock)
+	[ -x /etc/init.d/adblock-fast ] || { echo "installed=0"; exit 0; }
+	echo "installed=1"
+	echo "enabled=$(uci -q get adblock-fast.config.enabled)"
+	echo "entries=$(/etc/init.d/adblock-fast status 2>&1 | grep -oE 'blocking [0-9]+' | grep -oE '[0-9]+')"
+	i=0
+	while uci -q get adblock-fast.@file_url[$i] >/dev/null 2>&1; do
+		echo "list=$i|$(uci -q get adblock-fast.@file_url[$i].enabled)|$(uci -q get adblock-fast.@file_url[$i].name)"
+		i=$((i + 1))
+	done
+	;;
+
+set-adblock)
+	# set-adblock on|off; stdin (optional): indices of block lists to enable, one per line.
+	[ -x /etc/init.d/adblock-fast ] || { echo "adblock-fast is not installed" >&2; exit 1; }
+	want=" $(cat | tr -cs '0-9' ' ') "
+	if [ -n "$(echo $want)" ]; then
+		i=0
+		while uci -q get adblock-fast.@file_url[$i] >/dev/null 2>&1; do
+			case "$want" in *" $i "*) v=1 ;; *) v=0 ;; esac
+			uci set adblock-fast.@file_url[$i].enabled=$v
+			i=$((i + 1))
+		done
+	fi
+	case "$1" in
+		on) uci set adblock-fast.config.enabled=1; uci commit adblock-fast; /etc/init.d/adblock-fast enable; /etc/init.d/adblock-fast restart >/dev/null 2>&1 ;;
+		off) uci set adblock-fast.config.enabled=0; uci commit adblock-fast; /etc/init.d/adblock-fast stop >/dev/null 2>&1; /etc/init.d/adblock-fast disable ;;
+		*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo "entries=$(/etc/init.d/adblock-fast status 2>&1 | grep -oE 'blocking [0-9]+' | grep -oE '[0-9]+')"
+	;;
+
+diag)
+	# diag ping|trace|lookup|path <host> [awg0|awg1|wan]
+	kind=$1; host=$2; via=$3
+	case "$host" in *[!A-Za-z0-9.:-]*|""|-*) echo "bad host" >&2; exit 1 ;; esac
+	case "$via" in ""|awg0|awg1|wan) ;; *) echo "bad interface" >&2; exit 1 ;; esac
+	case "$kind" in
+	ping)
+		ping -c 4 -W 2 ${via:+-I $via} "$host" 2>&1
+		;;
+	trace)
+		traceroute -n -w 2 -q 1 -m 20 ${via:+-i $via} "$host" 2>&1
+		;;
+	lookup)
+		nslookup "$host" 127.0.0.1 2>&1
+		;;
+	path)
+		# Resolve through dnsmasq (this also fills the nft sets), then check
+		# which marking set each address falls into.
+		ips=$(nslookup "$host" 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
+		echo "active=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+		[ -n "$ips" ] || { echo "noresolve=1"; exit 0; }
+		for ip in $ips; do
+			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list
+			elif nft get element inet fw4 direct4 "{ $ip }" >/dev/null 2>&1; then v=direct-list
+			elif nft get element inet fw4 ru4 "{ $ip }" >/dev/null 2>&1; then v=ru
+			else v=tunnel; fi
+			echo "ip=$ip|$v"
+		done
+		;;
+	*) echo "unknown diagnostic" >&2; exit 1 ;;
+	esac
+	exit 0
+	;;
+
+backup)
+	# Full settings archive (sysupgrade -b), base64 so it survives the text channel.
+	f=/tmp/pilot-backup-$$.tar.gz
+	sysupgrade -b $f >/dev/null 2>&1 || { echo "sysupgrade -b failed" >&2; exit 1; }
+	base64 $f
+	rm -f $f
 	;;
 
 set-mode)
@@ -559,6 +765,7 @@ set-wifi)
 	case "$r" in 0|1) ;; *) echo "radio must be 0 or 1" >&2; exit 1 ;; esac
 	[ -n "$(uci -q get wireless.radio$r)" ] || { echo "radio$r not found" >&2; exit 1; }
 	W_ON=""; W_SSID=""; W_KEY=""; HAS_SSID=0; HAS_KEY=0
+	W_CH=""; W_HT=""; W_HID=""; W_ENC=""; W_TX=""; HAS_TX=0
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d '\r')
 		k=${line%%=*}
@@ -567,6 +774,11 @@ set-wifi)
 			on) W_ON=$v ;;
 			ssid) W_SSID=$v; HAS_SSID=1 ;;
 			key) W_KEY=$v; HAS_KEY=1 ;;
+			channel) W_CH=$v ;;
+			htmode) W_HT=$v ;;
+			hidden) W_HID=$v ;;
+			encryption) W_ENC=$v ;;
+			txpower) W_TX=$v; HAS_TX=1 ;;
 		esac
 	done
 	# Validate everything before touching uci, so a bad value leaves nothing staged.
@@ -578,12 +790,24 @@ set-wifi)
 		[ ${#W_KEY} -ge 8 ] || { echo "password shorter than 8 characters" >&2; exit 1; }
 		[ ${#W_KEY} -le 63 ] || { echo "password longer than 63 characters" >&2; exit 1; }
 	fi
+	case "$W_CH" in ""|auto) ;; *[!0-9]*) echo "bad channel" >&2; exit 1 ;; esac
+	case "$W_HT" in ""|HT20|HT40|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160) ;; *) echo "bad channel width" >&2; exit 1 ;; esac
+	case "$W_HID" in ""|0|1) ;; *) echo "bad hidden flag" >&2; exit 1 ;; esac
+	case "$W_ENC" in ""|psk2|psk-mixed|sae-mixed|sae) ;; *) echo "bad encryption" >&2; exit 1 ;; esac
+	case "$W_TX" in ""|[0-9]|[12][0-9]|30) ;; *) echo "bad tx power" >&2; exit 1 ;; esac
 	case "$W_ON" in
 		1) uci set wireless.radio$r.disabled=0 ;;
 		0) uci set wireless.radio$r.disabled=1 ;;
 	esac
 	[ "$HAS_SSID" = 1 ] && uci set wireless.default_radio$r.ssid="$W_SSID"
 	[ "$HAS_KEY" = 1 ] && uci set wireless.default_radio$r.key="$W_KEY"
+	[ -n "$W_CH" ] && uci set wireless.radio$r.channel="$W_CH"
+	[ -n "$W_HT" ] && uci set wireless.radio$r.htmode="$W_HT"
+	if [ "$W_HID" = 1 ]; then uci set wireless.default_radio$r.hidden=1; elif [ "$W_HID" = 0 ]; then uci -q delete wireless.default_radio$r.hidden; fi
+	[ -n "$W_ENC" ] && uci set wireless.default_radio$r.encryption="$W_ENC"
+	if [ "$HAS_TX" = 1 ]; then
+		if [ -n "$W_TX" ]; then uci set wireless.radio$r.txpower="$W_TX"; else uci -q delete wireless.radio$r.txpower; fi
+	fi
 	mkdir -p /root/pilot-backups
 	uci export wireless > /root/pilot-backups/wireless-$(date +%Y%m%d-%H%M%S).uci
 	uci commit wireless

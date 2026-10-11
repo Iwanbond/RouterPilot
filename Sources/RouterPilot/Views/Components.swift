@@ -1,0 +1,111 @@
+import SwiftUI
+
+/// "Label ........ value" line used on every page.
+struct InfoRow: View {
+    let key: String
+    let value: String
+
+    init(_ key: String, _ value: String) {
+        self.key = key
+        self.value = value
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(key).foregroundStyle(.secondary)
+            Spacer()
+            Text(value.isEmpty ? "—" : value).textSelection(.enabled).multilineTextAlignment(.trailing)
+        }
+        .font(.callout)
+    }
+}
+
+struct Bullet: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("•")
+            Text(text)
+        }
+        .font(.callout)
+    }
+}
+
+/// Small caption above a control.
+struct FieldLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+    }
+}
+
+/// Shown instead of a page body while there is nothing loaded yet.
+struct PagePlaceholder: View {
+    @Environment(RouterService.self) private var service
+    let icon: String
+
+    var body: some View {
+        ContentUnavailableView(
+            service.connection == .connected ? "Загружаю…" : "Нет данных",
+            systemImage: icon,
+            description: Text(service.connection == .connected ? "" : "Подключитесь к роутеру в разделе «Подключение».")
+        )
+        .padding(40)
+    }
+}
+
+extension View {
+    /// Runs `load` when the page appears connected, and once more the first
+    /// time the connection comes up if it was down when the page opened.
+    func loadWhenConnected(_ load: @escaping () async -> Void) -> some View {
+        modifier(LoadWhenConnected(load: load))
+    }
+}
+
+private struct LoadWhenConnected: ViewModifier {
+    @Environment(RouterService.self) private var service
+    @State private var loaded = false
+    let load: () async -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                if service.connection == .connected { await load(); loaded = true }
+            }
+            .onChange(of: service.connection) { _, new in
+                if new == .connected, !loaded { Task { await load(); loaded = true } }
+            }
+    }
+}
+
+/// Simple wrapping HStack for chips.
+struct FlowRow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 400
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x + sz.width > width, x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+        return CGSize(width: width, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+        }
+    }
+}

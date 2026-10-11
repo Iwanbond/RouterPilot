@@ -2,25 +2,26 @@ import SwiftUI
 
 struct StatusView: View {
     @Environment(RouterService.self) private var service
+    @Binding var page: Page
 
     var body: some View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
-                    SpeedChart()
                     HStack(alignment: .top, spacing: 16) {
                         ForEach(s.tunnels) { t in
                             tunnelCard(t, active: s.activePath == t.id)
                         }
                     }
-                    LoadChart()
-                    UsageChart()
                     HStack(alignment: .top, spacing: 16) {
                         routerCard(s)
                         guardsCard(s)
                     }
-                    dnsCard(s)
+                    HStack(alignment: .top, spacing: 16) {
+                        nowCard
+                        dnsCard(s)
+                    }
                 }
                 .padding(20)
             } else {
@@ -53,8 +54,10 @@ struct StatusView: View {
             if !s.forcedMode.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Ручной режим: путь выбран вручную, сторож не переключает. Вернуть автоматику можно в «Настройках роутера».")
+                    Text("Ручной режим: путь выбран вручную, сторож не переключает.")
                         .font(.callout)
+                    Button("Режим работы…") { page = .mode }
+                        .buttonStyle(.link)
                 }
             }
         }
@@ -97,7 +100,7 @@ struct StatusView: View {
                 row("Адрес", t.address)
                 row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
                 row("Зонд", t.probeOK ? "отвечает" : "молчит")
-                row("Трафик", "↓ \(t.rx)  ↑ \(t.tx)")
+                row("Трафик", "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
             }
         }
     }
@@ -141,6 +144,19 @@ struct StatusView: View {
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
             row("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
             row("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
+            Button("Настроить DNS и блокировку рекламы…") { page = .dns }
+                .buttonStyle(.link).font(.callout)
+        }
+    }
+
+    private var nowCard: some View {
+        Card(title: "Сейчас") {
+            let last = service.rates.last
+            row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
+            row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
+            row("Устройств в сети", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+            Button("Графики и потребление…") { page = .traffic }
+                .buttonStyle(.link).font(.callout)
         }
     }
 
