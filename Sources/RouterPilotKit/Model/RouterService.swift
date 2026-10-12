@@ -103,7 +103,11 @@ public final class RouterService {
         guard Date().timeIntervalSince(since) > 5 else { return }
         SSHClient.dropAllConnections()
         switch connection {
-        case .connected: await refresh()
+        case .connected:
+            // A Wi‑Fi change may have sent the user to Settings while the
+            // rollback timer kept running on the router.
+            await syncPending(attempts: 1)
+            await refresh()
         case .failed where !needsPassword: await connect()
         default: break
         }
@@ -773,7 +777,16 @@ public final class RouterService {
     func syncPending(attempts: Int) async {
         for i in 0..<max(attempts, 1) {
             if let out = try? await ssh.helper("safe-status") {
-                setPending(PendingChange.parse(out))
+                let now = PendingChange.parse(out)
+                if now == nil, let old = pendingConfirm {
+                    // Settled while we were away: rolled back on timeout, or
+                    // kept from another device. Show whatever is there now.
+                    setPending(nil)
+                    note(.info, "Роутер больше не ждёт подтверждения", old.titles.joined(separator: "; "))
+                    await reloadAfterRollback()
+                } else {
+                    setPending(now)
+                }
                 return
             }
             if i < attempts - 1 { try? await Task.sleep(for: .seconds(3)) }
