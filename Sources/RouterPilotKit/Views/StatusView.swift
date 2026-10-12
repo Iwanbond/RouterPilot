@@ -3,32 +3,40 @@ import SwiftUI
 struct StatusView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
+    @Binding var page: Page
 
     var body: some View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
-                    SpeedChart()
                     AdaptiveStack {
                         ForEach(s.tunnels) { t in
                             tunnelCard(t, active: s.activePath == t.id)
                         }
                     }
+                    #if os(iOS)
+                    // A phone has no room for a separate traffic page: the
+                    // charts live on the overview.
+                    SpeedChart()
                     LoadChart()
                     UsageChart()
+                    #endif
                     AdaptiveStack {
                         routerCard(s)
                         guardsCard(s)
                     }
-                    dnsCard(s)
+                    AdaptiveStack {
+                        nowCard
+                        dnsCard(s)
+                    }
                 }
-                .padding(20)
+                .padding(compact ? 16 : 20)
             } else {
                 ContentUnavailableView(
                     service.connection == .connecting ? "Подключаюсь к роутеру…" : "Нет данных",
                     systemImage: "wifi.router",
-                    description: Text(service.connection == .connected ? "Обновите статус." : "Подключитесь к роутеру в разделе «Подключение».")
+                    description: Text(service.connection == .connected ? "Обновите статус." : PagePlaceholder.connectHint)
                 )
                 .padding(40)
             }
@@ -39,14 +47,15 @@ struct StatusView: View {
         Card(title: "Куда идёт трафик", trailing: refreshedText) {
             HStack(spacing: 14) {
                 Image(systemName: s.isDirect ? "exclamationmark.shield" : "lock.shield")
-                    .font(.system(size: 34))
+                    .font(.system(size: compact ? 28 : 34))
                     .foregroundStyle(s.isDirect ? .orange : .green)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(s.pathTitle).font(.title2.weight(.semibold))
+                    Text(s.pathTitle).font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
                     Text(pathDetail(s)).foregroundStyle(.secondary)
+                        .font(compact ? .callout : .body)
                 }
+                Spacer(minLength: 0)
                 if !compact {
-                    Spacer()
                     VStack(alignment: .trailing, spacing: 4) {
                         Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
                         Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
@@ -54,12 +63,22 @@ struct StatusView: View {
                 }
             }
             if compact {
-                row("Внешний адрес", s.exitIP.isEmpty ? "—" : s.exitIP)
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Внешний адрес").foregroundStyle(.secondary)
+                    Spacer()
+                    Text(s.exitIP.isEmpty ? "—" : s.exitIP).monospaced().textSelection(.enabled)
+                }
+                .font(.callout)
             }
             if !s.forcedMode.isEmpty {
-                HStack(spacing: 8) {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Ручной режим: путь выбран вручную, сторож не переключает. Вернуть автоматику можно в «Настройках роутера».")
+                AdaptiveStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                        Text("Ручной режим: путь выбран вручную, сторож не переключает.")
+                            .font(.callout)
+                    }
+                    Button("Режим работы…") { page = .mode }
+                        .buttonStyle(.link)
                         .font(.callout)
                 }
             }
@@ -103,7 +122,7 @@ struct StatusView: View {
                 row("Адрес", t.address)
                 row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
                 row("Зонд", t.probeOK ? "отвечает" : "молчит")
-                row("Трафик", "↓ \(t.rx)  ↑ \(t.tx)")
+                row("Трафик", "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
             }
         }
     }
@@ -147,6 +166,21 @@ struct StatusView: View {
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
             row("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
             row("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
+            Button("Настроить DNS и блокировку рекламы…") { page = .dns }
+                .buttonStyle(.link).font(.callout)
+        }
+    }
+
+    private var nowCard: some View {
+        Card(title: "Сейчас") {
+            let last = service.rates.last
+            row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
+            row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
+            row("Устройств в сети", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+            #if os(macOS)
+            Button("Графики и потребление…") { page = .traffic }
+                .buttonStyle(.link).font(.callout)
+            #endif
         }
     }
 

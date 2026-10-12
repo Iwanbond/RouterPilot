@@ -6,6 +6,12 @@ struct ConnectView: View {
     @State private var passwordField = ""
     @State private var showPassword = false
 
+    #if os(iOS)
+    private let passwordPlace = "Роутер → Пароль"
+    #else
+    private let passwordPlace = "Система"
+    #endif
+
     var body: some View {
         @Bindable var service = service
         ScrollView {
@@ -84,7 +90,7 @@ struct ConnectView: View {
                             .foregroundStyle(.orange).font(.callout)
                     } else {
                         Text(service.connection == .connected
-                             ? (service.password == nil ? "Подключено без пароля: на роутере он не установлен. Поставить его можно в «Настройках роутера»." : "Подключено по паролю.")
+                             ? (service.password == nil ? "Подключено без пароля: на роутере он не установлен. Поставить его можно в разделе «\(passwordPlace)»." : "Подключено по паролю.")
                              : "Если на роутере нет пароля, поле можно оставить пустым — вход будет свободным. Если пароль есть, приложение спросит его само.")
                             .font(.callout).foregroundStyle(.secondary)
                     }

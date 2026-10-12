@@ -63,6 +63,8 @@ public final class RouterService {
     var latestStats: StatsSample?
     var usage: UsageReport?
     var usageLoadedAt: Date?
+    var leases: [StaticLease] = []
+    var adblock: AdblockStatus?
 
     private var pollTask: Task<Void, Never>?
     private var statsTask: Task<Void, Never>?
@@ -545,6 +547,11 @@ public final class RouterService {
         var body = "on=\(radio.on ? 1 : 0)\n"
         body += "ssid=\(radio.ssid)\n"
         if !radio.key.isEmpty { body += "key=\(radio.key)\n" }
+        if !radio.channel.isEmpty { body += "channel=\(radio.channel)\n" }
+        if !radio.htmode.isEmpty { body += "htmode=\(radio.htmode)\n" }
+        if !radio.encryption.isEmpty { body += "encryption=\(radio.encryption)\n" }
+        body += "hidden=\(radio.hidden ? 1 : 0)\n"
+        body += "txpower=\(radio.txpower)\n"
         _ = await busy("Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
             _ = try await ssh.helper("set-wifi \(radio.id)", stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
@@ -574,6 +581,126 @@ public final class RouterService {
             await loadSettings()
             await refresh()
         }
+    }
+
+    func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
+        _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
+            _ = try await ssh.helper("set-watchdog-params \(interval) \(fails) \(oks)")
+            await loadSettings()
+        }
+    }
+
+    // MARK: Home network
+
+    func loadLeases() async {
+        do {
+            leases = StaticLease.parse(try await ssh.helper("leases"))
+        } catch {
+            fail("Закреплённые адреса", error)
+        }
+    }
+
+    func addLease(name: String, mac: String, ip: String) async {
+        _ = await busy("\(name): закреплён адрес \(ip)", "Закрепляю адрес…") {
+            _ = try await ssh.helper("set-name \(ip) \(mac) \(name)")
+            await loadLeases()
+        }
+    }
+
+    func deleteLease(_ lease: StaticLease) async {
+        _ = await busy("\(lease.name): адрес \(lease.ip) больше не закреплён", "Снимаю закрепление…") {
+            _ = try await ssh.helper("delete-lease \(lease.mac)")
+            await loadLeases()
+        }
+    }
+
+    func setDHCP(start: Int, limit: Int, lease: String) async {
+        _ = await busy("Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
+            _ = try await ssh.helper("set-dhcp \(start) \(limit) \(lease)")
+            await loadSettings()
+        }
+    }
+
+    func setUPnP(_ on: Bool) async {
+        _ = await busy(on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
+            _ = try await ssh.helper("set-upnp \(on ? "on" : "off")")
+            await loadSettings()
+        }
+    }
+
+    // MARK: Ad blocking
+
+    func loadAdblock() async {
+        do {
+            adblock = AdblockStatus.parse(try await ssh.helper("adblock"))
+        } catch {
+            fail("Блокировка рекламы", error)
+        }
+    }
+
+    func saveAdblock(enabled: Bool, lists: Set<Int>) async {
+        let body = lists.sorted().map(String.init).joined(separator: "\n") + "\n"
+        let title = enabled ? "Блокировка рекламы: включена, списков \(lists.count)" : "Блокировка рекламы выключена"
+        _ = await busy(title, enabled ? "Скачиваю списки и перезапускаю DNS… это может занять минуту" : "Выключаю блокировку рекламы…") {
+            _ = try await ssh.helper("set-adblock \(enabled ? "on" : "off")", stdin: Data(body.utf8))
+            await loadAdblock()
+        }
+    }
+
+    // MARK: System
+
+    func setLEDs(_ on: Bool) async {
+        _ = await busy(on ? "Индикаторы включены" : "Индикаторы погашены", on ? "Включаю индикаторы…" : "Гашу индикаторы…") {
+            _ = try await ssh.helper("set-leds \(on ? "on" : "off")")
+            await loadSettings()
+        }
+    }
+
+    func setRebootSchedule(_ s: RebootSchedule) async {
+        let args = s.enabled ? "\(s.minute) \(s.hour) \(s.weekday.map(String.init) ?? "'*'")" : "off"
+        let when = s.weekday.map { "каждое \(RebootSchedule.weekdays[$0])" } ?? "каждый день"
+        let title = s.enabled ? "Плановая перезагрузка: \(when) в \(String(format: "%02d:%02d", s.hour, s.minute))" : "Плановая перезагрузка выключена"
+        _ = await busy(title, "Сохраняю расписание…") {
+            _ = try await ssh.helper("set-reboot-schedule \(args)")
+            await loadSettings()
+        }
+    }
+
+    /// Full settings archive from `sysupgrade -b`. Nil on failure.
+    func downloadBackup() async -> Data? {
+        var data: Data?
+        _ = await busy("Резервная копия настроек", "Собираю архив настроек на роутере…") {
+            let out = try await ssh.helper("backup")
+            guard let d = Data(base64Encoded: out.replacingOccurrences(of: "\n", with: "")), !d.isEmpty else {
+                throw SSHError.failed("Роутер вернул пустой архив.")
+            }
+            data = d
+        }
+        return data
+    }
+
+    // MARK: Diagnostics
+
+    /// Runs ping / traceroute / nslookup on the router and returns its output.
+    func diagnose(_ kind: String, host: String, via: String) async -> String? {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        guard h.range(of: "^[A-Za-z0-9.:-]+$", options: .regularExpression) != nil, !h.hasPrefix("-") else {
+            lastError = "Адрес: латиница, цифры, точки и дефис, без http:// и пути."
+            return nil
+        }
+        do {
+            let out = try await ssh.helper("diag \(kind) \(h) \(via)")
+            note(.info, "Диагностика: \(kind) \(h)" + (via.isEmpty ? "" : " через \(via)"), "")
+            return out
+        } catch {
+            fail("Диагностика \(kind) \(h)", error)
+            return nil
+        }
+    }
+
+    func checkPath(_ host: String) async -> PathCheck? {
+        guard let out = await diagnose("path", host: host, via: "") else { return nil }
+        return PathCheck.parse(out, host: host)
     }
 
     func restartWiFi() async {

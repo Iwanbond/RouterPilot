@@ -302,6 +302,12 @@ struct WiFiRadio: Identifiable, Equatable {
     var key: String
     var encryption: String
     var clients: Int
+    var htmode = ""
+    var hidden = false
+    /// dBm as a string; empty means the driver maximum.
+    var txpower = ""
+    var htmodes: [String] = []
+    var channels: [String] = []
 
     var bandTitle: String {
         switch band {
@@ -311,6 +317,155 @@ struct WiFiRadio: Identifiable, Equatable {
         default: return band
         }
     }
+
+    /// Channels the radio offers without radar detection. When the band is
+    /// switched off the driver lists nothing, so fall back to the usual set.
+    var channelChoices: [String] {
+        var list = channels
+        if list.isEmpty {
+            list = band == "2g" ? (1...11).map(String.init) : ["36", "40", "44", "48", "149", "153", "157", "161", "165"]
+        }
+        if channel != "auto", !channel.isEmpty, !list.contains(channel) { list.insert(channel, at: 0) }
+        return list
+    }
+
+    /// Widths in MHz the radio supports, in the newest standard it offers.
+    var widthChoices: [String] {
+        let modes = htmodes.isEmpty ? (band == "2g" ? ["HE20", "HE40"] : ["HE20", "HE40", "HE80", "HE160"]) : htmodes
+        let prefix = modes.contains { $0.hasPrefix("HE") } ? "HE" : (modes.contains { $0.hasPrefix("VHT") } ? "VHT" : "HT")
+        var list = modes.filter { $0.range(of: "^\(prefix)[0-9]+$", options: .regularExpression) != nil }
+        if !htmode.isEmpty, !list.contains(htmode) { list.insert(htmode, at: 0) }
+        return list
+    }
+
+    static func widthTitle(_ mode: String) -> String {
+        let mhz = mode.drop { !$0.isNumber }
+        let std = mode.hasPrefix("HE") ? "Wi‑Fi 6" : (mode.hasPrefix("VHT") ? "Wi‑Fi 5" : "Wi‑Fi 4")
+        return "\(mhz) МГц · \(std)"
+    }
+
+    static let encryptions: [(id: String, title: String)] = [
+        ("psk-mixed", "WPA/WPA2 (старые устройства)"),
+        ("psk2", "WPA2"),
+        ("sae-mixed", "WPA2/WPA3 (рекомендуется)"),
+        ("sae", "WPA3 (только новые)"),
+    ]
+
+    static let powers: [(id: String, title: String)] = [
+        ("", "Максимальная"),
+        ("23", "Высокая (200 мВт)"),
+        ("20", "Средняя (100 мВт)"),
+        ("17", "Пониженная (50 мВт)"),
+        ("14", "Низкая (25 мВт)"),
+    ]
+}
+
+/// A DHCP reservation: the device always gets the same address.
+struct StaticLease: Identifiable, Hashable {
+    let name: String
+    let mac: String
+    let ip: String
+    var id: String { mac.lowercased() }
+
+    static func parse(_ text: String) -> [StaticLease] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 3, !f[1].isEmpty else { return nil }
+            return StaticLease(name: f[0], mac: f[1], ip: f[2])
+        }
+        .sorted { (Int($0.ip.split(separator: ".").last ?? "") ?? 0) < (Int($1.ip.split(separator: ".").last ?? "") ?? 0) }
+    }
+}
+
+/// adblock-fast on the router: DNS-level ad blocking for the whole network.
+struct AdblockStatus {
+    struct List: Identifiable, Hashable {
+        let index: Int
+        var enabled: Bool
+        let name: String
+        var id: Int { index }
+    }
+
+    var installed = false
+    var enabled = false
+    var entries: Int?
+    var lists: [List] = []
+
+    static func parse(_ text: String) -> AdblockStatus {
+        var s = AdblockStatus()
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let k = line[..<eq], v = String(line[line.index(after: eq)...])
+            switch k {
+            case "installed": s.installed = v == "1"
+            case "enabled": s.enabled = v == "1"
+            case "entries": s.entries = Int(v)
+            case "list":
+                let f = v.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+                if f.count == 3, let i = Int(f[0]) { s.lists.append(List(index: i, enabled: f[1] == "1", name: f[2])) }
+            default: break
+            }
+        }
+        return s
+    }
+}
+
+/// Where traffic to one site goes, as the router's marking rules see it.
+struct PathCheck {
+    struct Hit: Identifiable {
+        let ip: String
+        let verdict: String
+        var id: String { ip }
+
+        var title: String {
+            switch verdict {
+            case "vpn-list": return "через VPN — сайт в вашем списке «через VPN принудительно»"
+            case "direct-list": return "напрямую — сайт в списке «напрямую» (ваш или встроенный)"
+            case "ru": return "напрямую — российский адрес"
+            default: return "через туннель — зарубежный адрес"
+            }
+        }
+
+        var direct: Bool { verdict == "direct-list" || verdict == "ru" }
+    }
+
+    var host = ""
+    var active = ""
+    var resolved = true
+    var hits: [Hit] = []
+
+    static func parse(_ text: String, host: String) -> PathCheck {
+        var c = PathCheck(host: host)
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let k = line[..<eq], v = String(line[line.index(after: eq)...])
+            switch k {
+            case "active": c.active = v
+            case "noresolve": c.resolved = false
+            case "ip":
+                let f = v.split(separator: "|").map(String.init)
+                if f.count == 2 { c.hits.append(Hit(ip: f[0], verdict: f[1])) }
+            default: break
+            }
+        }
+        return c
+    }
+}
+
+/// Planned reboot from cron. `weekday` nil = every day; 0 = Sunday.
+struct RebootSchedule: Equatable {
+    var enabled = false
+    var hour = 5
+    var minute = 0
+    var weekday: Int?
+
+    static func parse(_ s: String) -> RebootSchedule {
+        let f = s.split(separator: " ").map(String.init)
+        guard f.count == 3, let m = Int(f[0]), let h = Int(f[1]) else { return RebootSchedule() }
+        return RebootSchedule(enabled: true, hour: h, minute: m, weekday: Int(f[2]))
+    }
+
+    static let weekdays = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
 }
 
 struct TimeZoneChoice: Identifiable, Hashable {
@@ -400,6 +555,19 @@ struct RouterSettings {
     var watchdogRunning = false
     var zapretInstalled = false
     var radios: [WiFiRadio] = []
+    var upnpInstalled = false
+    var upnpEnabled = false
+    var ledsOn = true
+    var watchdogInterval = 20
+    var watchdogFails = 3
+    var watchdogOKs = 3
+    var reboot = RebootSchedule()
+    var model = ""
+    var firmware = ""
+    var kernel = ""
+    var overlayTotalKB = 0
+    var overlayUsedKB = 0
+    var memTotalKB = 0
 
     static func parse(_ text: String) -> RouterSettings {
         var kv: [String: String] = [:]
@@ -431,9 +599,27 @@ struct RouterSettings {
                 ssid: kv["wifi\(r)_ssid"] ?? "",
                 key: kv["wifi\(r)_key"] ?? "",
                 encryption: kv["wifi\(r)_enc"] ?? "",
-                clients: Int(kv["wifi\(r)_clients"] ?? "") ?? 0
+                clients: Int(kv["wifi\(r)_clients"] ?? "") ?? 0,
+                htmode: kv["wifi\(r)_htmode"] ?? "",
+                hidden: kv["wifi\(r)_hidden"] == "1",
+                txpower: kv["wifi\(r)_txpower"] ?? "",
+                htmodes: (kv["wifi\(r)_htmodes"] ?? "").split(separator: " ").map(String.init),
+                channels: (kv["wifi\(r)_channels"] ?? "").split(separator: " ").map(String.init)
             ))
         }
+        s.upnpInstalled = kv["upnp_installed"] == "1"
+        s.upnpEnabled = kv["upnp"] == "1"
+        s.ledsOn = kv["leds"] != "0"
+        s.watchdogInterval = Int(kv["wd_INTERVAL"] ?? "") ?? 20
+        s.watchdogFails = Int(kv["wd_FAILS_NEEDED"] ?? "") ?? 3
+        s.watchdogOKs = Int(kv["wd_OK_NEEDED"] ?? "") ?? 3
+        s.reboot = RebootSchedule.parse(kv["reboot_cron"] ?? "")
+        s.model = kv["model"] ?? ""
+        s.firmware = kv["firmware"] ?? ""
+        s.kernel = kv["kernel"] ?? ""
+        let ov = (kv["overlay_kb"] ?? "").split(separator: " ").compactMap { Int($0) }
+        if ov.count == 2 { s.overlayTotalKB = ov[0]; s.overlayUsedKB = ov[1] }
+        s.memTotalKB = Int(kv["mem_total_kb"] ?? "") ?? 0
         return s
     }
 }

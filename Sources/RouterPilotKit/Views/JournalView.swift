@@ -49,11 +49,17 @@ struct JournalView: View {
         }
     }
 
+    #if os(iOS)
+    private static let systemPlace = "Роутер → Система"
+    #else
+    private static let systemPlace = "Система"
+    #endif
+
     // MARK: Watchdog journal (from the router)
 
     private var watchdogJournal: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Записи сторожа с роутера, время по часам роутера (пояс меняется в «Настройках роутера»). Переключения и смена состояния туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
+            Text("Записи сторожа с роутера, время по часам роутера (пояс меняется в разделе «\(Self.systemPlace)»). Переключения и смена состояния туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in
