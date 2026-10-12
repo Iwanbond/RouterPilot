@@ -52,7 +52,10 @@ struct ConnectView: View {
                     }
                     #if os(iOS)
                     Toggle("Запомнить пароль", isOn: $service.rememberPassword)
-                    #endif
+                    if service.connection == .connected {
+                        Button("Отключиться", role: .destructive) { service.disconnect() }
+                    }
+                    #else
                     HStack(spacing: 12) {
                         Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
                             .buttonStyle(.borderedProminent)
@@ -60,12 +63,11 @@ struct ConnectView: View {
                         if service.connection == .connected {
                             Button("Отключиться") { service.disconnect() }
                         }
-                        #if os(macOS)
                         Toggle("Запомнить пароль", isOn: $service.rememberPassword)
                             .toggleStyle(.checkbox)
-                        #endif
                         Spacer()
                     }
+                    #endif
                     if service.hostKeyChanged {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Ключ SSH роутера изменился. Если вы перепрошивали или меняли роутер, доверьтесь новому ключу. Если нет — не подключайтесь из этой сети.", systemImage: "exclamationmark.shield")
@@ -75,7 +77,7 @@ struct ConnectView: View {
                             }
                         }
                     } else if service.needsPassword {
-                        Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «Войти».", systemImage: "lock")
+                        Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «\(Self.submitTitle)».", systemImage: "lock")
                             .foregroundStyle(.orange).font(.callout)
                     } else if case .failed(let why) = service.connection {
                         Label(why, systemImage: "exclamationmark.triangle")
@@ -133,12 +135,41 @@ struct ConnectView: View {
             passwordField = service.password ?? ""
         }
         .onChange(of: service.password) { _, new in passwordField = new ?? "" }
+        #if os(iOS)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if service.connection == .connecting {
+                    ProgressView()
+                } else {
+                    Button("Готово") { submit() }
+                }
+            }
+        }
+        #endif
     }
 
     #if os(iOS)
+    @Environment(\.dismiss) private var dismiss
+
+    /// Connects when the fields differ from the live session, otherwise just
+    /// closes the sheet. The sheet closes by itself once the login succeeds.
+    private func submit() {
+        let h = hostField.trimmingCharacters(in: .whitespaces)
+        let unchanged = h == service.host && passwordField == (service.password ?? "")
+        if h.isEmpty || (service.connection == .connected && unchanged) {
+            dismiss()
+        } else {
+            connect()
+        }
+    }
+    #endif
+
+    #if os(iOS)
+    private static let submitTitle = "Готово"
     private static let scanHint = "Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса роутеров."
     private static let notFoundHint = "iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot."
     #else
+    private static let submitTitle = "Войти"
     private static let scanHint = "Проверяются шлюз этого Mac и обычные адреса роутеров."
     private static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
     #endif

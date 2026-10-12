@@ -93,11 +93,6 @@ private struct MobileRoot: View {
                     .pageBackground()
                     .navigationTitle("Подключение")
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Готово") { showConnection = false }
-                        }
-                    }
             }
         }
         .onChange(of: service.connection) { _, new in
