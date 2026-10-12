@@ -15,6 +15,7 @@ CMD=$1
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
+SAFE_DIR=/tmp/pilot-safe
 
 # Drop a LAN device's external flows. Established connections are pinned by
 # conntrack + flow offload and would otherwise keep the old path (or keep
@@ -857,6 +858,102 @@ restart-wifi)
 reboot)
 	( sleep 2; reboot ) >/dev/null 2>&1 &
 	echo ok
+	;;
+
+safe-arm)
+	# safe-arm <seconds> <config>...; stdin: one line describing the change.
+	# Snapshots the configs and rolls them back unless safe-confirm comes in time.
+	s=$1
+	[ -n "$s" ] && shift
+	case "$s" in ""|*[!0-9]*) echo "seconds must be a number" >&2; exit 1 ;; esac
+	[ "$s" -ge 20 ] && [ "$s" -le 600 ] || { echo "seconds must be 20..600" >&2; exit 1; }
+	[ $# -gt 0 ] || { echo "no configs given" >&2; exit 1; }
+	for c in "$@"; do
+		case "$c" in network|wireless|dhcp|system|upnpd|firewall) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
+	done
+	mkdir -p $SAFE_DIR
+	# The first snapshot wins: several changes in a row roll back to where they started.
+	for c in "$@"; do
+		[ -f $SAFE_DIR/$c.cfg ] || cp /etc/config/$c $SAFE_DIR/$c.cfg
+	done
+	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
+	echo $(( $(date +%s) + s )) > $SAFE_DIR/deadline
+	pid=$(cat $SAFE_DIR/timer 2>/dev/null)
+	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+		setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
+	fi
+	echo "remaining=$s"
+	;;
+
+safe-timer)
+	echo $$ > $SAFE_DIR/timer
+	# A timer left over from an earlier round sees someone else's pid and leaves.
+	while [ "$(cat $SAFE_DIR/timer 2>/dev/null)" = "$$" ]; do
+		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
+		if [ -n "$d" ] && [ "$(date +%s)" -ge "$d" ]; then
+			sh "$0" safe-rollback timer >/dev/null 2>&1
+			exit 0
+		fi
+		sleep 1
+	done
+	;;
+
+safe-confirm)
+	# Racing a rollback: whoever renames the directory first wins.
+	mv $SAFE_DIR $SAFE_DIR.done 2>/dev/null || { echo "nothing pending"; exit 0; }
+	rm -rf $SAFE_DIR.done
+	logger -t pilot "changes confirmed"
+	echo ok
+	;;
+
+safe-rollback)
+	R=$SAFE_DIR.run
+	mv $SAFE_DIR $R 2>/dev/null || { echo "nothing pending"; exit 0; }
+	changed=""
+	for f in $R/*.cfg; do
+		[ -f "$f" ] || continue
+		c=${f##*/}; c=${c%.cfg}
+		if [ "$(md5sum < "$f")" != "$(md5sum < /etc/config/$c)" ]; then
+			uci -q revert $c
+			cp "$f" /etc/config/$c
+			changed="$changed $c"
+		fi
+	done
+	rm -rf $R
+	for c in $changed; do
+		case "$c" in
+			wireless) wifi reload ;;
+			network) /etc/init.d/network reload ;;
+			dhcp) /etc/init.d/dnsmasq reload ;;
+			firewall) fw4 reload ;;
+			system)
+				uci -q get system.@system[0].hostname > /proc/sys/kernel/hostname
+				uci -q get system.@system[0].timezone > /tmp/TZ
+				/etc/init.d/system reload
+				;;
+			upnpd)
+				if [ "$(uci -q get upnpd.config.enabled)" = 1 ]; then
+					/etc/init.d/miniupnpd enable; /etc/init.d/miniupnpd restart
+				else
+					/etc/init.d/miniupnpd stop; /etc/init.d/miniupnpd disable
+				fi
+				;;
+		esac >/dev/null 2>&1
+	done
+	changed=$(echo $changed)
+	logger -t pilot "rolled back by ${1:-app}: ${changed:-nothing had changed}"
+	echo "rolled_back=$changed"
+	;;
+
+safe-status)
+	if [ -d $SAFE_DIR ]; then
+		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
+		echo "armed=1"
+		echo "remaining=$(( ${d:-0} - $(date +%s) ))"
+		sed 's/^/title=/' $SAFE_DIR/titles 2>/dev/null
+	else
+		echo "armed=0"
+	fi
 	;;
 
 *)
