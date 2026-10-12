@@ -1,16 +1,18 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 
 /// How see-through the window is. Stored in UserDefaults, switchable from
-/// the View menu.
-enum GlassLevel: Int, CaseIterable, Identifiable {
+/// the View menu. iOS has no see-through windows and always draws cards.
+public enum GlassLevel: Int, CaseIterable, Identifiable {
     case clear = 0      // maximum transparency, almost no card fills
     case light = 1      // light frost
     case solid = 2      // ordinary opaque window
 
-    var id: Int { rawValue }
+    public var id: Int { rawValue }
 
-    var title: String {
+    public var title: String {
         switch self {
         case .clear: return "Прозрачный"
         case .light: return "Лёгкое стекло"
@@ -18,6 +20,7 @@ enum GlassLevel: Int, CaseIterable, Identifiable {
         }
     }
 
+    #if os(macOS)
     var material: NSVisualEffectView.Material {
         switch self {
         case .clear: return .fullScreenUI
@@ -25,6 +28,7 @@ enum GlassLevel: Int, CaseIterable, Identifiable {
         case .solid: return .windowBackground
         }
     }
+    #endif
 
     /// Card fill opacity. Clear mode keeps only a hairline so the content
     /// floats on the glass; solid mode gets a normal grouped background.
@@ -44,12 +48,13 @@ enum GlassLevel: Int, CaseIterable, Identifiable {
         }
     }
 
-    static let key = "glassLevel"
+    public static let key = "glassLevel"
     static var current: GlassLevel {
         GlassLevel(rawValue: UserDefaults.standard.integer(forKey: key)) ?? .clear
     }
 }
 
+#if os(macOS)
 /// Window-wide frosted background: the desktop shows through the whole
 /// window, the sidebar and the detail area alike.
 struct GlassBackground: NSViewRepresentable {
@@ -102,6 +107,7 @@ struct WindowChrome: NSViewRepresentable {
         w.toolbar?.showsBaselineSeparator = false
     }
 }
+#endif
 
 extension View {
     /// Card chrome shared by every page. One flat fill and a hairline, no
@@ -109,6 +115,15 @@ extension View {
     /// "texture" on screen.
     func glassCard(cornerRadius: CGFloat = 12) -> some View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius))
+    }
+
+    /// The page background behind the cards.
+    func pageBackground() -> some View {
+        #if os(iOS)
+        background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        #else
+        self
+        #endif
     }
 }
 
@@ -119,8 +134,14 @@ private struct GlassCardModifier: ViewModifier {
     private var level: GlassLevel { GlassLevel(rawValue: levelRaw) ?? .clear }
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        content.background(
+            Color(uiColor: .secondarySystemGroupedBackground),
+            in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
+        )
+        #else
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return content
+        content
             .background {
                 if level == .solid {
                     shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
@@ -129,5 +150,52 @@ private struct GlassCardModifier: ViewModifier {
                 }
             }
             .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
+        #endif
+    }
+}
+
+/// Side by side on a Mac or an iPad, stacked on a phone.
+struct AdaptiveStack<Content: View>: View {
+    var spacing: CGFloat = 16
+    @ViewBuilder var content: Content
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+
+    var body: some View {
+        let layout = isCompact
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: spacing))
+        layout { content }
+    }
+
+    private var isCompact: Bool {
+        #if os(iOS)
+        sizeClass == .compact
+        #else
+        false
+        #endif
+    }
+}
+
+extension View {
+    /// Passwords, addresses and names: no auto-capitalisation or correction.
+    func plainInput() -> some View {
+        #if os(iOS)
+        textInputAutocapitalization(.never).autocorrectionDisabled()
+        #else
+        self
+        #endif
+    }
+}
+
+extension EnvironmentValues {
+    /// True on an iPhone-width layout.
+    var isCompactWidth: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
     }
 }

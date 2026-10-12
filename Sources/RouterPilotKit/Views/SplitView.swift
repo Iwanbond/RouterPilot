@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SplitView: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
     @State private var tab = 0
     @State private var directDraft: [String] = []
     @State private var vpnDraft: [String] = []
@@ -21,8 +22,8 @@ struct SplitView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(maxWidth: 420)
-                Spacer()
-                if let t = service.devicesRefreshedAt {
+                Spacer(minLength: 0)
+                if !compact, let t = service.devicesRefreshedAt {
                     Text("обновлено " + t.formatted(date: .omitted, time: .standard))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -77,7 +78,11 @@ struct SplitView: View {
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения устройства сбрасываются, на устройстве достаточно обновить страницу.")
+                    #if os(iOS)
+                    Text("Имя устройства можно поменять долгим нажатием — заодно за ним закрепится адрес.")
+                    #else
                     Text("Имя устройства можно поменять по двойному щелчку — заодно за ним закрепится адрес.")
+                    #endif
                 }
                 .textCase(nil)
                 .padding(.bottom, 6)
@@ -102,7 +107,7 @@ struct SplitView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д.")
                     .font(.callout).foregroundStyle(.secondary)
-                HStack(alignment: .top, spacing: 16) {
+                AdaptiveStack {
                     domainList(
                         title: "Напрямую, мимо VPN",
                         icon: "arrow.up.right", tint: .orange,
@@ -155,6 +160,11 @@ struct SplitView: View {
                 TextField("example.com", text: field)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { add(field, to: draft) }
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    #endif
                 Button("Добавить") { add(field, to: draft) }
                     .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
             }
@@ -231,65 +241,106 @@ struct SplitView: View {
 /// One LAN device: name (editable), address, direct/VPN switch, internet switch.
 private struct DeviceRow: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
     let device: LANDevice
     @State private var editing = false
     @State private var nameDraft = ""
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundStyle(iconColor)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                if editing {
-                    TextField("Имя (латиница)", text: $nameDraft, onCommit: commit)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(maxWidth: 220)
-                        .onExitCommand { editing = false }
-                } else {
-                    HStack(spacing: 6) {
-                        Text(device.displayName)
-                            .foregroundStyle(device.blocked ? .secondary : .primary)
-                        if !device.online {
-                            Text("не в сети").font(.caption2).foregroundStyle(.secondary)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
-                        }
-                    }
-                    .onTapGesture(count: 2) {
-                        guard !device.mac.isEmpty else { return }
-                        nameDraft = device.displayName == "Без имени" ? "" : device.name
-                        editing = true
-                    }
+        Group {
+            if compact {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) { iconView; nameBlock; Spacer(minLength: 0) }
+                    HStack(spacing: 12) { bypassSwitch; Spacer(minLength: 0); internetSwitch }
+                        .padding(.leading, 32)
                 }
-                Text("\(device.ip)" + (device.mac.isEmpty ? "" : "  ·  \(device.mac)"))
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
-            }
-            Spacer()
-            HStack(spacing: 6) {
-                Toggle("Напрямую", isOn: Binding(
-                    get: { device.bypass },
-                    set: { on in Task { await service.setBypass(device, on: on) } }
-                ))
-                .toggleStyle(.switch).labelsHidden()
-                Text(device.bypass ? "напрямую" : "через VPN")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(width: 80, alignment: .leading)
-            }
-            HStack(spacing: 6) {
-                Toggle("Интернет", isOn: Binding(
-                    get: { !device.blocked },
-                    set: { on in Task { await service.setBlocked(device, on: !on) } }
-                ))
-                .toggleStyle(.switch).labelsHidden()
-                .tint(.green)
-                Text(device.blocked ? "интернет выкл." : "интернет вкл.")
-                    .font(.callout).foregroundStyle(device.blocked ? .red : .secondary)
-                    .frame(width: 96, alignment: .leading)
+            } else {
+                HStack(spacing: 12) {
+                    iconView
+                    nameBlock
+                    Spacer()
+                    bypassSwitch
+                    internetSwitch
+                }
             }
         }
         .disabled(service.isBusy)
         .padding(.vertical, 3)
+        #if os(iOS)
+        .contextMenu {
+            if !device.mac.isEmpty {
+                Button("Переименовать", systemImage: "pencil") { startEditing() }
+            }
+        }
+        #endif
+    }
+
+    private var iconView: some View {
+        Image(systemName: icon)
+            .foregroundStyle(iconColor)
+            .frame(width: 20)
+    }
+
+    private var nameBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if editing {
+                TextField("Имя (латиница)", text: $nameDraft, onCommit: commit)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 220)
+                    #if os(macOS)
+                    .onExitCommand { editing = false }
+                    #else
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    #endif
+            } else {
+                HStack(spacing: 6) {
+                    Text(device.displayName)
+                        .foregroundStyle(device.blocked ? .secondary : .primary)
+                    if !device.online {
+                        Text("не в сети").font(.caption2).foregroundStyle(.secondary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
+                }
+                .onTapGesture(count: 2) { startEditing() }
+            }
+            Text("\(device.ip)" + (device.mac.isEmpty ? "" : "  ·  \(device.mac)"))
+                .font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+    }
+
+    private func startEditing() {
+        guard !device.mac.isEmpty else { return }
+        nameDraft = device.displayName == "Без имени" ? "" : device.name
+        editing = true
+    }
+
+    private var bypassSwitch: some View {
+        HStack(spacing: 6) {
+            Toggle("Напрямую", isOn: Binding(
+                get: { device.bypass },
+                set: { on in Task { await service.setBypass(device, on: on) } }
+            ))
+            .toggleStyle(.switch).labelsHidden()
+            Text(device.bypass ? "напрямую" : "через VPN")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(width: 80, alignment: .leading)
+        }
+    }
+
+    private var internetSwitch: some View {
+        HStack(spacing: 6) {
+            Toggle("Интернет", isOn: Binding(
+                get: { !device.blocked },
+                set: { on in Task { await service.setBlocked(device, on: !on) } }
+            ))
+            .toggleStyle(.switch).labelsHidden()
+            .tint(.green)
+            Text(device.blocked ? "интернет выкл." : "интернет вкл.")
+                .font(.callout).foregroundStyle(device.blocked ? .red : .secondary)
+                .frame(width: 96, alignment: .leading)
+        }
     }
 
     private var icon: String {

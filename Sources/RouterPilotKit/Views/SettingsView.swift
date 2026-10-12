@@ -13,16 +13,16 @@ struct SettingsView: View {
             if let s = service.settings {
                 VStack(alignment: .leading, spacing: 16) {
                     modeCard(s)
-                    HStack(alignment: .top, spacing: 16) {
+                    AdaptiveStack {
                         ForEach(s.radios) { r in
                             WiFiCard(radio: r)
                         }
                     }
-                    HStack(alignment: .top, spacing: 16) {
+                    AdaptiveStack {
                         routerCard(s)
                         guardCard(s)
                     }
-                    HStack(alignment: .top, spacing: 16) {
+                    AdaptiveStack {
                         AdminCard(settings: s)
                         DNSCard()
                     }
@@ -169,6 +169,7 @@ struct SettingsView: View {
                 HStack {
                     TextField("OpenWrt", text: $hostnameDraft)
                         .textFieldStyle(.roundedBorder)
+                        .plainInput()
                     Button("Сохранить") {
                         Task { await service.setHostname(hostnameDraft) }
                     }
@@ -261,18 +262,19 @@ struct SettingsView: View {
 
     private func maintenanceCard(_ s: RouterSettings) -> some View {
         Card(title: "Обслуживание") {
-            HStack(spacing: 12) {
-                Button {
-                    Task { await service.restartWiFi() }
-                } label: {
-                    Label("Перезапустить Wi‑Fi", systemImage: "wifi")
-                }
-                Button(role: .destructive) {
-                    confirmReboot = true
-                } label: {
-                    Label("Перезагрузить роутер", systemImage: "power")
-                }
-                Spacer()
+            let wifi = Button {
+                Task { await service.restartWiFi() }
+            } label: {
+                Label("Перезапустить Wi‑Fi", systemImage: "wifi")
+            }
+            let reboot = Button(role: .destructive) {
+                confirmReboot = true
+            } label: {
+                Label("Перезагрузить роутер", systemImage: "power")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { wifi; reboot; Spacer() }
+                VStack(alignment: .leading, spacing: 10) { wifi; reboot }
             }
             .disabled(service.isBusy)
             Text("Перезапуск Wi‑Fi занимает несколько секунд и обрывает беспроводные устройства. Перезагрузка роутера — около минуты без интернета.")
@@ -367,6 +369,7 @@ private struct AdminCard: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
+            .plainInput()
             if showsToggle {
                 Button {
                     show.toggle()
@@ -464,6 +467,9 @@ private struct DNSCard: View {
             HStack {
                 TextField("адрес, например 1.1.1.1", text: field)
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 200)
+                    #if os(iOS)
+                    .keyboardType(.numbersAndPunctuation)
+                    #endif
                     .onSubmit { add(field, items) }
                 Button("Добавить") { add(field, items) }
                     .disabled(field.wrappedValue.isEmpty)
@@ -537,13 +543,13 @@ private struct WiFiCard: View {
                 .toggleStyle(.switch)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Название сети").font(.caption).foregroundStyle(.secondary)
-                TextField("Название", text: $draft.ssid).textFieldStyle(.roundedBorder)
+                TextField("Название", text: $draft.ssid).textFieldStyle(.roundedBorder).plainInput()
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("Пароль").font(.caption).foregroundStyle(.secondary)
                 HStack {
                     if showKey {
-                        TextField("Не меньше 8 символов", text: $draft.key).textFieldStyle(.roundedBorder)
+                        TextField("Не меньше 8 символов", text: $draft.key).textFieldStyle(.roundedBorder).plainInput()
                     } else {
                         SecureField("Не меньше 8 символов", text: $draft.key).textFieldStyle(.roundedBorder)
                     }

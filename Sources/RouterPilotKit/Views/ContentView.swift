@@ -20,12 +20,137 @@ enum Page: String, CaseIterable, Identifiable {
         case .connection: return "wifi.router"
         }
     }
+
+    /// Tab bar and navigation bar title on iOS.
+    var shortTitle: String {
+        switch self {
+        case .split: return "Маршруты"
+        case .settings: return "Роутер"
+        default: return rawValue
+        }
+    }
+
+    @MainActor @ViewBuilder
+    var content: some View {
+        switch self {
+        case .status: StatusView()
+        case .keys: KeysView()
+        case .split: SplitView()
+        case .settings: SettingsView()
+        case .journal: JournalView()
+        case .connection: ConnectView()
+        }
+    }
+
+    @MainActor
+    func reload(_ service: RouterService) async {
+        switch self {
+        case .status: await service.refresh()
+        case .keys: await service.loadKeys(); await service.refresh()
+        case .split: await service.loadSplit()
+        case .settings: await service.loadSettings(); await service.loadDNS()
+        case .journal: await service.loadJournal()
+        case .connection: break
+        }
+    }
 }
 
+public struct ContentView: View {
+    public init() {}
+
+    public var body: some View {
+        #if os(iOS)
+        MobileRoot()
+        #else
+        DesktopRoot()
+        #endif
+    }
+}
+
+#if os(iOS)
+/// Tabs on a phone, a sidebar on an iPad. Connection lives in a sheet behind
+/// the status button in every navigation bar.
+private struct MobileRoot: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var page: Page = .status
+    @State private var showConnection = false
+
+    private static let tabs: [Page] = [.status, .keys, .split, .settings, .journal]
+
+    var body: some View {
+        TabView(selection: $page) {
+            ForEach(Self.tabs) { p in
+                Tab(p.shortTitle, systemImage: p.icon, value: p) {
+                    MobilePage(page: p, showConnection: $showConnection)
+                }
+            }
+        }
+        .tabViewStyle(.sidebarAdaptable)
+        .sheet(isPresented: $showConnection) {
+            NavigationStack {
+                ConnectView()
+                    .pageBackground()
+                    .navigationTitle("Подключение")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Готово") { showConnection = false }
+                        }
+                    }
+            }
+        }
+        .onChange(of: service.connection) { _, new in
+            // Only the very first failure (nothing loaded yet) opens the
+            // connection sheet. A hiccup mid-session stays where it is.
+            if case .failed = new, service.status == nil { showConnection = true }
+            if new == .connected, showConnection, !service.needsPassword { showConnection = false }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: service.didEnterBackground()
+            case .active: Task { await service.didBecomeActive() }
+            default: break
+            }
+        }
+    }
+}
+
+private struct MobilePage: View {
+    @Environment(RouterService.self) private var service
+    let page: Page
+    @Binding var showConnection: Bool
+
+    var body: some View {
+        NavigationStack {
+            page.content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .pageBackground()
+                .refreshable { await page.reload(service) }
+                .overlay(alignment: .bottom) { BusyBanner() }
+                .navigationTitle(page.shortTitle)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { showConnection = true } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(service.connection.color).frame(width: 8, height: 8)
+                                Text(service.connection == .connected ? service.host : service.connection.title)
+                                    .font(.footnote.weight(.medium))
+                            }
+                        }
+                        .accessibilityLabel("Подключение: \(service.connection.title)")
+                    }
+                }
+        }
+    }
+}
+#endif
+
+#if os(macOS)
 /// One sheet of glass for the whole window. The sidebar is drawn by hand so
 /// it shares the same background as the content instead of getting its own
 /// system material.
-struct ContentView: View {
+private struct DesktopRoot: View {
     @Environment(RouterService.self) private var service
     @State private var page: Page = .status
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
@@ -38,20 +163,11 @@ struct ContentView: View {
                 .fill(Color.primary.opacity(0.08))
                 .frame(width: 0.5)
                 .ignoresSafeArea()
-            Group {
-                switch page {
-                case .status: StatusView()
-                case .keys: KeysView()
-                case .split: SplitView()
-                case .settings: SettingsView()
-                case .journal: JournalView()
-                case .connection: ConnectView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .scrollContentBackground(.hidden)
-            .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
-            .overlay(alignment: .bottom) { BusyBanner() }
+            page.content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollContentBackground(.hidden)
+                .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
+                .overlay(alignment: .bottom) { BusyBanner() }
         }
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
@@ -122,7 +238,7 @@ private struct PageRefresh: View {
     var body: some View {
         if page != .connection {
             Button {
-                Task { await run() }
+                Task { await page.reload(service) }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .medium))
@@ -137,15 +253,16 @@ private struct PageRefresh: View {
             .padding(.trailing, 14)
         }
     }
+}
+#endif
 
-    private func run() async {
-        switch page {
-        case .status: await service.refresh()
-        case .keys: await service.loadKeys(); await service.refresh()
-        case .split: await service.loadSplit()
-        case .settings: await service.loadSettings(); await service.loadDNS()
-        case .journal: await service.loadJournal()
-        case .connection: break
+extension ConnectionState {
+    var color: Color {
+        switch self {
+        case .connected: return .green
+        case .connecting: return .yellow
+        case .disconnected: return .gray
+        case .failed: return .red
         }
     }
 }
@@ -155,21 +272,12 @@ struct ConnectionBadge: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            Circle().fill(service.connection.color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
                 Text(service.connection.title).font(.caption.weight(.medium))
                 Text(service.host).font(.caption2).foregroundStyle(.secondary)
             }
             Spacer()
-        }
-    }
-
-    private var color: Color {
-        switch service.connection {
-        case .connected: return .green
-        case .connecting: return .yellow
-        case .disconnected: return .gray
-        case .failed: return .red
         }
     }
 }

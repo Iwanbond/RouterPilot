@@ -47,11 +47,12 @@ struct SpeedChart: View {
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 170)
-                HStack(spacing: 16) {
-                    legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
-                    legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
-                    Spacer()
-                    Text("Приём — вверх, отдача — вниз. Обновляется каждые 3 с.").font(.caption).foregroundStyle(.secondary)
+                let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
+                let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
+                let note = Text("Приём — вверх, отдача — вниз. Обновляется каждые 3 с.").font(.caption).foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) { vpn; direct; Spacer(); note }
+                    VStack(alignment: .leading, spacing: 6) { vpn; direct; note }
                 }
             }
         }
@@ -70,6 +71,19 @@ struct SpeedChart: View {
             Circle().fill(c).frame(width: 8, height: 8)
             Text(t).font(.callout)
             Text(v).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Icon and title on a Mac, icon only on a phone.
+struct AdaptiveLabelStyle: LabelStyle {
+    @Environment(\.isCompactWidth) private var compact
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            configuration.icon
+        } else {
+            HStack(spacing: 4) { configuration.icon; configuration.title }
         }
     }
 }
@@ -117,12 +131,16 @@ struct LoadChart: View {
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 140)
-                HStack(spacing: 18) {
-                    stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
-                    stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
-                    stat("Соединений", last.map { "\($0.conns)" } ?? "—")
-                    stat("Устройств", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
-                    Spacer()
+                let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
+                let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
+                let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—")
+                let clients = stat("Устройств", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) { load; temp; conns; clients; Spacer() }
+                    Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                        GridRow { load; temp }
+                        GridRow { conns; clients }
+                    }
                 }
             }
         }
@@ -149,13 +167,14 @@ struct UsageChart: View {
                     Text("30 дней").tag(1)
                     Text("По месяцам").tag(2)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 280)
-                Spacer()
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                Spacer(minLength: 8)
                 Button {
                     Task { await service.loadUsage() }
                 } label: {
                     Label("Обновить", systemImage: "arrow.clockwise")
                 }
+                .labelStyle(AdaptiveLabelStyle())
                 .disabled(service.connection != .connected)
             }
             if let u = service.usage {
@@ -230,13 +249,16 @@ struct UsageChart: View {
         let a1 = u.totals["awg1"] ?? (0, 0)
         let vpn = (rx: a0.rx + a1.rx, tx: a0.tx + a1.tx)
         let direct = (rx: max(0, wan.rx - vpn.rx), tx: max(0, wan.tx - vpn.tx))
-        return HStack(spacing: 24) {
+        let columns = HStack(alignment: .top, spacing: 24) {
             total("Через VPN", vpn.rx, vpn.tx, .green)
             total("Напрямую", direct.rx, direct.tx, .orange)
             total("Всего", wan.rx, wan.tx, .secondary)
-            Spacer()
-            Text("С начала учёта. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
-                .font(.caption).foregroundStyle(.secondary).frame(maxWidth: 260)
+        }
+        let note = Text("С начала учёта. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
+            .font(.caption).foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 24) { columns; Spacer(); note.frame(maxWidth: 260) }
+            VStack(alignment: .leading, spacing: 8) { columns; note }
         }
     }
 

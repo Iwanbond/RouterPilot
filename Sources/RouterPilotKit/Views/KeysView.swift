@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// there; the app itself keeps nothing.
 struct KeysView: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .apply("awg1")
     @State private var pending: (config: AWGConfig, name: String)?
@@ -22,7 +23,7 @@ struct KeysView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 16) {
+                AdaptiveStack {
                     ForEach(service.status?.tunnels ?? placeholderTunnels) { t in
                         tunnelCard(t)
                     }
@@ -154,35 +155,23 @@ struct KeysView: View {
                 Text(loaded ? "Пока ничего не сохранено." : "Загружаю…").foregroundStyle(.secondary)
             }
             ForEach(service.savedKeys) { k in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Image(systemName: k.activeOn.isEmpty ? "doc.text" : "checkmark.seal.fill")
-                        .foregroundStyle(k.activeOn.isEmpty ? Color.secondary : Color.green)
-                        .frame(width: 18)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(k.title).fontWeight(.medium)
-                            ForEach(k.activeOn, id: \.self) { i in
-                                Text(i == "awg0" ? "основной" : "запасной")
-                                    .font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Color.green.opacity(0.18), in: Capsule())
-                            }
+                Group {
+                    if compact {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) { keyIcon(k); keyInfo(k) }
+                            HStack(spacing: 10) { keyActions(k) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .padding(.leading, 30)
                         }
-                        Text("\(k.endpoint)  ·  \(k.address)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            keyIcon(k)
+                            keyInfo(k)
+                            Spacer()
+                            keyActions(k)
+                        }
                     }
-                    Spacer()
-                    Button("→ основной") { confirmUse = (k, "awg0") }
-                        .disabled(k.activeOn.contains("awg0"))
-                    Button("→ запасной") { confirmUse = (k, "awg1") }
-                        .disabled(k.activeOn.contains("awg1"))
-                    Button {
-                        confirmDelete = k
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!k.activeOn.isEmpty)
-                    .help(k.activeOn.isEmpty ? "Удалить с роутера" : "Используется — удалить нельзя")
                 }
                 .disabled(service.connection != .connected || service.isBusy)
                 .padding(.vertical, 3)
@@ -196,6 +185,43 @@ struct KeysView: View {
             }
             .disabled(service.connection != .connected || service.isBusy)
         }
+    }
+
+    private func keyIcon(_ k: SavedKey) -> some View {
+        Image(systemName: k.activeOn.isEmpty ? "doc.text" : "checkmark.seal.fill")
+            .foregroundStyle(k.activeOn.isEmpty ? Color.secondary : Color.green)
+            .frame(width: 18)
+    }
+
+    private func keyInfo(_ k: SavedKey) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(k.title).fontWeight(.medium)
+                ForEach(k.activeOn, id: \.self) { i in
+                    Text(i == "awg0" ? "основной" : "запасной")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.green.opacity(0.18), in: Capsule())
+                }
+            }
+            Text("\(k.endpoint)  ·  \(k.address)").font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func keyActions(_ k: SavedKey) -> some View {
+        Button("→ основной") { confirmUse = (k, "awg0") }
+            .disabled(k.activeOn.contains("awg0"))
+        Button("→ запасной") { confirmUse = (k, "awg1") }
+            .disabled(k.activeOn.contains("awg1"))
+        Button {
+            confirmDelete = k
+        } label: {
+            Image(systemName: "trash")
+        }
+        .buttonStyle(.borderless)
+        .disabled(!k.activeOn.isEmpty)
+        .help(k.activeOn.isEmpty ? "Удалить с роутера" : "Используется — удалить нельзя")
     }
 
     // MARK: Helpers
@@ -259,7 +285,7 @@ struct ConfirmKeySheet: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                     GridRow {
                         Text(r.0).foregroundStyle(.secondary)
-                        Text(r.1).monospaced()
+                        Text(r.1).monospaced().lineLimit(2).truncationMode(.middle)
                     }
                 }
             }
@@ -274,6 +300,10 @@ struct ConfirmKeySheet: View {
             }
         }
         .padding(22)
+        #if os(macOS)
         .frame(width: 480)
+        #else
+        .presentationDetents([.medium, .large])
+        #endif
     }
 }

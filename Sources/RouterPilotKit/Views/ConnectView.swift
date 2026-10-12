@@ -18,6 +18,11 @@ struct ConnectView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(maxWidth: 260)
                                 .onSubmit { connect() }
+                                #if os(iOS)
+                                .keyboardType(.numbersAndPunctuation)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                #endif
                         }
                         GridRow {
                             Text("Пароль").foregroundStyle(.secondary)
@@ -32,6 +37,10 @@ struct ConnectView: View {
                                 .textFieldStyle(.roundedBorder)
                                 .frame(maxWidth: 260)
                                 .onSubmit { connect() }
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                #endif
                                 Button {
                                     showPassword.toggle()
                                 } label: {
@@ -41,6 +50,9 @@ struct ConnectView: View {
                             }
                         }
                     }
+                    #if os(iOS)
+                    Toggle("Запомнить пароль", isOn: $service.rememberPassword)
+                    #endif
                     HStack(spacing: 12) {
                         Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
                             .buttonStyle(.borderedProminent)
@@ -48,11 +60,21 @@ struct ConnectView: View {
                         if service.connection == .connected {
                             Button("Отключиться") { service.disconnect() }
                         }
+                        #if os(macOS)
                         Toggle("Запомнить пароль", isOn: $service.rememberPassword)
                             .toggleStyle(.checkbox)
+                        #endif
                         Spacer()
                     }
-                    if service.needsPassword {
+                    if service.hostKeyChanged {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Ключ SSH роутера изменился. Если вы перепрошивали или меняли роутер, доверьтесь новому ключу. Если нет — не подключайтесь из этой сети.", systemImage: "exclamationmark.shield")
+                                .foregroundStyle(.orange).font(.callout)
+                            Button("Доверять новому ключу") {
+                                Task { await service.trustNewHostKey() }
+                            }
+                        }
+                    } else if service.needsPassword {
                         Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «Войти».", systemImage: "lock")
                             .foregroundStyle(.orange).font(.callout)
                     } else if case .failed(let why) = service.connection {
@@ -77,7 +99,7 @@ struct ConnectView: View {
                         if service.isScanning { ProgressView().controlSize(.small) }
                     }
                     if service.discovered.isEmpty, !service.isScanning {
-                        Text("Проверяются шлюз этого Mac и обычные адреса роутеров.")
+                        Text(Self.scanHint)
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     ForEach(service.discovered) { r in
@@ -100,7 +122,7 @@ struct ConnectView: View {
                 }
 
                 Card(title: "Если роутер не находится") {
-                    Text("Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс.")
+                    Text(Self.notFoundHint)
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -112,6 +134,14 @@ struct ConnectView: View {
         }
         .onChange(of: service.password) { _, new in passwordField = new ?? "" }
     }
+
+    #if os(iOS)
+    private static let scanHint = "Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса роутеров."
+    private static let notFoundHint = "iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot."
+    #else
+    private static let scanHint = "Проверяются шлюз этого Mac и обычные адреса роутеров."
+    private static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
+    #endif
 
     private func connect() {
         let h = hostField.trimmingCharacters(in: .whitespaces)

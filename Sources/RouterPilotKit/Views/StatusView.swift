@@ -2,6 +2,7 @@ import SwiftUI
 
 struct StatusView: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
 
     var body: some View {
         ScrollView {
@@ -9,14 +10,14 @@ struct StatusView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
                     SpeedChart()
-                    HStack(alignment: .top, spacing: 16) {
+                    AdaptiveStack {
                         ForEach(s.tunnels) { t in
                             tunnelCard(t, active: s.activePath == t.id)
                         }
                     }
                     LoadChart()
                     UsageChart()
-                    HStack(alignment: .top, spacing: 16) {
+                    AdaptiveStack {
                         routerCard(s)
                         guardsCard(s)
                     }
@@ -44,11 +45,16 @@ struct StatusView: View {
                     Text(s.pathTitle).font(.title2.weight(.semibold))
                     Text(pathDetail(s)).foregroundStyle(.secondary)
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
-                    Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
+                if !compact {
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
+                        Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
+                    }
                 }
+            }
+            if compact {
+                row("Внешний адрес", s.exitIP.isEmpty ? "—" : s.exitIP)
             }
             if !s.forcedMode.isEmpty {
                 HStack(spacing: 8) {

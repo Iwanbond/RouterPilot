@@ -27,13 +27,15 @@ struct KeyApplyResult {
 
 @MainActor
 @Observable
-final class RouterService {
+public final class RouterService {
     var host: String = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1" {
         didSet { UserDefaults.standard.set(host, forKey: "routerHost") }
     }
     var connection: ConnectionState = .disconnected
     /// Set when the router refused a blank login: the Connect page asks for one.
     var needsPassword = false
+    /// Set when the router presents a different SSH host key than before.
+    var hostKeyChanged = false
     var password: String? = nil
     var rememberPassword: Bool = UserDefaults.standard.object(forKey: "rememberPassword") as? Bool ?? true {
         didSet { UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword") }
@@ -70,9 +72,41 @@ final class RouterService {
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
     private var ssh: SSHClient { SSHClient(host: host, password: password) }
+    private var backgroundedAt: Date?
 
-    func start() async {
+    public init() {}
+
+    public func start() async {
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        await connect()
+    }
+
+    #if os(iOS)
+    /// iOS freezes the app in the background and the router drops the idle
+    /// TCP session meanwhile. Start over with a fresh connection instead of
+    /// waiting for the stale one to time out.
+    public func didEnterBackground() {
+        backgroundedAt = Date()
+    }
+
+    public func didBecomeActive() async {
+        guard let since = backgroundedAt else { return }
+        backgroundedAt = nil
+        guard Date().timeIntervalSince(since) > 5 else { return }
+        SSHClient.dropAllConnections()
+        switch connection {
+        case .connected: await refresh()
+        case .failed where !needsPassword: await connect()
+        default: break
+        }
+    }
+    #endif
+
+    /// The router was reflashed or replaced: trust the key it presents now.
+    func trustNewHostKey() async {
+        SSHClient.forgetHostKey(host)
+        hostKeyChanged = false
+        note(.info, "Ключ роутера \(host) сброшен", "новый ключ будет запомнен при подключении")
         await connect()
     }
 
@@ -84,6 +118,7 @@ final class RouterService {
         connection = .connecting
         lastError = nil
         needsPassword = false
+        hostKeyChanged = false
         pollFailures = 0
         if let typed { password = typed.isEmpty ? nil : typed }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
@@ -106,6 +141,10 @@ final class RouterService {
                 note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
                 stopPolling()
                 return
+            }
+            if r.hostKeyChanged {
+                hostKeyChanged = true
+                throw SSHError.failed("Роутер \(host) предъявил другой ключ SSH, чем раньше. Так бывает после перепрошивки или замены роутера — или если в сети кто-то выдаёт себя за него.")
             }
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
@@ -612,7 +651,11 @@ final class RouterService {
     private func friendly(_ err: String) -> String {
         let e = err.trimmingCharacters(in: .whitespacesAndNewlines)
         if e.contains("No route to host") {
+            #if os(iOS)
+            return "Роутер не отвечает по адресу \(host). Проверьте, что iPhone подключён к Wi‑Fi роутера и что приложению разрешён доступ к локальной сети (Настройки → Конфиденциальность → Локальная сеть)."
+            #else
             return "Роутер не отвечает по адресу \(host). Проверьте, что Mac в сети роутера, и что к нему не подключены сразу два интерфейса в одной подсети."
+            #endif
         }
         if e.contains("current password is wrong") {
             return "Текущий пароль неверный."

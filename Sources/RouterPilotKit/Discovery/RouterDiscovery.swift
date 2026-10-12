@@ -9,10 +9,35 @@ struct DiscoveredRouter: Identifiable, Hashable {
     let sshOpen: Bool
 }
 
-/// Finds OpenWrt boxes on the LAN. Candidates are the Mac's default gateways
+/// Finds OpenWrt boxes on the LAN. Candidates are the default gateways
 /// plus a few addresses routers usually take. Port 22 is probed first, then
 /// the box is asked who it is over ssh.
 enum RouterDiscovery {
+    #if os(iOS)
+    /// iOS exposes no routing table to apps. The router is almost always the
+    /// first address of the Wi‑Fi subnet, so that is the guess.
+    static func gateways() -> [String] {
+        var found: [String] = []
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return [] }
+        defer { freeifaddrs(head) }
+        var cur = head
+        while let p = cur {
+            defer { cur = p.pointee.ifa_next }
+            let ifa = p.pointee
+            guard let addr = ifa.ifa_addr, let mask = ifa.ifa_netmask,
+                  addr.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: ifa.ifa_name).hasPrefix("en") else { continue }
+            let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            let nm = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            guard nm != 0, nm != .max else { continue }
+            let first = (ip & nm) + 1
+            let s = "\(first >> 24).\((first >> 16) & 0xff).\((first >> 8) & 0xff).\(first & 0xff)"
+            if !found.contains(s) { found.append(s) }
+        }
+        return found
+    }
+    #else
     static func gateways() -> [String] {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
@@ -32,6 +57,7 @@ enum RouterDiscovery {
         }
         return found
     }
+    #endif
 
     static func isIPv4(_ s: String) -> Bool {
         let parts = s.split(separator: ".")

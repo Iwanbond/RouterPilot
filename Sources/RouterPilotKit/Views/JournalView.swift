@@ -15,13 +15,14 @@ struct JournalView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(maxWidth: 360)
-                Spacer()
+                Spacer(minLength: 8)
                 if tab == 0 {
                     Button {
                         Task { await service.restartWatchdog() }
                     } label: {
                         Label("Перезапустить сторож", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    .labelStyle(AdaptiveLabelStyle())
                     .disabled(service.connection != .connected || service.isBusy)
                 } else {
                     Button {
@@ -29,6 +30,7 @@ struct JournalView: View {
                     } label: {
                         Label("Очистить", systemImage: "trash")
                     }
+                    .labelStyle(AdaptiveLabelStyle())
                     .disabled(service.activity.isEmpty)
                 }
             }

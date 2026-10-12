@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import RouterPilotSSH
+#endif
 
 struct SSHResult {
     let code: Int32
@@ -7,6 +10,7 @@ struct SSHResult {
 
     var ok: Bool { code == 0 }
     var authFailed: Bool { code == 255 && err.contains("Permission denied") }
+    var hostKeyChanged: Bool { code == 255 && err.contains("Host key verification failed") }
 }
 
 enum SSHError: LocalizedError {
@@ -21,24 +25,22 @@ enum SSHError: LocalizedError {
     }
 }
 
-/// Thin wrapper around the system `ssh`. The router runs Dropbear.
+/// Runs commands on the router as root. The router runs Dropbear.
 ///
-/// Authentication: with no password the client runs in BatchMode and relies
-/// on the router letting root in with a blank password. With a password it
-/// hands it to ssh through SSH_ASKPASS (ssh never reads a tty here), so the
-/// same code path works whether or not the router has a password set.
+/// Authentication: with no password the router must let root in with a blank
+/// password; with one, password authentication is used. The same code path
+/// works whether or not the router has a password set.
 ///
-/// Connections are multiplexed through a control socket: the first call opens
-/// the TCP/SSH session and keeps it, every following call rides on it and
-/// completes in tens of milliseconds instead of a full handshake. Transient
-/// failures are retried once.
+/// The connection is kept open and reused: the first call opens the TCP/SSH
+/// session, every following call rides on it and completes in tens of
+/// milliseconds instead of a full handshake. Transient failures are retried
+/// once.
+///
+/// macOS drives the system `ssh` through a control socket; iOS has no
+/// processes and uses the in-process client from RouterPilotSSH.
 struct SSHClient {
     let host: String
     var password: String? = nil
-
-    private var controlPath: String {
-        NSTemporaryDirectory() + "routerpilot-\(host).sock"
-    }
 
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true) async throws -> SSHResult {
         let r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout)
@@ -60,6 +62,24 @@ struct SSHClient {
         return r.out
     }
 
+    static func isTransient(_ err: String) -> Bool {
+        err.contains("No route to host")
+            || err.contains("Connection timed out")
+            || err.contains("Operation timed out")
+            || err.contains("Connection reset")
+            || err.contains("Connection closed")
+            || err.contains("Broken pipe")
+            || err.contains("mux_client")
+            || err.contains("control socket")
+    }
+}
+
+#if os(macOS)
+extension SSHClient {
+    private var controlPath: String {
+        NSTemporaryDirectory() + "routerpilot-\(host).sock"
+    }
+
     func dropMaster() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
@@ -70,15 +90,14 @@ struct SSHClient {
         p.waitUntilExit()
     }
 
-    static func isTransient(_ err: String) -> Bool {
-        err.contains("No route to host")
-            || err.contains("Connection timed out")
-            || err.contains("Operation timed out")
-            || err.contains("Connection reset")
-            || err.contains("Connection closed")
-            || err.contains("Broken pipe")
-            || err.contains("mux_client")
-            || err.contains("control socket")
+    static func forgetHostKey(_ host: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
+        p.arguments = ["-R", host]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        p.waitUntilExit()
     }
 
     // MARK: askpass
@@ -162,3 +181,39 @@ struct SSHClient {
         }
     }
 }
+#else
+extension SSHClient {
+    func dropMaster() {
+        SSHSessionPool.shared.drop(host: host)
+    }
+
+    static func dropAllConnections() {
+        SSHSessionPool.shared.dropAll()
+    }
+
+    static func forgetHostKey(_ host: String) {
+        SSHSessionPool.forgetHostKey(host: host)
+    }
+
+    /// Transport failures come back as exit code 255 with an OpenSSH-style
+    /// message, exactly like the system ssh reports them on macOS.
+    private func runOnce(_ command: String, stdin: Data?, connectTimeout: Int) async throws -> SSHResult {
+        do {
+            let r = try await SSHSessionPool.shared.run(
+                host: host,
+                password: password,
+                command: command,
+                stdin: stdin,
+                connectTimeout: connectTimeout
+            )
+            return SSHResult(
+                code: r.exitCode,
+                out: String(decoding: r.stdout, as: UTF8.self),
+                err: String(decoding: r.stderr, as: UTF8.self)
+            )
+        } catch {
+            return SSHResult(code: 255, out: "", err: error.localizedDescription)
+        }
+    }
+}
+#endif
