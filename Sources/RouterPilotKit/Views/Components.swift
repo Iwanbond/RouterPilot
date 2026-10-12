@@ -33,6 +33,36 @@ struct Bullet: View {
     }
 }
 
+/// An orange note and the Cancel/Apply buttons: one line when it fits, the
+/// note above the buttons on a narrow screen.
+struct ApplyBar<Buttons: View>: View {
+    var note: String?
+    @ViewBuilder var buttons: Buttons
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                noteText
+                Spacer()
+                buttons
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                noteText
+                HStack {
+                    Spacer()
+                    buttons
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var noteText: some View {
+        if let note {
+            Text(note).font(.callout).foregroundStyle(.orange)
+        }
+    }
+}
+
 /// Small caption above a control.
 struct FieldLabel: View {
     let text: String

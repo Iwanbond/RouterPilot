@@ -65,8 +65,14 @@ public final class RouterService {
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
     var adblock: AdblockStatus?
+    /// Applied changes the router will roll back unless confirmed in time.
+    var pendingConfirm: PendingChange?
+
+    /// How long the router waits for "keep" before restoring the old settings.
+    static let confirmSeconds = 90
 
     private var pollTask: Task<Void, Never>?
+    private var pendingTask: Task<Void, Never>?
     private var statsTask: Task<Void, Never>?
     private var successTask: Task<Void, Never>?
     private var pollFailures = 0
@@ -156,6 +162,7 @@ public final class RouterService {
             }
             connection = .connected
             note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
+            await syncPending(attempts: 1)
             await refresh()
             startPolling()
             startStats()
@@ -552,7 +559,7 @@ public final class RouterService {
         if !radio.encryption.isEmpty { body += "encryption=\(radio.encryption)\n" }
         body += "hidden=\(radio.hidden ? 1 : 0)\n"
         body += "txpower=\(radio.txpower)\n"
-        _ = await busy("Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
+        _ = await guarded(["wireless"], "Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
             _ = try await ssh.helper("set-wifi \(radio.id)", stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
             await loadSettings()
@@ -560,7 +567,7 @@ public final class RouterService {
     }
 
     func setHostname(_ name: String) async {
-        _ = await busy("Имя роутера: \(name)", "Меняю имя роутера…") {
+        _ = await guarded(["system"], "Имя роутера: \(name)", "Меняю имя роутера…") {
             _ = try await ssh.helper("set-hostname \(name)")
             await loadSettings()
             await refresh()
@@ -608,21 +615,21 @@ public final class RouterService {
     }
 
     func deleteLease(_ lease: StaticLease) async {
-        _ = await busy("\(lease.name): адрес \(lease.ip) больше не закреплён", "Снимаю закрепление…") {
+        _ = await guarded(["dhcp"], "\(lease.name): адрес \(lease.ip) больше не закреплён", "Снимаю закрепление…") {
             _ = try await ssh.helper("delete-lease \(lease.mac)")
             await loadLeases()
         }
     }
 
     func setDHCP(start: Int, limit: Int, lease: String) async {
-        _ = await busy("Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
+        _ = await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
             _ = try await ssh.helper("set-dhcp \(start) \(limit) \(lease)")
             await loadSettings()
         }
     }
 
     func setUPnP(_ on: Bool) async {
-        _ = await busy(on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
+        _ = await guarded(["upnpd"], on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
             _ = try await ssh.helper("set-upnp \(on ? "on" : "off")")
             await loadSettings()
         }
@@ -729,6 +736,88 @@ public final class RouterService {
             try? await Task.sleep(for: .seconds(5))
         }
         await connect()
+    }
+
+    // MARK: Safe apply
+
+    /// Runs a change that can cut the app off from the router (Wi‑Fi, DHCP…)
+    /// with an automatic rollback armed on the router first. The user then has
+    /// `confirmSeconds` to keep it; silence or a lost connection restores the
+    /// old settings.
+    @discardableResult
+    private func guarded(_ configs: [String], _ title: String, _ text: String, _ work: () async throws -> Void) async -> Bool {
+        let wasPending = pendingConfirm != nil
+        var armed = false
+        var dropped = false
+        let ok = await busy(title, text) {
+            _ = try await ssh.helper("safe-arm \(Self.confirmSeconds) \(configs.joined(separator: " "))", stdin: Data((title + "\n").utf8))
+            armed = true
+            do {
+                try await work()
+            } catch where SSHClient.isTransient(error.localizedDescription) {
+                // The change itself can drop the link (new Wi‑Fi settings).
+                dropped = true
+            }
+        }
+        if ok {
+            await syncPending(attempts: dropped ? 10 : 1)
+        } else if armed {
+            // The router rejected the values before changing anything.
+            if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
+        }
+        return ok
+    }
+
+    /// Reads what the router is waiting to roll back. Retries while the
+    /// connection comes back after a change.
+    func syncPending(attempts: Int) async {
+        for i in 0..<max(attempts, 1) {
+            if let out = try? await ssh.helper("safe-status") {
+                setPending(PendingChange.parse(out))
+                return
+            }
+            if i < attempts - 1 { try? await Task.sleep(for: .seconds(3)) }
+        }
+    }
+
+    func confirmPending() async {
+        guard let p = pendingConfirm else { return }
+        let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
+            let out = try await ssh.helper("safe-confirm")
+            if out.contains("nothing pending") {
+                throw SSHError.failed("Не успели: роутер уже вернул прежние настройки.")
+            }
+        }
+        setPending(nil)
+        if !ok { await reloadAfterRollback() }
+    }
+
+    func revertPending() async {
+        guard let p = pendingConfirm else { return }
+        _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
+            _ = try await ssh.helper("safe-rollback")
+        }
+        setPending(nil)
+        await reloadAfterRollback()
+    }
+
+    private func setPending(_ p: PendingChange?) {
+        pendingConfirm = p
+        pendingTask?.cancel()
+        guard let p else { return }
+        pendingTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(p.deadline.timeIntervalSinceNow, 0) + 3))
+            guard !Task.isCancelled, let self, self.pendingConfirm == p else { return }
+            self.pendingConfirm = nil
+            self.note(.info, "Роутер вернул прежние настройки", p.titles.joined(separator: "; ") + " — изменения не подтвердили вовремя")
+            await self.reloadAfterRollback()
+        }
+    }
+
+    private func reloadAfterRollback() async {
+        try? await Task.sleep(for: .seconds(3))
+        await loadSettings()
+        await loadLeases()
     }
 
     // MARK: Helpers

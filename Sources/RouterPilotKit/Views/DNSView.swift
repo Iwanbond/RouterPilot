@@ -45,9 +45,7 @@ private struct DNSCard: View {
                 }
                 Text("Несколько адресов в каждом списке — страховка: если один резолвер умрёт, остальные ответят, и сторож не примет это за мёртвый VPN. Когда оба туннеля лежат, все имена временно идут через российский список.")
                     .font(.caption).foregroundStyle(.secondary)
-                HStack {
-                    if dirty { Text("Есть несохранённые изменения").font(.callout).foregroundStyle(.orange) }
-                    Spacer()
+                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
                     Button("Отменить") { seed() }.disabled(!dirty)
                     Button("Применить") {
                         Task { await service.saveDNS(ru: ru, global: global) }
@@ -182,11 +180,7 @@ private struct AdblockCard: View {
                             }
                         }
                     }
-                    HStack {
-                        if enabled, picked.isEmpty {
-                            Text("Выберите хотя бы один список.").font(.callout).foregroundStyle(.orange)
-                        }
-                        Spacer()
+                    ApplyBar(note: enabled && picked.isEmpty ? "Выберите хотя бы один список." : nil) {
                         Button("Отменить") { seed() }.disabled(!dirty)
                         Button("Применить") {
                             let e = enabled, p = picked

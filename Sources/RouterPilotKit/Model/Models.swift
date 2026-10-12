@@ -468,6 +468,31 @@ struct RebootSchedule: Equatable {
     static let weekdays = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
 }
 
+/// Changes the router will undo by itself at `deadline` unless the user keeps them.
+struct PendingChange: Equatable {
+    var titles: [String]
+    var deadline: Date
+
+    /// Parses `safe-status`; nil when nothing is waiting for confirmation.
+    static func parse(_ s: String, now: Date = Date()) -> PendingChange? {
+        var armed = false
+        var remaining = 0
+        var titles: [String] = []
+        for line in s.split(separator: "\n") {
+            let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { continue }
+            switch parts[0] {
+            case "armed": armed = parts[1] == "1"
+            case "remaining": remaining = Int(parts[1]) ?? 0
+            case "title": titles.append(parts[1])
+            default: break
+            }
+        }
+        guard armed, remaining > 0 else { return nil }
+        return PendingChange(titles: titles, deadline: now.addingTimeInterval(TimeInterval(remaining)))
+    }
+}
+
 struct TimeZoneChoice: Identifiable, Hashable {
     let zonename: String
     let tz: String

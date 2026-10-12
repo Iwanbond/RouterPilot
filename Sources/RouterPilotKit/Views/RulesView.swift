@@ -162,11 +162,7 @@ struct RulesView: View {
                         draft: $vpnDraft, field: $newVPN
                     )
                 }
-                HStack {
-                    if dirty {
-                        Text("Есть несохранённые изменения").font(.callout).foregroundStyle(.orange)
-                    }
-                    Spacer()
+                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
                     Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
                         .disabled(!dirty)
                     Button("Сохранить на роутер") {

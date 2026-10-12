@@ -262,6 +262,7 @@ struct BusyBanner: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            SafeApplyBanner()
             if service.isBusy {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -300,6 +301,7 @@ struct BusyBanner: View {
         .animation(.default, value: service.isBusy)
         .animation(.default, value: service.lastError)
         .animation(.default, value: service.lastSuccess)
+        .animation(.default, value: service.pendingConfirm)
     }
 }
 
