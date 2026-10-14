@@ -76,9 +76,9 @@ struct MobileRoot: View {
     @State private var showConnection = false
     @State private var keyboardShown = false
 
-    /// The system tab bar shows up to accessibility (and UI tests) as one
-    /// opaque group, so a phone gets its own bar with a button per tab. An
-    /// iPad keeps the system sidebar.
+    /// The system tab bar (iOS 26–27) shows up to accessibility and UI tests
+    /// as one opaque group with no buttons in it, so a phone gets its own bar
+    /// with a button per tab. An iPad keeps the system sidebar.
     private var ownTabBar: Bool { sizeClass == .compact }
 
     var body: some View {
@@ -193,7 +193,7 @@ private struct MobileTabBar: View {
             }
         }
         .padding(4)
-        .modifier(TabBarGlass())
+        .floatingGlass(in: Capsule(), interactive: true)
         .padding(.horizontal, 16)
         .padding(.bottom, 2)
         .animation(.snappy(duration: 0.25), value: selection)
@@ -232,19 +232,6 @@ private struct MobileTabBar: View {
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityShowsLargeContentViewer {
             Label(t.title, systemImage: t.icon)
-        }
-    }
-}
-
-private struct TabBarGlass: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 26, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         }
     }
 }

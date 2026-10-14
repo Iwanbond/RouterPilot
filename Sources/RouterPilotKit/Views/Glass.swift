@@ -131,6 +131,16 @@ extension View {
         modifier(PagePadding())
     }
 
+    /// Chrome for things that float above the page: banners and the phone's
+    /// tab bar. Liquid Glass on iOS; the Mac keeps its frosted material.
+    func floatingGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        #if os(iOS)
+        glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        #else
+        background(.thinMaterial, in: shape)
+        #endif
+    }
+
     /// The page background behind the cards.
     func pageBackground() -> some View {
         #if os(iOS)

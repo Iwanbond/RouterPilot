@@ -43,7 +43,7 @@ struct SafeApplyBanner: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .padding(14)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .floatingGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .strokeBorder(Color.orange.opacity(0.5), lineWidth: 1)

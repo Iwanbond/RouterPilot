@@ -269,7 +269,7 @@ struct BusyBanner: View {
                     Text(service.busyText)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.thinMaterial, in: Capsule())
+                .floatingGlass(in: Capsule())
             }
             if let ok = service.lastSuccess, !service.isBusy {
                 HStack(spacing: 10) {
@@ -277,7 +277,7 @@ struct BusyBanner: View {
                     Text("Готово: \(ok)")
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.thinMaterial, in: Capsule())
+                .floatingGlass(in: Capsule())
                 .frame(maxWidth: 560)
             }
             if let err = service.lastError {
@@ -293,7 +293,7 @@ struct BusyBanner: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .floatingGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .frame(maxWidth: 560)
             }
         }
