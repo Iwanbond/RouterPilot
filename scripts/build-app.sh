@@ -33,6 +33,8 @@ grep -vE "org.swift.swiftpm" "$LOG" | tail -3
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/RouterPilot "$APP/Contents/MacOS/RouterPilot"
+# Package resources (router pictures) live in their own bundle.
+cp -R .build/release/RouterPilot_RouterPilotKit.bundle "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>

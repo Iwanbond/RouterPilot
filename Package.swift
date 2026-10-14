@@ -36,7 +36,8 @@ let package = Package(
             dependencies: [
                 .target(name: "RouterPilotSSH", condition: .when(platforms: [.iOS])),
             ],
-            path: "Sources/RouterPilotKit"
+            path: "Sources/RouterPilotKit",
+            resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "RouterPilot",
