@@ -91,13 +91,33 @@ struct RouterIdentityCard: View {
         .onChange(of: settings.zonename) { _, _ in seed() }
     }
 
-    private var zonePicker: some View {
-        Picker("", selection: $zoneDraft) {
+    @ViewBuilder private var zonePicker: some View {
+        let picker = Picker("Часовой пояс", selection: $zoneDraft) {
             ForEach(zoneOptions) { z in
                 Text(z.title).tag(Optional(z))
             }
         }
-        .labelsHidden()
+        #if os(iOS)
+        // The menu picker's own label wraps a long name but keeps the height
+        // of one line, so the second line ran over the hint below.
+        Menu {
+            picker.pickerStyle(.inline)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(zoneDraft?.title ?? "Выберите")
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .imageScale(.small)
+            }
+        }
+        .accessibilityLabel("Часовой пояс")
+        .accessibilityValue(zoneDraft?.title ?? "")
+        .accessibilityIdentifier("router.timeZone")
+        #else
+        picker.labelsHidden()
+        #endif
     }
 
     private var applyZone: some View {
