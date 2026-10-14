@@ -68,10 +68,10 @@ struct DesktopDevices: View {
             }
             HStack(spacing: 0) {
                 sourceList
-                    .frame(width: 210)
+                    .frame(width: 205)
                 hairline
                 deviceList
-                    .frame(width: 270)
+                    .frame(width: 250)
                 hairline
                 detail
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -167,11 +167,15 @@ struct DesktopDevices: View {
                 if source == .all {
                     let online = shown.filter(\.online)
                     let offline = shown.filter { !$0.online }
+                    // Plain rows rather than sections: pinned section
+                    // headers get an opaque bar that hides the glass.
                     if !online.isEmpty {
-                        Section("В сети · \(online.count)") { ForEach(online) { row($0) } }
+                        groupTitle("В сети · \(online.count)")
+                        ForEach(online) { row($0) }
                     }
                     if !offline.isEmpty {
-                        Section("Не в сети · \(offline.count)") { ForEach(offline) { row($0) } }
+                        groupTitle("Не в сети · \(offline.count)")
+                        ForEach(offline) { row($0) }
                     }
                 } else {
                     ForEach(shown) { row($0) }
@@ -266,6 +270,15 @@ struct DesktopDevices: View {
         }
     }
 
+    private func groupTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.top, 6)
+            .listRowSeparator(.hidden)
+            .selectionDisabled()
+    }
+
     private func row(_ d: LANDevice) -> some View {
         HStack(spacing: 8) {
             Circle()
@@ -329,7 +342,7 @@ struct DesktopDevices: View {
 }
 
 /// Everything about one device and every action on it.
-private struct DesktopDeviceDetail: View {
+struct DesktopDeviceDetail: View {
     @Environment(RouterService.self) private var service
     let device: LANDevice
     @State private var renaming = false
@@ -500,32 +513,10 @@ private struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: "Интернет") {
-            Toggle(isOn: Binding(
-                get: { d.bypass },
-                set: { on in Task { await service.setBypass(d, on: on) } }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Напрямую, мимо VPN")
-                    Text("Устройство целиком идёт через провайдера, мимо туннеля.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(.orange)
-            .accessibilityIdentifier("device.bypass")
-            Toggle(isOn: Binding(
-                get: { !d.blocked },
-                set: { on in Task { await service.setBlocked(d, on: !on) } }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Доступ в интернет")
-                    Text("Без него остаётся только домашняя сеть.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-            .tint(.green)
-            .accessibilityIdentifier("device.internet")
+            switchRow("Напрямую, мимо VPN", "Устройство целиком идёт через провайдера, мимо туннеля.", tint: .orange, id: "device.bypass",
+                      isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
+            switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
+                      isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
             Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
                 .font(.caption).foregroundStyle(.secondary)
             if d.blocked, d.blockedBy == "ip" {
@@ -534,6 +525,22 @@ private struct DesktopDeviceDetail: View {
             }
         }
         .disabled(service.isBusy)
+    }
+
+    /// Title and hint on the left, the switch at the card's right edge.
+    private func switchRow(_ title: String, _ hint: String, tint: Color, id: String, isOn: Binding<Bool>) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(hint).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .tint(tint)
+                .accessibilityIdentifier(id)
+        }
     }
 
     // MARK: Forget

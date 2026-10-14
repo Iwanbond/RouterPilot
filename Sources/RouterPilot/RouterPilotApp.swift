@@ -11,7 +11,7 @@ struct RouterPilotApp: App {
         WindowGroup("RouterPilot") {
             ContentView()
                 .environment(service)
-                .frame(minWidth: 860, minHeight: 560)
+                .frame(minWidth: 980, minHeight: 560)
                 .task { await service.start() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     Task { await service.didWake() }
