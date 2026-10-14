@@ -403,6 +403,7 @@ private struct DeviceRow: View {
 /// Old blocks keyed by IP, and the button that moves them onto MACs.
 struct BlockMigrationBanner: View {
     @Environment(RouterService.self) private var service
+    @State private var confirm = false
 
     var body: some View {
         let list = service.devicesBlockedByIP
@@ -415,10 +416,29 @@ struct BlockMigrationBanner: View {
             .font(.callout)
             Text("Такая блокировка слетит, если роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Перевести на MAC") { Task { await service.migrateBlocks() } }
+            Button("Перевести на MAC…") { confirm = true }
                 .disabled(service.isBusy || service.connection != .connected)
                 .accessibilityIdentifier("devices.migrateBlocks")
         }
+        .confirmationDialog(list.count == 1 ? "Перевести блокировку на MAC?" : "Перевести блокировки на MAC?",
+                            isPresented: $confirm, titleVisibility: .visible) {
+            Button("Перевести") { Task { await service.migrateBlocks() } }
+                .accessibilityIdentifier("devices.migrateBlocks.confirm")
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text(Self.summary(list))
+        }
+    }
+
+    static func summary(_ list: [LANDevice]) -> String {
+        let lines = list.map { d in
+            d.mac.isEmpty
+                ? "• \(d.displayName) (\(d.ip)): MAC неизвестен, останется по IP"
+                : "• \(d.displayName): \(d.ip) → \(d.mac)"
+        }
+        return "Интернет останется выключенным, но роутер будет узнавать устройство по MAC-адресу, а не по IP:\n\n"
+            + lines.joined(separator: "\n")
+            + "\n\nВключить интернет потом можно как обычно — переключателем «Интернет» у устройства."
     }
 }
 
