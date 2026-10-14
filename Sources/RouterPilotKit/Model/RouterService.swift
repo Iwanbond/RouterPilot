@@ -473,25 +473,6 @@ public final class RouterService {
         }
     }
 
-    // MARK: Command journal
-
-    /// Newest `lines` entries of the router's helper journal, oldest first:
-    /// "time | client=ios|mac|cron|router|unknown | ip=… | cmd=… | args=…".
-    func loadCommandLog(lines: Int = 200) async -> String? {
-        do {
-            return try await ssh.helper("cmdlog", String(min(max(lines, 1), 1200)))
-        } catch {
-            fail("Журнал команд", error)
-            return nil
-        }
-    }
-
-    func clearCommandLog() async {
-        _ = await busy("Журнал команд очищен", "Очищаю журнал команд…") {
-            _ = try await ssh.helper("cmdlog-clear")
-        }
-    }
-
     // MARK: Device limits
 
     func loadLimits() async {
