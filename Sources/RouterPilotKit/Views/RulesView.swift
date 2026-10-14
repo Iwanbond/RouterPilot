@@ -16,45 +16,10 @@ struct DevicesView: View {
     }
 
     #if os(iOS)
+    /// A phone reaches devices through the Network tab; this is its
+    /// "all devices" list with search.
     private var mobileBody: some View {
-        List {
-            if !service.devicesBlockedByIP.isEmpty {
-                Section { migrateBanner }
-            }
-            Section {
-                ForEach(shown) { d in
-                    DeviceRow(device: d)
-                }
-            } header: {
-                Text(summary).textCase(nil)
-            } footer: {
-                Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Удерживайте строку, чтобы дать своё имя; отключённое устройство можно забыть, смахнув строку влево.")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .searchable(text: $filter, prompt: "Имя, адрес или MAC")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Toggle("Только в сети", isOn: $onlineOnly)
-                } label: {
-                    Image(systemName: onlineOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                }
-                .accessibilityLabel("Фильтр")
-            }
-        }
-        .overlay {
-            if service.devices.isEmpty {
-                ContentUnavailableView("Список пуст", systemImage: "network", description: Text("Подключитесь к роутеру и потяните список вниз."))
-            } else if shown.isEmpty {
-                if filter.isEmpty {
-                    ContentUnavailableView("Никого нет в сети", systemImage: "network")
-                } else {
-                    ContentUnavailableView.search(text: filter)
-                }
-            }
-        }
-        .loadWhenConnected { await service.loadSplit() }
+        DeviceListScreen(group: .all)
     }
     #endif
 
@@ -101,21 +66,7 @@ struct DevicesView: View {
         .loadWhenConnected { await service.loadSplit() }
     }
 
-    private var migrateBanner: some View {
-        let list = service.devicesBlockedByIP
-        return VStack(alignment: .leading, spacing: 6) {
-            Label {
-                Text("Интернет выключен по IP-адресу: " + list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            .font(.callout)
-            Text("Такая блокировка слетит, если роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button("Перевести на MAC") { Task { await service.migrateBlocks() } }
-                .disabled(service.isBusy || service.connection != .connected)
-        }
-    }
+    private var migrateBanner: some View { BlockMigrationBanner() }
 
     static let namesNote = "Имя берётся из вашего имени для устройства, закрепления адреса, того, что устройство сообщило роутеру, или из Bonjour; своё имя хранится на роутере и видно на всех ваших устройствах. Время подключения роутер знает только для Wi‑Fi: для кабеля он его не записывает."
 
@@ -345,24 +296,8 @@ private struct DeviceRow: View {
             Button("Забыть", role: .destructive) { Task { await service.forgetDevice(device) } }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text(forgetWarning)
+            Text(device.forgetWarning)
         }
-    }
-
-    /// What else goes away with the device, so nothing surprises later.
-    private var forgetWarning: String {
-        var s = ["Устройство пропадёт из списка. Если оно снова подключится, то появится как новое."]
-        if !device.alias.isEmpty { s.append("Ваше имя «\(device.alias)» будет удалено.") }
-        if !device.staticName.isEmpty {
-            s.append("Закрепление адреса \(device.ip) («\(device.staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с роутер вернёт закрепление.")
-        }
-        if device.bypass {
-            s.append("Адрес \(device.ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через VPN.")
-        }
-        if !device.mac.isEmpty {
-            s.append("Если у устройства ещё осталась аренда адреса, роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду.")
-        }
-        return s.joined(separator: "\n\n")
     }
 
     private var iconView: some View {
@@ -414,12 +349,7 @@ private struct DeviceRow: View {
         var parts: [String] = []
         if let o = device.nameOrigin { parts.append(o) }
         if let l = device.linkTitle, device.online { parts.append(l) }
-        if device.online, let s = device.connectedSeconds, let since = device.connectedSince {
-            let day = Calendar.current.isDateInToday(since)
-                ? since.formatted(date: .omitted, time: .shortened)
-                : since.formatted(.dateTime.day().month(.abbreviated).hour().minute())
-            parts.append("подключено \(Format.age(s)), с \(day)")
-        }
+        if let s = device.sessionText { parts.append("подключено \(s)") }
         if device.online, let sig = device.signal { parts.append("\(sig) дБм") }
         if device.blocked, device.blockedBy == "ip" { parts.append("интернет выключен по IP") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -470,12 +400,68 @@ private struct DeviceRow: View {
 
     private func commit() {
         editing = false
-        let n = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        service.rename(device, draft: nameDraft)
+    }
+}
+
+/// Old blocks keyed by IP, and the button that moves them onto MACs.
+struct BlockMigrationBanner: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        let list = service.devicesBlockedByIP
+        VStack(alignment: .leading, spacing: 6) {
+            Label {
+                Text("Интернет выключен по IP-адресу: " + list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.callout)
+            Text("Такая блокировка слетит, если роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Перевести на MAC") { Task { await service.migrateBlocks() } }
+                .disabled(service.isBusy || service.connection != .connected)
+                .accessibilityIdentifier("devices.migrateBlocks")
+        }
+    }
+}
+
+extension LANDevice {
+    /// What else goes away with the device, so nothing surprises later.
+    var forgetWarning: String {
+        var s = ["Устройство пропадёт из списка. Если оно снова подключится, то появится как новое."]
+        if !alias.isEmpty { s.append("Ваше имя «\(alias)» будет удалено.") }
+        if !staticName.isEmpty {
+            s.append("Закрепление адреса \(ip) («\(staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с роутер вернёт закрепление.")
+        }
+        if bypass {
+            s.append("Адрес \(ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через VPN.")
+        }
+        if !mac.isEmpty {
+            s.append("Если у устройства ещё осталась аренда адреса, роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду.")
+        }
+        return s.joined(separator: "\n\n")
+    }
+
+    /// When the router tells the session length: "2 ч 5 мин, с 22:10".
+    var sessionText: String? {
+        guard online, let s = connectedSeconds, let since = connectedSince else { return nil }
+        let day = Calendar.current.isDateInToday(since)
+            ? since.formatted(date: .omitted, time: .shortened)
+            : since.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+        return "\(Format.age(s)), с \(day)"
+    }
+}
+
+extension RouterService {
+    /// Checks a typed device name and saves it; an unchanged draft is a no-op.
+    func rename(_ device: LANDevice, draft: String) {
+        let n = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard n != device.alias, !(device.alias.isEmpty && n == device.name) else { return }
         guard n.count <= 32, !n.contains("|") else {
-            service.lastError = "Имя устройства: до 32 символов, без «|»."
+            lastError = "Имя устройства: до 32 символов, без «|»."
             return
         }
-        Task { await service.renameDevice(device, to: n) }
+        Task { await renameDevice(device, to: n) }
     }
 }

@@ -1,18 +1,17 @@
 #if os(iOS)
 import SwiftUI
 
-/// Five tabs on a phone (a sidebar on an iPad), each a navigation stack of
-/// short screens. The Mac's thirteen pages map onto them: the overview and
-/// the device list on their own, the rest as rows inside VPN, Network and
-/// Router.
+/// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
+/// short screens. The Mac's thirteen pages map onto them: the overview on
+/// its own, the rest as rows inside VPN, Network and Router. Devices live
+/// in Network, under the Wi‑Fi band or cable they are on.
 enum MobileTab: String, Hashable, CaseIterable {
-    case overview, vpn, devices, network, router
+    case overview, vpn, network, router
 
     var title: String {
         switch self {
         case .overview: return "Обзор"
         case .vpn: return "VPN"
-        case .devices: return "Устройства"
         case .network: return "Сеть"
         case .router: return "Роутер"
         }
@@ -22,7 +21,6 @@ enum MobileTab: String, Hashable, CaseIterable {
         switch self {
         case .overview: return "gauge.with.dots.needle.33percent"
         case .vpn: return "lock.shield"
-        case .devices: return Page.devices.icon
         case .network: return "wifi"
         case .router: return "wifi.router"
         }
@@ -32,7 +30,12 @@ enum MobileTab: String, Hashable, CaseIterable {
 /// A screen pushed inside a tab.
 enum MobileRoute: Hashable {
     case page(Page)
+    /// A Wi‑Fi band with the devices on it.
     case wifiBand(Int)
+    case wifiSettings(Int)
+    case devices(DeviceGroup)
+    /// One device, by IP address.
+    case device(String)
     case password, leds, rebootSchedule, backup
 }
 
@@ -42,6 +45,7 @@ extension Page {
         case .traffic: return "Нагрузка и потребление"
         case .tunnels: return "Туннели"
         case .rules: return "Маршруты"
+        case .devices: return DeviceGroup.all.title
         case .lan: return "LAN"
         case .journal: return "Журнал"
         default: return rawValue
@@ -52,15 +56,14 @@ extension Page {
         switch self {
         case .status, .traffic: return .overview
         case .mode, .tunnels, .rules, .dns: return .vpn
-        case .devices: return .devices
-        case .wifi, .lan: return .network
+        case .devices, .wifi, .lan: return .network
         case .system, .diagnostics, .journal, .connection: return .router
         }
     }
 
     /// Shown as the root of its tab rather than pushed onto it.
     var isMobileTabRoot: Bool {
-        self == .status || self == .devices || self == .wifi
+        self == .status || self == .wifi
     }
 }
 
@@ -100,20 +103,12 @@ struct MobileRoot: View {
                 }
             }
             .accessibilityIdentifier("tab.vpn")
-            Tab(MobileTab.devices.title, systemImage: MobileTab.devices.icon, value: .devices) {
-                stack(.devices) {
-                    DevicesView()
-                        .mobileScreen("Устройства", root: true, showConnection: $showConnection) {
-                            await service.loadSplit()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.devices")
             Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
                 stack(.network) {
                     NetworkHome()
                         .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
                             await service.loadSettings()
+                            await service.loadSplit()
                         }
                 }
             }
@@ -307,9 +302,23 @@ private struct MobileDestination: View {
             pageView(p)
                 .mobileScreen(p.mobileTitle) { await p.reload(service) }
         case .wifiBand(let id):
-            WiFiBandScreen(id: id)
-                .mobileScreen(service.settings?.radios.first { $0.id == id }.map { "Wi‑Fi \($0.bandTitle)" } ?? "Wi‑Fi") {
+            WiFiNetworkScreen(id: id)
+                .mobileScreen(bandTitle(id)) {
                     await service.loadSettings()
+                    await service.loadSplit()
+                }
+        case .wifiSettings(let id):
+            WiFiBandScreen(id: id)
+                .mobileScreen("Настройки \(bandTitle(id))") {
+                    await service.loadSettings()
+                }
+        case .devices(let group):
+            DeviceListScreen(group: group)
+                .mobileScreen(group.title) { await service.loadSplit() }
+        case .device(let ip):
+            DeviceScreen(ip: ip)
+                .mobileScreen(service.devices.first { $0.ip == ip }?.displayName ?? "Устройство") {
+                    await service.loadSplit()
                 }
         case .password:
             SettingsCardScreen(icon: "key") { AdminCard(settings: $0) }
@@ -344,6 +353,10 @@ private struct MobileDestination: View {
         case .connection: ConnectView()
         }
     }
+
+    private func bandTitle(_ id: Int) -> String {
+        service.settings?.radios.first { $0.id == id }.map { "Wi‑Fi \($0.bandTitle)" } ?? "Wi‑Fi"
+    }
 }
 
 /// One card that needs router settings, alone on a screen.
@@ -367,7 +380,7 @@ private struct SettingsCardScreen<CardView: View>: View {
 // MARK: - Tab roots
 
 /// A row of a tab root: icon, title and a one-line summary of what is inside.
-private struct HomeRow: View {
+struct HomeRow: View {
     let title: String
     let icon: String
     var detail: String?
@@ -521,27 +534,45 @@ private struct VPNHome: View {
     }
 }
 
-/// Wi‑Fi bands straight on the root, the wired side and addresses below.
+/// Where devices are: each Wi‑Fi band, the cable, and those gone offline.
+/// The address settings sit next to the cable.
 private struct NetworkHome: View {
     @Environment(RouterService.self) private var service
 
     var body: some View {
+        let devices = service.devices
         List {
+            if !service.devicesBlockedByIP.isEmpty {
+                Section { BlockMigrationBanner() }
+            }
             Section("Wi‑Fi") {
                 if let radios = service.settings?.radios, !radios.isEmpty {
                     ForEach(radios) { r in
                         HomeLink(route: .wifiBand(r.id), id: "network.wifi.\(r.id)", title: "Wi‑Fi \(r.bandTitle)",
                                  icon: r.on ? "wifi" : "wifi.slash",
-                                 detail: r.on ? "\(r.ssid) · \(r.clients) устр." : "Выключена")
+                                 detail: r.on ? "\(r.ssid) · \(count(devices.filter { $0.online && $0.link == r.deviceLink }.count, fallback: r.clients))" : "Выключена")
                     }
                 } else {
                     Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
                         .foregroundStyle(.secondary)
                 }
             }
-            Section {
-                HomeLink(route: .page(.lan), id: "network.lan", title: "LAN", icon: Page.lan.icon,
+            Section("Кабель") {
+                HomeLink(route: .devices(.wired), id: "network.wired", title: DeviceGroup.wired.title,
+                         icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired))
+                HomeLink(route: .page(.lan), id: "network.lan", title: "LAN: адреса и DHCP", icon: Page.lan.icon,
                          detail: lanSummary)
+            }
+            Section("Устройства") {
+                if devices.contains(where: DeviceGroup.unknown.contains) {
+                    HomeLink(route: .devices(.unknown), id: "network.unknown", title: DeviceGroup.unknown.title,
+                             icon: DeviceGroup.unknown.icon, detail: devicesDetail(.unknown))
+                }
+                HomeLink(route: .devices(.offline), id: "network.offline", title: DeviceGroup.offline.title,
+                         icon: DeviceGroup.offline.icon, detail: devicesDetail(.offline))
+                HomeLink(route: .devices(.all), id: "network.allDevices", title: DeviceGroup.all.title,
+                         icon: DeviceGroup.all.icon,
+                         detail: devices.isEmpty ? "Поиск по имени, адресу и MAC" : "в сети \(devices.filter(\.online).count) из \(devices.count), поиск")
             }
             Section {
                 DisclosureGroup {
@@ -559,13 +590,34 @@ private struct NetworkHome: View {
             }
         }
         .listStyle(.insetGrouped)
-        .loadWhenConnected { await service.loadSettings() }
+        .loadWhenConnected {
+            await service.loadSettings()
+            if service.devices.isEmpty { await service.loadSplit() }
+        }
+    }
+
+    private func count(_ n: Int, fallback: Int) -> String {
+        let v = service.devices.isEmpty ? fallback : n
+        return "\(v) " + Self.plural(v, "устройство", "устройства", "устройств")
+    }
+
+    private func devicesDetail(_ g: DeviceGroup) -> String? {
+        guard !service.devices.isEmpty else { return nil }
+        let n = service.devices.filter(g.contains).count
+        return n == 0 ? "нет" : "\(n) " + Self.plural(n, "устройство", "устройства", "устройств")
+    }
+
+    static func plural(_ n: Int, _ one: String, _ few: String, _ many: String) -> String {
+        let m10 = n % 10, m100 = n % 100
+        if m10 == 1, m100 != 11 { return one }
+        if (2...4).contains(m10), !(12...14).contains(m100) { return few }
+        return many
     }
 
     private var lanSummary: String {
         guard let s = service.settings, !s.lanIP.isEmpty else { return "Раздача адресов, закреплённые адреса, UPnP" }
         let ip = s.lanIP.split(separator: "/").first.map(String.init) ?? s.lanIP
-        return "Роутер \(ip) · раздача адресов, UPnP"
+        return "Роутер \(ip) · закреплённые адреса, UPnP"
     }
 }
 

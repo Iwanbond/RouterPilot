@@ -1,0 +1,428 @@
+#if os(iOS)
+import SwiftUI
+
+/// Device lists of the Network tab that are not a Wi‑Fi band.
+enum DeviceGroup: String, Hashable {
+    case wired, unknown, offline, all
+
+    var title: String {
+        switch self {
+        case .wired: return "По кабелю"
+        case .unknown: return "Подключение не определено"
+        case .offline: return "Не в сети"
+        case .all: return "Все устройства"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .wired: return "cable.connector"
+        case .unknown: return "questionmark.circle"
+        case .offline: return "moon.zzz"
+        case .all: return Page.devices.icon
+        }
+    }
+
+    func contains(_ d: LANDevice) -> Bool {
+        switch self {
+        case .wired: return d.online && d.isWired
+        case .unknown: return d.online && d.link.isEmpty
+        case .offline: return !d.online
+        case .all: return true
+        }
+    }
+}
+
+extension WiFiRadio {
+    /// The value `LANDevice.link` has for devices on this band.
+    var deviceLink: String { "wifi" + band.prefix(1) }
+}
+
+extension Array where Element == LANDevice {
+    /// Named devices alphabetically, then the nameless ones by address.
+    var byName: [LANDevice] {
+        sorted { a, b in
+            switch (a.name.isEmpty, b.name.isEmpty) {
+            case (false, true): return true
+            case (true, false): return false
+            case (true, true): return a.ip.compare(b.ip, options: .numeric) == .orderedAscending
+            case (false, false): return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
+}
+
+/// One line of a device list: the name and, at most, a small status mark.
+struct DeviceNameRow: View {
+    let device: LANDevice
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
+                .frame(width: 8, height: 8)
+            Text(device.displayName)
+                .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            if device.blocked {
+                Image(systemName: "nosign").foregroundStyle(.red)
+            } else if device.bypass {
+                Image(systemName: "arrow.up.right").foregroundStyle(.orange)
+            }
+        }
+        .font(.body)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(device.displayName)
+        .accessibilityValue(accessibilityState)
+    }
+
+    private var accessibilityState: String {
+        var s = [device.online ? "в сети" : "не в сети"]
+        if device.blocked { s.append("интернет выключен") } else if device.bypass { s.append("напрямую") }
+        return s.joined(separator: ", ")
+    }
+}
+
+private struct DeviceLink: View {
+    let device: LANDevice
+
+    var body: some View {
+        NavigationLink(value: MobileRoute.device(device.ip)) {
+            DeviceNameRow(device: device)
+        }
+        .accessibilityIdentifier("device.\(device.ip)")
+    }
+}
+
+private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — идёт напрямую, мимо VPN; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им."
+
+/// Wired, offline, undetermined or all devices.
+struct DeviceListScreen: View {
+    @Environment(RouterService.self) private var service
+    let group: DeviceGroup
+    @State private var filter = ""
+
+    var body: some View {
+        List {
+            if group == .all, !service.devicesBlockedByIP.isEmpty {
+                Section { BlockMigrationBanner() }
+            }
+            if group == .all {
+                let online = shown.filter(\.online)
+                let offline = shown.filter { !$0.online }
+                if !online.isEmpty {
+                    Section("В сети · \(online.count)") { ForEach(online) { DeviceLink(device: $0) } }
+                }
+                if !offline.isEmpty {
+                    Section {
+                        ForEach(offline) { DeviceLink(device: $0) }
+                    } header: {
+                        Text("Не в сети · \(offline.count)")
+                    } footer: {
+                        Text(listLegend)
+                    }
+                }
+            } else if !shown.isEmpty {
+                Section {
+                    ForEach(shown) { DeviceLink(device: $0) }
+                } footer: {
+                    Text(footer)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .modifier(SearchIfAll(enabled: group == .all, text: $filter))
+        .overlay {
+            if service.devices.isEmpty {
+                PagePlaceholder(icon: group.icon)
+            } else if shown.isEmpty {
+                if filter.isEmpty {
+                    ContentUnavailableView(emptyTitle, systemImage: group.icon)
+                } else {
+                    ContentUnavailableView.search(text: filter)
+                }
+            }
+        }
+        .loadWhenConnected { if service.devices.isEmpty { await service.loadSplit() } }
+    }
+
+    private var shown: [LANDevice] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        return service.devices.filter { d in
+            group.contains(d)
+                && (q.isEmpty || d.displayName.lowercased().contains(q) || d.ip.contains(q) || d.mac.lowercased().contains(q))
+        }.byName
+    }
+
+    private var emptyTitle: String {
+        switch group {
+        case .wired: return "По кабелю никого нет"
+        case .unknown: return "Таких устройств нет"
+        case .offline: return "Все устройства в сети"
+        case .all: return "Список пуст"
+        }
+    }
+
+    private var footer: String {
+        switch group {
+        case .wired: return "Устройства, подключённые к портам роутера. Время подключения для кабеля роутер не записывает. " + listLegend
+        case .unknown: return "Роутер видит эти устройства в сети, но не знает, через какой порт или диапазон они подключены — например, они за другим коммутатором или точкой доступа. " + listLegend
+        case .offline: return "Устройства, которые роутер помнит, но которых сейчас нет в сети. Отключённое устройство можно забыть на его экране. " + listLegend
+        case .all: return listLegend
+        }
+    }
+}
+
+private struct SearchIfAll: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: "Имя, адрес или MAC")
+        } else {
+            content
+        }
+    }
+}
+
+/// One Wi‑Fi network: who is on it now, and the way to its settings.
+struct WiFiNetworkScreen: View {
+    @Environment(RouterService.self) private var service
+    let id: Int
+
+    var body: some View {
+        List {
+            if let r = service.settings?.radios.first(where: { $0.id == id }) {
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: r.on ? "wifi" : "wifi.slash")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(r.on ? Color.accentColor : .secondary)
+                            .frame(width: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(r.on ? r.ssid : "Сеть выключена").font(.headline)
+                            Text(r.on ? "Канал \(r.channel.isEmpty ? "авто" : r.channel)" : "Устройства к ней не подключатся")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .accessibilityElement(children: .combine)
+                }
+                if r.on {
+                    let list = service.devices.filter { $0.online && $0.link == r.deviceLink }.byName
+                    Section {
+                        if list.isEmpty {
+                            Text(service.devices.isEmpty ? "Загружаю…" : "Сейчас никто не подключён")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(list) { DeviceLink(device: $0) }
+                    } header: {
+                        Text("Подключены · \(list.count)")
+                    } footer: {
+                        if !list.isEmpty { Text(listLegend) }
+                    }
+                }
+                Section {
+                    NavigationLink(value: MobileRoute.wifiSettings(id)) {
+                        HomeRow(title: "Настройки сети", icon: "slider.horizontal.3",
+                                detail: "Название, пароль, канал, мощность")
+                    }
+                    .accessibilityIdentifier("network.band.settings")
+                }
+            } else {
+                PagePlaceholder(icon: "wifi")
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .loadWhenConnected {
+            if service.settings == nil { await service.loadSettings() }
+            if service.devices.isEmpty { await service.loadSplit() }
+        }
+    }
+}
+
+/// Everything about one device and every action on it.
+struct DeviceScreen: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.dismiss) private var dismiss
+    let ip: String
+    @State private var renaming = false
+    @State private var nameDraft = ""
+    @State private var askForget = false
+    @ScaledMetric(relativeTo: .largeTitle) private var badge: CGFloat = 64
+
+    private var device: LANDevice? { service.devices.first { $0.ip == ip } }
+
+    var body: some View {
+        if let d = device {
+            List {
+                header(d)
+                nameSection(d)
+                connectionSection(d)
+                internetSection(d)
+                if !d.online { forgetSection(d) }
+            }
+            .listStyle(.insetGrouped)
+            .disabled(service.isBusy)
+            .alert("Имя устройства", isPresented: $renaming) {
+                TextField(d.name.isEmpty ? "Своё имя" : d.name, text: $nameDraft)
+                Button("Сохранить") { service.rename(d, draft: nameDraft) }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("До 32 символов. Пустое поле вернёт автоматическое имя. Имя хранится на роутере и видно на всех ваших устройствах.")
+            }
+            .confirmationDialog("Забыть «\(d.displayName)»?", isPresented: $askForget, titleVisibility: .visible) {
+                Button("Забыть", role: .destructive) {
+                    Task {
+                        await service.forgetDevice(d)
+                        if device == nil { dismiss() }
+                    }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text(d.forgetWarning)
+            }
+        } else {
+            ContentUnavailableView("Устройства нет в списке", systemImage: Page.devices.icon,
+                                   description: Text("Его забыли или роутер его больше не видит."))
+        }
+    }
+
+    private func header(_ d: LANDevice) -> some View {
+        Section {
+            VStack(spacing: 8) {
+                Image(systemName: d.isWired ? "cable.connector" : (d.online ? "wifi" : "moon.zzz"))
+                    .font(.title.weight(.semibold))
+                    .foregroundStyle(d.online ? Color.accentColor : .secondary)
+                    .frame(width: badge, height: badge)
+                    .background((d.online ? Color.accentColor : Color.secondary).opacity(0.14), in: Circle())
+                Text(d.displayName)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                Text(statusLine(d))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .listRowBackground(Color.clear)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("device.header")
+        }
+    }
+
+    private func statusLine(_ d: LANDevice) -> String {
+        guard d.online else { return "Не в сети" }
+        var s = ["В сети"]
+        if let l = d.linkTitle { s.append(l) }
+        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("напрямую") }
+        return s.joined(separator: " · ")
+    }
+
+    private func nameSection(_ d: LANDevice) -> some View {
+        Section {
+            LabeledContent("Имя", value: d.displayName)
+            Button("Переименовать") {
+                nameDraft = d.alias.isEmpty ? d.name : d.alias
+                renaming = true
+            }
+            .disabled(d.mac.isEmpty)
+            .accessibilityIdentifier("device.rename")
+            if !d.alias.isEmpty {
+                Button("Вернуть автоматическое имя") {
+                    Task { await service.renameDevice(d, to: "") }
+                }
+                .accessibilityIdentifier("device.resetName")
+            }
+        } header: {
+            Text("Имя")
+        } footer: {
+            if d.mac.isEmpty {
+                Text("Роутер не знает MAC-адрес устройства, поэтому своё имя дать нельзя.")
+            } else if let o = d.nameOrigin {
+                Text(o.prefix(1).uppercased() + o.dropFirst() + ".")
+            } else if !d.alias.isEmpty {
+                Text("Ваше имя, хранится на роутере.")
+            }
+        }
+    }
+
+    private func connectionSection(_ d: LANDevice) -> some View {
+        Section {
+            LabeledContent("Сеть", value: d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? (d.online ? "не определена" : "—"))
+            if let s = d.sessionText {
+                LabeledContent("Подключено", value: s)
+            }
+            if d.online, let sig = d.signal {
+                LabeledContent("Сигнал", value: "\(sig) дБм · \(signalWord(sig))")
+            }
+            LabeledContent("IP-адрес") {
+                Text(d.ip).monospacedDigit().textSelection(.enabled)
+            }
+            LabeledContent("MAC-адрес") {
+                Text(d.mac.isEmpty ? "неизвестен" : d.mac).font(.body.monospaced()).textSelection(.enabled)
+            }
+        } header: {
+            Text("Подключение")
+        } footer: {
+            if d.randomMAC {
+                Text("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново.")
+            } else if d.online, d.isWired {
+                Text("Время подключения для кабеля роутер не записывает.")
+            }
+        }
+    }
+
+    private func signalWord(_ dbm: Int) -> String {
+        switch dbm {
+        case (-55)...: return "отличный"
+        case (-67)...: return "хороший"
+        case (-75)...: return "средний"
+        default: return "слабый"
+        }
+    }
+
+    private func internetSection(_ d: LANDevice) -> some View {
+        Section {
+            Toggle("Напрямую, мимо VPN", isOn: Binding(
+                get: { d.bypass },
+                set: { on in Task { await service.setBypass(d, on: on) } }
+            ))
+            .tint(.orange)
+            .accessibilityIdentifier("device.bypass")
+            Toggle("Доступ в интернет", isOn: Binding(
+                get: { !d.blocked },
+                set: { on in Task { await service.setBlocked(d, on: !on) } }
+            ))
+            .tint(.green)
+            .accessibilityIdentifier("device.internet")
+        } header: {
+            Text("Интернет")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("«Напрямую» — устройство целиком идёт мимо туннеля, через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                if d.blocked, d.blockedBy == "ip" {
+                    Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно в списке «Все устройства».")
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+
+    private func forgetSection(_ d: LANDevice) -> some View {
+        Section {
+            Button("Забыть устройство", role: .destructive) { askForget = true }
+                .disabled(d.blocked)
+                .accessibilityIdentifier("device.forget")
+        } footer: {
+            Text(d.blocked
+                 ? "Чтобы забыть устройство, сначала включите ему интернет."
+                 : "Роутер удалит всё, что о нём помнит. Если устройство подключится снова, оно появится как новое.")
+        }
+    }
+}
+#endif
