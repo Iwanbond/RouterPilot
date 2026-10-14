@@ -6,6 +6,14 @@ import Foundation
 enum RouterHelperScript {
     static let path = "/etc/vpnsplit/pilot.sh"
 
+    /// Fingerprint of `text` (FNV-1a). Cached answers from another helper
+    /// version are thrown away.
+    static let version: String = {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in text.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+        return String(h, radix: 16)
+    }()
+
     static let text = #"""
 #!/bin/sh
 # RouterPilot helper. Installed by the Mac app on connect.
@@ -20,6 +28,18 @@ FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
 SAFE_DIR=/tmp/pilot-safe
+
+# Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
+# installed packages, and the radios' band / country / on-off state (a radio
+# that is off lists no channels).
+caps_key() {
+	{
+		cat /etc/openwrt_version 2>/dev/null
+		uname -r
+		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status 2>/dev/null
+		uci -q show wireless | grep -E '^wireless\.radio[0-9]+\.(band|country|disabled)='
+	} | md5sum | cut -c1-12
+}
 
 valid_mac() {
 	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
@@ -340,11 +360,22 @@ status)
 	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && echo ru_probe=1 || echo ru_probe=0
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
 	[ -z "$dev" ] && dev=awg0
-	if [ "$dev" = wan ]; then
-		echo "exit_ip=$(curl -s -m 5 https://ifconfig.me)"
-	else
-		echo "exit_ip=$(curl -s -m 5 --interface $dev https://ifconfig.me)"
+	# The exit address only changes with the path or the tunnel's server;
+	# polling ifconfig.me every 20 s would cost a second on each status.
+	key="$dev|$(uci -q get network.${dev}_peer.endpoint_host)"
+	eip=""
+	if [ -f /tmp/pilot-exitip ]; then
+		read -r ekey ets eip < /tmp/pilot-exitip
+		{ [ "$ekey" = "$key" ] && [ $((now - ets)) -lt 300 ]; } || eip=""
 	fi
+	if [ -z "$eip" ]; then
+		case "$dev" in
+			wan|direct) eip=$(curl -s -m 5 https://ifconfig.me) ;;
+			*) eip=$(curl -s -m 5 --interface $dev https://ifconfig.me) ;;
+		esac
+		case "$eip" in *[!0-9a-f.:]*|"") eip="" ;; *) echo "$key $now $eip" > /tmp/pilot-exitip ;; esac
+	fi
+	echo "exit_ip=$eip"
 	;;
 
 devices)
@@ -881,7 +912,7 @@ settings)
 	echo "ssh_port=$(uci -q get dropbear.@dropbear[0].Port)"
 	echo "ssh_wan=$(uci -q get dropbear.@dropbear[0].Interface | grep -c wan)"
 	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
-	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	echo "caps_key=$(caps_key)"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		dis=$(uci -q get wireless.radio$r.disabled)
@@ -892,26 +923,37 @@ settings)
 		echo "wifi${r}_ssid=$(uci -q get wireless.default_radio$r.ssid)"
 		echo "wifi${r}_key=$(uci -q get wireless.default_radio$r.key)"
 		echo "wifi${r}_enc=$(uci -q get wireless.default_radio$r.encryption)"
-		echo "wifi${r}_clients=$(iwinfo phy$r-ap0 assoclist 2>/dev/null | grep -c 'dBm')"
+		echo "wifi${r}_clients=$(iw dev phy$r-ap0 station dump 2>/dev/null | grep -c '^Station')"
 		echo "wifi${r}_htmode=$(uci -q get wireless.radio$r.htmode)"
 		echo "wifi${r}_hidden=$(uci -q get wireless.default_radio$r.hidden)"
 		echo "wifi${r}_txpower=$(uci -q get wireless.radio$r.txpower)"
-		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
-		if [ -n "$p" ]; then
-			echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
-			echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
-		fi
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
-	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
 	sed -n 's/^\(INTERVAL\|FAILS_NEEDED\|OK_NEEDED\)=\([0-9]*\).*/wd_\1=\2/p' /etc/vpnsplit/failover.sh
 	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
+	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
+	;;
+
+caps)
+	# What the router is and can do. Changes only with firmware, packages or
+	# the radio setup (see caps_key), so the app keeps it between launches.
+	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
-	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
+	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
+	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
+	for r in 0 1; do
+		[ -n "$(uci -q get wireless.radio$r)" ] || continue
+		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+		[ -n "$p" ] || continue
+		echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
+		echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
+	done
 	;;
 
 leases)
