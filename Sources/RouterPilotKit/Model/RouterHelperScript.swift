@@ -16,6 +16,7 @@ SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
 BLOCK_MACS=/etc/vpnsplit/blocked-macs
+FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
 SAFE_DIR=/tmp/pilot-safe
@@ -197,6 +198,46 @@ write_block_nft() {
 	rm -f $T
 }
 
+# Mode "everything through VPN": runs after the RU / direct / mail marking
+# chains and takes the direct mark (0x200) off Russian addresses, so they
+# follow the tunnel default route like everything else. Still direct: mail
+# ports (the tunnel drops them), @direct4 (user "direct" names and PSN) and
+# devices switched to "direct" (routed by source address, not by mark). The
+# watchdog, failover and DNS rules are not touched.
+FULL_RULES='iifname != "br-lan" return
+meta mark != 0x200 return
+ip daddr @direct4 return
+tcp dport { 143, 465, 587, 993, 995 } return
+ip daddr @ru4 counter meta mark set 0x0'
+
+full_on() {
+	{
+		echo '# Managed by RouterPilot: mode "everything through VPN". Delete this'
+		echo '# file (or pick another mode in the app) to send Russian sites direct again.'
+		echo 'chain pilot_fullvpn {'
+		echo '	type filter hook prerouting priority -148; policy accept;'
+		echo "$FULL_RULES" | sed 's/^/	/'
+		echo '}'
+	} > $FULL_NFT.tmp && mv $FULL_NFT.tmp $FULL_NFT
+	T=/tmp/pilot-full.$$.nft
+	{
+		echo 'table inet fw4 {'
+		echo '	chain pilot_fullvpn { type filter hook prerouting priority -148; policy accept; }'
+		echo '}'
+		echo 'flush chain inet fw4 pilot_fullvpn'
+		echo "$FULL_RULES" | sed 's/^/add rule inet fw4 pilot_fullvpn /'
+	} > $T
+	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
+	rm -f $T
+}
+
+full_off() {
+	rm -f $FULL_NFT
+	if nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1; then
+		printf 'flush chain inet fw4 pilot_fullvpn\ndelete chain inet fw4 pilot_fullvpn\n' | nft -f - 2>/dev/null || fw4 reload >/dev/null 2>&1
+	fi
+}
+
 # True while the device is associated to Wi‑Fi or talks on the LAN.
 mac_online() {
 	for d in $(ls /sys/class/net/br-lan/brif/); do
@@ -270,6 +311,7 @@ status)
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
+	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(ps w | grep -c '[f]ailover.sh')"
 	echo "zapret=$(ps w | grep -c '[n]fqws2')"
@@ -822,7 +864,10 @@ restart-watchdog)
 
 settings)
 	f=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	case "$f" in awg0|awg1|wan|direct) echo "mode=$f" ;; *) echo "mode=auto" ;; esac
+	case "$f" in
+		awg0|awg1|wan|direct) echo "mode=$f" ;;
+		*) [ -f $FULL_NFT ] && echo "mode=full" || echo "mode=auto" ;;
+	esac
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "zonename=$(uci -q get system.@system[0].zonename)"
 	echo "timezone=$(uci -q get system.@system[0].timezone)"
@@ -1035,6 +1080,7 @@ diag)
 		# which marking set each address falls into.
 		ips=$(nslookup "$host" 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
 		echo "active=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1"
 		[ -n "$ips" ] || { echo "noresolve=1"; exit 0; }
 		for ip in $ips; do
 			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list
@@ -1058,15 +1104,25 @@ backup)
 	;;
 
 set-mode)
+	# auto  watchdog picks awg0 > awg1 > WAN+zapret; Russian sites direct
+	# full  the same watchdog, Russian sites through the tunnel as well
+	# awg0 | wan | direct  path pinned by hand, watchdog does not switch
+	# (A manual awg1 is no longer offered; the watchdog still honours an old
+	# /etc/vpnsplit/force=awg1 until another mode is picked.)
 	m=$1
+	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
-		auto) rm -f /etc/vpnsplit/force ;;
-		awg0|awg1|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
-		*) echo "mode must be auto, awg0, awg1, wan or direct" >&2; exit 1 ;;
+		auto|full) rm -f /etc/vpnsplit/force ;;
+		awg0|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
+		*) echo "mode must be auto, full, awg0, wan or direct" >&2; exit 1 ;;
 	esac
-	# Restart so the loop picks the new mode up right away instead of in 20 s.
-	/etc/init.d/vpnfailover restart
-	sleep 3
+	if [ "$m" = full ]; then full_on; else full_off; fi
+	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	# Restart so the loop picks a new pin up right away instead of in 20 s.
+	if [ "$before" != "$after" ]; then
+		/etc/init.d/vpnfailover restart
+		sleep 3
+	fi
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	;;
 
