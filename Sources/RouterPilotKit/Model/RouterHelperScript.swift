@@ -27,6 +27,9 @@ BLOCK_MACS=/etc/vpnsplit/blocked-macs
 FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
+DEVINFO=/tmp/pilot-devinfo
+DHCP_VC=/tmp/pilot-dhcp-vendor
+VC_HOOK=/etc/hotplug.d/dhcp/40-pilot-vendor
 SAFE_DIR=/tmp/pilot-safe
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
@@ -160,6 +163,198 @@ mdns_refresh() {
 			for (m in q) { n = (q[m] in ans) ? ans[q[m]] : old[m]; printf "%s\t%s\t%s\n", m, now, n }
 			for (m in old) if (!(m in q) && now - ts[m] < 604800) printf "%s\t%s\t%s\n", m, ts[m], old[m]
 		}' > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
+}
+
+# What devices say about themselves over mDNS / DNS-SD, asked the same way
+# as the names: one unicast packet per device with PTR questions for the
+# services that carry a model in their TXT record. With "ssdp" first, one
+# UPnP M-SEARCH goes out on the LAN as well (never through the default route,
+# which leads into the tunnel). Prints per device
+#   D <ip> <TAB> model <TAB> friendly name <TAB> services <TAB> HomeKit category
+# and per UPnP answer "S <ip> <location>".
+devinfo_probe() {
+	lua - "$@" 2>/dev/null <<'LUA'
+local nixio = require "nixio"
+local function enc(name)
+  local s = ""
+  for l in name:gmatch("[^.]+") do s = s .. string.char(#l) .. l end
+  return s .. "\0"
+end
+local function readname(p, i, depth)
+  local out = {}
+  while i <= #p do
+    local len = p:byte(i)
+    if len == 0 then return table.concat(out, "."), i + 1 end
+    if len >= 192 then
+      if depth > 8 or i + 1 > #p then return nil, i + 2 end
+      local rest = readname(p, (len - 192) * 256 + p:byte(i + 1) + 1, depth + 1)
+      if rest then out[#out + 1] = rest end
+      return table.concat(out, "."), i + 2
+    end
+    out[#out + 1] = p:sub(i + 1, i + len)
+    i = i + 1 + len
+  end
+  return nil, i
+end
+local function u16(p, i) return (p:byte(i) or 0) * 256 + (p:byte(i + 1) or 0) end
+local function now() local s, us = nixio.gettimeofday(); return s + us / 1e6 end
+local SVC = { "_services._dns-sd._udp.local", "_device-info._tcp.local", "_companion-link._tcp.local",
+              "_airplay._tcp.local", "_raop._tcp.local", "_googlecast._tcp.local", "_hap._tcp.local",
+              "_ipp._tcp.local" }
+local query = string.char(0, 0, 0, 0, 0, #SVC, 0, 0, 0, 0, 0, 0)
+for _, q in ipairs(SVC) do query = query .. enc(q) .. "\0\12\0\1" end
+local ssdp = arg[1] == "ssdp"
+local want, info = {}, {}
+for k = ssdp and 3 or 1, #arg do
+  if arg[k]:match("^%d+%.%d+%.%d+%.%d+$") then want[arg[k]] = true end
+end
+local sock = nixio.socket("inet", "dgram")
+if not sock then os.exit(0) end
+sock:setblocking(false)
+local up
+local MSEARCH = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n"
+if ssdp then
+  -- Bound to the LAN address, the route for multicast is br-lan; nixio's
+  -- multicast_if alone does not stick.
+  up = nixio.socket("inet", "dgram")
+  up:setblocking(false)
+  up:bind(arg[2] or "192.168.1.1", 0)
+  up:setopt("ip", "multicast_ttl", 2)
+end
+local function ask()
+  for ip in pairs(want) do if not info[ip] then sock:sendto(query, ip, 5353) end end
+  -- Multicast over Wi-Fi gets lost now and then: UPnP asks to send twice.
+  if up then up:sendto(MSEARCH, "239.255.255.250", 1900) end
+end
+local function clean(s) return (s or ""):gsub("[%c|\t]", " "):sub(1, 80) end
+local function txt(p, i, len)
+  local t, j = {}, i
+  while j < i + len do
+    local l = p:byte(j) or 0
+    local kv = p:sub(j + 1, j + l)
+    local k, v = kv:match("^([^=]+)=(.*)$")
+    if k then t[k:lower()] = v end
+    j = j + 1 + l
+  end
+  return t
+end
+-- Most specific first: Apple's product id, then AirPlay, then the rest.
+local PRIO = { rpmd = 1, am = 2, model = 3, md = 4, ty = 5 }
+local function take(d, key, v, inst)
+  if v and v ~= "" and (not d.mp or PRIO[key] < d.mp) then d.model = v; d.mp = PRIO[key] end
+  if inst and inst ~= "" and not d.name then d.name = inst end
+end
+local function parse(r, from)
+  local d = info[from] or { svc = {} }
+  info[from] = d
+  local i = 13
+  for _ = 1, u16(r, 5) do local _, n = readname(r, i, 0); i = n + 4 end
+  for _ = 1, u16(r, 7) + u16(r, 9) + u16(r, 11) do
+    if i + 10 > #r then break end
+    local name, n = readname(r, i, 0); i = n
+    local typ, len = u16(r, i), u16(r, i + 8)
+    local rd = i + 10
+    name = name or ""
+    if typ == 12 and name == "_services._dns-sd._udp.local" then
+      local s = (readname(r, rd, 0) or ""):match("^_([%w%-]+)%._")
+      if s then d.svc[s] = true end
+    elseif typ == 16 then
+      local inst, svc = name:match("^(.-)%.(_[%w%-]+)%._[tu][cd]p%.local$")
+      local t = txt(r, rd, len)
+      if svc == "_companion-link" then take(d, "rpmd", t.rpmd, inst)
+      elseif svc == "_raop" then take(d, "am", t.am)
+      elseif svc == "_airplay" then take(d, "model", t.model, inst)
+      elseif svc == "_device-info" then take(d, "model", t.model, inst)
+      elseif svc == "_googlecast" then take(d, "md", t.md, t.fn)
+      elseif svc == "_hap" then take(d, "md", t.md, inst); d.ci = d.ci or t.ci
+      elseif svc == "_ipp" then take(d, "ty", t.ty, inst)
+      end
+    end
+    i = rd + len
+  end
+end
+ask()
+local start = now()
+local deadline, again = start + (ssdp and 1.6 or 1.0), start + 0.3
+while true do
+  if again and now() >= again then ask(); again = nil end
+  local left = math.floor(((again or deadline) - now()) * 1000)
+  if left <= 0 and not again then break end
+  if left < 0 then left = 0 end
+  local fds = { { fd = sock, events = nixio.poll_flags("in") } }
+  if up then fds[2] = { fd = up, events = nixio.poll_flags("in") } end
+  nixio.poll(fds, left)
+  while true do
+    local r, from = sock:recvfrom(9000)
+    if not r then break end
+    if want[from] and #r > 12 then parse(r, from) end
+  end
+  while up do
+    local r, from = up:recvfrom(4000)
+    if not r then break end
+    local loc = r:match("\n[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:%s*(http://[%d%.]+:?%d*/[^\r\n]*)")
+    if loc and loc:match("^http://([%d%.]+)") == from then print("S " .. from .. " " .. loc) end
+  end
+end
+for ip, d in pairs(info) do
+  local s = {}
+  for k in pairs(d.svc) do s[#s + 1] = k end
+  table.sort(s)
+  print("D " .. ip .. "\t" .. clean(d.model) .. "\t" .. clean(d.name) .. "\t" .. table.concat(s, ","):sub(1, 200) .. "\t" .. clean(d.ci))
+end
+LUA
+}
+
+# Model and kind of each device, cached in /tmp like the mDNS names:
+#   mac <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
+#   homekit category <TAB> upnp manufacturer <TAB> upnp model <TAB> upnp type
+# A device is asked again after a day, a silent one after an hour; the UPnP
+# search runs at most every 6 hours.
+devinfo_refresh() {
+	now=$(date +%s)
+	due=$({
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ {print "N", $1, tolower($3)}'
+		[ -f $DEVINFO ] && awk -F'\t' '{print "C", $1, $2, ($3 $5 $7 != "") ? 1 : 0}' $DEVINFO
+	} 2>/dev/null | awk -v now=$now '
+		$1=="C" { if (now - $3 < ($4 ? 86400 : 3600)) fresh[$2]=1; next }
+		$1=="N" { ip[$3]=$2 }
+		END { for (m in ip) if (!(m in fresh)) print m, ip[m] }')
+	ssdp=""
+	at=$(cat /tmp/pilot-ssdp-at 2>/dev/null)
+	if [ $((now - ${at:-0})) -ge 21600 ]; then ssdp=1; echo $now > /tmp/pilot-ssdp-at; fi
+	[ -n "$due" ] || [ -n "$ssdp" ] || return 0
+	lan=$(uci -q get network.lan.ipaddr)
+	lan=${lan%%/*}
+	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
+	# UPnP descriptions: only from the device that answered, only on the LAN.
+	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
+		x=$(curl -s -m 2 --max-filesize 65536 "$loc" 2>/dev/null | tr -d '\r\n\t' | head -c 65536)
+		[ -n "$x" ] || continue
+		tag() { echo "$x" | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p" | head -1 | tr -d '|' | cut -c1-60; }
+		printf 'U\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')"
+	done)
+	{
+		echo "$due" | awk 'NF==2 {printf "Q\t%s\t%s\n", $1, $2}'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\n", $1, tolower($3)}'
+		echo "$got" | awk '$1=="D" {sub(/^D /, ""); print "D\t" $0}'
+		echo "$up"
+		[ -f $DEVINFO ] && sed 's/^/C\t/' $DEVINFO
+	} 2>/dev/null | awk -F'\t' -v OFS='\t' -v now=$now '
+		$1=="Q" { q[$2]=$3; next }
+		$1=="N" { mac[$2]=$3; next }
+		$1=="D" { d[$2]=$3 OFS $4 OFS $5 OFS $6; next }
+		$1=="U" { u[$2]=$3 OFS $4 OFS $5; next }
+		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10; ts[$2]=$3; next }
+		END {
+			for (ip in u) if ((ip in mac) && !(mac[ip] in q)) q[mac[ip]]=ip
+			for (m in q) {
+				ip=q[m]
+				a = (ip in d) ? d[ip] : ((m in old) ? old[m] : OFS OFS OFS)
+				b = (ip in u) ? u[ip] : ((m in oldu) ? oldu[m] : OFS OFS)
+				print m, now, a, b
+			}
+			for (m in old) if (!(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
+		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
 }
 
 # Drop a LAN device's external flows. Established connections are pinned by
@@ -456,6 +651,53 @@ devices)
 			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
 			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
 		}'
+	;;
+
+device-info)
+	# What each device says it is, for the model and picture in the app.
+	# One line per device seen in the last week:
+	#   mac|model|name|services|homekit|upnp_vendor|upnp_model|upnp_type|dhcp_vendor
+	#   model     Apple product id (Mac16,10, AppleTV11,1), Chromecast/HomeKit/printer model
+	#   name      the name it announces its services under ("Кухня")
+	#   services  DNS-SD service types without "_" and protocol: airplay,companion-link,hap…
+	#   homekit   HomeKit accessory category number
+	#   dhcp_vendor  DHCP option 60 (android-dhcp-14…), only with the vendor hook on
+	# Last line: vendor_hook=0|1
+	devinfo_refresh
+	{
+		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
+		[ -f $DHCP_VC ] && sed 's/^/V\t/' $DHCP_VC
+	} 2>/dev/null | awk -F'\t' '
+		function add(m) { if (!(m in seen)) { seen[m]=1; o[++n]=m } }
+		$1=="I" { add($2); r[$2]=$4 "|" $5 "|" $6 "|" $7 "|" $8 "|" $9 "|" $10; next }
+		$1=="V" { add($2); v[$2]=$3 }
+		END { for (i=1; i<=n; i++) { m=o[i]; printf "%s|%s|%s\n", m, (m in r) ? r[m] : "||||||", v[m] } }'
+	[ -f $VC_HOOK ] && echo "vendor_hook=1" || echo "vendor_hook=0"
+	;;
+
+set-vendor-hook)
+	# set-vendor-hook on|off: remember the DHCP vendor class (option 60) of
+	# each device that takes a new lease. A dnsmasq hotplug hook writing to
+	# /tmp; dnsmasq itself and its config stay as they are.
+	case "$1" in
+	on)
+		mkdir -p ${VC_HOOK%/*}
+		cat > $VC_HOOK.tmp << 'EOS'
+#!/bin/sh
+# RouterPilot: DHCP vendor class (option 60) per device, for the device list.
+case "$ACTION" in add|update) ;; *) exit 0 ;; esac
+[ -n "$DNSMASQ_VENDOR_CLASS" ] && [ -n "$MACADDR" ] || exit 0
+F=/tmp/pilot-dhcp-vendor
+m=$(echo "$MACADDR" | tr 'A-F' 'a-f')
+v=$(printf '%s' "$DNSMASQ_VENDOR_CLASS" | tr -d '\t|\r\n' | cut -c1-64)
+{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\n' "$m" "$v"; } > $F.$$ && mv $F.$$ $F
+EOS
+		mv $VC_HOOK.tmp $VC_HOOK
+		;;
+	off) rm -f $VC_HOOK $DHCP_VC ;;
+	*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo ok
 	;;
 
 set-block)
