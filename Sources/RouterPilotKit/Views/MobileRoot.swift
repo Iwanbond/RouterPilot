@@ -321,6 +321,7 @@ private struct MobileDestination: View {
             WiFiBandScreen(id: id)
                 .mobileScreen("Настройки \(bandTitle(id))") {
                     await service.loadSettings()
+                    await service.loadAir()
                 }
         case .devices(let group):
             DeviceListScreen(group: group)
@@ -685,7 +686,11 @@ private struct WiFiBandScreen: View {
     var body: some View {
         ScrollView {
             if let r = service.settings?.radios.first(where: { $0.id == id }) {
-                WiFiCard(radio: r).pagePadding()
+                VStack(spacing: 16) {
+                    WiFiCard(radio: r)
+                    if r.on { ChannelLoadCard(id: id) }
+                }
+                .pagePadding()
             } else {
                 PagePlaceholder(icon: "wifi")
             }
