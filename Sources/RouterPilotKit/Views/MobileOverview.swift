@@ -1,8 +1,8 @@
 #if os(iOS)
 import SwiftUI
 
-/// The phone's first screen: where traffic goes right now, live speed, the
-/// router itself, and the details below for whoever scrolls.
+/// The phone's first screen: the router itself, where traffic goes, load
+/// and live speed, and the details below for whoever scrolls.
 struct MobileOverview: View {
     @Environment(RouterService.self) private var service
     let open: (Page) -> Void
@@ -12,14 +12,14 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
+                    RouterPreviewCard(status: s) { select(.router) }
                     VPNSummaryCard(status: s) { select(.vpn) }
-                    SpeedChart()
                     NavigationLink(value: MobileRoute.page(.traffic)) {
                         LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("overview.traffic")
-                    RouterPreviewCard(status: s) { select(.router) }
+                    SpeedChart()
                     tunnelsCard(s)
                     protectionCard(s)
                     dnsCard(s)
