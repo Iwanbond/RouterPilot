@@ -33,9 +33,15 @@ enum DeviceGroup: String, Hashable {
     }
 }
 
-extension WiFiRadio {
-    /// The value `LANDevice.link` has for devices on this band.
-    var deviceLink: String { "wifi" + band.prefix(1) }
+extension RouterService {
+    /// Devices on this Wi‑Fi network now. Falls back to the band for a
+    /// device whose interface the router did not report.
+    func devices(on radio: WiFiRadio) -> [LANDevice] {
+        let band = "wifi" + radio.band.prefix(1)
+        return devices.filter { d in
+            d.online && (d.radioID.map { $0 == radio.id } ?? (d.link == band))
+        }
+    }
 }
 
 extension Array where Element == LANDevice {
@@ -211,7 +217,7 @@ struct WiFiNetworkScreen: View {
                     .accessibilityElement(children: .combine)
                 }
                 if r.on {
-                    let list = service.devices.filter { $0.online && $0.link == r.deviceLink }.byName
+                    let list = service.devices(on: r).byName
                     Section {
                         if list.isEmpty {
                             Text(service.devices.isEmpty ? "Загружаю…" : "Сейчас никто не подключён")
@@ -360,6 +366,9 @@ struct DeviceScreen: View {
             if d.online, let sig = d.signal {
                 LabeledContent("Сигнал", value: "\(sig) дБм · \(signalWord(sig))")
             }
+            if d.online, let rate = d.rateMbps, rate > 0 {
+                LabeledContent(d.isWired ? "Скорость порта" : "Скорость связи", value: rateText(rate))
+            }
             LabeledContent("IP-адрес") {
                 Text(d.ip).monospacedDigit().textSelection(.enabled)
             }
@@ -375,6 +384,12 @@ struct DeviceScreen: View {
                 Text("Время подключения для кабеля роутер не записывает.")
             }
         }
+    }
+
+    private func rateText(_ mbps: Int) -> String {
+        guard mbps >= 1000 else { return "\(mbps) Мбит/с" }
+        let g = Double(mbps) / 1000
+        return (g.rounded() == g ? String(Int(g)) : String(format: "%.1f", g).replacingOccurrences(of: ".", with: ",")) + " Гбит/с"
     }
 
     private func signalWord(_ dbm: Int) -> String {

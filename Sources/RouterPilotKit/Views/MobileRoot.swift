@@ -550,7 +550,7 @@ private struct NetworkHome: View {
                     ForEach(radios) { r in
                         HomeLink(route: .wifiBand(r.id), id: "network.wifi.\(r.id)", title: "Wi‑Fi \(r.bandTitle)",
                                  icon: r.on ? "wifi" : "wifi.slash",
-                                 detail: r.on ? "\(r.ssid) · \(count(devices.filter { $0.online && $0.link == r.deviceLink }.count, fallback: r.clients))" : "Выключена")
+                                 detail: r.on ? "\(r.ssid) · \(count(service.devices(on: r).count, fallback: r.clients))" : "Выключена")
                     }
                 } else {
                     Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
