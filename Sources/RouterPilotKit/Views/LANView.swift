@@ -242,16 +242,11 @@ private struct LeasesCard: View {
     }
 
     private var nameField: some View {
-        TextField("iPhone-Vanya", text: $name).textFieldStyle(.roundedBorder).plainInput()
+        TextField("iPhone-Vanya", text: $name).inputField(.hostname)
     }
 
     private var ipField: some View {
-        TextField("\(lanPrefix(settings)).50", text: $ip)
-            .textFieldStyle(.roundedBorder)
-            .plainInput()
-            #if os(iOS)
-            .keyboardType(.decimalPad)
-            #endif
+        TextField("\(lanPrefix(settings)).50", text: $ip).inputField(.address)
     }
 
     private var addButton: some View {

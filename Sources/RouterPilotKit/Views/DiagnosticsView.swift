@@ -28,11 +28,7 @@ private struct PathCheckCard: View {
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField("например, youtube.com", text: $host)
-                    .textFieldStyle(.roundedBorder)
-                    .plainInput()
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    #endif
+                    .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
                 Button("Проверить") { Task { await run() } }
@@ -139,11 +135,7 @@ private struct NetToolsCard: View {
             }
             HStack {
                 TextField(tool == "lookup" ? "имя, например google.com" : "адрес или имя, например 1.1.1.1", text: $host)
-                    .textFieldStyle(.roundedBorder)
-                    .plainInput()
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    #endif
+                    .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
                 Button("Запустить") { Task { await run() } }

@@ -27,7 +27,7 @@ struct DevicesView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 TextField("Поиск по имени или адресу", text: $filter)
-                    .textFieldStyle(.roundedBorder)
+                    .inputField(.name)
                     .frame(maxWidth: 260)
                 Toggle("Только в сети", isOn: $onlineOnly).toggleStyle(.checkbox)
                 Spacer()
@@ -188,11 +188,7 @@ struct RulesView: View {
             Text(hint).font(.caption).foregroundStyle(.secondary)
             HStack {
                 TextField("example.com", text: field)
-                    .textFieldStyle(.roundedBorder)
-                    .plainInput()
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    #endif
+                    .inputField(.domain)
                     .onSubmit { add(field, to: draft) }
                 Button("Добавить") { add(field, to: draft) }
                     .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -310,7 +306,7 @@ private struct DeviceRow: View {
         VStack(alignment: .leading, spacing: 2) {
             if editing {
                 TextField("Своё имя, пусто — автоматическое", text: $nameDraft, onCommit: commit)
-                    .textFieldStyle(.roundedBorder)
+                    .inputField(.name)
                     .frame(maxWidth: 260)
                     #if os(macOS)
                     .onExitCommand { editing = false }

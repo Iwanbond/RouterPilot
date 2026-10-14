@@ -108,11 +108,7 @@ private struct DNSCard: View {
 
     private func addressField(_ field: Binding<String>, _ items: Binding<[String]>) -> some View {
         TextField("адрес, например 1.1.1.1", text: field)
-            .textFieldStyle(.roundedBorder)
-            .plainInput()
-            #if os(iOS)
-            .keyboardType(.numbersAndPunctuation)
-            #endif
+            .inputField(.address)
             .onSubmit { add(field, items) }
     }
 

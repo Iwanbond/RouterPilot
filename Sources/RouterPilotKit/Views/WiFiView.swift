@@ -52,23 +52,12 @@ struct WiFiCard: View {
                 .toggleStyle(.switch)
             VStack(alignment: .leading, spacing: 4) {
                 FieldLabel("Название сети")
-                TextField("Название", text: $draft.ssid).textFieldStyle(.roundedBorder).plainInput()
+                TextField("Название", text: $draft.ssid).inputField(.ssid)
+                    .accessibilityIdentifier("wifi.ssid")
             }
             VStack(alignment: .leading, spacing: 4) {
                 FieldLabel("Пароль")
-                HStack {
-                    if showKey {
-                        TextField("Не меньше 8 символов", text: $draft.key).textFieldStyle(.roundedBorder).plainInput()
-                    } else {
-                        SecureField("Не меньше 8 символов", text: $draft.key).textFieldStyle(.roundedBorder)
-                    }
-                    Button {
-                        showKey.toggle()
-                    } label: {
-                        Image(systemName: showKey ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.borderless)
-                }
+                SecretField(prompt: "Не меньше 8 символов", text: $draft.key, kind: .newPassword, revealed: $showKey, id: "wifi.key")
                 if let p = problem {
                     Text(p).font(.caption).foregroundStyle(.red)
                 }

@@ -210,17 +210,6 @@ struct AdaptiveStack<Content: View>: View {
     }
 }
 
-extension View {
-    /// Passwords, addresses and names: no auto-capitalisation or correction.
-    func plainInput() -> some View {
-        #if os(iOS)
-        textInputAutocapitalization(.never).autocorrectionDisabled()
-        #else
-        self
-        #endif
-    }
-}
-
 extension EnvironmentValues {
     /// True on an iPhone-width layout.
     var isCompactWidth: Bool {

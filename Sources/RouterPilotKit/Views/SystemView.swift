@@ -59,8 +59,8 @@ struct RouterIdentityCard: View {
                 FieldLabel("Имя")
                 HStack {
                     TextField("OpenWrt", text: $hostnameDraft)
-                        .textFieldStyle(.roundedBorder)
-                        .plainInput()
+                        .inputField(.hostname)
+                        .accessibilityIdentifier("router.hostname")
                     Button("Сохранить") {
                         Task { await service.setHostname(hostnameDraft) }
                     }
@@ -463,14 +463,14 @@ struct AdminCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 if settings.passwordSet {
                     FieldLabel("Текущий пароль")
-                    secretField("чтобы сменить или снять", text: $old, showsToggle: true)
+                    secretField("чтобы сменить или снять", text: $old, kind: .password, showsToggle: true)
                     FieldLabel("Новый пароль")
                 } else {
                     FieldLabel("Пароль")
                 }
-                secretField("не меньше 6 символов", text: $pw1, showsToggle: !settings.passwordSet)
+                secretField("не меньше 6 символов", text: $pw1, kind: .newPassword, showsToggle: !settings.passwordSet)
                 FieldLabel("Ещё раз")
-                secretField("повторите пароль", text: $pw2)
+                secretField("повторите пароль", text: $pw2, kind: .newPassword)
                 if let p = problem {
                     Text(p).font(.caption).foregroundStyle(.red)
                 }
@@ -511,25 +511,8 @@ struct AdminCard: View {
         }
     }
 
-    private func secretField(_ prompt: String, text: Binding<String>, showsToggle: Bool = false) -> some View {
-        HStack {
-            Group {
-                if show {
-                    TextField(prompt, text: text).plainInput()
-                } else {
-                    SecureField(prompt, text: text)
-                }
-            }
-            .textFieldStyle(.roundedBorder)
-            if showsToggle {
-                Button {
-                    show.toggle()
-                } label: {
-                    Image(systemName: show ? "eye.slash" : "eye")
-                }
-                .buttonStyle(.borderless)
-            }
-        }
+    private func secretField(_ prompt: String, text: Binding<String>, kind: FieldKind, showsToggle: Bool = false) -> some View {
+        SecretField(prompt: prompt, text: text, kind: kind, revealed: $show, showsToggle: showsToggle)
     }
 
     private var canChange: Bool {

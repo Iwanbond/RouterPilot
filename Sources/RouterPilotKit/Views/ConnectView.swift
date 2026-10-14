@@ -8,8 +8,10 @@ struct ConnectView: View {
 
     #if os(iOS)
     private let passwordPlace = "Роутер → Пароль"
+    private let fieldWidth: CGFloat = .infinity
     #else
     private let passwordPlace = "Система"
+    private let fieldWidth: CGFloat = 260
     #endif
 
     var body: some View {
@@ -21,39 +23,16 @@ struct ConnectView: View {
                         GridRow {
                             Text("Адрес").foregroundStyle(.secondary)
                             TextField("192.168.1.1", text: $hostField)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 260)
+                                .inputField(.address)
+                                .frame(maxWidth: fieldWidth)
                                 .onSubmit { connect() }
-                                #if os(iOS)
-                                .keyboardType(.numbersAndPunctuation)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                #endif
+                                .accessibilityIdentifier("connect.host")
                         }
                         GridRow {
                             Text("Пароль").foregroundStyle(.secondary)
-                            HStack {
-                                Group {
-                                    if showPassword {
-                                        TextField("нет пароля", text: $passwordField)
-                                    } else {
-                                        SecureField("нет пароля", text: $passwordField)
-                                    }
-                                }
-                                .textFieldStyle(.roundedBorder)
-                                .frame(maxWidth: 260)
+                            SecretField(prompt: "нет пароля", text: $passwordField, revealed: $showPassword, id: "connect.password")
+                                .frame(maxWidth: fieldWidth)
                                 .onSubmit { connect() }
-                                #if os(iOS)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                #endif
-                                Button {
-                                    showPassword.toggle()
-                                } label: {
-                                    Image(systemName: showPassword ? "eye.slash" : "eye")
-                                }
-                                .buttonStyle(.borderless)
-                            }
                         }
                     }
                     #if os(iOS)

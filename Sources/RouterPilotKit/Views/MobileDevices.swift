@@ -275,6 +275,8 @@ struct DeviceScreen: View {
             .disabled(service.isBusy)
             .alert("Имя устройства", isPresented: $renaming) {
                 TextField(d.name.isEmpty ? "Своё имя" : d.name, text: $nameDraft)
+                    .inputTraits(.name)
+                    .accessibilityIdentifier("device.nameField")
                 Button("Сохранить") { service.rename(d, draft: nameDraft) }
                 Button("Отмена", role: .cancel) {}
             } message: {
