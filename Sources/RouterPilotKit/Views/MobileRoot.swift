@@ -27,6 +27,12 @@ enum MobileTab: String, Hashable, CaseIterable {
     }
 }
 
+extension EnvironmentValues {
+    /// Height of the phone's floating tab bar over the current screen; 0
+    /// when it is hidden (iPad sidebar, keyboard up).
+    @Entry var tabBarInset: CGFloat = 0
+}
+
 /// A screen pushed inside a tab.
 enum MobileRoute: Hashable {
     case page(Page)
@@ -75,6 +81,7 @@ struct MobileRoot: View {
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
     @State private var keyboardShown = false
+    @State private var barHeight: CGFloat = 64
 
     /// The system tab bar (iOS 26–27) shows up to accessibility and UI tests
     /// as one opaque group with no buttons in it, so a phone gets its own bar
@@ -125,11 +132,6 @@ struct MobileRoot: View {
             .accessibilityIdentifier("tab.router")
         }
         .tabViewStyle(.sidebarAdaptable)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if ownTabBar, !keyboardShown {
-                MobileTabBar(selection: $tab) { paths[$0] = [] }
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardShown = true
         }
@@ -166,9 +168,23 @@ struct MobileRoot: View {
                     MobileDestination(route: route, open: open)
                 }
         }
-        .overlay(alignment: .bottom) { BusyBanner() }
+        // The bar floats over the stack; each screen makes room for it itself
+        // (see MobileScreen), since a safe-area inset on the stack does not
+        // reach the scroll views inside the navigation controller.
+        .environment(\.tabBarInset, barShown ? barHeight : 0)
+        .overlay(alignment: .bottom) {
+            BusyBanner().padding(.bottom, barShown ? barHeight : 0)
+        }
+        .overlay(alignment: .bottom) {
+            if barShown {
+                MobileTabBar(selection: $tab) { paths[$0] = [] }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+            }
+        }
         .toolbarVisibility(ownTabBar ? .hidden : .automatic, for: .tabBar)
     }
+
+    private var barShown: Bool { ownTabBar && !keyboardShown }
 
     /// Jumps to a Mac-style page from a link inside a screen.
     private func open(_ page: Page) {
@@ -240,6 +256,7 @@ private struct MobileTabBar: View {
 /// tab roots the connection status button.
 private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
+    @Environment(\.tabBarInset) private var tabBarInset
     let title: String
     let root: Bool
     var showConnection: Binding<Bool>?
@@ -248,7 +265,13 @@ private struct MobileScreen: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // An empty bar the height of the floating tab bar: the last row
+            // stays reachable and content blurs softly as it slides under.
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                Color.clear.frame(height: tabBarInset)
+            }
             .pageBackground()
+            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .refreshable { await reload() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
