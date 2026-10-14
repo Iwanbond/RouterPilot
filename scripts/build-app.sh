@@ -46,6 +46,10 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>CFBundleIdentifier</key><string>local.vanya.routerpilot</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>CFBundleShortVersionString</key><string>0.1</string>
+	<!-- The interface is Russian: without this, dates and times follow
+	     the system language and come out in English. -->
+	<key>CFBundleDevelopmentRegion</key><string>ru</string>
+	<key>CFBundleLocalizations</key><array><string>ru</string></array>
 	<key>CFBundleExecutable</key><string>RouterPilot</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
