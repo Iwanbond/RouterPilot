@@ -507,12 +507,27 @@ public final class RouterService {
         if let idx { devices[idx].blocked = on }
         let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
         let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
-            let out = try await ssh.helper("set-block", device.ip, on ? "on" : "off")
+            let out = try await ssh.helper("set-block", device.ip, device.mac.isEmpty ? "-" : device.mac, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
             }
         }
         if !ok, let idx { devices[idx].blocked = !on }
+        if ok, let idx { devices[idx].blockedBy = on ? (device.mac.isEmpty ? "ip" : "mac") : "" }
+    }
+
+    /// Blocks made before MAC blocking existed are keyed by IP and would be
+    /// lost when DHCP hands the device another address.
+    var devicesBlockedByIP: [LANDevice] { devices.filter { $0.blocked && $0.blockedBy == "ip" } }
+
+    func migrateBlocks() async {
+        _ = await busy("Блокировки переведены на MAC-адреса", "Перевожу блокировки на MAC-адреса…") {
+            let out = try await ssh.helper("migrate-block")
+            if out.contains("kept="), !out.contains("kept=0") {
+                note(.info, "Часть блокировок осталась по IP", "для этих адресов роутер не знает MAC")
+            }
+            await loadSplit()
+        }
     }
 
     /// The app's own name for a device, stored on the router by MAC. Empty

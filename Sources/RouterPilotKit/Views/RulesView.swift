@@ -18,6 +18,9 @@ struct DevicesView: View {
     #if os(iOS)
     private var mobileBody: some View {
         List {
+            if !service.devicesBlockedByIP.isEmpty {
+                Section { migrateBanner }
+            }
             Section {
                 ForEach(shown) { d in
                     DeviceRow(device: d)
@@ -70,6 +73,12 @@ struct DevicesView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 4)
+            if !service.devicesBlockedByIP.isEmpty {
+                migrateBanner
+                    .padding(10)
+                    .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.horizontal, 20).padding(.vertical, 4)
+            }
 
             List {
                 ForEach(shown) { d in
@@ -90,6 +99,22 @@ struct DevicesView: View {
             }
         }
         .loadWhenConnected { await service.loadSplit() }
+    }
+
+    private var migrateBanner: some View {
+        let list = service.devicesBlockedByIP
+        return VStack(alignment: .leading, spacing: 6) {
+            Label {
+                Text("Интернет выключен по IP-адресу: " + list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.callout)
+            Text("Такая блокировка слетит, если роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button("Перевести на MAC") { Task { await service.migrateBlocks() } }
+                .disabled(service.isBusy || service.connection != .connected)
+        }
     }
 
     static let namesNote = "Имя берётся из вашего имени для устройства, закрепления адреса, того, что устройство сообщило роутеру, или из Bonjour; своё имя хранится на роутере и видно на всех ваших устройствах. Время подключения роутер знает только для Wi‑Fi: для кабеля он его не записывает."
@@ -357,6 +382,7 @@ private struct DeviceRow: View {
             parts.append("подключено \(Format.age(s)), с \(day)")
         }
         if device.online, let sig = device.signal { parts.append("\(sig) дБм") }
+        if device.blocked, device.blockedBy == "ip" { parts.append("интернет выключен по IP") }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

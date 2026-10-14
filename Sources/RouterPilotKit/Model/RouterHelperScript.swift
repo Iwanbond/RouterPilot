@@ -15,6 +15,7 @@ CMD=$1
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
+BLOCK_MACS=/etc/vpnsplit/blocked-macs
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
 SAFE_DIR=/tmp/pilot-safe
@@ -155,25 +156,61 @@ drop_flows() {
 	echo $dropped
 }
 
-# Rewrite the nftables include for blocked devices and make the live ruleset
-# match. fw4 reload is only needed when the chain does not exist yet.
+# Rewrite the nftables include for blocked devices and load the same state
+# live as one nft transaction: a device moved from its IP to its MAC is never
+# unblocked in between, and the rest of the firewall is not reloaded.
 write_block_nft() {
-	list=$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')
+	ips=$(awk 'NF' $BLOCK_LIST 2>/dev/null | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+	macs=$(awk 'NF' $BLOCK_MACS 2>/dev/null | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+	R1='iifname "br-lan" ether saddr @pilot_blockmac counter reject with icmpx type admin-prohibited'
+	R2='iifname "br-lan" ip saddr @pilot_block4 counter reject with icmpx type admin-prohibited'
+	E4=""; [ -n "$ips" ] && E4=" elements = { $ips };"
+	EM=""; [ -n "$macs" ] && EM=" elements = { $macs };"
 	{
 		echo "# Managed by RouterPilot: LAN devices with internet switched off."
-		if [ -n "$(echo $list)" ]; then
-			echo "set pilot_block4 { type ipv4_addr; elements = { $(echo $list | sed 's/ *$//; s/ /, /g') } }"
-		else
-			echo "set pilot_block4 { type ipv4_addr; }"
-		fi
+		echo "# Keyed by MAC, so a new DHCP address does not lift the block; by IP"
+		echo "# only for entries whose MAC was never seen."
+		echo "set pilot_block4 { type ipv4_addr;$E4 }"
+		echo "set pilot_blockmac { type ether_addr;$EM }"
 		echo 'chain pilot_block {'
 		echo '	type filter hook forward priority -10; policy accept;'
-		echo '	iifname "br-lan" ip saddr @pilot_block4 counter reject with icmpx type admin-prohibited'
+		echo "	$R1"
+		echo "	$R2"
 		echo '}'
 	} > $BLOCK_NFT
-	if ! nft list set inet fw4 pilot_block4 >/dev/null 2>&1; then
-		fw4 reload >/dev/null 2>&1
+	T=/tmp/pilot-block.$$.nft
+	{
+		echo 'table inet fw4 {'
+		echo '	set pilot_block4 { type ipv4_addr; }'
+		echo '	set pilot_blockmac { type ether_addr; }'
+		echo '	chain pilot_block { type filter hook forward priority -10; policy accept; }'
+		echo '}'
+		echo 'flush set inet fw4 pilot_block4'
+		echo 'flush set inet fw4 pilot_blockmac'
+		[ -n "$ips" ] && echo "add element inet fw4 pilot_block4 { $ips }"
+		[ -n "$macs" ] && echo "add element inet fw4 pilot_blockmac { $macs }"
+		echo 'flush chain inet fw4 pilot_block'
+		echo "add rule inet fw4 pilot_block $R1"
+		echo "add rule inet fw4 pilot_block $R2"
+	} > $T
+	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
+	rm -f $T
+}
+
+# MAC currently behind a LAN address: lease, then ARP, then reservation.
+mac_of_ip() {
+	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
+	[ -n "$m" ] || m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	if [ -z "$m" ]; then
+		i=0
+		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+			if [ "$(uci -q get dhcp.@host[$i].ip)" = "$1" ]; then
+				m=$(uci -q get dhcp.@host[$i].mac | awk '{print tolower($1)}'); break
+			fi
+			i=$((i + 1))
+		done
 	fi
+	valid_mac "$m" && echo "$m"
 }
 
 # True if $1 matches the given /etc/shadow hash (crypt(3) via LuCI's nixio).
@@ -277,6 +314,7 @@ devices)
 	{
 		printf 'BY\t%s\n' "$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)"
 		printf 'BLI\t%s\n' "$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')"
+		printf 'BLM\t%s\n' "$(cat $BLOCK_MACS 2>/dev/null | tr 'A-F\n' 'a-f ')"
 		awk '{printf "L\t%s\t%s\t%s\n", $3, tolower($2), $4}' /tmp/dhcp.leases
 		uci -q show dhcp | awk '
 			/^dhcp\.[^.=]+=host$/ { split($0, a, /[.=]/); h[a[2]]=1; next }
@@ -336,22 +374,47 @@ devices)
 	;;
 
 set-block)
-	ip=$1
-	mode=$2
+	# set-block <ip> <mac|-> on|off. Blocks by MAC; by IP only when the MAC
+	# is unknown. Turning it on or off also clears an older IP entry.
+	ip=$1; mac=$(echo "$2" | tr 'A-F' 'a-f'); mode=$3
 	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
-	NEW=""
-	for x in $(cat $BLOCK_LIST 2>/dev/null); do [ "$x" != "$ip" ] && NEW="$NEW$x
-"; done
-	[ "$mode" = on ] && NEW="$NEW$ip
-"
-	printf '%s' "$NEW" > $BLOCK_LIST
-	write_block_nft
-	if [ "$mode" = on ]; then
-		nft add element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
-	else
-		nft delete element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
+	[ "$mac" = "-" ] && mac=""
+	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
+	touch $BLOCK_LIST $BLOCK_MACS
+	grep -vxF "$ip" $BLOCK_LIST > $BLOCK_LIST.tmp
+	[ "$mode" = on ] && [ -z "$mac" ] && echo "$ip" >> $BLOCK_LIST.tmp
+	if [ -n "$mac" ]; then
+		grep -vxF "$mac" $BLOCK_MACS > $BLOCK_MACS.tmp
+		[ "$mode" = on ] && echo "$mac" >> $BLOCK_MACS.tmp
+		mv $BLOCK_MACS.tmp $BLOCK_MACS
 	fi
+	mv $BLOCK_LIST.tmp $BLOCK_LIST
+	write_block_nft
 	echo "ok dropped=$(drop_flows $ip)"
+	;;
+
+migrate-block)
+	# Move blocks kept by IP to the MAC behind that address now. Entries
+	# whose MAC is unknown stay by IP. Nothing is unblocked on the way.
+	touch $BLOCK_LIST $BLOCK_MACS
+	cp $BLOCK_MACS $BLOCK_MACS.tmp
+	: > $BLOCK_LIST.tmp
+	moved=0; kept=0
+	for ip in $(cat $BLOCK_LIST); do
+		mac=$(mac_of_ip "$ip")
+		if [ -n "$mac" ]; then
+			grep -qxF "$mac" $BLOCK_MACS.tmp || echo "$mac" >> $BLOCK_MACS.tmp
+			moved=$((moved + 1))
+		else
+			echo "$ip" >> $BLOCK_LIST.tmp
+			kept=$((kept + 1))
+		fi
+	done
+	mv $BLOCK_MACS.tmp $BLOCK_MACS
+	mv $BLOCK_LIST.tmp $BLOCK_LIST
+	write_block_nft
+	echo "ok moved=$moved kept=$kept"
 	;;
 
 set-name)
