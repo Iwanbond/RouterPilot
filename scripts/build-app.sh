@@ -16,10 +16,21 @@ if [ -z "$DEVELOPER_DIR" ]; then
 	done
 fi
 
-swift build -c release 2>&1 | grep -vE "org.swift.swiftpm" | tail -3
-
 APP=dist/RouterPilot.app
+# A failed build must not leave an older app behind that looks fresh.
 rm -rf "$APP"
+
+# sh has no pipefail: keep the log in a file so the exit code of swift build
+# itself decides, not the filters after it.
+LOG=$(mktemp -t routerpilot-build)
+trap 'rm -f "$LOG"' EXIT
+if ! swift build -c release >"$LOG" 2>&1; then
+	grep -E "error:" "$LOG" | cut -c1-300 | head -20 >&2 || true
+	echo "build failed, nothing packaged" >&2
+	exit 1
+fi
+grep -vE "org.swift.swiftpm" "$LOG" | tail -3
+
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/RouterPilot "$APP/Contents/MacOS/RouterPilot"
 
