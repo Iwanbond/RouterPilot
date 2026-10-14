@@ -604,6 +604,14 @@ public final class RouterService {
         if !device.staticName.isEmpty { await loadLeases() }
     }
 
+    /// Devices associated to one Wi‑Fi radio right now (`WiFiRadio.id`).
+    func devices(onRadio id: Int) -> [LANDevice] {
+        devices.filter { $0.online && $0.radioID == id }
+    }
+
+    /// Devices seen on a LAN port right now.
+    var wiredDevices: [LANDevice] { devices.filter { $0.online && $0.isWired } }
+
     /// Blocks made before MAC blocking existed are keyed by IP and would be
     /// lost when DHCP hands the device another address.
     var devicesBlockedByIP: [LANDevice] { devices.filter { $0.blocked && $0.blockedBy == "ip" } }

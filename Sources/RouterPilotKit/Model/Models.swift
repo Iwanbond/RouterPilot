@@ -115,7 +115,18 @@ struct LANDevice: Identifiable, Hashable {
     /// Seconds associated to Wi‑Fi as of `seenAt`; nil for cable and offline.
     var connectedSeconds: Int?
     var signal: Int?
+    /// Router interface it is attached to: phyN-ap0 for Wi‑Fi radio N, or a
+    /// LAN port such as lan3.
+    var iface = ""
+    /// Mbit/s: current Wi‑Fi transmit rate, or the LAN port's link speed.
+    var rateMbps: Int?
     var seenAt = Date()
+
+    /// `WiFiRadio.id` of the radio it is associated to.
+    var radioID: Int? {
+        guard iface.hasPrefix("phy"), let dash = iface.firstIndex(of: "-") else { return nil }
+        return Int(iface[iface.index(iface.startIndex, offsetBy: 3)..<dash])
+    }
 
     enum NameSource { case alias, reservation, dhcp, mdns }
 
@@ -172,7 +183,7 @@ struct LANDevice: Identifiable, Hashable {
         for line in text.split(whereSeparator: \.isNewline) {
             var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 6, !f[0].isEmpty, byIP[f[0]] == nil else { continue }
-            if f.count < 13 { f += Array(repeating: "", count: 13 - f.count) }
+            if f.count < 15 { f += Array(repeating: "", count: 15 - f.count) }
             byIP[f[0]] = LANDevice(
                 ip: f[0], mac: f[1], hostname: f[2],
                 alias: f[6], staticName: f[7], mdnsName: f[8],
@@ -183,6 +194,8 @@ struct LANDevice: Identifiable, Hashable {
                 link: f[9],
                 connectedSeconds: Int(f[10]),
                 signal: Int(f[11]),
+                iface: f[13],
+                rateMbps: Int(f[14]),
                 seenAt: now
             )
         }

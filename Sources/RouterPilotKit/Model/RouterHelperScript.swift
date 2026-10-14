@@ -380,7 +380,7 @@ status)
 
 devices)
 	# One line per device:
-	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby
+	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby|iface|rate
 	#   host    name the device sent with its DHCP request
 	#   alias   name given in the app, kept by MAC in /etc/vpnsplit/device-names
 	#   static  name of its DHCP reservation
@@ -389,6 +389,8 @@ devices)
 	#   link    wifi2 | wifi5 | wifi6 | lan port name | "" (unknown)
 	#   connected_s, signal  Wi‑Fi association time in seconds and dBm
 	#   blockby mac | ip | ""  (how the internet block is keyed)
+	#   iface   phyN-ap0 (Wi‑Fi radio N) or lan port; rate  Mbit/s: Wi‑Fi tx
+	#           bitrate now, or the port's link speed
 	# Devices with a fixed address never show up in the lease file; the
 	# neighbour table and the bridge see everything that talked recently.
 	mdns_refresh
@@ -407,16 +409,17 @@ devices)
 			END { for (s in h) if (val[s ".mac"] != "") printf "S\t%s\t%s\t%s\n", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"] }'
 		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\t%s\n", $1, tolower($3), $NF}'
 		for p in /sys/class/net/br-lan/brif/*; do
-			[ -f $p/port_no ] && printf 'P\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}"
+			[ -f $p/port_no ] && printf 'P\t%s\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}" "$(cat /sys/class/net/${p##*/}/speed 2>/dev/null)"
 		done
 		for d in $(ls /sys/class/net/br-lan/brif/); do
 			freq=$(iw dev $d info 2>/dev/null | awk '/channel/ {gsub(/\(/, "", $3); print $3; exit}')
 			[ -n "$freq" ] || continue
-			iw dev $d station dump | awk -v f="$freq" '
-				function out() { if (m != "") printf "W\t%s\t%s\t%s\t%s\n", m, f, c, s }
-				/^Station/ { out(); m=tolower($2); c=""; s="" }
+			iw dev $d station dump | awk -v f="$freq" -v d="$d" '
+				function out() { if (m != "") printf "W\t%s\t%s\t%s\t%s\t%s\t%s\n", m, f, c, s, d, r }
+				/^Station/ { out(); m=tolower($2); c=""; s=""; r="" }
 				/connected time:/ { c=$3 }
 				/^[ \t]*signal:/ { s=$2 }
+				/tx bitrate:/ { r=int($3) }
 				END { out() }'
 		done
 		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
@@ -427,14 +430,14 @@ devices)
 		$1=="BY" { k=split($2, a, " "); for (i=1; i<=k; i++) by[a[i]]=1; next }
 		$1=="BLI" { k=split($2, a, " "); for (i=1; i<=k; i++) bli[a[i]]=1; next }
 		$1=="BLM" { k=split($2, a, " "); for (i=1; i<=k; i++) blm[a[i]]=1; next }
-		$1=="P" { port[$2]=$3; next }
+		$1=="P" { port[$2]=$3; speed[$3]=$4; next }
 		$1=="L" { add($3); lip[$3]=$2; if ($4 != "*") host[$3]=$4; next }
 		$1=="S" { add($3); if ($2 != "" && !($3 in sip)) sip[$3]=$2; sname[$3]=$4; next }
 		$1=="N" {
 			if ($4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/) { add($3); if (!($3 in nip)) nip[$3]=$2; if ($4 != "STALE") live[$3]=1 }
 			next
 		}
-		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; live[$2]=1; next }
+		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; wi[$2]=$6; wr[$2]=$7; live[$2]=1; next }
 		$1=="F" { fp[$3]=$2; live[$3]=1; next }
 		$1=="A" { alias[$2]=$3; next }
 		$1=="M" { mdns[$2]=$3; next }
@@ -444,14 +447,14 @@ devices)
 				ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : sip[m])
 				if (ip == "" || (ip in used)) continue
 				used[ip]=1
-				link=""
-				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2") }
-				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) link=p }
+				link=""; ifc=""; rate=""
+				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2"); ifc=wi[m]; rate=wr[m] }
+				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) { link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] } }
 				kb = (m in blm) ? "mac" : ((ip in bli) ? "ip" : "")
-				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb
+				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb, ifc, rate
 			}
-			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s\n", x, (x in bli), ((x in bli) ? "ip" : "") }
-			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip\n", x }
+			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
+			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
 		}'
 	;;
 
