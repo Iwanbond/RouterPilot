@@ -59,12 +59,22 @@ struct SSHClient {
     }
 
     func helper(_ args: [String], stdin: Data? = nil) async throws -> String {
-        let r = try await run("sh \(Self.quote(RouterHelperScript.path)) " + args.map(Self.quote).joined(separator: " "), stdin: stdin)
+        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
         }
         return r.out
+    }
+
+    /// How the helper is started; PILOT_CLIENT names the platform in the
+    /// router's command journal (/tmp/pilot-cmdlog).
+    static var helperCommand: String {
+        #if os(iOS)
+        "PILOT_CLIENT=ios sh \(quote(RouterHelperScript.path))"
+        #else
+        "PILOT_CLIENT=mac sh \(quote(RouterHelperScript.path))"
+        #endif
     }
 
     /// Quotes a word for the router's shell. Plain words stay as they are so

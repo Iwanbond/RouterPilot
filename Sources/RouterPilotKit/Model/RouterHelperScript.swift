@@ -20,6 +20,23 @@ enum RouterHelperScript {
 CMD=$1
 [ -n "$CMD" ] && shift
 
+# Command journal in /tmp (gone after a reboot): who called which command.
+# The app sets PILOT_CLIENT=ios|mac; cron and the rollback timer call
+# themselves cron|router. Stdin is never written down, and for commands
+# that carry secrets or key files not even the arguments are.
+CMDLOG=/tmp/pilot-cmdlog
+if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
+	case "$CMD" in
+		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
+		*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
+	esac
+	echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
+	# Ring buffer: past ~1200 lines keep the newest 800.
+	if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
+		tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
+	fi
+fi
+
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
@@ -474,7 +491,7 @@ ctl_apply() {
 	need=$(awk -F'\t' 'NF >= 6 && ($4 > 0 || $5 != "-" || $6 != "-") {print 1; exit}' $CTL_RULES 2>/dev/null)
 	touch $CRON
 	if [ -n "$need" ]; then
-		grep -q '# pilot-ctl' $CRON || { echo "* * * * * sh /etc/vpnsplit/pilot.sh ctl-tick count # pilot-ctl" >> $CRON; /etc/init.d/cron restart >/dev/null 2>&1; }
+		grep -q '# pilot-ctl' $CRON || { echo "* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh ctl-tick count # pilot-ctl" >> $CRON; /etc/init.d/cron restart >/dev/null 2>&1; }
 	elif grep -q '# pilot-ctl' $CRON; then
 		sed -i '/# pilot-ctl/d' $CRON
 		/etc/init.d/cron restart >/dev/null 2>&1
@@ -822,6 +839,19 @@ EOS
 	off) rm -f $VC_HOOK $DHCP_VC ;;
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
+	echo ok
+	;;
+
+cmdlog)
+	# cmdlog [lines]: newest entries of the command journal, oldest first.
+	n=${1:-200}
+	case "$n" in ""|*[!0-9]*) echo "lines must be a number" >&2; exit 1 ;; esac
+	[ "$n" -ge 1 ] && [ "$n" -le 1200 ] || { echo "lines must be 1..1200" >&2; exit 1; }
+	tail -n "$n" $CMDLOG 2>/dev/null
+	;;
+
+cmdlog-clear)
+	: > $CMDLOG
 	echo ok
 	;;
 
@@ -1824,7 +1854,7 @@ safe-arm)
 	echo $(( $(date +%s) + s )) > $SAFE_DIR/deadline
 	pid=$(cat $SAFE_DIR/timer 2>/dev/null)
 	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-		setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
+		PILOT_CLIENT=router setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
 	fi
 	echo "remaining=$s"
 	;;
