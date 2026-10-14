@@ -25,7 +25,7 @@ struct DevicesView: View {
             } header: {
                 Text(summary).textCase(nil)
             } footer: {
-                Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. Чтобы переименовать устройство, удерживайте его строку — заодно за ним закрепится адрес (список — Сеть → LAN).")
+                Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Чтобы дать своё имя, удерживайте строку устройства.")
             }
         }
         .listStyle(.insetGrouped)
@@ -66,7 +66,7 @@ struct DevicesView: View {
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
             .padding(.leading, 20).padding(.trailing, 50).padding(.top, 20).padding(.bottom, 8)
-            Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. Имя меняется двойным щелчком — заодно за устройством закрепится адрес (список — в разделе «Локальная сеть»).")
+            Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Своё имя — двойным щелчком по имени или через меню строки.")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 4)
@@ -91,6 +91,8 @@ struct DevicesView: View {
         }
         .loadWhenConnected { await service.loadSplit() }
     }
+
+    static let namesNote = "Имя берётся из вашего имени для устройства, закрепления адреса, того, что устройство сообщило роутеру, или из Bonjour; своё имя хранится на роутере и видно на всех ваших устройствах. Время подключения роутер знает только для Wi‑Fi: для кабеля он его не записывает."
 
     private var shown: [LANDevice] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
@@ -287,13 +289,16 @@ private struct DeviceRow: View {
         }
         .disabled(service.isBusy)
         .padding(.vertical, 3)
-        #if os(iOS)
         .contextMenu {
             if !device.mac.isEmpty {
                 Button("Переименовать", systemImage: "pencil") { startEditing() }
+                if !device.alias.isEmpty {
+                    Button("Вернуть автоматическое имя", systemImage: "arrow.uturn.backward") {
+                        Task { await service.renameDevice(device, to: "") }
+                    }
+                }
             }
         }
-        #endif
     }
 
     private var iconView: some View {
@@ -305,34 +310,59 @@ private struct DeviceRow: View {
     private var nameBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
             if editing {
-                TextField("Имя (латиница)", text: $nameDraft, onCommit: commit)
+                TextField("Своё имя, пусто — автоматическое", text: $nameDraft, onCommit: commit)
                     .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 220)
+                    .frame(maxWidth: 260)
                     #if os(macOS)
                     .onExitCommand { editing = false }
-                    #else
-                    .plainInput()
                     #endif
             } else {
                 HStack(spacing: 6) {
                     Text(device.displayName)
-                        .foregroundStyle(device.blocked ? .secondary : .primary)
-                    if !device.online {
-                        Text("не в сети").font(.caption2).foregroundStyle(.secondary)
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(.quaternary, in: Capsule())
-                    }
+                        .foregroundStyle(device.blocked || device.name.isEmpty ? .secondary : .primary)
+                    if !device.online { badge("не в сети") }
                 }
                 .onTapGesture(count: 2) { startEditing() }
             }
-            Text("\(device.ip)" + (device.mac.isEmpty ? "" : "  ·  \(device.mac)"))
-                .font(.caption.monospaced()).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text("\(device.ip)" + (device.mac.isEmpty ? "" : "  ·  \(device.mac)"))
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                if device.randomMAC {
+                    badge("случайный MAC")
+                        .help("Телефон или ноутбук придумал этот адрес для вашей сети сам. Если он сменит адрес, устройство появится в списке заново.")
+                }
+            }
+            if let d = details {
+                Text(d).font(.caption).foregroundStyle(.secondary)
+            }
         }
+    }
+
+    private func badge(_ text: String) -> some View {
+        Text(text).font(.caption2).foregroundStyle(.secondary)
+            .padding(.horizontal, 5).padding(.vertical, 1)
+            .background(.quaternary, in: Capsule())
+            .fixedSize()
+    }
+
+    /// Where the name came from, how the device is attached and for how long.
+    private var details: String? {
+        var parts: [String] = []
+        if let o = device.nameOrigin { parts.append(o) }
+        if let l = device.linkTitle, device.online { parts.append(l) }
+        if device.online, let s = device.connectedSeconds, let since = device.connectedSince {
+            let day = Calendar.current.isDateInToday(since)
+                ? since.formatted(date: .omitted, time: .shortened)
+                : since.formatted(.dateTime.day().month(.abbreviated).hour().minute())
+            parts.append("подключено \(Format.age(s)), с \(day)")
+        }
+        if device.online, let sig = device.signal { parts.append("\(sig) дБм") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func startEditing() {
         guard !device.mac.isEmpty else { return }
-        nameDraft = device.displayName == "Без имени" ? "" : device.name
+        nameDraft = device.alias.isEmpty ? device.name : device.alias
         editing = true
     }
 
@@ -375,9 +405,10 @@ private struct DeviceRow: View {
 
     private func commit() {
         editing = false
-        let n = nameDraft.trimmingCharacters(in: .whitespaces)
-        guard !n.isEmpty, n != device.name, n.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil else {
-            if !n.isEmpty { service.lastError = "Имя устройства: только латинские буквы, цифры и дефис." }
+        let n = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard n != device.alias, !(device.alias.isEmpty && n == device.name) else { return }
+        guard n.count <= 32, !n.contains("|") else {
+            service.lastError = "Имя устройства: до 32 символов, без «|»."
             return
         }
         Task { await service.renameDevice(device, to: n) }

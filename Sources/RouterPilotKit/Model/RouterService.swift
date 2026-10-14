@@ -515,10 +515,14 @@ public final class RouterService {
         if !ok, let idx { devices[idx].blocked = !on }
     }
 
+    /// The app's own name for a device, stored on the router by MAC. Empty
+    /// clears it and the automatic name shows again.
     func renameDevice(_ device: LANDevice, to name: String) async {
-        _ = await busy("\(device.ip) → «\(name)»", "Сохраняю имя устройства…") {
-            _ = try await ssh.helper("set-name", device.ip, device.mac, name)
-            if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].name = name }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = n.isEmpty ? "\(device.ip): своё имя убрано" : "\(device.ip) → «\(n)»"
+        _ = await busy(title, "Сохраняю имя устройства…") {
+            _ = try await ssh.helper("set-alias", device.mac, n)
+            if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].alias = n }
         }
     }
 
