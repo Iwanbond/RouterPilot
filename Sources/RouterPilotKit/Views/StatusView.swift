@@ -44,7 +44,7 @@ struct StatusView: View {
                     .foregroundStyle(s.isDirect ? .orange : .green)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(s.pathTitle).font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
-                    Text(pathDetail(s)).foregroundStyle(.secondary)
+                    Text(Self.pathDetail(s)).foregroundStyle(.secondary)
                         .font(compact ? .callout : .body)
                 }
                 Spacer(minLength: 0)
@@ -78,7 +78,7 @@ struct StatusView: View {
         }
     }
 
-    private func pathDetail(_ s: RouterStatus) -> String {
+    static func pathDetail(_ s: RouterStatus) -> String {
         if !s.forcedMode.isEmpty {
             switch s.activePath {
             case "wan": return "Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret" + (s.zapretRunning ? "." : " (zapret ещё запускается).")
