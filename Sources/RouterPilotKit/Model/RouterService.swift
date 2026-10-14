@@ -507,18 +507,57 @@ public final class RouterService {
         if let idx { devices[idx].blocked = on }
         let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
         let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
-            let out = try await ssh.helper("set-block", device.ip, on ? "on" : "off")
+            let out = try await ssh.helper("set-block", device.ip, device.mac.isEmpty ? "-" : device.mac, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
             }
         }
         if !ok, let idx { devices[idx].blocked = !on }
+        if ok, let idx { devices[idx].blockedBy = on ? (device.mac.isEmpty ? "ip" : "mac") : "" }
     }
 
+    /// Removes an offline device from the router's memory. Deleting its
+    /// reservation changes the DHCP config, so that case runs under safe apply.
+    func forgetDevice(_ device: LANDevice) async {
+        let title = "\(device.displayName) (\(device.ip)) забыто"
+        let work: () async throws -> Void = { [self] in
+            let out = try await ssh.helper("forget-device", device.mac.isEmpty ? "-" : device.mac, device.ip)
+            if out.contains("direct-kept") {
+                note(.info, "Адрес \(device.ip) оставлен в списке «напрямую»", "его уже занимает другое устройство")
+            }
+            devices.removeAll { $0.ip == device.ip }
+        }
+        if device.staticName.isEmpty {
+            _ = await busy(title, "Удаляю записи об устройстве…", work)
+        } else {
+            _ = await guarded(["dhcp"], title, "Удаляю записи об устройстве и закрепление адреса…", work)
+        }
+        await loadSplit()
+        if !device.staticName.isEmpty { await loadLeases() }
+    }
+
+    /// Blocks made before MAC blocking existed are keyed by IP and would be
+    /// lost when DHCP hands the device another address.
+    var devicesBlockedByIP: [LANDevice] { devices.filter { $0.blocked && $0.blockedBy == "ip" } }
+
+    func migrateBlocks() async {
+        _ = await busy("Блокировки переведены на MAC-адреса", "Перевожу блокировки на MAC-адреса…") {
+            let out = try await ssh.helper("migrate-block")
+            if out.contains("kept="), !out.contains("kept=0") {
+                note(.info, "Часть блокировок осталась по IP", "для этих адресов роутер не знает MAC")
+            }
+            await loadSplit()
+        }
+    }
+
+    /// The app's own name for a device, stored on the router by MAC. Empty
+    /// clears it and the automatic name shows again.
     func renameDevice(_ device: LANDevice, to name: String) async {
-        _ = await busy("\(device.ip) → «\(name)»", "Сохраняю имя устройства…") {
-            _ = try await ssh.helper("set-name", device.ip, device.mac, name)
-            if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].name = name }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = n.isEmpty ? "\(device.ip): своё имя убрано" : "\(device.ip) → «\(n)»"
+        _ = await busy(title, "Сохраняю имя устройства…") {
+            _ = try await ssh.helper("set-alias", device.mac, n)
+            if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].alias = n }
         }
     }
 

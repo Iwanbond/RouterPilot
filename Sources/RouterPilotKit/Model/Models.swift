@@ -94,35 +94,94 @@ struct LANDevice: Identifiable, Hashable {
     var id: String { ip }
     let ip: String
     var mac: String
-    var name: String
+    /// Name the device sent with its DHCP request.
+    var hostname = ""
+    /// Name given in the app; kept on the router by MAC.
+    var alias = ""
+    /// Name of the DHCP reservation.
+    var staticName = ""
+    /// Name the device announces over mDNS (Bonjour).
+    var mdnsName = ""
     var bypass: Bool
     var blocked: Bool
+    /// "mac" or "ip": what the internet block is keyed on.
+    var blockedBy = ""
     var online: Bool
+    /// wifi2 | wifi5 | wifi6 | lan port name | "" when unknown.
+    var link = ""
+    /// Seconds associated to Wi‑Fi as of `seenAt`; nil for cable and offline.
+    var connectedSeconds: Int?
+    var signal: Int?
+    var seenAt = Date()
 
-    var displayName: String { name.isEmpty || name == "*" ? "Без имени" : name }
+    enum NameSource { case alias, reservation, dhcp, mdns }
 
-    static func parse(_ text: String) -> [LANDevice] {
+    var name: String { nameWithSource?.0 ?? "" }
+
+    var nameWithSource: (String, NameSource)? {
+        if !alias.isEmpty { return (alias, .alias) }
+        if !staticName.isEmpty { return (staticName, .reservation) }
+        if !hostname.isEmpty, hostname != "*" { return (hostname, .dhcp) }
+        if !mdnsName.isEmpty { return (mdnsName, .mdns) }
+        return nil
+    }
+
+    var displayName: String { name.isEmpty ? "Без имени" : name }
+
+    /// Where the shown name comes from, for anything but the app's own name.
+    var nameOrigin: String? {
+        switch nameWithSource?.1 {
+        case .reservation: return "имя из закрепления адреса"
+        case .dhcp: return "имя, которое сообщило устройство"
+        case .mdns: return "имя из Bonjour"
+        default: return nil
+        }
+    }
+
+    /// Phones and laptops make up a "private" address per network. The
+    /// locally administered bit is set in such addresses.
+    var randomMAC: Bool {
+        let hex = mac.replacingOccurrences(of: ":", with: "")
+        guard hex.count == 12, let first = UInt8(hex.prefix(2), radix: 16) else { return false }
+        return first & 0x02 != 0
+    }
+
+    var linkTitle: String? {
+        switch link {
+        case "": return nil
+        case "wifi2": return "Wi‑Fi 2,4 ГГц"
+        case "wifi5": return "Wi‑Fi 5 ГГц"
+        case "wifi6": return "Wi‑Fi 6 ГГц"
+        default:
+            let port = link.uppercased().replacingOccurrences(of: "LAN", with: "LAN ")
+            return "кабель, порт \(port)"
+        }
+    }
+
+    var isWired: Bool { !link.isEmpty && !link.hasPrefix("wifi") }
+
+    var connectedSince: Date? {
+        connectedSeconds.map { seenAt.addingTimeInterval(-TimeInterval($0)) }
+    }
+
+    static func parse(_ text: String, at now: Date = Date()) -> [LANDevice] {
         var byIP: [String: LANDevice] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
-            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard f.count >= 4, !f[0].isEmpty else { continue }
-            let d = LANDevice(
-                ip: f[0], mac: f[1], name: f[2],
+            var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 6, !f[0].isEmpty, byIP[f[0]] == nil else { continue }
+            if f.count < 13 { f += Array(repeating: "", count: 13 - f.count) }
+            byIP[f[0]] = LANDevice(
+                ip: f[0], mac: f[1], hostname: f[2],
+                alias: f[6], staticName: f[7], mdnsName: f[8],
                 bypass: f[3] == "1",
-                blocked: f.count > 4 && f[4] == "1",
-                online: f.count > 5 && f[5] == "1"
+                blocked: f[4] == "1",
+                blockedBy: f[12],
+                online: f[5] == "1",
+                link: f[9],
+                connectedSeconds: Int(f[10]),
+                signal: Int(f[11]),
+                seenAt: now
             )
-            if var existing = byIP[f[0]] {
-                // Merge: keep a name from whichever line has one, OR the flags.
-                if existing.displayName == "Без имени", d.displayName != "Без имени" { existing.name = d.name }
-                if existing.mac.isEmpty { existing.mac = d.mac }
-                existing.bypass = existing.bypass || d.bypass
-                existing.blocked = existing.blocked || d.blocked
-                existing.online = existing.online || d.online
-                byIP[f[0]] = existing
-            } else {
-                byIP[f[0]] = d
-            }
         }
         return byIP.values.sorted { lhs, rhs in
             lastOctet(lhs.ip) < lastOctet(rhs.ip)

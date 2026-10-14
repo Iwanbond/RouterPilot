@@ -15,7 +15,131 @@ CMD=$1
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
+BLOCK_MACS=/etc/vpnsplit/blocked-macs
+NAMES=/etc/vpnsplit/device-names
+MDNS_CACHE=/tmp/pilot-mdns
 SAFE_DIR=/tmp/pilot-safe
+
+valid_mac() {
+	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+}
+
+# Unicast mDNS reverse lookup: a one-shot PTR query sent straight to each
+# device's port 5353 (RFC 6762 5.5), so no multicast and no mDNS daemon on the
+# router. Prints "ip name" for every device that answers within 0.8 s.
+mdns_names() {
+	[ $# -gt 0 ] || return 0
+	lua - "$@" 2>/dev/null <<'LUA'
+local nixio = require "nixio"
+local function qname(ip)
+  local a, b, c, d = ip:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+  if not a then return nil end
+  local s = ""
+  for _, l in ipairs({ d, c, b, a, "in-addr", "arpa" }) do s = s .. string.char(#l) .. l end
+  return s .. "\0"
+end
+local function readname(p, i, depth)
+  local out = {}
+  while i <= #p do
+    local len = p:byte(i)
+    if len == 0 then return table.concat(out, "."), i + 1 end
+    if len >= 192 then
+      if depth > 8 or i + 1 > #p then return nil, i + 2 end
+      local rest = readname(p, (len - 192) * 256 + p:byte(i + 1) + 1, depth + 1)
+      if rest then out[#out + 1] = rest end
+      return table.concat(out, "."), i + 2
+    end
+    out[#out + 1] = p:sub(i + 1, i + len)
+    i = i + 1 + len
+  end
+  return nil, i
+end
+local function u16(p, i) return (p:byte(i) or 0) * 256 + (p:byte(i + 1) or 0) end
+local function ptr(r)
+  if not r or #r <= 12 then return nil end
+  local i = 13
+  for _ = 1, u16(r, 5) do local _, n = readname(r, i, 0); i = n + 4 end
+  for _ = 1, u16(r, 7) + u16(r, 11) do
+    if i + 10 > #r then return nil end
+    local _, n = readname(r, i, 0); i = n
+    if u16(r, i) == 12 then return (readname(r, i + 10, 0)) end
+    i = i + 10 + u16(r, i + 8)
+  end
+end
+local function now() local s, us = nixio.gettimeofday(); return s + us / 1e6 end
+local sock = nixio.socket("inet", "dgram")
+if not sock then os.exit(0) end
+sock:setblocking(false)
+local want, seen = {}, {}
+local function ask()
+  for ip in pairs(want) do
+    if not seen[ip] then
+      sock:sendto(string.char(0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0) .. qname(ip) .. "\0\12\0\1", ip, 5353)
+    end
+  end
+end
+for _, ip in ipairs(arg) do
+  if qname(ip) then want[ip] = true end
+end
+ask()
+-- A phone in power save can miss the first packet: ask the silent ones again.
+local start = now()
+local deadline, again = start + 0.8, start + 0.3
+while true do
+  if again and now() >= again then ask(); again = nil end
+  local left = math.floor(((again or deadline) - now()) * 1000)
+  if left <= 0 and not again then break end
+  if left < 0 then left = 0 end
+  local n = nixio.poll({ { fd = sock, events = nixio.poll_flags("in") } }, left)
+  if n and n > 0 then
+    while true do
+      local r, from = sock:recvfrom(1500)
+      if not r then break end
+      if want[from] and not seen[from] then
+        local name = ptr(r)
+        if name then
+          name = name:gsub("%.local$", ""):gsub("[^%w%-_ ]", "")
+          if name ~= "" then seen[from] = true; print(from .. " " .. name) end
+        end
+      end
+    end
+  elseif not again then
+    break
+  end
+end
+sock:close()
+LUA
+}
+
+# Ask unnamed devices for their mDNS name and remember the answers in
+# /tmp (cache: mac<TAB>checked_at<TAB>name). Each device is asked at most once
+# per 15 minutes; a name it gave earlier is kept while it is asleep.
+mdns_refresh() {
+	now=$(date +%s)
+	want=$({
+		awk '{print "L", $3, tolower($2), $4}' /tmp/dhcp.leases
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {print "N", $1, tolower($3), $NF}'
+		[ -f $MDNS_CACHE ] && awk -F'\t' '{print "C", $1, $2}' $MDNS_CACHE
+	} 2>/dev/null | awk -v now=$now '
+		$1=="C" { if (now - $3 < 900) fresh[$2]=1; next }
+		$1=="L" { inl[$2]=1; if ($4=="*" || $4=="") want[$3]=$2; next }
+		$1=="N" && !($2 in inl) && $4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ { want[$3]=$2 }
+		END { for (m in want) if (!(m in fresh)) print m, want[m] }')
+	[ -n "$want" ] || return 0
+	got=$(mdns_names $(echo "$want" | awk '{print $2}'))
+	{
+		echo "$want" | awk '{print "Q", $1, $2}'
+		echo "$got" | awk 'NF>=2 {print "R", $0}'
+		[ -f $MDNS_CACHE ] && awk -F'\t' '{print "C", $1, $2, $3}' $MDNS_CACHE
+	} | awk -v now=$now '
+		$1=="Q" { q[$2]=$3; next }
+		$1=="R" { ans[$2]=substr($0, length($1) + length($2) + 3); next }
+		$1=="C" { old[$2]=substr($0, length($1) + length($2) + length($3) + 4); ts[$2]=$3 }
+		END {
+			for (m in q) { n = (q[m] in ans) ? ans[q[m]] : old[m]; printf "%s\t%s\t%s\n", m, now, n }
+			for (m in old) if (!(m in q) && now - ts[m] < 604800) printf "%s\t%s\t%s\n", m, ts[m], old[m]
+		}' > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
+}
 
 # Drop a LAN device's external flows. Established connections are pinned by
 # conntrack + flow offload and would otherwise keep the old path (or keep
@@ -32,25 +156,70 @@ drop_flows() {
 	echo $dropped
 }
 
-# Rewrite the nftables include for blocked devices and make the live ruleset
-# match. fw4 reload is only needed when the chain does not exist yet.
+# Rewrite the nftables include for blocked devices and load the same state
+# live as one nft transaction: a device moved from its IP to its MAC is never
+# unblocked in between, and the rest of the firewall is not reloaded.
 write_block_nft() {
-	list=$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')
+	ips=$(awk 'NF' $BLOCK_LIST 2>/dev/null | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+	macs=$(awk 'NF' $BLOCK_MACS 2>/dev/null | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+	R1='iifname "br-lan" ether saddr @pilot_blockmac counter reject with icmpx type admin-prohibited'
+	R2='iifname "br-lan" ip saddr @pilot_block4 counter reject with icmpx type admin-prohibited'
+	E4=""; [ -n "$ips" ] && E4=" elements = { $ips };"
+	EM=""; [ -n "$macs" ] && EM=" elements = { $macs };"
 	{
 		echo "# Managed by RouterPilot: LAN devices with internet switched off."
-		if [ -n "$(echo $list)" ]; then
-			echo "set pilot_block4 { type ipv4_addr; elements = { $(echo $list | sed 's/ *$//; s/ /, /g') } }"
-		else
-			echo "set pilot_block4 { type ipv4_addr; }"
-		fi
+		echo "# Keyed by MAC, so a new DHCP address does not lift the block; by IP"
+		echo "# only for entries whose MAC was never seen."
+		echo "set pilot_block4 { type ipv4_addr;$E4 }"
+		echo "set pilot_blockmac { type ether_addr;$EM }"
 		echo 'chain pilot_block {'
 		echo '	type filter hook forward priority -10; policy accept;'
-		echo '	iifname "br-lan" ip saddr @pilot_block4 counter reject with icmpx type admin-prohibited'
+		echo "	$R1"
+		echo "	$R2"
 		echo '}'
 	} > $BLOCK_NFT
-	if ! nft list set inet fw4 pilot_block4 >/dev/null 2>&1; then
-		fw4 reload >/dev/null 2>&1
+	T=/tmp/pilot-block.$$.nft
+	{
+		echo 'table inet fw4 {'
+		echo '	set pilot_block4 { type ipv4_addr; }'
+		echo '	set pilot_blockmac { type ether_addr; }'
+		echo '	chain pilot_block { type filter hook forward priority -10; policy accept; }'
+		echo '}'
+		echo 'flush set inet fw4 pilot_block4'
+		echo 'flush set inet fw4 pilot_blockmac'
+		[ -n "$ips" ] && echo "add element inet fw4 pilot_block4 { $ips }"
+		[ -n "$macs" ] && echo "add element inet fw4 pilot_blockmac { $macs }"
+		echo 'flush chain inet fw4 pilot_block'
+		echo "add rule inet fw4 pilot_block $R1"
+		echo "add rule inet fw4 pilot_block $R2"
+	} > $T
+	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
+	rm -f $T
+}
+
+# True while the device is associated to Wi‑Fi or talks on the LAN.
+mac_online() {
+	for d in $(ls /sys/class/net/br-lan/brif/); do
+		iw dev "$d" station get "$1" >/dev/null 2>&1 && return 0
+	done
+	brctl showmacs br-lan 2>/dev/null | awk -v m="$1" 'tolower($2)==m && $3=="no" {f=1} END {exit !f}' && return 0
+	ip -4 neigh show dev br-lan | awk -v m="$1" 'tolower($3)==m && $NF ~ /^(REACHABLE|DELAY|PROBE)$/ {f=1} END {exit !f}'
+}
+
+# MAC currently behind a LAN address: lease, then ARP, then reservation.
+mac_of_ip() {
+	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
+	[ -n "$m" ] || m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	if [ -z "$m" ]; then
+		i=0
+		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+			if [ "$(uci -q get dhcp.@host[$i].ip)" = "$1" ]; then
+				m=$(uci -q get dhcp.@host[$i].mac | awk '{print tolower($1)}'); break
+			fi
+			i=$((i + 1))
+		done
 	fi
+	valid_mac "$m" && echo "$m"
 }
 
 # True if $1 matches the given /etc/shadow hash (crypt(3) via LuCI's nixio).
@@ -137,61 +306,124 @@ status)
 	;;
 
 devices)
-	F=/etc/hotplug.d/iface/30-pc-bypass
-	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
-	BL=$(cat $BLOCK_LIST 2>/dev/null)
-	inlist() { for x in $BY; do [ "$x" = "$1" ] && return 0; done; return 1; }
-	blocked() { for x in $BL; do [ "$x" = "$1" ] && return 0; done; return 1; }
-	# ip|mac|name|bypass|blocked|online   (online = has a DHCP lease right now)
-	while read exp mac ip name rest; do
-		[ -n "$ip" ] || continue
-		if inlist "$ip"; then b=1; else b=0; fi
-		if blocked "$ip"; then k=1; else k=0; fi
-		echo "$ip|$mac|$name|$b|$k|1"
-	done < /tmp/dhcp.leases
-	i=0
-	while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
-		ip=$(uci -q get dhcp.@host[$i].ip)
-		mac=$(uci -q get dhcp.@host[$i].mac)
-		name=$(uci -q get dhcp.@host[$i].name)
-		if [ -n "$ip" ]; then
-			if inlist "$ip"; then b=1; else b=0; fi
-			if blocked "$ip"; then k=1; else k=0; fi
-			echo "$ip|$mac|$name|$b|$k|0"
-		fi
-		i=$((i + 1))
-	done
-	for x in $BY $BL; do
-		grep -q " $x " /tmp/dhcp.leases 2>/dev/null || echo "$x|||$(inlist $x && echo 1 || echo 0)|$(blocked $x && echo 1 || echo 0)|0"
-	done
+	# One line per device:
+	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby
+	#   host    name the device sent with its DHCP request
+	#   alias   name given in the app, kept by MAC in /etc/vpnsplit/device-names
+	#   static  name of its DHCP reservation
+	#   mdns    name it announces over mDNS/Bonjour (asked directly, cached in /tmp)
+	#   online  associated to Wi‑Fi, or seen on a bridge port / ARP recently
+	#   link    wifi2 | wifi5 | wifi6 | lan port name | "" (unknown)
+	#   connected_s, signal  Wi‑Fi association time in seconds and dBm
+	#   blockby mac | ip | ""  (how the internet block is keyed)
 	# Devices with a fixed address never show up in the lease file; the
-	# neighbour table sees everything that talked to the router recently.
-	ip -4 neigh show dev br-lan 2>/dev/null | awk '$NF=="REACHABLE" || $NF=="STALE" || $NF=="DELAY" || $NF=="PROBE" {print $1, $3}' | while read nip nmac; do
-		case "$nip" in 192.168.*|10.*|172.*) ;; *) continue ;; esac
-		grep -q " $nip " /tmp/dhcp.leases 2>/dev/null && continue
-		if inlist "$nip"; then b=1; else b=0; fi
-		if blocked "$nip"; then k=1; else k=0; fi
-		echo "$nip|$nmac||$b|$k|1"
-	done
+	# neighbour table and the bridge see everything that talked recently.
+	mdns_refresh
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	{
+		printf 'BY\t%s\n' "$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)"
+		printf 'BLI\t%s\n' "$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')"
+		printf 'BLM\t%s\n' "$(cat $BLOCK_MACS 2>/dev/null | tr 'A-F\n' 'a-f ')"
+		awk '{printf "L\t%s\t%s\t%s\n", $3, tolower($2), $4}' /tmp/dhcp.leases
+		uci -q show dhcp | awk '
+			/^dhcp\.[^.=]+=host$/ { split($0, a, /[.=]/); h[a[2]]=1; next }
+			/^dhcp\.[^.=]+\.(name|mac|ip)=/ {
+				split($0, a, /[.=]/); v=substr($0, index($0, "=") + 1)
+				gsub(/^'\''/, "", v); sub(/'\''.*$/, "", v); val[a[2] "." a[3]]=v
+			}
+			END { for (s in h) if (val[s ".mac"] != "") printf "S\t%s\t%s\t%s\n", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"] }'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\t%s\n", $1, tolower($3), $NF}'
+		for p in /sys/class/net/br-lan/brif/*; do
+			[ -f $p/port_no ] && printf 'P\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}"
+		done
+		for d in $(ls /sys/class/net/br-lan/brif/); do
+			freq=$(iw dev $d info 2>/dev/null | awk '/channel/ {gsub(/\(/, "", $3); print $3; exit}')
+			[ -n "$freq" ] || continue
+			iw dev $d station dump | awk -v f="$freq" '
+				function out() { if (m != "") printf "W\t%s\t%s\t%s\t%s\n", m, f, c, s }
+				/^Station/ { out(); m=tolower($2); c=""; s="" }
+				/connected time:/ { c=$3 }
+				/^[ \t]*signal:/ { s=$2 }
+				END { out() }'
+		done
+		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
+		[ -f $NAMES ] && awk -F'\t' 'NF>=2 {printf "A\t%s\t%s\n", tolower($1), $2}' $NAMES
+		[ -f $MDNS_CACHE ] && awk -F'\t' '$3!="" {printf "M\t%s\t%s\n", $1, $3}' $MDNS_CACHE
+	} 2>/dev/null | awk -F'\t' '
+		function add(m) { if (m != "" && !(m in seen)) { seen[m]=1; order[++n]=m } }
+		$1=="BY" { k=split($2, a, " "); for (i=1; i<=k; i++) by[a[i]]=1; next }
+		$1=="BLI" { k=split($2, a, " "); for (i=1; i<=k; i++) bli[a[i]]=1; next }
+		$1=="BLM" { k=split($2, a, " "); for (i=1; i<=k; i++) blm[a[i]]=1; next }
+		$1=="P" { port[$2]=$3; next }
+		$1=="L" { add($3); lip[$3]=$2; if ($4 != "*") host[$3]=$4; next }
+		$1=="S" { add($3); if ($2 != "" && !($3 in sip)) sip[$3]=$2; sname[$3]=$4; next }
+		$1=="N" {
+			if ($4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/) { add($3); if (!($3 in nip)) nip[$3]=$2; if ($4 != "STALE") live[$3]=1 }
+			next
+		}
+		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; live[$2]=1; next }
+		$1=="F" { fp[$3]=$2; live[$3]=1; next }
+		$1=="A" { alias[$2]=$3; next }
+		$1=="M" { mdns[$2]=$3; next }
+		END {
+			for (i=1; i<=n; i++) {
+				m=order[i]
+				ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : sip[m])
+				if (ip == "" || (ip in used)) continue
+				used[ip]=1
+				link=""
+				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2") }
+				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) link=p }
+				kb = (m in blm) ? "mac" : ((ip in bli) ? "ip" : "")
+				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb
+			}
+			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s\n", x, (x in bli), ((x in bli) ? "ip" : "") }
+			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip\n", x }
+		}'
 	;;
 
 set-block)
-	ip=$1
-	mode=$2
+	# set-block <ip> <mac|-> on|off. Blocks by MAC; by IP only when the MAC
+	# is unknown. Turning it on or off also clears an older IP entry.
+	ip=$1; mac=$(echo "$2" | tr 'A-F' 'a-f'); mode=$3
 	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
-	NEW=""
-	for x in $(cat $BLOCK_LIST 2>/dev/null); do [ "$x" != "$ip" ] && NEW="$NEW$x
-"; done
-	[ "$mode" = on ] && NEW="$NEW$ip
-"
-	printf '%s' "$NEW" > $BLOCK_LIST
-	write_block_nft
-	if [ "$mode" = on ]; then
-		nft add element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
-	else
-		nft delete element inet fw4 pilot_block4 "{ $ip }" 2>/dev/null
+	[ "$mac" = "-" ] && mac=""
+	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
+	touch $BLOCK_LIST $BLOCK_MACS
+	grep -vxF "$ip" $BLOCK_LIST > $BLOCK_LIST.tmp
+	[ "$mode" = on ] && [ -z "$mac" ] && echo "$ip" >> $BLOCK_LIST.tmp
+	if [ -n "$mac" ]; then
+		grep -vxF "$mac" $BLOCK_MACS > $BLOCK_MACS.tmp
+		[ "$mode" = on ] && echo "$mac" >> $BLOCK_MACS.tmp
+		mv $BLOCK_MACS.tmp $BLOCK_MACS
 	fi
+	mv $BLOCK_LIST.tmp $BLOCK_LIST
+	write_block_nft
 	echo "ok dropped=$(drop_flows $ip)"
+	;;
+
+migrate-block)
+	# Move blocks kept by IP to the MAC behind that address now. Entries
+	# whose MAC is unknown stay by IP. Nothing is unblocked on the way.
+	touch $BLOCK_LIST $BLOCK_MACS
+	cp $BLOCK_MACS $BLOCK_MACS.tmp
+	: > $BLOCK_LIST.tmp
+	moved=0; kept=0
+	for ip in $(cat $BLOCK_LIST); do
+		mac=$(mac_of_ip "$ip")
+		if [ -n "$mac" ]; then
+			grep -qxF "$mac" $BLOCK_MACS.tmp || echo "$mac" >> $BLOCK_MACS.tmp
+			moved=$((moved + 1))
+		else
+			echo "$ip" >> $BLOCK_LIST.tmp
+			kept=$((kept + 1))
+		fi
+	done
+	mv $BLOCK_MACS.tmp $BLOCK_MACS
+	mv $BLOCK_LIST.tmp $BLOCK_LIST
+	write_block_nft
+	echo "ok moved=$moved kept=$kept"
 	;;
 
 set-name)
@@ -215,6 +447,84 @@ set-name)
 	uci commit dhcp
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1
 	echo ok
+	;;
+
+set-alias)
+	# set-alias <mac> [<name>]: the app's own name for a device. Kept by MAC
+	# on the router, so every copy of the app shows the same name; it does not
+	# touch DHCP. An empty name removes it.
+	mac=$(echo "$1" | tr 'A-F' 'a-f'); name=$2
+	valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	case "$name" in *'|'*) echo "name must not contain |" >&2; exit 1 ;; esac
+	[ "$(printf '%s' "$name" | tr -d '\000-\037\177')" = "$name" ] || { echo "name must not contain control characters" >&2; exit 1; }
+	[ ${#name} -le 96 ] || { echo "name is too long" >&2; exit 1; }
+	touch $NAMES
+	awk -F'\t' -v m="$mac" '$1 != m' $NAMES > $NAMES.tmp
+	[ -n "$name" ] && printf '%s\t%s\n' "$mac" "$name" >> $NAMES.tmp
+	mv $NAMES.tmp $NAMES
+	echo ok
+	;;
+
+forget-device)
+	# forget-device <mac|-> <ip>: drop an offline device from everything the
+	# router remembers about it: lease, reservation, the app's name, the mDNS
+	# cache, and its address in the "direct" list unless another device holds
+	# that address now. Refuses while it is online, and while it is blocked:
+	# forgetting would let a blocked device back on the internet.
+	mac=$(echo "$1" | tr 'A-F' 'a-f'); ip=$2
+	[ "$mac" = "-" ] && mac=""
+	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	if grep -qxF "$ip" $BLOCK_LIST 2>/dev/null || { [ -n "$mac" ] && grep -qxF "$mac" $BLOCK_MACS 2>/dev/null; }; then
+		echo "device is blocked: turn its internet back on first" >&2; exit 1
+	fi
+	if [ -n "$mac" ]; then
+		mac_online "$mac" && { echo "device is online" >&2; exit 1; }
+	elif ip -4 neigh show "$ip" dev br-lan | grep -qE 'REACHABLE|DELAY|PROBE'; then
+		echo "device is online" >&2; exit 1
+	fi
+	removed=""
+	if [ -n "$mac" ]; then
+		i=0; dirty=0
+		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+			if [ "$(uci -q get dhcp.@host[$i].mac | awk '{print tolower($1)}')" = "$mac" ]; then
+				uci delete dhcp.@host[$i]; dirty=1; removed="$removed reservation"
+			else
+				i=$((i + 1))
+			fi
+		done
+		[ $dirty = 1 ] && uci commit dhcp
+		# dnsmasq keeps leases in memory and only reads the file on start.
+		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' /tmp/dhcp.leases 2>/dev/null; then
+			/etc/init.d/dnsmasq stop >/dev/null 2>&1
+			awk -v m="$mac" 'tolower($2)!=m' /tmp/dhcp.leases > /tmp/dhcp.leases.tmp && mv /tmp/dhcp.leases.tmp /tmp/dhcp.leases
+			/etc/init.d/dnsmasq start >/dev/null 2>&1
+			removed="$removed lease"
+		elif [ $dirty = 1 ]; then
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1
+		fi
+		if [ -f $NAMES ] && awk -F'\t' -v m="$mac" '$1==m {f=1} END {exit !f}' $NAMES; then
+			awk -F'\t' -v m="$mac" '$1 != m' $NAMES > $NAMES.tmp && mv $NAMES.tmp $NAMES
+			removed="$removed name"
+		fi
+		[ -f $MDNS_CACHE ] && awk -F'\t' -v m="$mac" '$1 != m' $MDNS_CACHE > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
+	fi
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
+	other=$(mac_of_ip "$ip")
+	case " $BY " in *" $ip "*)
+		if [ -z "$other" ] || [ "$other" = "$mac" ]; then
+			NEW=""
+			for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
+			sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F
+			ip rule del from $ip/32 table 200 2>/dev/null
+			removed="$removed direct"
+		else
+			removed="$removed direct-kept"
+		fi
+		;;
+	esac
+	echo "ok removed=${removed# }"
 	;;
 
 set-bypass)
