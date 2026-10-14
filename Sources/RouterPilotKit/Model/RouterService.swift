@@ -397,7 +397,7 @@ public final class RouterService {
         if let idx { devices[idx].bypass = on }
         let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через VPN"
         let ok = await busy(title, on ? "Пускаю \(device.ip) напрямую…" : "Возвращаю \(device.ip) в туннель…") {
-            let out = try await ssh.helper("set-bypass \(device.ip) \(on ? "on" : "off")")
+            let out = try await ssh.helper("set-bypass", device.ip, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "они переоткроются уже по новому пути")
             }
@@ -416,9 +416,10 @@ public final class RouterService {
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
         _ = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится") {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key \(iface) \(iface)-before-\(stamp)")
+                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(remote) && sh \(RouterHelperScript.path) apply-key \(iface) \(remote)"
+            let q = SSHClient.quote
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && sh \(q(RouterHelperScript.path)) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
@@ -434,7 +435,7 @@ public final class RouterService {
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(base).conf"
         _ = await busy("Сохранена конфигурация «\(base)»", "Сохраняю конфигурацию на роутер…") {
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(remote) && echo ok"
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(SSHClient.quote(remote)) && echo ok"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             await loadKeys()
@@ -455,9 +456,9 @@ public final class RouterService {
         _ = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится") {
             // Keep the current config retrievable before replacing it.
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key \(iface) \(iface)-before-\(Self.stamp())")
+                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
             }
-            let out = try await ssh.helper("apply-key \(iface) /etc/vpnsplit/secrets/\(key.file)")
+            let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             await loadKeys()
             await refresh()
@@ -466,14 +467,14 @@ public final class RouterService {
 
     func deleteKey(_ key: SavedKey) async {
         _ = await busy("Удалить «\(key.title)»", "Удаляю конфигурацию…") {
-            _ = try await ssh.helper("delete-key \(key.file)")
+            _ = try await ssh.helper("delete-key", key.file)
             await loadKeys()
         }
     }
 
     func restartTunnel(_ iface: String) async {
         _ = await busy("Перезапуск \(iface)", "Перезапускаю туннель \(iface)…") {
-            let out = try await ssh.helper("restart-tunnel \(iface)")
+            let out = try await ssh.helper("restart-tunnel", iface)
             let age = Int(out.split(separator: "=").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? -1
             note(.info, "\(iface) после перезапуска", age >= 0 && age < 180 ? "рукопожатие есть" : "рукопожатия пока нет")
             await refresh()
@@ -485,7 +486,7 @@ public final class RouterService {
         if let idx { devices[idx].blocked = on }
         let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
         let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
-            let out = try await ssh.helper("set-block \(device.ip) \(on ? "on" : "off")")
+            let out = try await ssh.helper("set-block", device.ip, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
             }
@@ -495,7 +496,7 @@ public final class RouterService {
 
     func renameDevice(_ device: LANDevice, to name: String) async {
         _ = await busy("\(device.ip) → «\(name)»", "Сохраняю имя устройства…") {
-            _ = try await ssh.helper("set-name \(device.ip) \(device.mac) \(name)")
+            _ = try await ssh.helper("set-name", device.ip, device.mac, name)
             if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].name = name }
         }
     }
@@ -547,7 +548,7 @@ public final class RouterService {
 
     func setMode(_ mode: PathMode) async {
         _ = await busy("Режим: \(mode.title)", "Переключаю режим… сторож перезапустится") {
-            _ = try await ssh.helper("set-mode \(mode.rawValue)")
+            _ = try await ssh.helper("set-mode", mode.rawValue)
             settings?.mode = mode
             try? await Task.sleep(for: .seconds(2))
             await refresh()
@@ -564,15 +565,19 @@ public final class RouterService {
         body += "hidden=\(radio.hidden ? 1 : 0)\n"
         body += "txpower=\(radio.txpower)\n"
         _ = await guarded(["wireless"], "Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
-            _ = try await ssh.helper("set-wifi \(radio.id)", stdin: Data(body.utf8))
+            _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
             await loadSettings()
         }
     }
 
     func setHostname(_ name: String) async {
+        guard name.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) != nil else {
+            lastError = "Имя роутера: только латинские буквы, цифры и дефис, без пробелов."
+            return
+        }
         _ = await guarded(["system"], "Имя роутера: \(name)", "Меняю имя роутера…") {
-            _ = try await ssh.helper("set-hostname \(name)")
+            _ = try await ssh.helper("set-hostname", name)
             await loadSettings()
             await refresh()
         }
@@ -580,14 +585,14 @@ public final class RouterService {
 
     func setTimeZone(_ tz: TimeZoneChoice) async {
         _ = await busy("Часовой пояс: \(tz.title)", "Меняю часовой пояс…") {
-            _ = try await ssh.helper("set-timezone \(tz.zonename) '\(tz.tz)'")
+            _ = try await ssh.helper("set-timezone", tz.zonename, tz.tz)
             await loadSettings()
         }
     }
 
     func setWatchdogEnabled(_ on: Bool) async {
         _ = await busy(on ? "Сторож включён" : "Сторож выключен", on ? "Включаю сторож…" : "Выключаю сторож…") {
-            _ = try await ssh.helper("set-watchdog \(on ? "on" : "off")")
+            _ = try await ssh.helper("set-watchdog", on ? "on" : "off")
             try? await Task.sleep(for: .seconds(1))
             await loadSettings()
             await refresh()
@@ -596,7 +601,7 @@ public final class RouterService {
 
     func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
         _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
-            _ = try await ssh.helper("set-watchdog-params \(interval) \(fails) \(oks)")
+            _ = try await ssh.helper("set-watchdog-params", String(interval), String(fails), String(oks))
             await loadSettings()
         }
     }
@@ -613,28 +618,28 @@ public final class RouterService {
 
     func addLease(name: String, mac: String, ip: String) async {
         _ = await busy("\(name): закреплён адрес \(ip)", "Закрепляю адрес…") {
-            _ = try await ssh.helper("set-name \(ip) \(mac) \(name)")
+            _ = try await ssh.helper("set-name", ip, mac, name)
             await loadLeases()
         }
     }
 
     func deleteLease(_ lease: StaticLease) async {
         _ = await guarded(["dhcp"], "\(lease.name): адрес \(lease.ip) больше не закреплён", "Снимаю закрепление…") {
-            _ = try await ssh.helper("delete-lease \(lease.mac)")
+            _ = try await ssh.helper("delete-lease", lease.mac)
             await loadLeases()
         }
     }
 
     func setDHCP(start: Int, limit: Int, lease: String) async {
         _ = await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
-            _ = try await ssh.helper("set-dhcp \(start) \(limit) \(lease)")
+            _ = try await ssh.helper("set-dhcp", String(start), String(limit), lease)
             await loadSettings()
         }
     }
 
     func setUPnP(_ on: Bool) async {
         _ = await guarded(["upnpd"], on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
-            _ = try await ssh.helper("set-upnp \(on ? "on" : "off")")
+            _ = try await ssh.helper("set-upnp", on ? "on" : "off")
             await loadSettings()
         }
     }
@@ -653,7 +658,7 @@ public final class RouterService {
         let body = lists.sorted().map(String.init).joined(separator: "\n") + "\n"
         let title = enabled ? "Блокировка рекламы: включена, списков \(lists.count)" : "Блокировка рекламы выключена"
         _ = await busy(title, enabled ? "Скачиваю списки и перезапускаю DNS… это может занять минуту" : "Выключаю блокировку рекламы…") {
-            _ = try await ssh.helper("set-adblock \(enabled ? "on" : "off")", stdin: Data(body.utf8))
+            _ = try await ssh.helper("set-adblock", enabled ? "on" : "off", stdin: Data(body.utf8))
             await loadAdblock()
         }
     }
@@ -662,17 +667,17 @@ public final class RouterService {
 
     func setLEDs(_ on: Bool) async {
         _ = await busy(on ? "Индикаторы включены" : "Индикаторы погашены", on ? "Включаю индикаторы…" : "Гашу индикаторы…") {
-            _ = try await ssh.helper("set-leds \(on ? "on" : "off")")
+            _ = try await ssh.helper("set-leds", on ? "on" : "off")
             await loadSettings()
         }
     }
 
     func setRebootSchedule(_ s: RebootSchedule) async {
-        let args = s.enabled ? "\(s.minute) \(s.hour) \(s.weekday.map(String.init) ?? "'*'")" : "off"
+        let args = s.enabled ? [String(s.minute), String(s.hour), s.weekday.map(String.init) ?? "*"] : ["off"]
         let when = s.weekday.map { "каждое \(RebootSchedule.weekdays[$0])" } ?? "каждый день"
         let title = s.enabled ? "Плановая перезагрузка: \(when) в \(String(format: "%02d:%02d", s.hour, s.minute))" : "Плановая перезагрузка выключена"
         _ = await busy(title, "Сохраняю расписание…") {
-            _ = try await ssh.helper("set-reboot-schedule \(args)")
+            _ = try await ssh.helper(["set-reboot-schedule"] + args)
             await loadSettings()
         }
     }
@@ -700,7 +705,7 @@ public final class RouterService {
             return nil
         }
         do {
-            let out = try await ssh.helper("diag \(kind) \(h) \(via)")
+            let out = try await ssh.helper(["diag", kind, h] + (via.isEmpty ? [] : [via]))
             note(.info, "Диагностика: \(kind) \(h)" + (via.isEmpty ? "" : " через \(via)"), "")
             return out
         } catch {
@@ -754,7 +759,7 @@ public final class RouterService {
         var armed = false
         var dropped = false
         let ok = await busy(title, text) {
-            _ = try await ssh.helper("safe-arm \(Self.confirmSeconds) \(configs.joined(separator: " "))", stdin: Data((title + "\n").utf8))
+            _ = try await ssh.helper(["safe-arm", String(Self.confirmSeconds)] + configs, stdin: Data((title + "\n").utf8))
             armed = true
             do {
                 try await work()

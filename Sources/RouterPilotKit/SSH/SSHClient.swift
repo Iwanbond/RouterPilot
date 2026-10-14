@@ -53,13 +53,25 @@ struct SSHClient {
     }
 
     /// Runs a helper subcommand and returns stdout, or throws with stderr.
-    func helper(_ args: String, stdin: Data? = nil) async throws -> String {
-        let r = try await run("sh /etc/vpnsplit/pilot.sh \(args)", stdin: stdin)
+    /// Each argument reaches the helper as one word, whatever it contains.
+    func helper(_ args: String..., stdin: Data? = nil) async throws -> String {
+        try await helper(args, stdin: stdin)
+    }
+
+    func helper(_ args: [String], stdin: Data? = nil) async throws -> String {
+        let r = try await run("sh \(Self.quote(RouterHelperScript.path)) " + args.map(Self.quote).joined(separator: " "), stdin: stdin)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
         }
         return r.out
+    }
+
+    /// Quotes a word for the router's shell. Plain words stay as they are so
+    /// commands read the same in logs; anything else goes in single quotes.
+    static func quote(_ s: String) -> String {
+        if s.range(of: "^[A-Za-z0-9@%+=:,./_-]+$", options: .regularExpression) != nil { return s }
+        return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     static func isTransient(_ err: String) -> Bool {
