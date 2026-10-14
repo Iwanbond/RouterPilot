@@ -67,6 +67,13 @@ public final class RouterService {
     var adblock: AdblockStatus?
     /// Channel load and neighbours per radio (`loadAir`).
     var air: WiFiAir?
+    /// What devices announce about themselves, by MAC (`identity(for:)`).
+    var deviceInfo: [String: DeviceInfo] = [:]
+    /// The router remembers DHCP vendor classes (`setVendorHook`).
+    var vendorHook = false
+    /// Speed limits, daily time and schedules per device (`loadLimits`).
+    var limits = DeviceLimitsState()
+    private var deviceInfoAt: Date?
     /// Applied changes the router will roll back unless confirmed in time.
     var pendingConfirm: PendingChange?
 
@@ -124,6 +131,8 @@ public final class RouterService {
         if let t = cache["dns"] { dns = DNSSettings.parse(t) }
         if let t = cache["adblock"] { adblock = AdblockStatus.parse(t) }
         if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
+        deviceInfoAt = nil
+        if let t = cache["device-info"] { applyDeviceInfo(t) }
     }
 
     private func remember(_ command: String, _ text: String) {
@@ -192,6 +201,7 @@ public final class RouterService {
     func connect(with typed: String? = nil) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+            deviceInfo = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -416,7 +426,9 @@ public final class RouterService {
         do {
             async let d = ssh.helper("devices")
             async let dom = ssh.helper("domains")
+            async let info: Void = refreshDeviceInfo()
             let devText = try await d, domText = try await dom
+            await info
             devices = LANDevice.parse(devText)
             devicesRefreshedAt = Date()
             applyDomains(domText)
@@ -425,6 +437,66 @@ public final class RouterService {
             note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
+        }
+    }
+
+    // MARK: Device model and picture
+
+    /// Maker, model, kind and SF Symbol of a device (see DeviceIdentity).
+    func identity(for device: LANDevice) -> DeviceIdentity {
+        DeviceIdentity.resolve(device, info: deviceInfo[device.mac.lowercased()])
+    }
+
+    /// Re-reads `device-info` at most once a minute; the router itself asks
+    /// each device at most once a day (a silent one once an hour).
+    private func refreshDeviceInfo(force: Bool = false) async {
+        if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
+        deviceInfoAt = Date()
+        guard let out = try? await ssh.helper("device-info") else { deviceInfoAt = nil; return }
+        applyDeviceInfo(out)
+        remember("device-info", out)
+    }
+
+    private func applyDeviceInfo(_ text: String) {
+        let parsed = DeviceInfo.parse(text)
+        deviceInfo = parsed.devices
+        vendorHook = parsed.vendorHook
+    }
+
+    /// Turns the DHCP vendor class hook on or off (a hotplug script in
+    /// /etc/hotplug.d/dhcp; dnsmasq and its config stay untouched).
+    func setVendorHook(_ on: Bool) async {
+        _ = await busy(on ? "Класс DHCP устройств: запоминать" : "Класс DHCP устройств: не запоминать",
+                       on ? "Ставлю обработчик DHCP…" : "Убираю обработчик DHCP…") {
+            _ = try await ssh.helper("set-vendor-hook", on ? "on" : "off")
+            await refreshDeviceInfo(force: true)
+        }
+    }
+
+    // MARK: Device limits
+
+    func loadLimits() async {
+        do {
+            limits = DeviceLimitsState.parse(try await ssh.helper("ctl-list"))
+        } catch {
+            fail("Ограничения устройств", error)
+        }
+    }
+
+    /// Saves one device's limits; an empty `DeviceLimits` removes them.
+    func setLimits(_ l: DeviceLimits, name: String) async {
+        let body = l.isEmpty ? "clear=1\n" : l.body
+        _ = await busy(l.isEmpty ? "\(name): ограничения сняты" : "\(name): ограничения сохранены", "Сохраняю ограничения…") {
+            _ = try await ssh.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
+            await loadLimits()
+        }
+    }
+
+    /// Lifts every device limit at once.
+    func clearAllLimits() async {
+        _ = await busy("Все ограничения устройств сняты", "Снимаю ограничения…") {
+            _ = try await ssh.helper("ctl-clear")
+            await loadLimits()
         }
     }
 
