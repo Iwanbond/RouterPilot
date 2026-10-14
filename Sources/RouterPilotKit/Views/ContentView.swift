@@ -112,7 +112,7 @@ private struct DesktopRoot: View {
                 .ignoresSafeArea()
             Group {
                 switch page {
-                case .status: StatusView(page: pageBinding)
+                case .status: DesktopOverview(page: pageBinding)
                 case .traffic: TrafficView()
                 case .mode: ModeView()
                 case .tunnels: KeysView()
