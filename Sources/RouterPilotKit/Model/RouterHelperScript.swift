@@ -30,6 +30,10 @@ MDNS_CACHE=/tmp/pilot-mdns
 DEVINFO=/tmp/pilot-devinfo
 DHCP_VC=/tmp/pilot-dhcp-vendor
 VC_HOOK=/etc/hotplug.d/dhcp/40-pilot-vendor
+CTL_RULES=/etc/vpnsplit/device-rules
+CTL_NFT=/usr/share/nftables.d/ruleset-post/37-pilot-ctl.nft
+CTL_STATE=/tmp/pilot-ctl
+CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
@@ -355,6 +359,127 @@ devinfo_refresh() {
 			}
 			for (m in old) if (!(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
 		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
+}
+
+# ---- per-device limits ------------------------------------------------------
+# /etc/vpnsplit/device-rules, one line per device (TAB-separated):
+#   mac  down_kbit  up_kbit  daily_min  cutoff  schedule
+#   0 = no limit; cutoff HH:MM (internet off from then to midnight) or -;
+#   schedule "12345@07:00-21:00;67@09:00-23:00" (ISO weekdays, allowed
+#   windows; outside them internet is off) or -.
+# Enforced in a table of its own, "netdev pilot_ctl", hooked to br-lan before
+# the flowtable: offloaded connections are limited too, fw4 reloads leave it
+# alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
+# Traffic to the router and inside the LAN is never touched.
+
+# The table as an idempotent nft script: re-running it replaces the rules and
+# keeps the "off" set (its members are the cron tick's business).
+ctl_nft() {
+	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
+	net=${lan%.*}.0/24
+	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
+	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
+	echo "add table netdev pilot_ctl"
+	echo "add set netdev pilot_ctl off { type ether_addr; }"
+	echo 'add chain netdev pilot_ctl up { type filter hook ingress device "br-lan" priority -150; policy accept; }'
+	echo 'add chain netdev pilot_ctl down { type filter hook egress device "br-lan" priority -150; policy accept; }'
+	echo "flush chain netdev pilot_ctl up"
+	echo "flush chain netdev pilot_ctl down"
+	echo "add rule netdev pilot_ctl up meta protocol != { ip, ip6 } return"
+	echo "add rule netdev pilot_ctl up ip daddr { $net, 224.0.0.0/4, 255.255.255.255 } return"
+	echo "add rule netdev pilot_ctl up ip6 daddr { fe80::/10, ff00::/8 } return"
+	echo "add rule netdev pilot_ctl up ether saddr @off counter drop"
+	echo "add rule netdev pilot_ctl down meta protocol != { ip, ip6 } return"
+	echo "add rule netdev pilot_ctl down ip saddr $net return"
+	echo "add rule netdev pilot_ctl down ip6 saddr fe80::/10 return"
+	echo "add rule netdev pilot_ctl down ether daddr @off counter drop"
+	# Rates in bytes/s; the bucket holds a quarter second, at least 64 KB.
+	awk -F'\t' 'NF >= 6 {
+		m=$1; d=$2 * 125; u=$3 * 125
+		if (u > 0) { b = u / 4; if (b < 65536) b = 65536; printf "add rule netdev pilot_ctl up ether saddr %s limit rate over %d bytes/second burst %d bytes drop\n", m, u, b }
+		if (d > 0) { b = d / 4; if (b < 65536) b = 65536; printf "add rule netdev pilot_ctl down ether daddr %s limit rate over %d bytes/second burst %d bytes drop\n", m, d, b }
+		if ($4 > 0) printf "add rule netdev pilot_ctl up ether saddr %s counter comment \"use\"\n", m
+	}' $CTL_RULES 2>/dev/null
+}
+
+# Who is off right now and why. With "count", a device that sent more than
+# 20 KB since the last tick is charged one minute of its daily time.
+# Prints "mac used_min reason" for every device with rules; reason is
+# quota | cutoff | schedule | "" (online).
+ctl_eval() {
+	count=$1
+	{
+		echo "T $(date +%Y%m%d) $(date +%u) $(date +%H%M) $(date +%s)"
+		awk -F'\t' 'NF >= 6 {print "R", $1, $4, $5, $6}' $CTL_RULES 2>/dev/null
+		[ -f $CTL_STATE ] && sed 's/^/S /' $CTL_STATE
+		nft list chain netdev pilot_ctl up 2>/dev/null | awk '/comment "use"/ {
+			for (i = 1; i <= NF; i++) { if ($i == "saddr") m = $(i + 1); if ($i == "bytes") b = $(i + 1) }
+			print "B", m, b }'
+	} | awk -v count="$count" -v state=$CTL_STATE.new '
+		function hhmm(s) { gsub(":", "", s); return s + 0 }
+		function inwin(sched, dow, hm,   n, a, i, p, t) {
+			n = split(sched, a, ";")
+			for (i = 1; i <= n; i++) {
+				p = index(a[i], "@"); if (!p) continue
+				split(substr(a[i], p + 1), t, "-")
+				if (index(substr(a[i], 1, p - 1), dow) && hm >= hhmm(t[1]) && hm < hhmm(t[2])) return 1
+			}
+			return 0
+		}
+		$1 == "T" { day = $2; dow = $3; hm = $4 + 0; next }
+		$1 == "R" { n++; mac[n] = $2; daily[$2] = $3; cut[$2] = $4; sch[$2] = $5; next }
+		$1 == "S" { sday[$2] = $3; sused[$2] = $4; slast[$2] = $5; next }
+		$1 == "B" { bytes[$2] = $3; next }
+		END {
+			for (i = 1; i <= n; i++) {
+				m = mac[i]
+				used = (sday[m] == day) ? sused[m] + 0 : 0
+				last = slast[m] + 0; b = bytes[m] + 0
+				if (count && b >= last && b - last > 20000) used++
+				if (count || !(m in slast)) last = b
+				why = ""
+				if (daily[m] > 0 && used >= daily[m]) why = "quota"
+				else if (cut[m] != "-" && hm >= hhmm(cut[m])) why = "cutoff"
+				else if (sch[m] != "-" && !inwin(sch[m], dow, hm)) why = "schedule"
+				print m, day, used, last > state
+				print m, used, why
+			}
+			close(state)
+		}'
+	mv $CTL_STATE.new $CTL_STATE 2>/dev/null
+}
+
+# Makes the "off" set match ctl_eval in one transaction.
+ctl_sync() {
+	want=$(echo "$1" | awk '$3 != "" {print $1}' | sort | tr '\n' ' ' | sed 's/ *$//')
+	have=$(nft list set netdev pilot_ctl off 2>/dev/null | tr -d '\n\t' | sed -n 's/.*elements = {\([^}]*\)}.*/\1/p' | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ' | sed 's/ *$//')
+	[ "$want" = "$have" ] && return 0
+	{
+		echo "flush set netdev pilot_ctl off"
+		[ -n "$want" ] && echo "add element netdev pilot_ctl off { $(echo $want | sed 's/ /, /g') }"
+	} | nft -f -
+}
+
+# Rewrites the persistent table file, loads it, puts the cron tick in or out.
+ctl_apply() {
+	if [ -s $CTL_RULES ]; then
+		mkdir -p ${CTL_NFT%/*}
+		ctl_nft > $CTL_NFT.tmp && mv $CTL_NFT.tmp $CTL_NFT
+		nft -f $CTL_NFT || return 1
+		ctl_sync "$(ctl_eval)"
+	else
+		rm -f $CTL_NFT $CTL_STATE
+		nft list table netdev pilot_ctl >/dev/null 2>&1 && nft delete table netdev pilot_ctl
+	fi
+	need=$(awk -F'\t' 'NF >= 6 && ($4 > 0 || $5 != "-" || $6 != "-") {print 1; exit}' $CTL_RULES 2>/dev/null)
+	touch $CRON
+	if [ -n "$need" ]; then
+		grep -q '# pilot-ctl' $CRON || { echo "* * * * * sh /etc/vpnsplit/pilot.sh ctl-tick count # pilot-ctl" >> $CRON; /etc/init.d/cron restart >/dev/null 2>&1; }
+	elif grep -q '# pilot-ctl' $CRON; then
+		sed -i '/# pilot-ctl/d' $CRON
+		/etc/init.d/cron restart >/dev/null 2>&1
+	fi
+	return 0
 }
 
 # Drop a LAN device's external flows. Established connections are pinned by
@@ -697,6 +822,82 @@ EOS
 	off) rm -f $VC_HOOK $DHCP_VC ;;
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
+	echo ok
+	;;
+
+ctl-list)
+	# Per-device limits and where each device stands right now.
+	#   tz=<posix tz>  now=<ISO weekday> <HH:MM>  (schedules follow router time)
+	#   active=0|1     the nft table is loaded;  cron=0|1  the minute tick is on
+	#   rule=mac|down_kbit|up_kbit|daily_min|cutoff|schedule|used_min|off_reason
+	echo "tz=$(cat /etc/TZ 2>/dev/null)"
+	echo "now=$(date '+%u %H:%M')"
+	nft list table netdev pilot_ctl >/dev/null 2>&1 && echo "active=1" || echo "active=0"
+	grep -q '# pilot-ctl' $CRON 2>/dev/null && echo "cron=1" || echo "cron=0"
+	[ -s $CTL_RULES ] || exit 0
+	st=$(ctl_eval)
+	{
+		awk -F'\t' 'NF >= 6 {print "R", $1, $2, $3, $4, $5, $6}' $CTL_RULES
+		echo "$st" | awk 'NF >= 2 {print "E", $0}'
+	} | awk '$1 == "E" { u[$2] = $3; w[$2] = $4; next }
+		{ r[++n] = $2; line[$2] = $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 }
+		END { for (i = 1; i <= n; i++) print "rule=" line[r[i]] "|" (u[r[i]] + 0) "|" w[r[i]] }'
+	;;
+
+ctl-set)
+	# ctl-set <mac>; stdin: down=<kbit/s> up=<kbit/s> daily=<minutes>
+	# cutoff=<HH:MM|-> schedule=<spec|->, one per line, missing ones kept;
+	# "clear=1" removes every limit of the device.
+	mac=$(echo "$1" | tr 'A-F' 'a-f')
+	valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	old=$(awk -F'\t' -v m="$mac" '$1 == m' $CTL_RULES 2>/dev/null)
+	C_DOWN=$(echo "$old" | cut -f2); C_UP=$(echo "$old" | cut -f3); C_DAILY=$(echo "$old" | cut -f4)
+	C_CUT=$(echo "$old" | cut -f5); C_SCH=$(echo "$old" | cut -f6); CLEAR=0
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d '\r')
+		v=${line#*=}
+		case "${line%%=*}" in
+			down) C_DOWN=$v ;; up) C_UP=$v ;; daily) C_DAILY=$v ;;
+			cutoff) C_CUT=$v ;; schedule) C_SCH=$v ;; clear) CLEAR=$v ;;
+		esac
+	done
+	: ${C_DOWN:=0} ${C_UP:=0} ${C_DAILY:=0}
+	[ -n "$C_CUT" ] || C_CUT=-
+	[ -n "$C_SCH" ] || C_SCH=-
+	for n in "$C_DOWN" "$C_UP"; do
+		case "$n" in *[!0-9]*) echo "speed must be a number of kbit/s" >&2; exit 1 ;; esac
+		[ ${#n} -le 7 ] && [ "$n" -le 1000000 ] || { echo "speed must be 0..1000000 kbit/s" >&2; exit 1; }
+		[ "$n" = 0 ] || [ "$n" -ge 64 ] || { echo "speed below 64 kbit/s would cut the device off" >&2; exit 1; }
+	done
+	case "$C_DAILY" in *[!0-9]*) echo "daily time must be minutes" >&2; exit 1 ;; esac
+	[ ${#C_DAILY} -le 4 ] && [ "$C_DAILY" -le 1440 ] || { echo "daily time must be 0..1440 minutes" >&2; exit 1; }
+	echo "$C_CUT" | grep -qE '^(-|([01][0-9]|2[0-3]):[0-5][0-9])$' || { echo "cutoff must be HH:MM or -" >&2; exit 1; }
+	if [ "$C_SCH" != - ]; then
+		T='([01][0-9]|2[0-3]):[0-5][0-9]'
+		[ ${#C_SCH} -le 300 ] && echo "$C_SCH" | grep -qE "^[1-7]+@$T-($T|24:00)(;[1-7]+@$T-($T|24:00))*$" || { echo "bad schedule" >&2; exit 1; }
+		echo "$C_SCH" | tr ';' '\n' | awk -F'[@-]' '{ a = $2; b = $3; gsub(":", "", a); gsub(":", "", b); if (a + 0 >= b + 0) bad = 1 } END { exit bad }' || { echo "schedule window ends before it starts" >&2; exit 1; }
+	fi
+	touch $CTL_RULES
+	grep -v "^$mac	" $CTL_RULES > $CTL_RULES.tmp
+	if [ "$CLEAR" != 1 ] && { [ "$C_DOWN$C_UP$C_DAILY" != 000 ] || [ "$C_CUT$C_SCH" != -- ]; }; then
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" >> $CTL_RULES.tmp
+	fi
+	mv $CTL_RULES.tmp $CTL_RULES
+	ctl_apply || { echo "nft rejected the rules" >&2; exit 1; }
+	echo ok
+	;;
+
+ctl-tick)
+	# Cron, every minute: charge daily time, switch devices on and off.
+	[ -s $CTL_RULES ] || exit 0
+	nft list table netdev pilot_ctl >/dev/null 2>&1 || nft -f $CTL_NFT 2>/dev/null
+	ctl_sync "$(ctl_eval "$([ "$1" = count ] && echo 1)")"
+	;;
+
+ctl-clear)
+	# Every device limit off: rules, table, cron tick.
+	rm -f $CTL_RULES
+	ctl_apply
 	echo ok
 	;;
 

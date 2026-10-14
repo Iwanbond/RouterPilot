@@ -71,6 +71,8 @@ public final class RouterService {
     var deviceInfo: [String: DeviceInfo] = [:]
     /// The router remembers DHCP vendor classes (`setVendorHook`).
     var vendorHook = false
+    /// Speed limits, daily time and schedules per device (`loadLimits`).
+    var limits = DeviceLimitsState()
     private var deviceInfoAt: Date?
     /// Applied changes the router will roll back unless confirmed in time.
     var pendingConfirm: PendingChange?
@@ -468,6 +470,33 @@ public final class RouterService {
                        on ? "Ставлю обработчик DHCP…" : "Убираю обработчик DHCP…") {
             _ = try await ssh.helper("set-vendor-hook", on ? "on" : "off")
             await refreshDeviceInfo(force: true)
+        }
+    }
+
+    // MARK: Device limits
+
+    func loadLimits() async {
+        do {
+            limits = DeviceLimitsState.parse(try await ssh.helper("ctl-list"))
+        } catch {
+            fail("Ограничения устройств", error)
+        }
+    }
+
+    /// Saves one device's limits; an empty `DeviceLimits` removes them.
+    func setLimits(_ l: DeviceLimits, name: String) async {
+        let body = l.isEmpty ? "clear=1\n" : l.body
+        _ = await busy(l.isEmpty ? "\(name): ограничения сняты" : "\(name): ограничения сохранены", "Сохраняю ограничения…") {
+            _ = try await ssh.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
+            await loadLimits()
+        }
+    }
+
+    /// Lifts every device limit at once.
+    func clearAllLimits() async {
+        _ = await busy("Все ограничения устройств сняты", "Снимаю ограничения…") {
+            _ = try await ssh.helper("ctl-clear")
+            await loadLimits()
         }
     }
 
