@@ -13,6 +13,12 @@ struct RouterPilotApp: App {
                 .environment(service)
                 .frame(minWidth: 860, minHeight: 560)
                 .task { await service.start() }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+                    Task { await service.didWake() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    Task { await service.didBecomeActive() }
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1100, height: 720)

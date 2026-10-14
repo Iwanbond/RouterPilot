@@ -102,17 +102,38 @@ public final class RouterService {
         backgroundedAt = nil
         guard Date().timeIntervalSince(since) > 5 else { return }
         SSHClient.dropAllConnections()
+        await resumeAfterPause(attempts: 1)
+    }
+    #endif
+
+    #if os(macOS)
+    /// After sleep the control master still holds a TCP session the router
+    /// dropped long ago; requests riding on it would hang until keepalives
+    /// give up. Open a fresh one, giving Wi‑Fi a few seconds to come back.
+    public func didWake() async {
+        ssh.dropMaster()
+        await resumeAfterPause(attempts: 4)
+    }
+
+    /// The rollback timer keeps running on the router while the app is in
+    /// the background, and another device may have kept or undone the change.
+    public func didBecomeActive() async {
+        guard connection == .connected else { return }
+        await syncPending(attempts: 1)
+    }
+    #endif
+
+    private func resumeAfterPause(attempts: Int) async {
         switch connection {
         case .connected:
-            // A Wi‑Fi change may have sent the user to Settings while the
+            // A Wi‑Fi change may have sent the user away while the
             // rollback timer kept running on the router.
-            await syncPending(attempts: 1)
+            await syncPending(attempts: attempts)
             await refresh()
         case .failed where !needsPassword: await connect()
         default: break
         }
     }
-    #endif
 
     /// The router was reflashed or replaced: trust the key it presents now.
     func trustNewHostKey() async {
