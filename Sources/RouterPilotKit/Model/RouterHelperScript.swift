@@ -27,6 +27,13 @@ BLOCK_MACS=/etc/vpnsplit/blocked-macs
 FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
+DEVINFO=/tmp/pilot-devinfo
+DHCP_VC=/tmp/pilot-dhcp-vendor
+VC_HOOK=/etc/hotplug.d/dhcp/40-pilot-vendor
+CTL_RULES=/etc/vpnsplit/device-rules
+CTL_NFT=/usr/share/nftables.d/ruleset-post/37-pilot-ctl.nft
+CTL_STATE=/tmp/pilot-ctl
+CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
@@ -160,6 +167,319 @@ mdns_refresh() {
 			for (m in q) { n = (q[m] in ans) ? ans[q[m]] : old[m]; printf "%s\t%s\t%s\n", m, now, n }
 			for (m in old) if (!(m in q) && now - ts[m] < 604800) printf "%s\t%s\t%s\n", m, ts[m], old[m]
 		}' > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
+}
+
+# What devices say about themselves over mDNS / DNS-SD, asked the same way
+# as the names: one unicast packet per device with PTR questions for the
+# services that carry a model in their TXT record. With "ssdp" first, one
+# UPnP M-SEARCH goes out on the LAN as well (never through the default route,
+# which leads into the tunnel). Prints per device
+#   D <ip> <TAB> model <TAB> friendly name <TAB> services <TAB> HomeKit category
+# and per UPnP answer "S <ip> <location>".
+devinfo_probe() {
+	lua - "$@" 2>/dev/null <<'LUA'
+local nixio = require "nixio"
+local function enc(name)
+  local s = ""
+  for l in name:gmatch("[^.]+") do s = s .. string.char(#l) .. l end
+  return s .. "\0"
+end
+local function readname(p, i, depth)
+  local out = {}
+  while i <= #p do
+    local len = p:byte(i)
+    if len == 0 then return table.concat(out, "."), i + 1 end
+    if len >= 192 then
+      if depth > 8 or i + 1 > #p then return nil, i + 2 end
+      local rest = readname(p, (len - 192) * 256 + p:byte(i + 1) + 1, depth + 1)
+      if rest then out[#out + 1] = rest end
+      return table.concat(out, "."), i + 2
+    end
+    out[#out + 1] = p:sub(i + 1, i + len)
+    i = i + 1 + len
+  end
+  return nil, i
+end
+local function u16(p, i) return (p:byte(i) or 0) * 256 + (p:byte(i + 1) or 0) end
+local function now() local s, us = nixio.gettimeofday(); return s + us / 1e6 end
+local SVC = { "_services._dns-sd._udp.local", "_device-info._tcp.local", "_companion-link._tcp.local",
+              "_airplay._tcp.local", "_raop._tcp.local", "_googlecast._tcp.local", "_hap._tcp.local",
+              "_ipp._tcp.local" }
+local query = string.char(0, 0, 0, 0, 0, #SVC, 0, 0, 0, 0, 0, 0)
+for _, q in ipairs(SVC) do query = query .. enc(q) .. "\0\12\0\1" end
+local ssdp = arg[1] == "ssdp"
+local want, info = {}, {}
+for k = ssdp and 3 or 1, #arg do
+  if arg[k]:match("^%d+%.%d+%.%d+%.%d+$") then want[arg[k]] = true end
+end
+local sock = nixio.socket("inet", "dgram")
+if not sock then os.exit(0) end
+sock:setblocking(false)
+local up
+local MSEARCH = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n"
+if ssdp then
+  -- Bound to the LAN address, the route for multicast is br-lan; nixio's
+  -- multicast_if alone does not stick.
+  up = nixio.socket("inet", "dgram")
+  up:setblocking(false)
+  up:bind(arg[2] or "192.168.1.1", 0)
+  up:setopt("ip", "multicast_ttl", 2)
+end
+local function ask()
+  for ip in pairs(want) do if not info[ip] then sock:sendto(query, ip, 5353) end end
+  -- Multicast over Wi-Fi gets lost now and then: UPnP asks to send twice.
+  if up then up:sendto(MSEARCH, "239.255.255.250", 1900) end
+end
+local function clean(s) return (s or ""):gsub("[%c|\t]", " "):sub(1, 80) end
+local function txt(p, i, len)
+  local t, j = {}, i
+  while j < i + len do
+    local l = p:byte(j) or 0
+    local kv = p:sub(j + 1, j + l)
+    local k, v = kv:match("^([^=]+)=(.*)$")
+    if k then t[k:lower()] = v end
+    j = j + 1 + l
+  end
+  return t
+end
+-- Most specific first: Apple's product id, then AirPlay, then the rest.
+local PRIO = { rpmd = 1, am = 2, model = 3, md = 4, ty = 5 }
+local function take(d, key, v, inst)
+  if v and v ~= "" and (not d.mp or PRIO[key] < d.mp) then d.model = v; d.mp = PRIO[key] end
+  if inst and inst ~= "" and not d.name then d.name = inst end
+end
+local function parse(r, from)
+  local d = info[from] or { svc = {} }
+  info[from] = d
+  local i = 13
+  for _ = 1, u16(r, 5) do local _, n = readname(r, i, 0); i = n + 4 end
+  for _ = 1, u16(r, 7) + u16(r, 9) + u16(r, 11) do
+    if i + 10 > #r then break end
+    local name, n = readname(r, i, 0); i = n
+    local typ, len = u16(r, i), u16(r, i + 8)
+    local rd = i + 10
+    name = name or ""
+    if typ == 12 and name == "_services._dns-sd._udp.local" then
+      local s = (readname(r, rd, 0) or ""):match("^_([%w%-]+)%._")
+      if s then d.svc[s] = true end
+    elseif typ == 16 then
+      local inst, svc = name:match("^(.-)%.(_[%w%-]+)%._[tu][cd]p%.local$")
+      local t = txt(r, rd, len)
+      if svc == "_companion-link" then take(d, "rpmd", t.rpmd, inst)
+      elseif svc == "_raop" then take(d, "am", t.am)
+      elseif svc == "_airplay" then take(d, "model", t.model, inst)
+      elseif svc == "_device-info" then take(d, "model", t.model, inst)
+      elseif svc == "_googlecast" then take(d, "md", t.md, t.fn)
+      elseif svc == "_hap" then take(d, "md", t.md, inst); d.ci = d.ci or t.ci
+      elseif svc == "_ipp" then take(d, "ty", t.ty, inst)
+      end
+    end
+    i = rd + len
+  end
+end
+ask()
+local start = now()
+local deadline, again = start + (ssdp and 1.6 or 1.0), start + 0.3
+while true do
+  if again and now() >= again then ask(); again = nil end
+  local left = math.floor(((again or deadline) - now()) * 1000)
+  if left <= 0 and not again then break end
+  if left < 0 then left = 0 end
+  local fds = { { fd = sock, events = nixio.poll_flags("in") } }
+  if up then fds[2] = { fd = up, events = nixio.poll_flags("in") } end
+  nixio.poll(fds, left)
+  while true do
+    local r, from = sock:recvfrom(9000)
+    if not r then break end
+    if want[from] and #r > 12 then parse(r, from) end
+  end
+  while up do
+    local r, from = up:recvfrom(4000)
+    if not r then break end
+    local loc = r:match("\n[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:%s*(http://[%d%.]+:?%d*/[^\r\n]*)")
+    if loc and loc:match("^http://([%d%.]+)") == from then print("S " .. from .. " " .. loc) end
+  end
+end
+for ip, d in pairs(info) do
+  local s = {}
+  for k in pairs(d.svc) do s[#s + 1] = k end
+  table.sort(s)
+  print("D " .. ip .. "\t" .. clean(d.model) .. "\t" .. clean(d.name) .. "\t" .. table.concat(s, ","):sub(1, 200) .. "\t" .. clean(d.ci))
+end
+LUA
+}
+
+# Model and kind of each device, cached in /tmp like the mDNS names:
+#   mac <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
+#   homekit category <TAB> upnp manufacturer <TAB> upnp model <TAB> upnp type
+# A device is asked again after a day, a silent one after an hour; the UPnP
+# search runs at most every 6 hours.
+devinfo_refresh() {
+	now=$(date +%s)
+	due=$({
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ {print "N", $1, tolower($3)}'
+		[ -f $DEVINFO ] && awk -F'\t' '{print "C", $1, $2, ($3 $5 $7 != "") ? 1 : 0}' $DEVINFO
+	} 2>/dev/null | awk -v now=$now '
+		$1=="C" { if (now - $3 < ($4 ? 86400 : 3600)) fresh[$2]=1; next }
+		$1=="N" { ip[$3]=$2 }
+		END { for (m in ip) if (!(m in fresh)) print m, ip[m] }')
+	ssdp=""
+	at=$(cat /tmp/pilot-ssdp-at 2>/dev/null)
+	if [ $((now - ${at:-0})) -ge 21600 ]; then ssdp=1; echo $now > /tmp/pilot-ssdp-at; fi
+	[ -n "$due" ] || [ -n "$ssdp" ] || return 0
+	lan=$(uci -q get network.lan.ipaddr)
+	lan=${lan%%/*}
+	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
+	# UPnP descriptions: only from the device that answered, only on the LAN.
+	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
+		x=$(curl -s -m 2 --max-filesize 65536 "$loc" 2>/dev/null | tr -d '\r\n\t' | head -c 65536)
+		[ -n "$x" ] || continue
+		tag() { echo "$x" | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p" | head -1 | tr -d '|' | cut -c1-60; }
+		printf 'U\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')"
+	done)
+	{
+		echo "$due" | awk 'NF==2 {printf "Q\t%s\t%s\n", $1, $2}'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\n", $1, tolower($3)}'
+		echo "$got" | awk '$1=="D" {sub(/^D /, ""); print "D\t" $0}'
+		echo "$up"
+		[ -f $DEVINFO ] && sed 's/^/C\t/' $DEVINFO
+	} 2>/dev/null | awk -F'\t' -v OFS='\t' -v now=$now '
+		$1=="Q" { q[$2]=$3; next }
+		$1=="N" { mac[$2]=$3; next }
+		$1=="D" { d[$2]=$3 OFS $4 OFS $5 OFS $6; next }
+		$1=="U" { u[$2]=$3 OFS $4 OFS $5; next }
+		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10; ts[$2]=$3; next }
+		END {
+			for (ip in u) if ((ip in mac) && !(mac[ip] in q)) q[mac[ip]]=ip
+			for (m in q) {
+				ip=q[m]
+				a = (ip in d) ? d[ip] : ((m in old) ? old[m] : OFS OFS OFS)
+				b = (ip in u) ? u[ip] : ((m in oldu) ? oldu[m] : OFS OFS)
+				print m, now, a, b
+			}
+			for (m in old) if (!(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
+		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
+}
+
+# ---- per-device limits ------------------------------------------------------
+# /etc/vpnsplit/device-rules, one line per device (TAB-separated):
+#   mac  down_kbit  up_kbit  daily_min  cutoff  schedule
+#   0 = no limit; cutoff HH:MM (internet off from then to midnight) or -;
+#   schedule "12345@07:00-21:00;67@09:00-23:00" (ISO weekdays, allowed
+#   windows; outside them internet is off) or -.
+# Enforced in a table of its own, "netdev pilot_ctl", hooked to br-lan before
+# the flowtable: offloaded connections are limited too, fw4 reloads leave it
+# alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
+# Traffic to the router and inside the LAN is never touched.
+
+# The table as an idempotent nft script: re-running it replaces the rules and
+# keeps the "off" set (its members are the cron tick's business).
+ctl_nft() {
+	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
+	net=${lan%.*}.0/24
+	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
+	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
+	echo "add table netdev pilot_ctl"
+	echo "add set netdev pilot_ctl off { type ether_addr; }"
+	echo 'add chain netdev pilot_ctl up { type filter hook ingress device "br-lan" priority -150; policy accept; }'
+	echo 'add chain netdev pilot_ctl down { type filter hook egress device "br-lan" priority -150; policy accept; }'
+	echo "flush chain netdev pilot_ctl up"
+	echo "flush chain netdev pilot_ctl down"
+	echo "add rule netdev pilot_ctl up meta protocol != { ip, ip6 } return"
+	echo "add rule netdev pilot_ctl up ip daddr { $net, 224.0.0.0/4, 255.255.255.255 } return"
+	echo "add rule netdev pilot_ctl up ip6 daddr { fe80::/10, ff00::/8 } return"
+	echo "add rule netdev pilot_ctl up ether saddr @off counter drop"
+	echo "add rule netdev pilot_ctl down meta protocol != { ip, ip6 } return"
+	echo "add rule netdev pilot_ctl down ip saddr $net return"
+	echo "add rule netdev pilot_ctl down ip6 saddr fe80::/10 return"
+	echo "add rule netdev pilot_ctl down ether daddr @off counter drop"
+	# Rates in bytes/s; the bucket holds a quarter second, at least 64 KB.
+	awk -F'\t' 'NF >= 6 {
+		m=$1; d=$2 * 125; u=$3 * 125
+		if (u > 0) { b = u / 4; if (b < 65536) b = 65536; printf "add rule netdev pilot_ctl up ether saddr %s limit rate over %d bytes/second burst %d bytes drop\n", m, u, b }
+		if (d > 0) { b = d / 4; if (b < 65536) b = 65536; printf "add rule netdev pilot_ctl down ether daddr %s limit rate over %d bytes/second burst %d bytes drop\n", m, d, b }
+		if ($4 > 0) printf "add rule netdev pilot_ctl up ether saddr %s counter comment \"use\"\n", m
+	}' $CTL_RULES 2>/dev/null
+}
+
+# Who is off right now and why. With "count", a device that sent more than
+# 20 KB since the last tick is charged one minute of its daily time.
+# Prints "mac used_min reason" for every device with rules; reason is
+# quota | cutoff | schedule | "" (online).
+ctl_eval() {
+	count=$1
+	{
+		echo "T $(date +%Y%m%d) $(date +%u) $(date +%H%M) $(date +%s)"
+		awk -F'\t' 'NF >= 6 {print "R", $1, $4, $5, $6}' $CTL_RULES 2>/dev/null
+		[ -f $CTL_STATE ] && sed 's/^/S /' $CTL_STATE
+		nft list chain netdev pilot_ctl up 2>/dev/null | awk '/comment "use"/ {
+			for (i = 1; i <= NF; i++) { if ($i == "saddr") m = $(i + 1); if ($i == "bytes") b = $(i + 1) }
+			print "B", m, b }'
+	} | awk -v count="$count" -v state=$CTL_STATE.new '
+		function hhmm(s) { gsub(":", "", s); return s + 0 }
+		function inwin(sched, dow, hm,   n, a, i, p, t) {
+			n = split(sched, a, ";")
+			for (i = 1; i <= n; i++) {
+				p = index(a[i], "@"); if (!p) continue
+				split(substr(a[i], p + 1), t, "-")
+				if (index(substr(a[i], 1, p - 1), dow) && hm >= hhmm(t[1]) && hm < hhmm(t[2])) return 1
+			}
+			return 0
+		}
+		$1 == "T" { day = $2; dow = $3; hm = $4 + 0; next }
+		$1 == "R" { n++; mac[n] = $2; daily[$2] = $3; cut[$2] = $4; sch[$2] = $5; next }
+		$1 == "S" { sday[$2] = $3; sused[$2] = $4; slast[$2] = $5; next }
+		$1 == "B" { bytes[$2] = $3; next }
+		END {
+			for (i = 1; i <= n; i++) {
+				m = mac[i]
+				used = (sday[m] == day) ? sused[m] + 0 : 0
+				last = slast[m] + 0; b = bytes[m] + 0
+				if (count && b >= last && b - last > 20000) used++
+				if (count || !(m in slast)) last = b
+				why = ""
+				if (daily[m] > 0 && used >= daily[m]) why = "quota"
+				else if (cut[m] != "-" && hm >= hhmm(cut[m])) why = "cutoff"
+				else if (sch[m] != "-" && !inwin(sch[m], dow, hm)) why = "schedule"
+				print m, day, used, last > state
+				print m, used, why
+			}
+			close(state)
+		}'
+	mv $CTL_STATE.new $CTL_STATE 2>/dev/null
+}
+
+# Makes the "off" set match ctl_eval in one transaction.
+ctl_sync() {
+	want=$(echo "$1" | awk '$3 != "" {print $1}' | sort | tr '\n' ' ' | sed 's/ *$//')
+	have=$(nft list set netdev pilot_ctl off 2>/dev/null | tr -d '\n\t' | sed -n 's/.*elements = {\([^}]*\)}.*/\1/p' | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ' | sed 's/ *$//')
+	[ "$want" = "$have" ] && return 0
+	{
+		echo "flush set netdev pilot_ctl off"
+		[ -n "$want" ] && echo "add element netdev pilot_ctl off { $(echo $want | sed 's/ /, /g') }"
+	} | nft -f -
+}
+
+# Rewrites the persistent table file, loads it, puts the cron tick in or out.
+ctl_apply() {
+	if [ -s $CTL_RULES ]; then
+		mkdir -p ${CTL_NFT%/*}
+		ctl_nft > $CTL_NFT.tmp && mv $CTL_NFT.tmp $CTL_NFT
+		nft -f $CTL_NFT || return 1
+		ctl_sync "$(ctl_eval)"
+	else
+		rm -f $CTL_NFT $CTL_STATE
+		nft list table netdev pilot_ctl >/dev/null 2>&1 && nft delete table netdev pilot_ctl
+	fi
+	need=$(awk -F'\t' 'NF >= 6 && ($4 > 0 || $5 != "-" || $6 != "-") {print 1; exit}' $CTL_RULES 2>/dev/null)
+	touch $CRON
+	if [ -n "$need" ]; then
+		grep -q '# pilot-ctl' $CRON || { echo "* * * * * sh /etc/vpnsplit/pilot.sh ctl-tick count # pilot-ctl" >> $CRON; /etc/init.d/cron restart >/dev/null 2>&1; }
+	elif grep -q '# pilot-ctl' $CRON; then
+		sed -i '/# pilot-ctl/d' $CRON
+		/etc/init.d/cron restart >/dev/null 2>&1
+	fi
+	return 0
 }
 
 # Drop a LAN device's external flows. Established connections are pinned by
@@ -456,6 +776,129 @@ devices)
 			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
 			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
 		}'
+	;;
+
+device-info)
+	# What each device says it is, for the model and picture in the app.
+	# One line per device seen in the last week:
+	#   mac|model|name|services|homekit|upnp_vendor|upnp_model|upnp_type|dhcp_vendor
+	#   model     Apple product id (Mac16,10, AppleTV11,1), Chromecast/HomeKit/printer model
+	#   name      the name it announces its services under ("Кухня")
+	#   services  DNS-SD service types without "_" and protocol: airplay,companion-link,hap…
+	#   homekit   HomeKit accessory category number
+	#   dhcp_vendor  DHCP option 60 (android-dhcp-14…), only with the vendor hook on
+	# Last line: vendor_hook=0|1
+	devinfo_refresh
+	{
+		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
+		[ -f $DHCP_VC ] && sed 's/^/V\t/' $DHCP_VC
+	} 2>/dev/null | awk -F'\t' '
+		function add(m) { if (!(m in seen)) { seen[m]=1; o[++n]=m } }
+		$1=="I" { add($2); r[$2]=$4 "|" $5 "|" $6 "|" $7 "|" $8 "|" $9 "|" $10; next }
+		$1=="V" { add($2); v[$2]=$3 }
+		END { for (i=1; i<=n; i++) { m=o[i]; printf "%s|%s|%s\n", m, (m in r) ? r[m] : "||||||", v[m] } }'
+	[ -f $VC_HOOK ] && echo "vendor_hook=1" || echo "vendor_hook=0"
+	;;
+
+set-vendor-hook)
+	# set-vendor-hook on|off: remember the DHCP vendor class (option 60) of
+	# each device that takes a new lease. A dnsmasq hotplug hook writing to
+	# /tmp; dnsmasq itself and its config stay as they are.
+	case "$1" in
+	on)
+		mkdir -p ${VC_HOOK%/*}
+		cat > $VC_HOOK.tmp << 'EOS'
+#!/bin/sh
+# RouterPilot: DHCP vendor class (option 60) per device, for the device list.
+case "$ACTION" in add|update) ;; *) exit 0 ;; esac
+[ -n "$DNSMASQ_VENDOR_CLASS" ] && [ -n "$MACADDR" ] || exit 0
+F=/tmp/pilot-dhcp-vendor
+m=$(echo "$MACADDR" | tr 'A-F' 'a-f')
+v=$(printf '%s' "$DNSMASQ_VENDOR_CLASS" | tr -d '\t|\r\n' | cut -c1-64)
+{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\n' "$m" "$v"; } > $F.$$ && mv $F.$$ $F
+EOS
+		mv $VC_HOOK.tmp $VC_HOOK
+		;;
+	off) rm -f $VC_HOOK $DHCP_VC ;;
+	*) echo "on or off" >&2; exit 1 ;;
+	esac
+	echo ok
+	;;
+
+ctl-list)
+	# Per-device limits and where each device stands right now.
+	#   tz=<posix tz>  now=<ISO weekday> <HH:MM>  (schedules follow router time)
+	#   active=0|1     the nft table is loaded;  cron=0|1  the minute tick is on
+	#   rule=mac|down_kbit|up_kbit|daily_min|cutoff|schedule|used_min|off_reason
+	echo "tz=$(cat /etc/TZ 2>/dev/null)"
+	echo "now=$(date '+%u %H:%M')"
+	nft list table netdev pilot_ctl >/dev/null 2>&1 && echo "active=1" || echo "active=0"
+	grep -q '# pilot-ctl' $CRON 2>/dev/null && echo "cron=1" || echo "cron=0"
+	[ -s $CTL_RULES ] || exit 0
+	st=$(ctl_eval)
+	{
+		awk -F'\t' 'NF >= 6 {print "R", $1, $2, $3, $4, $5, $6}' $CTL_RULES
+		echo "$st" | awk 'NF >= 2 {print "E", $0}'
+	} | awk '$1 == "E" { u[$2] = $3; w[$2] = $4; next }
+		{ r[++n] = $2; line[$2] = $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 }
+		END { for (i = 1; i <= n; i++) print "rule=" line[r[i]] "|" (u[r[i]] + 0) "|" w[r[i]] }'
+	;;
+
+ctl-set)
+	# ctl-set <mac>; stdin: down=<kbit/s> up=<kbit/s> daily=<minutes>
+	# cutoff=<HH:MM|-> schedule=<spec|->, one per line, missing ones kept;
+	# "clear=1" removes every limit of the device.
+	mac=$(echo "$1" | tr 'A-F' 'a-f')
+	valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	old=$(awk -F'\t' -v m="$mac" '$1 == m' $CTL_RULES 2>/dev/null)
+	C_DOWN=$(echo "$old" | cut -f2); C_UP=$(echo "$old" | cut -f3); C_DAILY=$(echo "$old" | cut -f4)
+	C_CUT=$(echo "$old" | cut -f5); C_SCH=$(echo "$old" | cut -f6); CLEAR=0
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d '\r')
+		v=${line#*=}
+		case "${line%%=*}" in
+			down) C_DOWN=$v ;; up) C_UP=$v ;; daily) C_DAILY=$v ;;
+			cutoff) C_CUT=$v ;; schedule) C_SCH=$v ;; clear) CLEAR=$v ;;
+		esac
+	done
+	: ${C_DOWN:=0} ${C_UP:=0} ${C_DAILY:=0}
+	[ -n "$C_CUT" ] || C_CUT=-
+	[ -n "$C_SCH" ] || C_SCH=-
+	for n in "$C_DOWN" "$C_UP"; do
+		case "$n" in *[!0-9]*) echo "speed must be a number of kbit/s" >&2; exit 1 ;; esac
+		[ ${#n} -le 7 ] && [ "$n" -le 1000000 ] || { echo "speed must be 0..1000000 kbit/s" >&2; exit 1; }
+		[ "$n" = 0 ] || [ "$n" -ge 64 ] || { echo "speed below 64 kbit/s would cut the device off" >&2; exit 1; }
+	done
+	case "$C_DAILY" in *[!0-9]*) echo "daily time must be minutes" >&2; exit 1 ;; esac
+	[ ${#C_DAILY} -le 4 ] && [ "$C_DAILY" -le 1440 ] || { echo "daily time must be 0..1440 minutes" >&2; exit 1; }
+	echo "$C_CUT" | grep -qE '^(-|([01][0-9]|2[0-3]):[0-5][0-9])$' || { echo "cutoff must be HH:MM or -" >&2; exit 1; }
+	if [ "$C_SCH" != - ]; then
+		T='([01][0-9]|2[0-3]):[0-5][0-9]'
+		[ ${#C_SCH} -le 300 ] && echo "$C_SCH" | grep -qE "^[1-7]+@$T-($T|24:00)(;[1-7]+@$T-($T|24:00))*$" || { echo "bad schedule" >&2; exit 1; }
+		echo "$C_SCH" | tr ';' '\n' | awk -F'[@-]' '{ a = $2; b = $3; gsub(":", "", a); gsub(":", "", b); if (a + 0 >= b + 0) bad = 1 } END { exit bad }' || { echo "schedule window ends before it starts" >&2; exit 1; }
+	fi
+	touch $CTL_RULES
+	grep -v "^$mac	" $CTL_RULES > $CTL_RULES.tmp
+	if [ "$CLEAR" != 1 ] && { [ "$C_DOWN$C_UP$C_DAILY" != 000 ] || [ "$C_CUT$C_SCH" != -- ]; }; then
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" >> $CTL_RULES.tmp
+	fi
+	mv $CTL_RULES.tmp $CTL_RULES
+	ctl_apply || { echo "nft rejected the rules" >&2; exit 1; }
+	echo ok
+	;;
+
+ctl-tick)
+	# Cron, every minute: charge daily time, switch devices on and off.
+	[ -s $CTL_RULES ] || exit 0
+	nft list table netdev pilot_ctl >/dev/null 2>&1 || nft -f $CTL_NFT 2>/dev/null
+	ctl_sync "$(ctl_eval "$([ "$1" = count ] && echo 1)")"
+	;;
+
+ctl-clear)
+	# Every device limit off: rules, table, cron tick.
+	rm -f $CTL_RULES
+	ctl_apply
+	echo ok
 	;;
 
 set-block)
@@ -957,6 +1400,96 @@ caps)
 		echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
 		echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
 	done
+	;;
+
+wifi-air)
+	# wifi-air [seconds]: what the air looks like on each radio. Read-only:
+	# nothing here takes the radio off its channel. Neighbours come from the
+	# driver's scan cache, which beacons heard on the working channel keep
+	# fresh; other channels show up only after wifi-scan.
+	#   radio=r|iface|band|freq|channel|width|center1|country|noise
+	#   chan=r|channel|freq|max_dbm|flags|widths   flags: off,noir,dfs + DFS state
+	#   load=r|freq|busy|rx|tx|window_ms           % of air time in the sample window
+	#   survey=r|freq|inuse|noise|active_ms|busy_ms|rx_ms|tx_ms   since boot / last scan
+	#   bss=r|bssid|freq|signal|primary|width|center|seen_ms|ssid
+	#       center: channel number in the middle of a 40/80/160 MHz block
+	s=${1:-2}
+	case "$s" in [1-9]|10) ;; *) echo "seconds must be 1..10" >&2; exit 1 ;; esac
+	SURVEY='function out() { if (f != "" && a != "") printf "%s|%s|%s|%s|%s|%s|%s|%s\n", r, f, u, n, a, b, rx, tx }
+		/frequency:/ { out(); f=$2+0; u=($0 ~ /in use/) ? 1 : 0; n=""; a=""; b=""; rx=""; tx="" }
+		/noise:/ { n=$2 }
+		/channel active time:/ { a=$4 }
+		/channel busy time:/ { b=$4 }
+		/channel receive time:/ { rx=$4 }
+		/channel transmit time:/ { tx=$4 }
+		END { out() }'
+	radios=""
+	for r in 0 1 2; do
+		[ -n "$(uci -q get wireless.radio$r)" ] || continue
+		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+		[ -n "$p" ] && [ -d /sys/class/net/$p-ap0 ] || continue
+		radios="$radios $r:$p"
+		iw dev $p-ap0 survey dump 2>/dev/null | awk -v r=$r "$SURVEY" > /tmp/pilot-air1.$r
+	done
+	t0=$(cut -d' ' -f1 /proc/uptime)
+	sleep $s
+	t1=$(cut -d' ' -f1 /proc/uptime)
+	reg=$(iw reg get 2>/dev/null)
+	for rp in $radios; do
+		r=${rp%%:*}; p=${rp#*:}; i=$p-ap0
+		iw dev $i survey dump 2>/dev/null | awk -v r=$r "$SURVEY" > /tmp/pilot-air2.$r
+		cc=$(echo "$reg" | awk -v want="phy#${p#phy}" '
+			/^global/ { cur="global" } /^phy#/ { cur=$1 }
+			/^country/ { c[cur]=substr($2, 1, 2) }
+			END { print (want in c) ? c[want] : c["global"] }')
+		noise=$(awk -F'|' '$3==1 {print $4; exit}' /tmp/pilot-air2.$r)
+		iw dev $i info 2>/dev/null | awk -v r=$r -v i=$i -v b="$(uci -q get wireless.radio$r.band)" -v cc="$cc" -v n="$noise" '
+			/^\tchannel/ { f=$3; gsub(/\(/, "", f); printf "radio=%s|%s|%s|%s|%s|%s|%s|%s|%s\n", r, i, b, f, $2, $6, $9, cc, n }'
+		iw phy $p channels 2>/dev/null | awk -v r=$r '
+			function out() { if (c != "") { sub(/^,/, "", fl); printf "chan=%s|%s|%s|%s|%s|%s\n", r, c, f, pw, fl, w } }
+			/\* [0-9.]+ MHz \[[0-9]+\]/ { out(); f=int($2); c=$4; gsub(/[^0-9]/, "", c); pw=""; fl=""; w=""; if ($0 ~ /disabled/) fl=",off" }
+			/No IR/ { fl=fl ",noir" }
+			/Radar detection/ { fl=fl ",dfs" }
+			/Maximum TX power:/ { pw=$4 }
+			/Channel widths:/ { w=$0; sub(/.*Channel widths: */, "", w); sub(/ +$/, "", w) }
+			/DFS state:/ { fl=fl "," $3 }
+			END { out() }'
+		awk -F'|' -v r=$r -v ms=$(awk -v a=$t0 -v b=$t1 'BEGIN { printf "%d", (b - a) * 1000 }') '
+			FNR==NR { if ($3==1) { f=$2; a=$5; b=$6; x=$7; t=$8 } next }
+			$3==1 && $2==f && $5 > a {
+				d=$5 - a
+				printf "load=%s|%s|%d|%d|%d|%s\n", r, f, 100 * ($6 - b) / d, 100 * ($7 - x) / d, 100 * ($8 - t) / d, ms
+			}' /tmp/pilot-air1.$r /tmp/pilot-air2.$r
+		sed 's/^/survey=/' /tmp/pilot-air2.$r
+		rm -f /tmp/pilot-air1.$r /tmp/pilot-air2.$r
+		iw dev $i scan dump 2>/dev/null | awk -v r=$r '
+			function out() { if (m != "") { gsub(/\|/, "/", ss); printf "bss=%s|%s|%s|%s|%s|%s|%s|%s|%s\n", r, m, f, sg, pc, w, c1, ls, ss } }
+			/^BSS / { out(); m=substr($2, 1, 17); f=""; sg=""; pc=""; w=20; c1=""; ls=""; ss=""; next }
+			/^\tfreq:/ { f=int($2) }
+			/^\tsignal:/ { sg=int($2) }
+			/^\tlast seen:/ { ls=$3 }
+			/^\tSSID:/ { ss=substr($0, index($0, "SSID:") + 6) }
+			/\* primary channel:/ { pc=$4 }
+			/\* secondary channel offset: above/ { w=40; c1=pc + 2 }
+			/\* secondary channel offset: below/ { w=40; c1=pc - 2 }
+			/\* channel width: [1-3] / { w=($4 == 1) ? 80 : 160 }
+			/\* center freq segment 1:/ { c1=$6 }
+			/\* center freq segment 2:/ { if ($6 > 0 && w == 80) { w=160; c1=$6 } }
+			END { out() }'
+	done
+	;;
+
+wifi-scan)
+	# wifi-scan <radio>: a real scan of every channel, after which wifi-air
+	# lists neighbours and air time everywhere. The radio leaves its channel
+	# for a few dozen ms per channel, so Wi-Fi clients may stall for a moment;
+	# the app runs this only when the user asks.
+	r=$1
+	case "$r" in 0|1|2) ;; *) echo "radio must be 0, 1 or 2" >&2; exit 1 ;; esac
+	p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+	[ -n "$p" ] && [ -d /sys/class/net/$p-ap0 ] || { echo "radio$r is off" >&2; exit 1; }
+	iw dev $p-ap0 scan ap-force >/dev/null 2>&1 || { echo "scan failed" >&2; exit 1; }
+	echo ok
 	;;
 
 leases)

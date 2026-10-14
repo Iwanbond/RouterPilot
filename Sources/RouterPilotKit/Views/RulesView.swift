@@ -81,7 +81,7 @@ struct RulesView: View {
                     Card(title: "Что идёт напрямую само") {
                         Bullet("Все российские сети — список адресов обновляется каждую ночь. В режиме «Всё через VPN» они идут через туннель.")
                         Bullet("Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — туннель эти порты не пропускает.")
-                        Bullet("Устройства с переключателем «Напрямую» в разделе «Устройства».")
+                        Bullet("Устройства с переключателем «Напрямую» \(devicesPlace).")
                         Bullet("Сайты из списка «Напрямую» выше и встроенные правила.")
                         Bullet("Всё остальное идёт в активный туннель AmneziaWG.")
                     }
@@ -99,8 +99,10 @@ struct RulesView: View {
 
     #if os(iOS)
     private let diagnosticsPlace = "Роутер → Диагностика"
+    private let devicesPlace = "на экране устройства (вкладка «Сеть»)"
     #else
     private let diagnosticsPlace = "Диагностика"
+    private let devicesPlace = "в разделе «Устройства»"
     #endif
 
     private func domainList(title: String, icon: String, tint: Color, hint: String, draft: Binding<[String]>, field: Binding<String>) -> some View {

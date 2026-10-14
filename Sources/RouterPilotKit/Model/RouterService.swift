@@ -65,6 +65,15 @@ public final class RouterService {
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
     var adblock: AdblockStatus?
+    /// Channel load and neighbours per radio (`loadAir`).
+    var air: WiFiAir?
+    /// What devices announce about themselves, by MAC (`identity(for:)`).
+    var deviceInfo: [String: DeviceInfo] = [:]
+    /// The router remembers DHCP vendor classes (`setVendorHook`).
+    var vendorHook = false
+    /// Speed limits, daily time and schedules per device (`loadLimits`).
+    var limits = DeviceLimitsState()
+    private var deviceInfoAt: Date?
     /// Applied changes the router will roll back unless confirmed in time.
     var pendingConfirm: PendingChange?
 
@@ -121,6 +130,9 @@ public final class RouterService {
         if let t = cache["leases"] { leases = StaticLease.parse(t) }
         if let t = cache["dns"] { dns = DNSSettings.parse(t) }
         if let t = cache["adblock"] { adblock = AdblockStatus.parse(t) }
+        if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
+        deviceInfoAt = nil
+        if let t = cache["device-info"] { applyDeviceInfo(t) }
     }
 
     private func remember(_ command: String, _ text: String) {
@@ -188,7 +200,8 @@ public final class RouterService {
     /// do not have, stops with `needsPassword` so the user can type one.
     func connect(with typed: String? = nil) async {
         if cacheHost != host {
-            status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil
+            status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+            deviceInfo = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -413,7 +426,9 @@ public final class RouterService {
         do {
             async let d = ssh.helper("devices")
             async let dom = ssh.helper("domains")
+            async let info: Void = refreshDeviceInfo()
             let devText = try await d, domText = try await dom
+            await info
             devices = LANDevice.parse(devText)
             devicesRefreshedAt = Date()
             applyDomains(domText)
@@ -422,6 +437,66 @@ public final class RouterService {
             note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
+        }
+    }
+
+    // MARK: Device model and picture
+
+    /// Maker, model, kind and SF Symbol of a device (see DeviceIdentity).
+    func identity(for device: LANDevice) -> DeviceIdentity {
+        DeviceIdentity.resolve(device, info: deviceInfo[device.mac.lowercased()])
+    }
+
+    /// Re-reads `device-info` at most once a minute; the router itself asks
+    /// each device at most once a day (a silent one once an hour).
+    private func refreshDeviceInfo(force: Bool = false) async {
+        if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
+        deviceInfoAt = Date()
+        guard let out = try? await ssh.helper("device-info") else { deviceInfoAt = nil; return }
+        applyDeviceInfo(out)
+        remember("device-info", out)
+    }
+
+    private func applyDeviceInfo(_ text: String) {
+        let parsed = DeviceInfo.parse(text)
+        deviceInfo = parsed.devices
+        vendorHook = parsed.vendorHook
+    }
+
+    /// Turns the DHCP vendor class hook on or off (a hotplug script in
+    /// /etc/hotplug.d/dhcp; dnsmasq and its config stay untouched).
+    func setVendorHook(_ on: Bool) async {
+        _ = await busy(on ? "Класс DHCP устройств: запоминать" : "Класс DHCP устройств: не запоминать",
+                       on ? "Ставлю обработчик DHCP…" : "Убираю обработчик DHCP…") {
+            _ = try await ssh.helper("set-vendor-hook", on ? "on" : "off")
+            await refreshDeviceInfo(force: true)
+        }
+    }
+
+    // MARK: Device limits
+
+    func loadLimits() async {
+        do {
+            limits = DeviceLimitsState.parse(try await ssh.helper("ctl-list"))
+        } catch {
+            fail("Ограничения устройств", error)
+        }
+    }
+
+    /// Saves one device's limits; an empty `DeviceLimits` removes them.
+    func setLimits(_ l: DeviceLimits, name: String) async {
+        let body = l.isEmpty ? "clear=1\n" : l.body
+        _ = await busy(l.isEmpty ? "\(name): ограничения сняты" : "\(name): ограничения сохранены", "Сохраняю ограничения…") {
+            _ = try await ssh.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
+            await loadLimits()
+        }
+    }
+
+    /// Lifts every device limit at once.
+    func clearAllLimits() async {
+        _ = await busy("Все ограничения устройств сняты", "Снимаю ограничения…") {
+            _ = try await ssh.helper("ctl-clear")
+            await loadLimits()
         }
     }
 
@@ -742,6 +817,64 @@ public final class RouterService {
             try? await Task.sleep(for: .seconds(3))
             await loadSettings(force: true)
         }
+    }
+
+    // MARK: Wi‑Fi air
+
+    /// Channel load, allowed channels and neighbours. Takes about
+    /// `seconds` + 1 s: the router samples air time over that window.
+    /// Read-only, clients notice nothing.
+    func loadAir(seconds: Int = 2) async {
+        do {
+            let out = try await ssh.helper("wifi-air", String(min(max(seconds, 1), 10)))
+            air = WiFiAir.parse(out)
+            remember("wifi-air", out)
+        } catch {
+            fail("Загрузка каналов Wi‑Fi", error)
+        }
+    }
+
+    /// Full scan of every channel on one radio, then `loadAir`. The radio
+    /// leaves its channel for a few dozen ms per channel, so video calls
+    /// and games on that band may stutter for a few seconds: ask the user
+    /// first.
+    func scanAir(radio: Int) async {
+        let band = air?.radios.first { $0.id == radio }?.bandTitle ?? "Wi‑Fi"
+        _ = await busy("Сканирование эфира \(band)", "Сканирую каналы \(band)… связь может на миг прерваться") {
+            _ = try await ssh.helper("wifi-scan", String(radio))
+            await loadAir(seconds: 1)
+        }
+    }
+
+    /// Moves a radio to another channel (and width, when `width` differs)
+    /// through set-wifi with a rollback armed: clients reconnect, and if the
+    /// app loses the router the old channel comes back by itself.
+    func setChannel(radio: Int, channel: Int, width: Int? = nil) async {
+        guard let r = settings?.radios.first(where: { $0.id == radio }) else { return }
+        var body = "channel=\(channel)\n"
+        var title = "Wi‑Fi \(r.bandTitle): канал \(channel)"
+        if let width, let mode = Self.htmode(r, width: width), mode != r.htmode {
+            body += "htmode=\(mode)\n"
+            title += ", \(width) МГц"
+        }
+        _ = await guarded(["wireless"], title, "Переключаю канал… устройства на миг отключатся от Wi‑Fi") {
+            _ = try await ssh.helper("set-wifi", String(radio), stdin: Data(body.utf8))
+            try? await Task.sleep(for: .seconds(3))
+            await loadSettings(force: true)
+        }
+        await loadAir(seconds: 1)
+    }
+
+    func applyRecommendation(_ rec: WiFiAir.Radio.Recommendation, radio: Int) async {
+        await setChannel(radio: radio, channel: rec.channel, width: rec.width)
+    }
+
+    /// htmode for `width` MHz in the standard the radio uses now (HE80 → HE20).
+    private static func htmode(_ r: WiFiRadio, width: Int) -> String? {
+        let prefix = r.htmode.prefix { $0.isLetter }
+        let p = prefix.isEmpty ? (r.htmodes.contains { $0.hasPrefix("HE") } ? "HE" : "VHT") : String(prefix)
+        let mode = "\(p)\(width)"
+        return r.htmodes.isEmpty || r.htmodes.contains(mode) ? mode : nil
     }
 
     func setHostname(_ name: String) async {

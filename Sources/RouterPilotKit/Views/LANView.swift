@@ -167,9 +167,11 @@ private struct LeasesCard: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(l.name.isEmpty ? "Без имени" : l.name)
                         Text(l.mac).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     Spacer()
-                    Text(l.ip).font(.callout.monospaced())
+                    // An address broken over two lines reads as two numbers.
+                    Text(l.ip).font(.callout.monospaced()).fixedSize()
                     Button {
                         confirmDelete = l
                     } label: {
