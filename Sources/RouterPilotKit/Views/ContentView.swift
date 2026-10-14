@@ -45,8 +45,9 @@ enum Page: String, CaseIterable, Identifiable {
         case .tunnels: await service.loadKeys(); await service.refresh()
         case .rules: await service.loadSplit()
         case .dns: await service.loadDNS(); await service.loadAdblock()
-        case .devices: await service.loadSplit()
-        case .wifi, .system: await service.loadSettings()
+        case .devices: await service.loadSplit(); await service.loadLimits()
+        case .wifi: await service.loadSettings(); await service.loadAir()
+        case .system: await service.loadSettings()
         case .lan: await service.loadSettings(); await service.loadLeases()
         case .diagnostics, .connection: break
         case .journal: await service.loadJournal()

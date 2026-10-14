@@ -9,7 +9,10 @@ struct WiFiView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     AdaptiveStack {
                         ForEach(s.radios) { r in
-                            WiFiCard(radio: r)
+                            VStack(alignment: .leading, spacing: 12) {
+                                WiFiCard(radio: r)
+                                if r.on { ChannelLoadCard(id: r.id) }
+                            }
                         }
                     }
                     Card(title: "Подсказки") { WiFiHints() }
