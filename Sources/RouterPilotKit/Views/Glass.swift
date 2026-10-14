@@ -117,6 +117,20 @@ extension View {
         modifier(GlassCardModifier(cornerRadius: cornerRadius))
     }
 
+    /// Insets inside a card: a little roomier on a touch screen.
+    func cardPadding() -> some View {
+        #if os(iOS)
+        padding(.horizontal, 16).padding(.vertical, 14)
+        #else
+        padding(.horizontal, 14).padding(.vertical, 12)
+        #endif
+    }
+
+    /// Insets around a page of cards: 16 on a phone, 20 elsewhere.
+    func pagePadding() -> some View {
+        modifier(PagePadding())
+    }
+
     /// The page background behind the cards.
     func pageBackground() -> some View {
         #if os(iOS)
@@ -124,6 +138,14 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+private struct PagePadding: ViewModifier {
+    @Environment(\.isCompactWidth) private var compact
+
+    func body(content: Content) -> some View {
+        content.padding(compact ? 16 : 20)
     }
 }
 

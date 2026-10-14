@@ -50,7 +50,7 @@ struct KeysView: View {
                     Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 }
             }
-            .padding(20)
+            .pagePadding()
         }
         .task {
             if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }

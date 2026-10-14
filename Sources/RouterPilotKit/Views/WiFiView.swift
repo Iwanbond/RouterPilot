@@ -14,7 +14,7 @@ struct WiFiView: View {
                     }
                     Card(title: "Подсказки") { WiFiHints() }
                 }
-                .padding(20)
+                .pagePadding()
             } else {
                 PagePlaceholder(icon: "wifi")
             }

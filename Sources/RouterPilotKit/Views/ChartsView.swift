@@ -4,6 +4,8 @@ import Charts
 /// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let last = service.rates.last
@@ -44,12 +46,15 @@ struct SpeedChart: View {
                         AxisValueLabel(format: .dateTime.hour().minute(), centered: false)
                     }
                 }
+                // A phone has the same colours in the legend right below.
+                .chartLegend(compact ? .hidden : .automatic)
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
-                .frame(height: 170)
+                .frame(height: compact ? 150 : 170)
                 let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
                 let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
-                let note = Text("Приём — вверх, отдача — вниз. Обновляется каждые 3 с.").font(.caption).foregroundStyle(.secondary)
+                let note = Text(compact ? "Приём — вверх, отдача (синяя линия) — вниз. Раз в 3 с." : "Приём — вверх, отдача — вниз. Обновляется каждые 3 с.")
+                    .font(.caption).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) { vpn; direct; Spacer(); note }
                     VStack(alignment: .leading, spacing: 6) { vpn; direct; note }
@@ -67,11 +72,18 @@ struct SpeedChart: View {
     }
 
     private func legend(_ t: String, _ c: Color, _ v: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle().fill(c).frame(width: 8, height: 8)
-            Text(t).font(.callout)
-            Text(v).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            // Very large text puts the numbers under the name.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                Text(t).font(compact ? .subheadline.weight(.medium) : .callout)
+                Text(v).font((compact ? Font.subheadline : .callout).monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
+        .accessibilityElement(children: .combine)
     }
 }
 

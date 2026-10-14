@@ -15,13 +15,6 @@ struct StatusView: View {
                             tunnelCard(t, active: s.activePath == t.id)
                         }
                     }
-                    #if os(iOS)
-                    // A phone has no room for a separate traffic page: the
-                    // charts live on the overview.
-                    SpeedChart()
-                    LoadChart()
-                    UsageChart()
-                    #endif
                     AdaptiveStack {
                         routerCard(s)
                         guardsCard(s)

@@ -134,7 +134,7 @@ struct ConnectView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
-            .padding(20)
+            .pagePadding()
         }
         .onAppear {
             hostField = service.host

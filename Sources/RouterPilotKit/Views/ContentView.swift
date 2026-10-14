@@ -328,15 +328,18 @@ struct Card<Content: View>: View {
             }
             content
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .cardPadding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
     }
 
     private var titleText: some View {
         Text(title.uppercased())
+            #if os(iOS)
+            .font(.footnote.weight(.semibold))
+            #else
             .font(.caption.weight(.semibold))
+            #endif
             .tracking(0.5)
             .foregroundStyle(.secondary)
     }
