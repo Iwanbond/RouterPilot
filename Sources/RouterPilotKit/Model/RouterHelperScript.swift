@@ -6,6 +6,14 @@ import Foundation
 enum RouterHelperScript {
     static let path = "/etc/vpnsplit/pilot.sh"
 
+    /// Fingerprint of `text` (FNV-1a). Cached answers from another helper
+    /// version are thrown away.
+    static let version: String = {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in text.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
+        return String(h, radix: 16)
+    }()
+
     static let text = #"""
 #!/bin/sh
 # RouterPilot helper. Installed by the Mac app on connect.
@@ -16,9 +24,22 @@ SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
 BLOCK_LIST=/etc/vpnsplit/blocked-ips
 BLOCK_MACS=/etc/vpnsplit/blocked-macs
+FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
 MDNS_CACHE=/tmp/pilot-mdns
 SAFE_DIR=/tmp/pilot-safe
+
+# Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
+# installed packages, and the radios' band / country / on-off state (a radio
+# that is off lists no channels).
+caps_key() {
+	{
+		cat /etc/openwrt_version 2>/dev/null
+		uname -r
+		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status 2>/dev/null
+		uci -q show wireless | grep -E '^wireless\.radio[0-9]+\.(band|country|disabled)='
+	} | md5sum | cut -c1-12
+}
 
 valid_mac() {
 	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
@@ -197,6 +218,46 @@ write_block_nft() {
 	rm -f $T
 }
 
+# Mode "everything through VPN": runs after the RU / direct / mail marking
+# chains and takes the direct mark (0x200) off Russian addresses, so they
+# follow the tunnel default route like everything else. Still direct: mail
+# ports (the tunnel drops them), @direct4 (user "direct" names and PSN) and
+# devices switched to "direct" (routed by source address, not by mark). The
+# watchdog, failover and DNS rules are not touched.
+FULL_RULES='iifname != "br-lan" return
+meta mark != 0x200 return
+ip daddr @direct4 return
+tcp dport { 143, 465, 587, 993, 995 } return
+ip daddr @ru4 counter meta mark set 0x0'
+
+full_on() {
+	{
+		echo '# Managed by RouterPilot: mode "everything through VPN". Delete this'
+		echo '# file (or pick another mode in the app) to send Russian sites direct again.'
+		echo 'chain pilot_fullvpn {'
+		echo '	type filter hook prerouting priority -148; policy accept;'
+		echo "$FULL_RULES" | sed 's/^/	/'
+		echo '}'
+	} > $FULL_NFT.tmp && mv $FULL_NFT.tmp $FULL_NFT
+	T=/tmp/pilot-full.$$.nft
+	{
+		echo 'table inet fw4 {'
+		echo '	chain pilot_fullvpn { type filter hook prerouting priority -148; policy accept; }'
+		echo '}'
+		echo 'flush chain inet fw4 pilot_fullvpn'
+		echo "$FULL_RULES" | sed 's/^/add rule inet fw4 pilot_fullvpn /'
+	} > $T
+	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
+	rm -f $T
+}
+
+full_off() {
+	rm -f $FULL_NFT
+	if nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1; then
+		printf 'flush chain inet fw4 pilot_fullvpn\ndelete chain inet fw4 pilot_fullvpn\n' | nft -f - 2>/dev/null || fw4 reload >/dev/null 2>&1
+	fi
+}
+
 # True while the device is associated to Wi‑Fi or talks on the LAN.
 mac_online() {
 	for d in $(ls /sys/class/net/br-lan/brif/); do
@@ -270,6 +331,7 @@ status)
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
+	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(ps w | grep -c '[f]ailover.sh')"
 	echo "zapret=$(ps w | grep -c '[n]fqws2')"
@@ -298,16 +360,27 @@ status)
 	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && echo ru_probe=1 || echo ru_probe=0
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
 	[ -z "$dev" ] && dev=awg0
-	if [ "$dev" = wan ]; then
-		echo "exit_ip=$(curl -s -m 5 https://ifconfig.me)"
-	else
-		echo "exit_ip=$(curl -s -m 5 --interface $dev https://ifconfig.me)"
+	# The exit address only changes with the path or the tunnel's server;
+	# polling ifconfig.me every 20 s would cost a second on each status.
+	key="$dev|$(uci -q get network.${dev}_peer.endpoint_host)"
+	eip=""
+	if [ -f /tmp/pilot-exitip ]; then
+		read -r ekey ets eip < /tmp/pilot-exitip
+		{ [ "$ekey" = "$key" ] && [ $((now - ets)) -lt 300 ]; } || eip=""
 	fi
+	if [ -z "$eip" ]; then
+		case "$dev" in
+			wan|direct) eip=$(curl -s -m 5 https://ifconfig.me) ;;
+			*) eip=$(curl -s -m 5 --interface $dev https://ifconfig.me) ;;
+		esac
+		case "$eip" in *[!0-9a-f.:]*|"") eip="" ;; *) echo "$key $now $eip" > /tmp/pilot-exitip ;; esac
+	fi
+	echo "exit_ip=$eip"
 	;;
 
 devices)
 	# One line per device:
-	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby
+	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby|iface|rate
 	#   host    name the device sent with its DHCP request
 	#   alias   name given in the app, kept by MAC in /etc/vpnsplit/device-names
 	#   static  name of its DHCP reservation
@@ -316,6 +389,8 @@ devices)
 	#   link    wifi2 | wifi5 | wifi6 | lan port name | "" (unknown)
 	#   connected_s, signal  Wi‑Fi association time in seconds and dBm
 	#   blockby mac | ip | ""  (how the internet block is keyed)
+	#   iface   phyN-ap0 (Wi‑Fi radio N) or lan port; rate  Mbit/s: Wi‑Fi tx
+	#           bitrate now, or the port's link speed
 	# Devices with a fixed address never show up in the lease file; the
 	# neighbour table and the bridge see everything that talked recently.
 	mdns_refresh
@@ -334,16 +409,17 @@ devices)
 			END { for (s in h) if (val[s ".mac"] != "") printf "S\t%s\t%s\t%s\n", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"] }'
 		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\t%s\n", $1, tolower($3), $NF}'
 		for p in /sys/class/net/br-lan/brif/*; do
-			[ -f $p/port_no ] && printf 'P\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}"
+			[ -f $p/port_no ] && printf 'P\t%s\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}" "$(cat /sys/class/net/${p##*/}/speed 2>/dev/null)"
 		done
 		for d in $(ls /sys/class/net/br-lan/brif/); do
 			freq=$(iw dev $d info 2>/dev/null | awk '/channel/ {gsub(/\(/, "", $3); print $3; exit}')
 			[ -n "$freq" ] || continue
-			iw dev $d station dump | awk -v f="$freq" '
-				function out() { if (m != "") printf "W\t%s\t%s\t%s\t%s\n", m, f, c, s }
-				/^Station/ { out(); m=tolower($2); c=""; s="" }
+			iw dev $d station dump | awk -v f="$freq" -v d="$d" '
+				function out() { if (m != "") printf "W\t%s\t%s\t%s\t%s\t%s\t%s\n", m, f, c, s, d, r }
+				/^Station/ { out(); m=tolower($2); c=""; s=""; r="" }
 				/connected time:/ { c=$3 }
 				/^[ \t]*signal:/ { s=$2 }
+				/tx bitrate:/ { r=int($3) }
 				END { out() }'
 		done
 		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
@@ -354,14 +430,14 @@ devices)
 		$1=="BY" { k=split($2, a, " "); for (i=1; i<=k; i++) by[a[i]]=1; next }
 		$1=="BLI" { k=split($2, a, " "); for (i=1; i<=k; i++) bli[a[i]]=1; next }
 		$1=="BLM" { k=split($2, a, " "); for (i=1; i<=k; i++) blm[a[i]]=1; next }
-		$1=="P" { port[$2]=$3; next }
+		$1=="P" { port[$2]=$3; speed[$3]=$4; next }
 		$1=="L" { add($3); lip[$3]=$2; if ($4 != "*") host[$3]=$4; next }
 		$1=="S" { add($3); if ($2 != "" && !($3 in sip)) sip[$3]=$2; sname[$3]=$4; next }
 		$1=="N" {
 			if ($4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/) { add($3); if (!($3 in nip)) nip[$3]=$2; if ($4 != "STALE") live[$3]=1 }
 			next
 		}
-		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; live[$2]=1; next }
+		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; wi[$2]=$6; wr[$2]=$7; live[$2]=1; next }
 		$1=="F" { fp[$3]=$2; live[$3]=1; next }
 		$1=="A" { alias[$2]=$3; next }
 		$1=="M" { mdns[$2]=$3; next }
@@ -371,14 +447,14 @@ devices)
 				ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : sip[m])
 				if (ip == "" || (ip in used)) continue
 				used[ip]=1
-				link=""
-				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2") }
-				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) link=p }
+				link=""; ifc=""; rate=""
+				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2"); ifc=wi[m]; rate=wr[m] }
+				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) { link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] } }
 				kb = (m in blm) ? "mac" : ((ip in bli) ? "ip" : "")
-				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb
+				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb, ifc, rate
 			}
-			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s\n", x, (x in bli), ((x in bli) ? "ip" : "") }
-			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip\n", x }
+			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
+			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
 		}'
 	;;
 
@@ -822,7 +898,10 @@ restart-watchdog)
 
 settings)
 	f=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	case "$f" in awg0|awg1|wan|direct) echo "mode=$f" ;; *) echo "mode=auto" ;; esac
+	case "$f" in
+		awg0|awg1|wan|direct) echo "mode=$f" ;;
+		*) [ -f $FULL_NFT ] && echo "mode=full" || echo "mode=auto" ;;
+	esac
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "zonename=$(uci -q get system.@system[0].zonename)"
 	echo "timezone=$(uci -q get system.@system[0].timezone)"
@@ -836,7 +915,7 @@ settings)
 	echo "ssh_port=$(uci -q get dropbear.@dropbear[0].Port)"
 	echo "ssh_wan=$(uci -q get dropbear.@dropbear[0].Interface | grep -c wan)"
 	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
-	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	echo "caps_key=$(caps_key)"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		dis=$(uci -q get wireless.radio$r.disabled)
@@ -847,26 +926,37 @@ settings)
 		echo "wifi${r}_ssid=$(uci -q get wireless.default_radio$r.ssid)"
 		echo "wifi${r}_key=$(uci -q get wireless.default_radio$r.key)"
 		echo "wifi${r}_enc=$(uci -q get wireless.default_radio$r.encryption)"
-		echo "wifi${r}_clients=$(iwinfo phy$r-ap0 assoclist 2>/dev/null | grep -c 'dBm')"
+		echo "wifi${r}_clients=$(iw dev phy$r-ap0 station dump 2>/dev/null | grep -c '^Station')"
 		echo "wifi${r}_htmode=$(uci -q get wireless.radio$r.htmode)"
 		echo "wifi${r}_hidden=$(uci -q get wireless.default_radio$r.hidden)"
 		echo "wifi${r}_txpower=$(uci -q get wireless.radio$r.txpower)"
-		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
-		if [ -n "$p" ]; then
-			echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
-			echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
-		fi
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
-	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
 	sed -n 's/^\(INTERVAL\|FAILS_NEEDED\|OK_NEEDED\)=\([0-9]*\).*/wd_\1=\2/p' /etc/vpnsplit/failover.sh
 	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
+	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
+	;;
+
+caps)
+	# What the router is and can do. Changes only with firmware, packages or
+	# the radio setup (see caps_key), so the app keeps it between launches.
+	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
-	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
+	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
+	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
+	for r in 0 1; do
+		[ -n "$(uci -q get wireless.radio$r)" ] || continue
+		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+		[ -n "$p" ] || continue
+		echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
+		echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
+	done
 	;;
 
 leases)
@@ -1035,6 +1125,7 @@ diag)
 		# which marking set each address falls into.
 		ips=$(nslookup "$host" 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
 		echo "active=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1"
 		[ -n "$ips" ] || { echo "noresolve=1"; exit 0; }
 		for ip in $ips; do
 			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list
@@ -1058,15 +1149,25 @@ backup)
 	;;
 
 set-mode)
+	# auto  watchdog picks awg0 > awg1 > WAN+zapret; Russian sites direct
+	# full  the same watchdog, Russian sites through the tunnel as well
+	# awg0 | wan | direct  path pinned by hand, watchdog does not switch
+	# (A manual awg1 is no longer offered; the watchdog still honours an old
+	# /etc/vpnsplit/force=awg1 until another mode is picked.)
 	m=$1
+	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
-		auto) rm -f /etc/vpnsplit/force ;;
-		awg0|awg1|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
-		*) echo "mode must be auto, awg0, awg1, wan or direct" >&2; exit 1 ;;
+		auto|full) rm -f /etc/vpnsplit/force ;;
+		awg0|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
+		*) echo "mode must be auto, full, awg0, wan or direct" >&2; exit 1 ;;
 	esac
-	# Restart so the loop picks the new mode up right away instead of in 20 s.
-	/etc/init.d/vpnfailover restart
-	sleep 3
+	if [ "$m" = full ]; then full_on; else full_off; fi
+	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	# Restart so the loop picks a new pin up right away instead of in 20 s.
+	if [ "$before" != "$after" ]; then
+		/etc/init.d/vpnfailover restart
+		sleep 3
+	fi
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	;;
 

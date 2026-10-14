@@ -148,7 +148,21 @@ struct DeviceInfoCard: View {
                         .tint(used > 0.85 ? .orange : .accentColor)
                 }
             }
+            HStack(alignment: .firstTextBaseline) {
+                Text(capsNote).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Button("Обновить") { Task { await service.refreshCapabilities() } }
+                    .font(.caption)
+                    .disabled(service.isBusy || service.connection != .connected)
+            }
         }
+    }
+
+    /// Model, firmware, packages and radio abilities are read once and kept
+    /// until the router reports a change.
+    private var capsNote: String {
+        guard let at = service.capsUpdatedAt else { return "Сведения о роутере ещё не загружены" }
+        return "Сведения о роутере от " + at.formatted(date: .abbreviated, time: .shortened) + ", обновляются сами после смены прошивки или пакетов"
     }
 }
 

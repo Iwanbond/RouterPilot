@@ -30,8 +30,10 @@ struct RouterStatus {
     var memAvailKB = 0
     var tempC: Int?
     var activePath = "awg0"
-    /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan).
+    /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan | direct).
     var forcedMode = ""
+    /// Mode «Всё через VPN»: Russian sites take the tunnel too.
+    var fullTunnel = false
     var defaultDevice = ""
     var watchdogRunning = false
     var zapretRunning = false
@@ -42,8 +44,8 @@ struct RouterStatus {
 
     var pathTitle: String {
         switch activePath {
-        case "awg0": return "Основной туннель"
-        case "awg1": return "Запасной туннель"
+        case "awg0": return fullTunnel ? "Всё через VPN, основной туннель" : "Основной туннель"
+        case "awg1": return fullTunnel ? "Всё через VPN, запасной туннель" : "Запасной туннель"
         case "wan": return "Напрямую + zapret"
         case "direct": return "Напрямую, без VPN"
         default: return activePath
@@ -65,6 +67,7 @@ struct RouterStatus {
         if let mc = Int(kv["temp_mc"] ?? "") { s.tempC = mc / 1000 }
         s.activePath = kv["state"].flatMap { $0.isEmpty ? nil : $0 } ?? "awg0"
         s.forcedMode = kv["force"] ?? ""
+        s.fullTunnel = kv["full"] == "1"
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
@@ -112,7 +115,18 @@ struct LANDevice: Identifiable, Hashable {
     /// Seconds associated to Wi‑Fi as of `seenAt`; nil for cable and offline.
     var connectedSeconds: Int?
     var signal: Int?
+    /// Router interface it is attached to: phyN-ap0 for Wi‑Fi radio N, or a
+    /// LAN port such as lan3.
+    var iface = ""
+    /// Mbit/s: current Wi‑Fi transmit rate, or the LAN port's link speed.
+    var rateMbps: Int?
     var seenAt = Date()
+
+    /// `WiFiRadio.id` of the radio it is associated to.
+    var radioID: Int? {
+        guard iface.hasPrefix("phy"), let dash = iface.firstIndex(of: "-") else { return nil }
+        return Int(iface[iface.index(iface.startIndex, offsetBy: 3)..<dash])
+    }
 
     enum NameSource { case alias, reservation, dhcp, mdns }
 
@@ -169,7 +183,7 @@ struct LANDevice: Identifiable, Hashable {
         for line in text.split(whereSeparator: \.isNewline) {
             var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 6, !f[0].isEmpty, byIP[f[0]] == nil else { continue }
-            if f.count < 13 { f += Array(repeating: "", count: 13 - f.count) }
+            if f.count < 15 { f += Array(repeating: "", count: 15 - f.count) }
             byIP[f[0]] = LANDevice(
                 ip: f[0], mac: f[1], hostname: f[2],
                 alias: f[6], staticName: f[7], mdnsName: f[8],
@@ -180,6 +194,8 @@ struct LANDevice: Identifiable, Hashable {
                 link: f[9],
                 connectedSeconds: Int(f[10]),
                 signal: Int(f[11]),
+                iface: f[13],
+                rateMbps: Int(f[14]),
                 seenAt: now
             )
         }
@@ -193,16 +209,26 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
-/// How the router chooses the path. `auto` = the watchdog decides.
+/// How the router chooses the path. `auto` and `full` = the watchdog decides
+/// which tunnel; the others pin the path by hand.
 enum PathMode: String, CaseIterable, Identifiable {
-    case auto, awg0, awg1, direct, wan
+    case auto, full, awg0, wan, direct
+    /// Pinned backup tunnel. No longer offered; shown only if the router was
+    /// left in it by an older version of the app.
+    case awg1
     var id: String { rawValue }
+
+    static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
+
+    /// The watchdog does not switch tunnels in these modes.
+    var isManual: Bool { self != .auto && self != .full }
 
     var title: String {
         switch self {
         case .auto: return "Автоматически"
+        case .full: return "Всё через VPN"
         case .awg0: return "Только основной туннель"
-        case .awg1: return "Только запасной туннель"
+        case .awg1: return "Только запасной туннель (старый режим)"
         case .direct: return "Без VPN"
         case .wan: return "Только zapret"
         }
@@ -210,9 +236,10 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .auto: return "Сторож сам выбирает: основной, если жив; иначе запасной; если оба молчат — напрямую с zapret."
-        case .awg0: return "Держать основной туннель, даже если он не отвечает. Сторож не переключает."
-        case .awg1: return "Держать запасной туннель, даже если он не отвечает. Сторож не переключает."
+        case .auto: return "Российские сайты напрямую, остальное через основной туннель. Если он молчит, сторож переключит на запасной, если молчат оба — напрямую с zapret."
+        case .full: return "Как «Автоматически», но российские сайты тоже идут через туннель. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
+        case .awg0: return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож не переключает."
+        case .awg1: return "Этот ручной режим убран: запасной туннель включается сам в «Автоматически». Выберите другой режим."
         case .direct: return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
         case .wan: return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         }
@@ -474,22 +501,26 @@ struct PathCheck {
     struct Hit: Identifiable {
         let ip: String
         let verdict: String
+        /// Mode «Всё через VPN» was on: Russian addresses take the tunnel.
+        var fullTunnel = false
         var id: String { ip }
 
         var title: String {
             switch verdict {
             case "vpn-list": return "через VPN — сайт в вашем списке «через VPN принудительно»"
             case "direct-list": return "напрямую — сайт в списке «напрямую» (ваш или встроенный)"
+            case "ru" where fullTunnel: return "через туннель — российский адрес, но включён режим «Всё через VPN»"
             case "ru": return "напрямую — российский адрес"
             default: return "через туннель — зарубежный адрес"
             }
         }
 
-        var direct: Bool { verdict == "direct-list" || verdict == "ru" }
+        var direct: Bool { verdict == "direct-list" || (verdict == "ru" && !fullTunnel) }
     }
 
     var host = ""
     var active = ""
+    var fullTunnel = false
     var resolved = true
     var hits: [Hit] = []
 
@@ -500,6 +531,7 @@ struct PathCheck {
             let k = line[..<eq], v = String(line[line.index(after: eq)...])
             switch k {
             case "active": c.active = v
+            case "full": c.fullTunnel = v == "1"
             case "noresolve": c.resolved = false
             case "ip":
                 let f = v.split(separator: "|").map(String.init)
@@ -507,6 +539,7 @@ struct PathCheck {
             default: break
             }
         }
+        for i in c.hits.indices { c.hits[i].fullTunnel = c.fullTunnel }
         return c
     }
 }

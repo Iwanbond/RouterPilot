@@ -82,11 +82,50 @@ public final class RouterService {
     private var ssh: SSHClient { SSHClient(host: host, password: password) }
     private var backgroundedAt: Date?
 
+    /// Last answers on disk, so pages show data before the router replies.
+    private var cache = RouterCache()
+    private var cacheHost = ""
+    /// Output of `caps`: model, firmware, packages, radio abilities. Fetched
+    /// again only when the router's caps_key changes or on request.
+    private var capsText = ""
+    /// When `caps` was last read from the router (from the cache until then).
+    var capsUpdatedAt: Date?
+    private var settingsLoadedAt: Date?
+    private var settingsTask: Task<Void, Never>?
+    private var splitTask: Task<Void, Never>?
+
     public init() {}
 
     public func start() async {
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        restoreCache()
         await connect()
+    }
+
+    /// Fills the pages from the last session with this router.
+    private func restoreCache() {
+        guard cacheHost != host else { return }
+        cacheHost = host
+        cache = RouterCache.load(host: host)
+        capsText = cache["caps"] ?? ""
+        capsUpdatedAt = cache.times["caps"]
+        settingsLoadedAt = nil
+        if let t = cache["settings"] { settings = RouterSettings.parse(t + "\n" + capsText) }
+        if let t = cache["status"] { status = RouterStatus.parse(t); lastRefresh = cache.times["status"] }
+        if let t = cache["devices"] {
+            let at = cache.times["devices"] ?? Date()
+            devices = LANDevice.parse(t, at: at)
+            devicesRefreshedAt = at
+        }
+        if let t = cache["domains"] { applyDomains(t) }
+        if let t = cache["leases"] { leases = StaticLease.parse(t) }
+        if let t = cache["dns"] { dns = DNSSettings.parse(t) }
+        if let t = cache["adblock"] { adblock = AdblockStatus.parse(t) }
+    }
+
+    private func remember(_ command: String, _ text: String) {
+        cache.store(command, text)
+        cache.save(host: cacheHost)
     }
 
     #if os(iOS)
@@ -148,6 +187,11 @@ public final class RouterService {
     /// Tries the stored password (or none). If the router wants a password we
     /// do not have, stops with `needsPassword` so the user can type one.
     func connect(with typed: String? = nil) async {
+        if cacheHost != host {
+            status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil
+            domains = []; vpnDomains = []; builtinDomains = []
+            restoreCache()
+        }
         connection = .connecting
         lastError = nil
         needsPassword = false
@@ -218,7 +262,7 @@ public final class RouterService {
         ssh.dropMaster()
         password = new.isEmpty ? nil : new
         if let pw = password, rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
-        await loadSettings()
+        await loadSettings(force: true)
         return true
     }
 
@@ -331,6 +375,7 @@ public final class RouterService {
             let out = try await ssh.helper("status")
             status = RouterStatus.parse(out)
             lastRefresh = Date()
+            remember("status", out)
             if connection != .connected {
                 note(.info, "Связь с роутером восстановлена", "")
             }
@@ -350,30 +395,51 @@ public final class RouterService {
 
     // MARK: Split tunnel
 
-    func loadSplit() async {
+    /// Several pages ask for the device list as they appear together; they
+    /// share one request instead of queueing their own.
+    /// `force` after a change: a request already under way may predate it.
+    func loadSplit(force: Bool = false) async {
+        if let running = splitTask {
+            await running.value
+            if !force { return }
+        }
+        let task = Task { await fetchSplit() }
+        splitTask = task
+        await task.value
+        splitTask = nil
+    }
+
+    private func fetchSplit() async {
         do {
             async let d = ssh.helper("devices")
             async let dom = ssh.helper("domains")
-            devices = LANDevice.parse(try await d)
+            let devText = try await d, domText = try await dom
+            devices = LANDevice.parse(devText)
             devicesRefreshedAt = Date()
-            var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
-            for line in (try await dom).split(whereSeparator: \.isNewline) {
-                guard let c = line.firstIndex(of: ":") else { continue }
-                let kind = line[..<c], name = String(line[line.index(after: c)...])
-                switch kind {
-                case "direct": direct.append(name)
-                case "vpn": vpn.append(name)
-                case "builtin": builtin.append(name)
-                default: break
-                }
-            }
-            domains = direct
-            vpnDomains = vpn
-            builtinDomains = builtin
+            applyDomains(domText)
+            remember("devices", devText)
+            remember("domains", domText)
             note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
         }
+    }
+
+    private func applyDomains(_ text: String) {
+        var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let c = line.firstIndex(of: ":") else { continue }
+            let kind = line[..<c], name = String(line[line.index(after: c)...])
+            switch kind {
+            case "direct": direct.append(name)
+            case "vpn": vpn.append(name)
+            case "builtin": builtin.append(name)
+            default: break
+            }
+        }
+        domains = direct
+        vpnDomains = vpn
+        builtinDomains = builtin
     }
 
     func saveDomainLists(direct: [String], vpn: [String]) async {
@@ -397,7 +463,9 @@ public final class RouterService {
 
     func loadDNS() async {
         do {
-            dns = DNSSettings.parse(try await ssh.helper("dns"))
+            let out = try await ssh.helper("dns")
+            dns = DNSSettings.parse(out)
+            remember("dns", out)
         } catch {
             fail("Настройки DNS", error)
         }
@@ -532,9 +600,17 @@ public final class RouterService {
         } else {
             _ = await guarded(["dhcp"], title, "Удаляю записи об устройстве и закрепление адреса…", work)
         }
-        await loadSplit()
+        await loadSplit(force: true)
         if !device.staticName.isEmpty { await loadLeases() }
     }
+
+    /// Devices associated to one Wi‑Fi radio right now (`WiFiRadio.id`).
+    func devices(onRadio id: Int) -> [LANDevice] {
+        devices.filter { $0.online && $0.radioID == id }
+    }
+
+    /// Devices seen on a LAN port right now.
+    var wiredDevices: [LANDevice] { devices.filter { $0.online && $0.isWired } }
 
     /// Blocks made before MAC blocking existed are keyed by IP and would be
     /// lost when DHCP hands the device another address.
@@ -546,7 +622,7 @@ public final class RouterService {
             if out.contains("kept="), !out.contains("kept=0") {
                 note(.info, "Часть блокировок осталась по IP", "для этих адресов роутер не знает MAC")
             }
-            await loadSplit()
+            await loadSplit(force: true)
         }
     }
 
@@ -598,12 +674,49 @@ public final class RouterService {
 
     // MARK: Settings
 
-    func loadSettings() async {
+    /// Pages opening together share one request, and an answer younger than
+    /// a few seconds is reused. `force` after a change made by the app.
+    func loadSettings(force: Bool = false) async {
+        if let running = settingsTask {
+            await running.value
+            if !force { return }
+        }
+        if !force, let at = settingsLoadedAt, Date().timeIntervalSince(at) < 3 { return }
+        let task = Task { await fetchSettings(refreshCaps: false) }
+        settingsTask = task
+        await task.value
+        settingsTask = nil
+    }
+
+    /// Reads model, firmware, packages and radio abilities again even though
+    /// the router says nothing changed.
+    func refreshCapabilities() async {
+        if let running = settingsTask { await running.value }
+        let task = Task { await fetchSettings(refreshCaps: true) }
+        settingsTask = task
+        await task.value
+        settingsTask = nil
+    }
+
+    private func fetchSettings(refreshCaps: Bool) async {
         do {
-            settings = RouterSettings.parse(try await ssh.helper("settings"))
+            let text = try await ssh.helper("settings")
+            if refreshCaps || capsText.isEmpty || Self.value("caps_key", in: text) != Self.value("caps_key", in: capsText) {
+                capsText = try await ssh.helper("caps")
+                capsUpdatedAt = Date()
+                remember("caps", capsText)
+            }
+            settings = RouterSettings.parse(text + "\n" + capsText)
+            settingsLoadedAt = Date()
+            remember("settings", text)
         } catch {
             fail("Настройки роутера", error)
         }
+    }
+
+    private static func value(_ key: String, in text: String) -> String? {
+        let prefix = key + "="
+        return text.split(whereSeparator: \.isNewline).first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
     }
 
     func setMode(_ mode: PathMode) async {
@@ -627,7 +740,7 @@ public final class RouterService {
         _ = await guarded(["wireless"], "Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
             _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -638,7 +751,7 @@ public final class RouterService {
         }
         _ = await guarded(["system"], "Имя роутера: \(name)", "Меняю имя роутера…") {
             _ = try await ssh.helper("set-hostname", name)
-            await loadSettings()
+            await loadSettings(force: true)
             await refresh()
         }
     }
@@ -646,7 +759,7 @@ public final class RouterService {
     func setTimeZone(_ tz: TimeZoneChoice) async {
         _ = await busy("Часовой пояс: \(tz.title)", "Меняю часовой пояс…") {
             _ = try await ssh.helper("set-timezone", tz.zonename, tz.tz)
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -654,7 +767,7 @@ public final class RouterService {
         _ = await busy(on ? "Сторож включён" : "Сторож выключен", on ? "Включаю сторож…" : "Выключаю сторож…") {
             _ = try await ssh.helper("set-watchdog", on ? "on" : "off")
             try? await Task.sleep(for: .seconds(1))
-            await loadSettings()
+            await loadSettings(force: true)
             await refresh()
         }
     }
@@ -662,7 +775,7 @@ public final class RouterService {
     func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
         _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
             _ = try await ssh.helper("set-watchdog-params", String(interval), String(fails), String(oks))
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -670,7 +783,9 @@ public final class RouterService {
 
     func loadLeases() async {
         do {
-            leases = StaticLease.parse(try await ssh.helper("leases"))
+            let out = try await ssh.helper("leases")
+            leases = StaticLease.parse(out)
+            remember("leases", out)
         } catch {
             fail("Закреплённые адреса", error)
         }
@@ -693,14 +808,14 @@ public final class RouterService {
     func setDHCP(start: Int, limit: Int, lease: String) async {
         _ = await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
             _ = try await ssh.helper("set-dhcp", String(start), String(limit), lease)
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
     func setUPnP(_ on: Bool) async {
         _ = await guarded(["upnpd"], on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
             _ = try await ssh.helper("set-upnp", on ? "on" : "off")
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -708,7 +823,9 @@ public final class RouterService {
 
     func loadAdblock() async {
         do {
-            adblock = AdblockStatus.parse(try await ssh.helper("adblock"))
+            let out = try await ssh.helper("adblock")
+            adblock = AdblockStatus.parse(out)
+            remember("adblock", out)
         } catch {
             fail("Блокировка рекламы", error)
         }
@@ -728,7 +845,7 @@ public final class RouterService {
     func setLEDs(_ on: Bool) async {
         _ = await busy(on ? "Индикаторы включены" : "Индикаторы погашены", on ? "Включаю индикаторы…" : "Гашу индикаторы…") {
             _ = try await ssh.helper("set-leds", on ? "on" : "off")
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -738,7 +855,7 @@ public final class RouterService {
         let title = s.enabled ? "Плановая перезагрузка: \(when) в \(String(format: "%02d:%02d", s.hour, s.minute))" : "Плановая перезагрузка выключена"
         _ = await busy(title, "Сохраняю расписание…") {
             _ = try await ssh.helper(["set-reboot-schedule"] + args)
-            await loadSettings()
+            await loadSettings(force: true)
         }
     }
 
@@ -894,7 +1011,7 @@ public final class RouterService {
 
     private func reloadAfterRollback() async {
         try? await Task.sleep(for: .seconds(3))
-        await loadSettings()
+        await loadSettings(force: true)
         await loadLeases()
     }
 
