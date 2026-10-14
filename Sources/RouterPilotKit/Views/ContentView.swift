@@ -118,7 +118,7 @@ private struct DesktopRoot: View {
                 case .tunnels: KeysView()
                 case .rules: RulesView()
                 case .dns: DNSView()
-                case .devices: DevicesView()
+                case .devices: DesktopDevices(page: pageBinding)
                 case .wifi: WiFiView()
                 case .lan: LANView()
                 case .system: SystemView()
