@@ -516,6 +516,26 @@ public final class RouterService {
         if ok, let idx { devices[idx].blockedBy = on ? (device.mac.isEmpty ? "ip" : "mac") : "" }
     }
 
+    /// Removes an offline device from the router's memory. Deleting its
+    /// reservation changes the DHCP config, so that case runs under safe apply.
+    func forgetDevice(_ device: LANDevice) async {
+        let title = "\(device.displayName) (\(device.ip)) забыто"
+        let work: () async throws -> Void = { [self] in
+            let out = try await ssh.helper("forget-device", device.mac.isEmpty ? "-" : device.mac, device.ip)
+            if out.contains("direct-kept") {
+                note(.info, "Адрес \(device.ip) оставлен в списке «напрямую»", "его уже занимает другое устройство")
+            }
+            devices.removeAll { $0.ip == device.ip }
+        }
+        if device.staticName.isEmpty {
+            _ = await busy(title, "Удаляю записи об устройстве…", work)
+        } else {
+            _ = await guarded(["dhcp"], title, "Удаляю записи об устройстве и закрепление адреса…", work)
+        }
+        await loadSplit()
+        if !device.staticName.isEmpty { await loadLeases() }
+    }
+
     /// Blocks made before MAC blocking existed are keyed by IP and would be
     /// lost when DHCP hands the device another address.
     var devicesBlockedByIP: [LANDevice] { devices.filter { $0.blocked && $0.blockedBy == "ip" } }

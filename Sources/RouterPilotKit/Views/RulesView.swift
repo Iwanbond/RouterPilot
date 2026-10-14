@@ -28,7 +28,7 @@ struct DevicesView: View {
             } header: {
                 Text(summary).textCase(nil)
             } footer: {
-                Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Чтобы дать своё имя, удерживайте строку устройства.")
+                Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Удерживайте строку, чтобы дать своё имя; отключённое устройство можно забыть, смахнув строку влево.")
             }
         }
         .listStyle(.insetGrouped)
@@ -69,7 +69,7 @@ struct DevicesView: View {
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
             .padding(.leading, 20).padding(.trailing, 50).padding(.top, 20).padding(.bottom, 8)
-            Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Своё имя — двойным щелчком по имени или через меню строки.")
+            Text("«Напрямую» — устройство целиком идёт мимо туннеля. «Интернет» — выключить устройству выход в интернет (локальная сеть остаётся). Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу. \(DevicesView.namesNote) Своё имя — двойным щелчком по имени или через меню строки; там же можно забыть отключённое устройство.")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20).padding(.bottom, 4)
@@ -293,6 +293,7 @@ private struct DeviceRow: View {
     let device: LANDevice
     @State private var editing = false
     @State private var nameDraft = ""
+    @State private var askForget = false
 
     var body: some View {
         Group {
@@ -323,7 +324,45 @@ private struct DeviceRow: View {
                     }
                 }
             }
+            if !device.online {
+                Divider()
+                if device.blocked {
+                    Button("Забыть: сначала включите интернет", systemImage: "trash") {}
+                        .disabled(true)
+                } else {
+                    Button("Забыть устройство…", systemImage: "trash", role: .destructive) { askForget = true }
+                }
+            }
         }
+        #if os(iOS)
+        .swipeActions(edge: .trailing) {
+            if !device.online, !device.blocked {
+                Button("Забыть", systemImage: "trash", role: .destructive) { askForget = true }
+            }
+        }
+        #endif
+        .confirmationDialog("Забыть «\(device.displayName)»?", isPresented: $askForget, titleVisibility: .visible) {
+            Button("Забыть", role: .destructive) { Task { await service.forgetDevice(device) } }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text(forgetWarning)
+        }
+    }
+
+    /// What else goes away with the device, so nothing surprises later.
+    private var forgetWarning: String {
+        var s = ["Устройство пропадёт из списка. Если оно снова подключится, то появится как новое."]
+        if !device.alias.isEmpty { s.append("Ваше имя «\(device.alias)» будет удалено.") }
+        if !device.staticName.isEmpty {
+            s.append("Закрепление адреса \(device.ip) («\(device.staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с роутер вернёт закрепление.")
+        }
+        if device.bypass {
+            s.append("Адрес \(device.ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через VPN.")
+        }
+        if !device.mac.isEmpty {
+            s.append("Если у устройства ещё осталась аренда адреса, роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду.")
+        }
+        return s.joined(separator: "\n\n")
     }
 
     private var iconView: some View {

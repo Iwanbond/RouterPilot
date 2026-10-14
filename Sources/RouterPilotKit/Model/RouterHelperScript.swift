@@ -197,6 +197,15 @@ write_block_nft() {
 	rm -f $T
 }
 
+# True while the device is associated to Wi‑Fi or talks on the LAN.
+mac_online() {
+	for d in $(ls /sys/class/net/br-lan/brif/); do
+		iw dev "$d" station get "$1" >/dev/null 2>&1 && return 0
+	done
+	brctl showmacs br-lan 2>/dev/null | awk -v m="$1" 'tolower($2)==m && $3=="no" {f=1} END {exit !f}' && return 0
+	ip -4 neigh show dev br-lan | awk -v m="$1" 'tolower($3)==m && $NF ~ /^(REACHABLE|DELAY|PROBE)$/ {f=1} END {exit !f}'
+}
+
 # MAC currently behind a LAN address: lease, then ARP, then reservation.
 mac_of_ip() {
 	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
@@ -454,6 +463,68 @@ set-alias)
 	[ -n "$name" ] && printf '%s\t%s\n' "$mac" "$name" >> $NAMES.tmp
 	mv $NAMES.tmp $NAMES
 	echo ok
+	;;
+
+forget-device)
+	# forget-device <mac|-> <ip>: drop an offline device from everything the
+	# router remembers about it: lease, reservation, the app's name, the mDNS
+	# cache, and its address in the "direct" list unless another device holds
+	# that address now. Refuses while it is online, and while it is blocked:
+	# forgetting would let a blocked device back on the internet.
+	mac=$(echo "$1" | tr 'A-F' 'a-f'); ip=$2
+	[ "$mac" = "-" ] && mac=""
+	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	if grep -qxF "$ip" $BLOCK_LIST 2>/dev/null || { [ -n "$mac" ] && grep -qxF "$mac" $BLOCK_MACS 2>/dev/null; }; then
+		echo "device is blocked: turn its internet back on first" >&2; exit 1
+	fi
+	if [ -n "$mac" ]; then
+		mac_online "$mac" && { echo "device is online" >&2; exit 1; }
+	elif ip -4 neigh show "$ip" dev br-lan | grep -qE 'REACHABLE|DELAY|PROBE'; then
+		echo "device is online" >&2; exit 1
+	fi
+	removed=""
+	if [ -n "$mac" ]; then
+		i=0; dirty=0
+		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
+			if [ "$(uci -q get dhcp.@host[$i].mac | awk '{print tolower($1)}')" = "$mac" ]; then
+				uci delete dhcp.@host[$i]; dirty=1; removed="$removed reservation"
+			else
+				i=$((i + 1))
+			fi
+		done
+		[ $dirty = 1 ] && uci commit dhcp
+		# dnsmasq keeps leases in memory and only reads the file on start.
+		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' /tmp/dhcp.leases 2>/dev/null; then
+			/etc/init.d/dnsmasq stop >/dev/null 2>&1
+			awk -v m="$mac" 'tolower($2)!=m' /tmp/dhcp.leases > /tmp/dhcp.leases.tmp && mv /tmp/dhcp.leases.tmp /tmp/dhcp.leases
+			/etc/init.d/dnsmasq start >/dev/null 2>&1
+			removed="$removed lease"
+		elif [ $dirty = 1 ]; then
+			/etc/init.d/dnsmasq reload >/dev/null 2>&1
+		fi
+		if [ -f $NAMES ] && awk -F'\t' -v m="$mac" '$1==m {f=1} END {exit !f}' $NAMES; then
+			awk -F'\t' -v m="$mac" '$1 != m' $NAMES > $NAMES.tmp && mv $NAMES.tmp $NAMES
+			removed="$removed name"
+		fi
+		[ -f $MDNS_CACHE ] && awk -F'\t' -v m="$mac" '$1 != m' $MDNS_CACHE > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
+	fi
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
+	other=$(mac_of_ip "$ip")
+	case " $BY " in *" $ip "*)
+		if [ -z "$other" ] || [ "$other" = "$mac" ]; then
+			NEW=""
+			for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
+			sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F
+			ip rule del from $ip/32 table 200 2>/dev/null
+			removed="$removed direct"
+		else
+			removed="$removed direct-kept"
+		fi
+		;;
+	esac
+	echo "ok removed=${removed# }"
 	;;
 
 set-bypass)
