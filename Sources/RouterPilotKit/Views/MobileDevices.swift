@@ -258,9 +258,15 @@ struct DeviceScreen: View {
     @State private var renaming = false
     @State private var nameDraft = ""
     @State private var askForget = false
+    @State private var askClearLimits = false
+    @State private var draft = DeviceLimits(mac: "")
     @ScaledMetric(relativeTo: .largeTitle) private var badge: CGFloat = 64
 
     private var device: LANDevice? { service.devices.first { $0.ip == ip } }
+    private var saved: DeviceLimits {
+        guard let mac = device?.mac.lowercased(), !mac.isEmpty else { return DeviceLimits(mac: "") }
+        return service.limits.limits[mac] ?? DeviceLimits(mac: mac)
+    }
 
     var body: some View {
         if let d = device {
@@ -269,10 +275,13 @@ struct DeviceScreen: View {
                 nameSection(d)
                 connectionSection(d)
                 internetSection(d)
+                if !d.mac.isEmpty { limitsSection(d) }
                 if !d.online { forgetSection(d) }
             }
             .listStyle(.insetGrouped)
             .disabled(service.isBusy)
+            .onAppear { syncDraft(from: d) }
+            .onChange(of: saved) { old, new in if draft == old { draft = new } }
             .alert("Имя устройства", isPresented: $renaming) {
                 TextField(d.name.isEmpty ? "Своё имя" : d.name, text: $nameDraft)
                     .inputTraits(.name)
@@ -293,23 +302,47 @@ struct DeviceScreen: View {
             } message: {
                 Text(d.forgetWarning)
             }
+            .confirmationDialog("Снять все ограничения с «\(d.displayName)»?", isPresented: $askClearLimits, titleVisibility: .visible) {
+                Button("Снять", role: .destructive) {
+                    Task { await service.setLimits(DeviceLimits(mac: d.mac.lowercased()), name: d.displayName) }
+                }
+                .accessibilityIdentifier("device.limits.clear.confirm")
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Скорость, дневной лимит и расписание снова станут без ограничений. Доступ в интернет этим не включается — за него отвечает переключатель выше.")
+            }
         } else {
             ContentUnavailableView("Устройства нет в списке", systemImage: Page.devices.icon,
                                    description: Text("Его забыли или роутер его больше не видит."))
         }
     }
 
+    private func syncDraft(from d: LANDevice) {
+        let mac = d.mac.lowercased()
+        draft = service.limits.limits[mac] ?? DeviceLimits(mac: mac)
+    }
+
     private func header(_ d: LANDevice) -> some View {
-        Section {
+        let id = service.identity(for: d)
+        return Section {
             VStack(spacing: 8) {
-                Image(systemName: d.isWired ? "cable.connector" : (d.online ? "wifi" : "moon.zzz"))
+                Image(systemName: id.symbol)
                     .font(.title.weight(.semibold))
                     .foregroundStyle(d.online ? Color.accentColor : .secondary)
                     .frame(width: badge, height: badge)
                     .background((d.online ? Color.accentColor : Color.secondary).opacity(0.14), in: Circle())
+                    .symbolRenderingMode(.hierarchical)
                 Text(d.displayName)
                     .font(.title2.weight(.semibold))
                     .multilineTextAlignment(.center)
+                Text(id.summary)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("device.model")
+                if let sys = id.system {
+                    Text(sys).font(.caption).foregroundStyle(.tertiary)
+                }
                 Text(statusLine(d))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -434,6 +467,152 @@ struct DeviceScreen: View {
         }
     }
 
+    private func limitsSection(_ d: LANDevice) -> some View {
+        let dirty = draft != saved
+        return Section {
+            if let reason = saved.offReason {
+                Label("Сейчас без интернета: \(reason.title)", systemImage: "moon.zzz.fill")
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("device.limits.off")
+            }
+            speedRow("Приём", kbit: $draft.downKbit, id: "device.limits.down")
+            speedRow("Отдача", kbit: $draft.upKbit, id: "device.limits.up")
+            dailyRow
+            cutoffRow
+            ForEach(Array(draft.schedule.enumerated()), id: \.offset) { i, _ in
+                scheduleRow(index: i)
+            }
+            Button("Добавить окно расписания") {
+                draft.schedule.append(DeviceLimits.Window(days: [1, 2, 3, 4, 5], start: 8 * 60, end: 22 * 60))
+            }
+            .accessibilityIdentifier("device.limits.schedule.add")
+            if dirty {
+                HStack {
+                    Button("Отменить") { syncDraft(from: d) }
+                        .accessibilityIdentifier("device.limits.cancel")
+                    Spacer()
+                    Button("Сохранить") {
+                        Task { await service.setLimits(draft, name: d.displayName) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("device.limits.save")
+                }
+            }
+            if !saved.isEmpty {
+                Button("Снять ограничения…", role: .destructive) { askClearLimits = true }
+                    .accessibilityIdentifier("device.limits.clear")
+            }
+        } header: {
+            Text("Ограничения")
+        } footer: {
+            Text(limitsFooter)
+        }
+    }
+
+    private var limitsFooter: String {
+        var parts = ["Скорость и расписание действуют по часам роутера"]
+        if !service.limits.routerTZ.isEmpty {
+            parts[0] += " (\(service.limits.routerTZ)"
+            if !service.limits.routerNow.isEmpty { parts[0] += ", сейчас \(service.limits.routerNow)" }
+            parts[0] += ")"
+        }
+        parts[0] += ". Пустые значения — без ограничения. Минута дневного лимита засчитывается, если устройство отправило больше 20 КБ."
+        if saved.dailyMinutes > 0 {
+            parts.append("Сегодня использовано \(Self.minutesText(saved.usedMinutes)) из \(Self.minutesText(saved.dailyMinutes)).")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    private func speedRow(_ title: String, kbit: Binding<Int>, id: String) -> some View {
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                TextField("0", text: Binding(
+                    get: { kbit.wrappedValue == 0 ? "" : Self.mbitText(kbit.wrappedValue) },
+                    set: { kbit.wrappedValue = Self.parseMbit($0) }
+                ))
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 56)
+                .accessibilityIdentifier(id)
+                Text("Мбит/с").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var dailyRow: some View {
+        LabeledContent("В день") {
+            HStack(spacing: 6) {
+                TextField("0", text: Binding(
+                    get: { draft.dailyMinutes == 0 ? "" : String(draft.dailyMinutes) },
+                    set: { draft.dailyMinutes = min(max(Int($0.filter(\.isNumber)) ?? 0, 0), 1440) }
+                ))
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.trailing)
+                .frame(minWidth: 48)
+                .accessibilityIdentifier("device.limits.daily")
+                Text("мин").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var cutoffRow: some View {
+        LabeledContent("Отбой") {
+            HStack(spacing: 8) {
+                if draft.cutoff != nil {
+                    DatePicker("", selection: Binding(
+                        get: { Self.date(from: draft.cutoff ?? "22:00") },
+                        set: { draft.cutoff = Self.hhmm($0) }
+                    ), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                    .accessibilityIdentifier("device.limits.cutoff")
+                    Button("Нет") { draft.cutoff = nil }
+                        .font(.callout)
+                } else {
+                    Button("Задать…") { draft.cutoff = "22:00" }
+                        .accessibilityIdentifier("device.limits.cutoff.add")
+                }
+            }
+        }
+    }
+
+    private func scheduleRow(index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Окно \(index + 1)").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Удалить", role: .destructive) { draft.schedule.remove(at: index) }
+                    .font(.callout)
+                    .accessibilityIdentifier("device.limits.schedule.\(index).remove")
+            }
+            HStack(spacing: 4) {
+                ForEach(1...7, id: \.self) { day in
+                    let on = draft.schedule[index].days.contains(day)
+                    Button(Self.weekdayShort[day - 1]) {
+                        if on { draft.schedule[index].days.remove(day) }
+                        else { draft.schedule[index].days.insert(day) }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(on ? .accentColor : .secondary)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityIdentifier("device.limits.schedule.\(index).day.\(day)")
+                }
+            }
+            HStack {
+                DatePicker("С", selection: Binding(
+                    get: { Self.date(minutes: draft.schedule[index].start) },
+                    set: { draft.schedule[index].start = Self.minutes($0) }
+                ), displayedComponents: .hourAndMinute)
+                DatePicker("до", selection: Binding(
+                    get: { Self.date(minutes: min(draft.schedule[index].end, 23 * 60 + 59)) },
+                    set: { draft.schedule[index].end = Self.minutes($0) }
+                ), displayedComponents: .hourAndMinute)
+            }
+            .font(.callout)
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("device.limits.schedule.\(index)")
+    }
+
     private func forgetSection(_ d: LANDevice) -> some View {
         Section {
             Button("Забыть устройство", role: .destructive) { askForget = true }
@@ -444,6 +623,46 @@ struct DeviceScreen: View {
                  ? "Чтобы забыть устройство, сначала включите ему интернет."
                  : "Роутер удалит всё, что о нём помнит. Если устройство подключится снова, оно появится как новое.")
         }
+    }
+
+    private static let weekdayShort = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+    private static func mbitText(_ kbit: Int) -> String {
+        let m = Double(kbit) / 1000
+        return m.rounded() == m ? String(Int(m)) : String(format: "%.1f", m).replacingOccurrences(of: ".", with: ",")
+    }
+
+    private static func parseMbit(_ s: String) -> Int {
+        let t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let m = Double(t), m > 0 else { return 0 }
+        return min(Int((m * 1000).rounded()), 1_000_000)
+    }
+
+    private static func minutesText(_ m: Int) -> String {
+        if m < 60 { return "\(m) мин" }
+        let h = m / 60, r = m % 60
+        return r == 0 ? "\(h) ч" : "\(h) ч \(r) мин"
+    }
+
+    private static func hhmm(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    }
+
+    private static func date(from hhmm: String) -> Date {
+        let p = hhmm.split(separator: ":").compactMap { Int($0) }
+        var c = DateComponents(); c.hour = p.first ?? 22; c.minute = p.count > 1 ? p[1] : 0
+        return Calendar.current.date(from: c) ?? Date()
+    }
+
+    private static func date(minutes: Int) -> Date {
+        var c = DateComponents(); c.hour = minutes / 60; c.minute = minutes % 60
+        return Calendar.current.date(from: c) ?? Date()
+    }
+
+    private static func minutes(_ d: Date) -> Int {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+        return (c.hour ?? 0) * 60 + (c.minute ?? 0)
     }
 }
 #endif

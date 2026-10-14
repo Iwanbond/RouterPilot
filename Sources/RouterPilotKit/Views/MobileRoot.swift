@@ -330,6 +330,7 @@ private struct MobileDestination: View {
             DeviceScreen(ip: ip)
                 .mobileScreen(service.devices.first { $0.ip == ip }?.displayName ?? "Устройство") {
                     await service.loadSplit()
+                    await service.loadLimits()
                 }
         case .password:
             SettingsCardScreen(icon: "key") { AdminCard(settings: $0) }
