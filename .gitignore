@@ -3,4 +3,6 @@ dist/
 .DS_Store
 *.swp
 xcuserdata/
+*.xcuserstate
 DerivedData/
+.swiftpm/
