@@ -14,7 +14,9 @@ struct InfoRow: View {
         HStack(alignment: .firstTextBaseline) {
             Text(key).foregroundStyle(.secondary)
             Spacer()
+            // Wraps instead of truncating when a live value grows longer.
             Text(value.isEmpty ? "—" : value).textSelection(.enabled).multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .font(.callout)
     }

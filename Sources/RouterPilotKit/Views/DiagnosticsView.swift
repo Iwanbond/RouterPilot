@@ -134,7 +134,7 @@ private struct NetToolsCard: View {
                 }
             }
             HStack {
-                TextField(tool == "lookup" ? "имя, например google.com" : "адрес или имя, например 1.1.1.1", text: $host)
+                TextField(tool == "lookup" ? "например, google.com" : "например, 1.1.1.1", text: $host)
                     .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }

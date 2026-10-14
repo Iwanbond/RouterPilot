@@ -204,7 +204,14 @@ struct KeysView: View {
                         .background(Color.green.opacity(0.18), in: Capsule())
                 }
             }
-            Text("\(k.endpoint)  ·  \(k.address)").font(.caption.monospaced()).foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                Text("\(k.endpoint)  ·  \(k.address)").fixedSize()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(k.endpoint)
+                    Text(k.address)
+                }
+            }
+            .font(.caption.monospaced()).foregroundStyle(.secondary)
         }
     }
 

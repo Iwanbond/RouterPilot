@@ -355,13 +355,17 @@ struct DeviceScreen: View {
                 Text(o.prefix(1).uppercased() + o.dropFirst() + ".")
             } else if !d.alias.isEmpty {
                 Text("Ваше имя, хранится на роутере.")
+            } else {
+                Text("Устройство не сообщило своё имя. Дайте ему понятное, чтобы узнавать его в списках.")
             }
         }
     }
 
     private func connectionSection(_ d: LANDevice) -> some View {
         Section {
-            LabeledContent("Сеть", value: d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? (d.online ? "не определена" : "—"))
+            if d.online {
+                LabeledContent("Сеть", value: d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? "не определена")
+            }
             if let s = d.sessionText {
                 LabeledContent("Подключено", value: s)
             }
