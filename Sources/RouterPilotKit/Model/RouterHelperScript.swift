@@ -959,6 +959,96 @@ caps)
 	done
 	;;
 
+wifi-air)
+	# wifi-air [seconds]: what the air looks like on each radio. Read-only:
+	# nothing here takes the radio off its channel. Neighbours come from the
+	# driver's scan cache, which beacons heard on the working channel keep
+	# fresh; other channels show up only after wifi-scan.
+	#   radio=r|iface|band|freq|channel|width|center1|country|noise
+	#   chan=r|channel|freq|max_dbm|flags|widths   flags: off,noir,dfs + DFS state
+	#   load=r|freq|busy|rx|tx|window_ms           % of air time in the sample window
+	#   survey=r|freq|inuse|noise|active_ms|busy_ms|rx_ms|tx_ms   since boot / last scan
+	#   bss=r|bssid|freq|signal|primary|width|center|seen_ms|ssid
+	#       center: channel number in the middle of a 40/80/160 MHz block
+	s=${1:-2}
+	case "$s" in [1-9]|10) ;; *) echo "seconds must be 1..10" >&2; exit 1 ;; esac
+	SURVEY='function out() { if (f != "" && a != "") printf "%s|%s|%s|%s|%s|%s|%s|%s\n", r, f, u, n, a, b, rx, tx }
+		/frequency:/ { out(); f=$2+0; u=($0 ~ /in use/) ? 1 : 0; n=""; a=""; b=""; rx=""; tx="" }
+		/noise:/ { n=$2 }
+		/channel active time:/ { a=$4 }
+		/channel busy time:/ { b=$4 }
+		/channel receive time:/ { rx=$4 }
+		/channel transmit time:/ { tx=$4 }
+		END { out() }'
+	radios=""
+	for r in 0 1 2; do
+		[ -n "$(uci -q get wireless.radio$r)" ] || continue
+		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+		[ -n "$p" ] && [ -d /sys/class/net/$p-ap0 ] || continue
+		radios="$radios $r:$p"
+		iw dev $p-ap0 survey dump 2>/dev/null | awk -v r=$r "$SURVEY" > /tmp/pilot-air1.$r
+	done
+	t0=$(cut -d' ' -f1 /proc/uptime)
+	sleep $s
+	t1=$(cut -d' ' -f1 /proc/uptime)
+	reg=$(iw reg get 2>/dev/null)
+	for rp in $radios; do
+		r=${rp%%:*}; p=${rp#*:}; i=$p-ap0
+		iw dev $i survey dump 2>/dev/null | awk -v r=$r "$SURVEY" > /tmp/pilot-air2.$r
+		cc=$(echo "$reg" | awk -v want="phy#${p#phy}" '
+			/^global/ { cur="global" } /^phy#/ { cur=$1 }
+			/^country/ { c[cur]=substr($2, 1, 2) }
+			END { print (want in c) ? c[want] : c["global"] }')
+		noise=$(awk -F'|' '$3==1 {print $4; exit}' /tmp/pilot-air2.$r)
+		iw dev $i info 2>/dev/null | awk -v r=$r -v i=$i -v b="$(uci -q get wireless.radio$r.band)" -v cc="$cc" -v n="$noise" '
+			/^\tchannel/ { f=$3; gsub(/\(/, "", f); printf "radio=%s|%s|%s|%s|%s|%s|%s|%s|%s\n", r, i, b, f, $2, $6, $9, cc, n }'
+		iw phy $p channels 2>/dev/null | awk -v r=$r '
+			function out() { if (c != "") { sub(/^,/, "", fl); printf "chan=%s|%s|%s|%s|%s|%s\n", r, c, f, pw, fl, w } }
+			/\* [0-9.]+ MHz \[[0-9]+\]/ { out(); f=int($2); c=$4; gsub(/[^0-9]/, "", c); pw=""; fl=""; w=""; if ($0 ~ /disabled/) fl=",off" }
+			/No IR/ { fl=fl ",noir" }
+			/Radar detection/ { fl=fl ",dfs" }
+			/Maximum TX power:/ { pw=$4 }
+			/Channel widths:/ { w=$0; sub(/.*Channel widths: */, "", w); sub(/ +$/, "", w) }
+			/DFS state:/ { fl=fl "," $3 }
+			END { out() }'
+		awk -F'|' -v r=$r -v ms=$(awk -v a=$t0 -v b=$t1 'BEGIN { printf "%d", (b - a) * 1000 }') '
+			FNR==NR { if ($3==1) { f=$2; a=$5; b=$6; x=$7; t=$8 } next }
+			$3==1 && $2==f && $5 > a {
+				d=$5 - a
+				printf "load=%s|%s|%d|%d|%d|%s\n", r, f, 100 * ($6 - b) / d, 100 * ($7 - x) / d, 100 * ($8 - t) / d, ms
+			}' /tmp/pilot-air1.$r /tmp/pilot-air2.$r
+		sed 's/^/survey=/' /tmp/pilot-air2.$r
+		rm -f /tmp/pilot-air1.$r /tmp/pilot-air2.$r
+		iw dev $i scan dump 2>/dev/null | awk -v r=$r '
+			function out() { if (m != "") { gsub(/\|/, "/", ss); printf "bss=%s|%s|%s|%s|%s|%s|%s|%s|%s\n", r, m, f, sg, pc, w, c1, ls, ss } }
+			/^BSS / { out(); m=substr($2, 1, 17); f=""; sg=""; pc=""; w=20; c1=""; ls=""; ss=""; next }
+			/^\tfreq:/ { f=int($2) }
+			/^\tsignal:/ { sg=int($2) }
+			/^\tlast seen:/ { ls=$3 }
+			/^\tSSID:/ { ss=substr($0, index($0, "SSID:") + 6) }
+			/\* primary channel:/ { pc=$4 }
+			/\* secondary channel offset: above/ { w=40; c1=pc + 2 }
+			/\* secondary channel offset: below/ { w=40; c1=pc - 2 }
+			/\* channel width: [1-3] / { w=($4 == 1) ? 80 : 160 }
+			/\* center freq segment 1:/ { c1=$6 }
+			/\* center freq segment 2:/ { if ($6 > 0 && w == 80) { w=160; c1=$6 } }
+			END { out() }'
+	done
+	;;
+
+wifi-scan)
+	# wifi-scan <radio>: a real scan of every channel, after which wifi-air
+	# lists neighbours and air time everywhere. The radio leaves its channel
+	# for a few dozen ms per channel, so Wi-Fi clients may stall for a moment;
+	# the app runs this only when the user asks.
+	r=$1
+	case "$r" in 0|1|2) ;; *) echo "radio must be 0, 1 or 2" >&2; exit 1 ;; esac
+	p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
+	[ -n "$p" ] && [ -d /sys/class/net/$p-ap0 ] || { echo "radio$r is off" >&2; exit 1; }
+	iw dev $p-ap0 scan ap-force >/dev/null 2>&1 || { echo "scan failed" >&2; exit 1; }
+	echo ok
+	;;
+
 leases)
 	# Reserved addresses: name|mac|ip
 	i=0
