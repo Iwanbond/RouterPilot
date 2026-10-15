@@ -97,6 +97,8 @@ public final class RouterService {
     /// Output of `caps`: model, firmware, packages, radio abilities. Fetched
     /// again only when the router's caps_key changes or on request.
     private var capsText = ""
+    /// Parsed capabilities engine snapshot (Z3). Nil until caps (or cache) load.
+    var capabilities: RouterCapabilities?
     /// When `caps` was last read from the router (from the cache until then).
     var capsUpdatedAt: Date?
     private var settingsLoadedAt: Date?
@@ -119,6 +121,13 @@ public final class RouterService {
         capsText = cache["caps"] ?? ""
         capsUpdatedAt = cache.times["caps"]
         settingsLoadedAt = nil
+        if !capsText.isEmpty {
+            var caps = RouterCapabilities.parse(capsText)
+            if let t = cache["settings"] { caps.apply(settings: t) }
+            capabilities = caps
+        } else {
+            capabilities = nil
+        }
         if let t = cache["settings"] { settings = RouterSettings.parse(t + "\n" + capsText) }
         if let t = cache["status"] { status = RouterStatus.parse(t); lastRefresh = cache.times["status"] }
         if let t = cache["devices"] {
@@ -201,6 +210,7 @@ public final class RouterService {
     func connect(with typed: String? = nil) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+            capabilities = nil
             deviceInfo = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
@@ -213,7 +223,8 @@ public final class RouterService {
         if let typed { password = typed.isEmpty ? nil : typed }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         do {
-            let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
+            let layout = VPNBackends.current
+            let install = "mkdir -p \(layout.root) && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
             var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
             if r.authFailed, password != nil {
                 // Stored password is stale or the router currently has none.
@@ -587,13 +598,14 @@ public final class RouterService {
         let base = originalName
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
-        let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
+        let secrets = VPNBackends.current.secretsDir
+        let remote = "\(secrets)/\(iface)-\(base)-\(stamp).conf"
         _ = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится") {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
                 _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
             let q = SSHClient.quote
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
+            let upload = "umask 077; mkdir -p \(secrets) && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
@@ -607,9 +619,10 @@ public final class RouterService {
         let base = originalName
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
-        let remote = "/etc/vpnsplit/secrets/\(base).conf"
+        let secrets = VPNBackends.current.secretsDir
+        let remote = "\(secrets)/\(base).conf"
         _ = await busy("Сохранена конфигурация «\(base)»", "Сохраняю конфигурацию на роутер…") {
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(SSHClient.quote(remote)) && echo ok"
+            let upload = "umask 077; mkdir -p \(secrets) && cat > \(SSHClient.quote(remote)) && echo ok"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             await loadKeys()
@@ -632,7 +645,7 @@ public final class RouterService {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
                 _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
             }
-            let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
+            let out = try await ssh.helper("apply-key", iface, "\(VPNBackends.current.secretsDir)/\(key.file)")
             keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             await loadKeys()
             await refresh()
@@ -749,6 +762,10 @@ public final class RouterService {
     }
 
     func restartWatchdog() async {
+        guard capabilities?.watchdog.present != false else {
+            note(.info, "Сторож не установлен", "Перезапускать нечего")
+            return
+        }
         _ = await busy("Перезапуск сторожа", "Перезапускаю сторож…") {
             _ = try await ssh.helper("restart-watchdog")
             try? await Task.sleep(for: .seconds(2))
@@ -791,6 +808,9 @@ public final class RouterService {
                 capsUpdatedAt = Date()
                 remember("caps", capsText)
             }
+            var caps = RouterCapabilities.parse(capsText)
+            caps.apply(settings: text, statusRunning: status?.watchdogRunning)
+            capabilities = caps
             settings = RouterSettings.parse(text + "\n" + capsText)
             settingsLoadedAt = Date()
             remember("settings", text)
@@ -805,12 +825,21 @@ public final class RouterService {
     }
 
     func setMode(_ mode: PathMode) async {
-        _ = await busy("Режим: \(mode.title)", "Переключаю режим… сторож перезапустится") {
+        let hasWatchdog = capabilities?.watchdog.present == true
+        let busyHint = hasWatchdog
+            ? "Переключаю политику маршрутизации… Сторож перезапустится, если есть"
+            : "Переключаю политику маршрутизации…"
+        _ = await busy("Режим: \(mode.title)", busyHint) {
             _ = try await ssh.helper("set-mode", mode.rawValue)
             settings?.mode = mode
             try? await Task.sleep(for: .seconds(2))
             await refresh()
         }
+    }
+
+    /// Live VPN readiness from caps (VPN tab always usable; CTAs when not ready).
+    var vpnSupportStatus: VPNSupportStatus {
+        capabilities?.vpnSupport ?? .unsupported(reason: "Сведения о роутере ещё не загружены")
     }
 
     func saveWiFi(_ radio: WiFiRadio) async {
@@ -907,6 +936,10 @@ public final class RouterService {
     }
 
     func setWatchdogEnabled(_ on: Bool) async {
+        guard capabilities?.watchdog.present != false else {
+            note(.info, "Сторож не установлен", "На этом роутере нет Сторожа — включать нечего")
+            return
+        }
         _ = await busy(on ? "Сторож включён" : "Сторож выключен", on ? "Включаю сторож…" : "Выключаю сторож…") {
             _ = try await ssh.helper("set-watchdog", on ? "on" : "off")
             try? await Task.sleep(for: .seconds(1))

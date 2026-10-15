@@ -209,10 +209,15 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
-/// How the router chooses the path. `auto` and `full` = the watchdog decides
-/// which tunnel; the others pin the path by hand.
+/// Wire token for `set-mode` / settings `mode=`. This is a **routing policy**,
+/// not “Сторож decides”. Semantic view: `RoutingPolicy` / `routingPolicy`.
+/// «Автоматически» (`.auto`) = split tunnel. «Сторож» is `WatchdogCapability`.
 enum PathMode: String, CaseIterable, Identifiable {
-    case auto, full, awg0, wan, direct
+    /// Split-tunnel policy («Автоматически»). Not a watchdog mode.
+    case auto
+    /// Full-tunnel policy («Всё через VPN»). Watchdog remains orthogonal.
+    case full
+    case awg0, wan, direct
     /// Pinned backup tunnel. No longer offered; shown only if the router was
     /// left in it by an older version of the app.
     case awg1
@@ -220,7 +225,10 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
 
-    /// The watchdog does not switch tunnels in these modes.
+    /// Semantic routing policy (Auto ≠ Сторож).
+    var routingPolicy: RoutingPolicy { RoutingPolicy(pathMode: self) }
+
+    /// Pinned path (`awg0` / `wan` / `direct` / legacy `awg1`). Split/full are policies.
     var isManual: Bool { self != .auto && self != .full }
 
     var title: String {
@@ -236,17 +244,23 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .auto: return "Российские сайты напрямую, остальное через основной туннель. Если он молчит, сторож переключит на запасной, если молчат оба — напрямую с zapret."
-        case .full: return "Как «Автоматически», но российские сайты тоже идут через туннель. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
-        case .awg0: return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож не переключает."
-        case .awg1: return "Этот ручной режим убран: запасной туннель включается сам в «Автоматически». Выберите другой режим."
-        case .direct: return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
-        case .wan: return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
+        case .auto:
+            return "Раздельное туннелирование: российские сайты напрямую, остальное через основной туннель. Если на роутере есть Сторож и основной молчит — запасной; если молчат оба — напрямую с zapret. Без Сторожа политика split всё равно действует."
+        case .full:
+            return "Как «Автоматически», но российские сайты тоже идут через туннель. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую». Сторож не обязателен."
+        case .awg0:
+            return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож (если есть) путь не переключает."
+        case .awg1:
+            return "Этот ручной режим убран: при Стороже запасной включается сам в политике «Автоматически». Выберите другой режим."
+        case .direct:
+            return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
+        case .wan:
+            return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         }
     }
 }
 
-/// A tunnel config saved on the router under /etc/vpnsplit/secrets.
+/// A tunnel config saved on the router under the active VPN layout secrets dir.
 struct SavedKey: Identifiable, Hashable {
     let file: String
     let endpoint: String

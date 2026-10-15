@@ -1,10 +1,9 @@
 import Foundation
 
-/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. The app
-/// uploads it on every connect, so the router always runs the version that
-/// matches the app. BusyBox ash only: no bashisms.
+/// Shell helper uploaded to the router on every connect. Path comes from
+/// `VPNBackends` so call sites do not hardcode `/etc/vpnsplit`. BusyBox ash only.
 enum RouterHelperScript {
-    static let path = "/etc/vpnsplit/pilot.sh"
+    static var path: String { VPNBackends.current.helperPath }
 
     /// Fingerprint of `text` (FNV-1a). Cached answers from another helper
     /// version are thrown away.
@@ -25,7 +24,11 @@ CMD=$1
 # themselves cron|router. Stdin is never written down, and for commands
 # that carry secrets or key files not even the arguments are.
 CMDLOG=/tmp/pilot-cmdlog
-if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
+# Skip the journal for read-only polls: the app hits these every few seconds
+# and would otherwise wash out real actions from the ring buffer.
+case "$CMD" in
+""|cmdlog|status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list) ;;
+*)
 	case "$CMD" in
 		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
 		*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
@@ -35,7 +38,8 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
 		tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
 	fi
-fi
+	;;
+esac
 
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
@@ -395,11 +399,43 @@ devinfo_refresh() {
 # alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
 # Traffic to the router and inside the LAN is never touched.
 
+# IPv4 LAN prefix for nft "local traffic" exceptions (e.g. 192.168.1.0/24).
+# Live br-lan first, then UCI ipaddr[/prefix] or ipaddr+netmask; /24 last.
+lan_v4_cidr() {
+	n=$(ip -o -4 addr show dev br-lan 2>/dev/null | awk '$3=="inet" {print $4; exit}')
+	[ -n "$n" ] && { echo "$n"; return; }
+	ipaddr=$(uci -q get network.lan.ipaddr)
+	case "$ipaddr" in
+		*/*) [ -n "$ipaddr" ] && { echo "$ipaddr"; return; } ;;
+	esac
+	mask=$(uci -q get network.lan.netmask)
+	if [ -n "$ipaddr" ] && [ -n "$mask" ]; then
+		p=$(echo "$mask" | awk -F. '{
+			n=0
+			for (i=1; i<=4; i++) {
+				v=$i+0
+				if (v==255) n+=8
+				else if (v==254) n+=7
+				else if (v==252) n+=6
+				else if (v==248) n+=5
+				else if (v==240) n+=4
+				else if (v==224) n+=3
+				else if (v==192) n+=2
+				else if (v==128) n+=1
+				else if (v!=0) { print ""; exit }
+			}
+			print n
+		}')
+		[ -n "$p" ] && { echo "$ipaddr/$p"; return; }
+	fi
+	[ -n "$ipaddr" ] && { echo "${ipaddr%.*}.0/24"; return; }
+	echo "192.168.1.0/24"
+}
+
 # The table as an idempotent nft script: re-running it replaces the rules and
 # keeps the "off" set (its members are the cron tick's business).
 ctl_nft() {
-	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
-	net=${lan%.*}.0/24
+	net=$(lan_v4_cidr)
 	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
 	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
 	echo "add table netdev pilot_ctl"
@@ -610,10 +646,12 @@ mac_online() {
 	ip -4 neigh show dev br-lan | awk -v m="$1" 'tolower($3)==m && $NF ~ /^(REACHABLE|DELAY|PROBE)$/ {f=1} END {exit !f}'
 }
 
-# MAC currently behind a LAN address: lease, then ARP, then reservation.
+# MAC currently behind a LAN address: live neigh (dev br-lan so $2==lladdr),
+# then dhcp.leases, then a DHCP reservation. Neigh first so static Wi‑Fi IPs
+# that never appear in leases still resolve.
 mac_of_ip() {
-	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$m" ] || m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	[ -n "$m" ] || m=$(awk -v ip="$1" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
 	if [ -z "$m" ]; then
 		i=0
 		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
@@ -847,9 +885,10 @@ set-self-model)
 	echo "$code" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$' || { echo "bad model" >&2; exit 1; }
 	cip=${SSH_CLIENT%% *}
 	[ -n "$cip" ] || { echo "no client ip" >&2; exit 1; }
-	mac=$(ip -4 neigh show "$cip" 2>/dev/null | awk -v ip="$cip" 'tolower($1)==tolower(ip) && $2=="lladdr" {print tolower($3); exit}')
-	[ -n "$mac" ] || mac=$(awk -v ip="$cip" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$mac" ] && [ ${#mac} -eq 17 ] || { echo "unknown client mac" >&2; exit 1; }
+	# mac_of_ip uses neigh with "dev br-lan" (so $2==lladdr) then leases /
+	# DHCP reservations — works for static Wi‑Fi IPs that never hit dhcp.leases.
+	mac=$(mac_of_ip "$cip")
+	[ -n "$mac" ] || { echo "unknown client mac" >&2; exit 1; }
 	mkdir -p /etc/vpnsplit
 	umask 077
 	{ grep -v "^$mac	" $SELF_MODELS 2>/dev/null; printf '%s\t%s\n' "$mac" "$code"; } > $SELF_MODELS.$$ && mv $SELF_MODELS.$$ $SELF_MODELS
@@ -1413,8 +1452,13 @@ journal)
 	;;
 
 restart-watchdog)
-	/etc/init.d/vpnfailover restart
-	echo ok
+	# Сторож is optional; stock OpenWrt without vpnfailover must not fail hard.
+	if [ -x /etc/init.d/vpnfailover ]; then
+		/etc/init.d/vpnfailover restart
+		echo ok
+	else
+		echo "watchdog_absent=1"
+	fi
 	;;
 
 # ---- settings -------------------------------------------------------------
@@ -1464,16 +1508,48 @@ settings)
 caps)
 	# What the router is and can do. Changes only with firmware, packages or
 	# the radio setup (see caps_key), so the app keeps it between launches.
+	# Fields: overlay, kmod-wireguard / kmod-amneziawg, wifi radios, zapret /
+	# adblock, vpnsplit tree, proprietary watchdog (Сторож) presence.
 	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
+	echo "board=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3; print "overlay_free_kb=" $4}'
+	KVER=$(uname -r)
+	if [ -d /sys/module/wireguard ] || ls /lib/modules/$KVER/wireguard.ko* >/dev/null 2>&1 \
+		|| grep -q '^kmod-wireguard ' /usr/lib/opkg/status 2>/dev/null \
+		|| apk info -e kmod-wireguard >/dev/null 2>&1; then
+		echo "kmod_wireguard=1"
+	else
+		echo "kmod_wireguard=0"
+	fi
+	if [ -d /sys/module/amneziawg ] || command -v awg >/dev/null 2>&1 \
+		|| ls /lib/modules/$KVER/amneziawg.ko* >/dev/null 2>&1 \
+		|| grep -qE '^(kmod-amneziawg|amneziawg-tools) ' /usr/lib/opkg/status 2>/dev/null \
+		|| apk info -e kmod-amneziawg >/dev/null 2>&1; then
+		echo "kmod_amneziawg=1"
+	else
+		echo "kmod_amneziawg=0"
+	fi
+	wr=0
+	for r in 0 1 2 3; do
+		[ -n "$(uci -q get wireless.radio$r)" ] && wr=$((wr+1))
+	done
+	echo "wifi_radios=$wr"
 	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
-	for r in 0 1; do
+	[ -d /etc/vpnsplit ] && echo "vpnsplit=1" || echo "vpnsplit=0"
+	# Сторож = proprietary failover; not an OpenWrt package. Report presence only.
+	if [ -x /etc/init.d/vpnfailover ] || [ -f /etc/vpnsplit/failover.sh ]; then
+		echo "watchdog_present=1"
+	else
+		echo "watchdog_present=0"
+	fi
+	for r in 0 1 2 3; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
 		[ -n "$p" ] || continue
@@ -1762,11 +1838,13 @@ backup)
 	;;
 
 set-mode)
-	# auto  watchdog picks awg0 > awg1 > WAN+zapret; Russian sites direct
-	# full  the same watchdog, Russian sites through the tunnel as well
-	# awg0 | wan | direct  path pinned by hand, watchdog does not switch
-	# (A manual awg1 is no longer offered; the watchdog still honours an old
-	# /etc/vpnsplit/force=awg1 until another mode is picked.)
+	# Routing policy (not «Сторож mode»):
+	# auto  split tunnel: Russian sites direct, rest via primary tunnel
+	# full  same split rules, but Russian sites take the tunnel too
+	# awg0 | wan | direct  path pinned by hand
+	# Сторож (vpnfailover), when present, may switch tunnels under auto/full;
+	# when absent, policy still applies and we must not fail the mode change.
+	# (A manual awg1 is no longer offered; an old force=awg1 is still honoured.)
 	m=$1
 	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
@@ -1776,8 +1854,8 @@ set-mode)
 	esac
 	if [ "$m" = full ]; then full_on; else full_off; fi
 	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	# Restart so the loop picks a new pin up right away instead of in 20 s.
-	if [ "$before" != "$after" ]; then
+	# Restart Сторож only if it exists, so stock OpenWrt without it does not fail.
+	if [ "$before" != "$after" ] && [ -x /etc/init.d/vpnfailover ]; then
 		/etc/init.d/vpnfailover restart
 		sleep 3
 	fi
@@ -1866,6 +1944,11 @@ set-timezone)
 	;;
 
 set-watchdog)
+	# Absent Сторож: report and exit 0 so Auto/policy never depends on it.
+	if [ ! -x /etc/init.d/vpnfailover ]; then
+		echo "watchdog_absent=1"
+		exit 0
+	fi
 	case "$1" in
 		on) /etc/init.d/vpnfailover enable; /etc/init.d/vpnfailover start ;;
 		off) /etc/init.d/vpnfailover stop; /etc/init.d/vpnfailover disable ;;
