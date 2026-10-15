@@ -57,7 +57,7 @@ extension Page {
         case .status, .traffic: return .overview
         case .mode, .tunnels, .rules, .dns: return .vpn
         case .devices, .wifi, .lan: return .network
-        case .system, .diagnostics, .journal, .connection: return .router
+        case .modules, .system, .diagnostics, .journal, .connection: return .router
         }
     }
 
@@ -271,6 +271,7 @@ private struct MobileDestination: View {
         case .devices: DevicesView()
         case .wifi: NetworkHome()
         case .lan: LANView()
+        case .modules: ModulesView()
         case .system: SystemView()
         case .diagnostics: DiagnosticsView()
         case .journal: JournalView()
@@ -558,6 +559,8 @@ private struct RouterHome: View {
             Section {
                 HomeLink(route: .page(.system), id: "router.system", title: "Система", icon: Page.system.icon,
                          detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "Имя, часовой пояс, сведения")
+                HomeLink(route: .page(.modules), id: "router.modules", title: "Модули", icon: Page.modules.icon,
+                         detail: modulesSummary)
                 HomeLink(route: .password, id: "router.password", title: "Пароль", icon: "key",
                          detail: s.map { $0.passwordSet ? "Установлен" : "Не установлен — вход свободный" })
                 HomeLink(route: .leds, id: "router.leds", title: "Индикаторы", icon: "lightbulb",
@@ -583,7 +586,19 @@ private struct RouterHome: View {
             }
         }
         .listStyle(.insetGrouped)
-        .loadWhenConnected { await service.loadSettings() }
+        .loadWhenConnected {
+            await service.loadSettings()
+            await service.loadModules()
+        }
+    }
+
+    private var modulesSummary: String {
+        guard let cat = service.modules else {
+            return "AmneziaWG, Подкоп, Zapret, блокировка рекламы"
+        }
+        let n = cat.modules.filter(\.isInstalled).count
+        let free = cat.overlay.isKnown ? " · \(cat.overlay.freeTitle)" : ""
+        return "Установлено \(n) из \(cat.modules.count)" + free
     }
 
     private func rebootSummary(_ r: RebootSchedule) -> String {

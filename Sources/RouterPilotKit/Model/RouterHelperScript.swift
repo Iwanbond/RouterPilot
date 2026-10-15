@@ -25,7 +25,11 @@ CMD=$1
 # themselves cron|router. Stdin is never written down, and for commands
 # that carry secrets or key files not even the arguments are.
 CMDLOG=/tmp/pilot-cmdlog
-if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
+# Skip the journal for read-only polls: the app hits these every few seconds
+# and would otherwise wash out real actions from the ring buffer.
+case "$CMD" in
+""|cmdlog|status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|pkg-status) ;;
+*)
 	case "$CMD" in
 		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
 		*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
@@ -35,7 +39,8 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
 		tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
 	fi
-fi
+	;;
+esac
 
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
@@ -66,6 +71,70 @@ caps_key() {
 		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status 2>/dev/null
 		uci -q show wireless | grep -E '^wireless\.radio[0-9]+\.(band|country|disabled)='
 	} | md5sum | cut -c1-12
+}
+
+# --- Package manager (opkg / apk): catalog modules only. Сторож is NOT a package. ---
+
+# Which package tool the firmware ships (OpenWrt classic = opkg, alpine-ish = apk).
+pkg_backend() {
+	if command -v apk >/dev/null 2>&1 && [ -d /lib/apk/db ]; then
+		echo apk
+	elif command -v opkg >/dev/null 2>&1; then
+		echo opkg
+	else
+		echo none
+	fi
+}
+
+# Catalog id → space-separated package names to install/remove.
+# Ids: amneziawg | podkop | zapret | adblock-fast | adguardhome
+pkg_names() {
+	case "$1" in
+		amneziawg) echo "kmod-amneziawg amneziawg-tools" ;;
+		podkop) echo "podkop" ;;
+		zapret) echo "zapret" ;;
+		adblock-fast) echo "adblock-fast" ;;
+		adguardhome) echo "adguardhome" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Installed? Prefer runtime presence over the package index (custom builds).
+pkg_is_installed() {
+	case "$1" in
+		amneziawg)
+			command -v awg >/dev/null 2>&1 && return 0
+			lsmod 2>/dev/null | grep -qi amnezia && return 0
+			ls /lib/modules/*/amneziawg.ko /lib/modules/*/amneziawg.ko.gz 2>/dev/null | grep -q . && return 0
+			return 1
+			;;
+		podkop)
+			[ -x /etc/init.d/podkop ] || command -v podkop >/dev/null 2>&1
+			;;
+		zapret)
+			[ -x /etc/init.d/zapret2 ] || [ -x /etc/init.d/zapret ]
+			;;
+		adblock-fast)
+			[ -x /etc/init.d/adblock-fast ]
+			;;
+		adguardhome)
+			[ -x /etc/init.d/adguardhome ] || command -v AdGuardHome >/dev/null 2>&1
+			;;
+		*) return 1 ;;
+	esac
+}
+
+# Free space on /overlay (flash for packages and settings).
+pkg_overlay() {
+	df -k /overlay 2>/dev/null | awk 'NR==2 {
+		tot=$2+0; used=$3+0; avail=$4+0
+		if (tot <= 0) tot = used + avail
+		pct = (tot > 0) ? int(100 * used / tot) : 0
+		print "overlay_total_kb=" tot
+		print "overlay_used_kb=" used
+		print "overlay_free_kb=" avail
+		print "overlay_used_pct=" pct
+	}'
 }
 
 valid_mac() {
@@ -395,11 +464,43 @@ devinfo_refresh() {
 # alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
 # Traffic to the router and inside the LAN is never touched.
 
+# IPv4 LAN prefix for nft "local traffic" exceptions (e.g. 192.168.1.0/24).
+# Live br-lan first, then UCI ipaddr[/prefix] or ipaddr+netmask; /24 last.
+lan_v4_cidr() {
+	n=$(ip -o -4 addr show dev br-lan 2>/dev/null | awk '$3=="inet" {print $4; exit}')
+	[ -n "$n" ] && { echo "$n"; return; }
+	ipaddr=$(uci -q get network.lan.ipaddr)
+	case "$ipaddr" in
+		*/*) [ -n "$ipaddr" ] && { echo "$ipaddr"; return; } ;;
+	esac
+	mask=$(uci -q get network.lan.netmask)
+	if [ -n "$ipaddr" ] && [ -n "$mask" ]; then
+		p=$(echo "$mask" | awk -F. '{
+			n=0
+			for (i=1; i<=4; i++) {
+				v=$i+0
+				if (v==255) n+=8
+				else if (v==254) n+=7
+				else if (v==252) n+=6
+				else if (v==248) n+=5
+				else if (v==240) n+=4
+				else if (v==224) n+=3
+				else if (v==192) n+=2
+				else if (v==128) n+=1
+				else if (v!=0) { print ""; exit }
+			}
+			print n
+		}')
+		[ -n "$p" ] && { echo "$ipaddr/$p"; return; }
+	fi
+	[ -n "$ipaddr" ] && { echo "${ipaddr%.*}.0/24"; return; }
+	echo "192.168.1.0/24"
+}
+
 # The table as an idempotent nft script: re-running it replaces the rules and
 # keeps the "off" set (its members are the cron tick's business).
 ctl_nft() {
-	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
-	net=${lan%.*}.0/24
+	net=$(lan_v4_cidr)
 	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
 	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
 	echo "add table netdev pilot_ctl"
@@ -610,10 +711,12 @@ mac_online() {
 	ip -4 neigh show dev br-lan | awk -v m="$1" 'tolower($3)==m && $NF ~ /^(REACHABLE|DELAY|PROBE)$/ {f=1} END {exit !f}'
 }
 
-# MAC currently behind a LAN address: lease, then ARP, then reservation.
+# MAC currently behind a LAN address: live neigh (dev br-lan so $2==lladdr),
+# then dhcp.leases, then a DHCP reservation. Neigh first so static Wi‑Fi IPs
+# that never appear in leases still resolve.
 mac_of_ip() {
-	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$m" ] || m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	[ -n "$m" ] || m=$(awk -v ip="$1" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
 	if [ -z "$m" ]; then
 		i=0
 		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
@@ -847,9 +950,10 @@ set-self-model)
 	echo "$code" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$' || { echo "bad model" >&2; exit 1; }
 	cip=${SSH_CLIENT%% *}
 	[ -n "$cip" ] || { echo "no client ip" >&2; exit 1; }
-	mac=$(ip -4 neigh show "$cip" 2>/dev/null | awk -v ip="$cip" 'tolower($1)==tolower(ip) && $2=="lladdr" {print tolower($3); exit}')
-	[ -n "$mac" ] || mac=$(awk -v ip="$cip" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$mac" ] && [ ${#mac} -eq 17 ] || { echo "unknown client mac" >&2; exit 1; }
+	# mac_of_ip uses neigh with "dev br-lan" (so $2==lladdr) then leases /
+	# DHCP reservations — works for static Wi‑Fi IPs that never hit dhcp.leases.
+	mac=$(mac_of_ip "$cip")
+	[ -n "$mac" ] || { echo "unknown client mac" >&2; exit 1; }
 	mkdir -p /etc/vpnsplit
 	umask 077
 	{ grep -v "^$mac	" $SELF_MODELS 2>/dev/null; printf '%s\t%s\n' "$mac" "$code"; } > $SELF_MODELS.$$ && mv $SELF_MODELS.$$ $SELF_MODELS
@@ -1978,6 +2082,130 @@ safe-status)
 	else
 		echo "armed=0"
 	fi
+	;;
+
+pkg-status)
+	# Read-only: backend, overlay free, and catalog module install state.
+	# Catalog never includes Сторож (failover/watchdog is a logical capability).
+	be=$(pkg_backend)
+	echo "backend=$be"
+	pkg_overlay
+	for id in amneziawg podkop zapret adblock-fast adguardhome; do
+		pkgs=$(pkg_names "$id")
+		if pkg_is_installed "$id"; then st=installed
+		else st=missing
+		fi
+		echo "module=$id|$st|$pkgs"
+	done
+	;;
+
+pkg-install)
+	# pkg-install <id> [apply]
+	# Default is dry-run (no flash write). Pass "apply" only after the user confirms.
+	id=$1; mode=${2:-dry-run}
+	case "$id" in amneziawg|podkop|zapret|adblock-fast|adguardhome) ;;
+		*) echo "unknown module" >&2; exit 1 ;; esac
+	case "$mode" in dry-run|apply) ;;
+		*) echo "mode must be dry-run or apply" >&2; exit 1 ;; esac
+	be=$(pkg_backend)
+	echo "backend=$be"
+	echo "module=$id"
+	echo "mode=$mode"
+	pkg_overlay
+	pkgs=$(pkg_names "$id")
+	echo "packages=$pkgs"
+	if pkg_is_installed "$id"; then
+		echo "result=already"
+		echo "detail=already installed"
+		exit 0
+	fi
+	if [ "$be" = none ]; then
+		echo "result=error" >&2
+		echo "detail=no opkg or apk on this firmware" >&2
+		exit 1
+	fi
+	if [ "$mode" = dry-run ]; then
+		case "$be" in
+			opkg)
+				# --noaction: resolve deps without writing. Needs opkg lists.
+				out=$(opkg --noaction install $pkgs 2>&1)
+				rc=$?
+				;;
+			apk)
+				out=$(apk add --simulate $pkgs 2>&1)
+				rc=$?
+				;;
+		esac
+		echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+		if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+		exit 0
+	fi
+	# apply: real install (network + flash). Caller must have confirmed in the UI.
+	case "$be" in
+		opkg)
+			opkg update >/tmp/pilot-pkg-upd.log 2>&1 || true
+			out=$(opkg install $pkgs 2>&1)
+			rc=$?
+			;;
+		apk)
+			apk update >/tmp/pilot-pkg-upd.log 2>&1 || true
+			out=$(apk add $pkgs 2>&1)
+			rc=$?
+			;;
+	esac
+	echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+	pkg_overlay
+	if pkg_is_installed "$id"; then
+		echo "result=ok"
+		exit 0
+	fi
+	if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+	;;
+
+pkg-remove)
+	# pkg-remove <id> [apply] — dry-run by default; "apply" removes packages.
+	id=$1; mode=${2:-dry-run}
+	case "$id" in amneziawg|podkop|zapret|adblock-fast|adguardhome) ;;
+		*) echo "unknown module" >&2; exit 1 ;; esac
+	case "$mode" in dry-run|apply) ;;
+		*) echo "mode must be dry-run or apply" >&2; exit 1 ;; esac
+	be=$(pkg_backend)
+	echo "backend=$be"
+	echo "module=$id"
+	echo "mode=$mode"
+	pkg_overlay
+	pkgs=$(pkg_names "$id")
+	echo "packages=$pkgs"
+	if ! pkg_is_installed "$id"; then
+		echo "result=already"
+		echo "detail=not installed"
+		exit 0
+	fi
+	if [ "$be" = none ]; then
+		echo "result=error" >&2
+		echo "detail=no opkg or apk on this firmware" >&2
+		exit 1
+	fi
+	if [ "$mode" = dry-run ]; then
+		case "$be" in
+			opkg) out=$(opkg --noaction remove $pkgs 2>&1); rc=$? ;;
+			apk) out=$(apk del --simulate $pkgs 2>&1); rc=$? ;;
+		esac
+		echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+		if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+		exit 0
+	fi
+	case "$be" in
+		opkg) out=$(opkg remove $pkgs 2>&1); rc=$? ;;
+		apk) out=$(apk del $pkgs 2>&1); rc=$? ;;
+	esac
+	echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+	pkg_overlay
+	if ! pkg_is_installed "$id"; then
+		echo "result=ok"
+		exit 0
+	fi
+	if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
 	;;
 
 *)

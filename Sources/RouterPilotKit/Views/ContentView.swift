@@ -10,6 +10,7 @@ enum Page: String, CaseIterable, Identifiable {
     case devices = "Устройства"
     case wifi = "Wi‑Fi"
     case lan = "Локальная сеть"
+    case modules = "Модули"
     case system = "Система"
     case diagnostics = "Диагностика"
     case journal = "Журналы"
@@ -28,6 +29,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .devices: return "laptopcomputer.and.iphone"
         case .wifi: return "wifi"
         case .lan: return "network"
+        case .modules: return "shippingbox"
         case .system: return "gear.circle"
         case .diagnostics: return "stethoscope"
         case .journal: return "list.bullet.rectangle"
@@ -47,6 +49,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .dns: await service.loadDNS(); await service.loadAdblock()
         case .devices: await service.loadSplit(); await service.loadLimits()
         case .wifi: await service.loadSettings(); await service.loadAir()
+        case .modules: await service.loadModules()
         case .system: await service.loadSettings()
         case .lan: await service.loadSettings(); await service.loadLeases()
         case .diagnostics, .connection: break
@@ -59,6 +62,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
     case internet = "Интернет и VPN"
     case home = "Домашняя сеть"
+    case modules = "Модули"
     case router = "Роутер"
 
     var id: String { rawValue }
@@ -68,6 +72,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
         case .overview: return [.status, .traffic]
         case .internet: return [.mode, .tunnels, .rules, .dns]
         case .home: return [.devices, .wifi, .lan]
+        case .modules: return [.modules]
         case .router: return [.system, .diagnostics, .journal, .connection]
         }
     }
@@ -122,6 +127,7 @@ private struct DesktopRoot: View {
                 case .devices: DesktopDevices(page: pageBinding)
                 case .wifi: WiFiView()
                 case .lan: LANView()
+                case .modules: ModulesView()
                 case .system: SystemView()
                 case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()

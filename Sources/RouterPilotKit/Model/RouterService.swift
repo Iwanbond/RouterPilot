@@ -65,6 +65,8 @@ public final class RouterService {
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
     var adblock: AdblockStatus?
+    /// Catalog modules over opkg/apk (`loadModules`). Сторож is not included.
+    var modules: PackageCatalogState?
     /// Channel load and neighbours per radio (`loadAir`).
     var air: WiFiAir?
     /// What devices announce about themselves, by MAC (`identity(for:)`).
@@ -130,6 +132,7 @@ public final class RouterService {
         if let t = cache["leases"] { leases = StaticLease.parse(t) }
         if let t = cache["dns"] { dns = DNSSettings.parse(t) }
         if let t = cache["adblock"] { adblock = AdblockStatus.parse(t) }
+        if let t = cache["pkg-status"] { modules = PackageCatalogState.parse(t) }
         if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
         deviceInfoAt = nil
         if let t = cache["device-info"] { applyDeviceInfo(t) }
@@ -981,6 +984,68 @@ public final class RouterService {
             _ = try await ssh.helper("set-adblock", enabled ? "on" : "off", stdin: Data(body.utf8))
             await loadAdblock()
         }
+    }
+
+    // MARK: Modules (opkg / apk)
+
+    /// Catalog status + overlay free. Read-only; safe to poll.
+    func loadModules() async {
+        do {
+            let out = try await ssh.helper("pkg-status")
+            modules = PackageCatalogState.parse(out)
+            remember("pkg-status", out)
+        } catch {
+            fail("Модули", error)
+        }
+    }
+
+    /// Dry-run install: resolves deps without writing flash.
+    func previewInstallModule(_ module: CatalogModule) async -> PackageActionResult? {
+        await packageAction("pkg-install", module, apply: false,
+                            title: "Проверка установки: \(module.title)",
+                            busy: "Проверяю пакеты…")
+    }
+
+    /// Dry-run remove.
+    func previewRemoveModule(_ module: CatalogModule) async -> PackageActionResult? {
+        await packageAction("pkg-remove", module, apply: false,
+                            title: "Проверка удаления: \(module.title)",
+                            busy: "Проверяю удаление…")
+    }
+
+    /// Real install after the user confirms in the UI.
+    @discardableResult
+    func installModule(_ module: CatalogModule) async -> Bool {
+        let r = await packageAction("pkg-install", module, apply: true,
+                                    title: "Установлен модуль «\(module.title)»",
+                                    busy: "Устанавливаю «\(module.title)»… нужен интернет, может занять несколько минут")
+        return r?.ok == true
+    }
+
+    /// Real remove after confirmation.
+    @discardableResult
+    func removeModule(_ module: CatalogModule) async -> Bool {
+        let r = await packageAction("pkg-remove", module, apply: true,
+                                    title: "Удалён модуль «\(module.title)»",
+                                    busy: "Удаляю «\(module.title)»…")
+        return r?.ok == true
+    }
+
+    private func packageAction(_ cmd: String, _ module: CatalogModule, apply: Bool,
+                               title: String, busy busyText: String) async -> PackageActionResult? {
+        var parsed: PackageActionResult?
+        let ok = await busy(title, busyText) {
+            let out = try await ssh.helper(cmd, module.rawValue, apply ? "apply" : "dry-run")
+            let r = PackageActionResult.parse(out)
+            parsed = r
+            guard r.ok else {
+                throw SSHError.failed(r.detail.isEmpty ? "Операция с пакетом не удалась" : r.detail)
+            }
+            await loadModules()
+            // Package set changed → refresh caps fingerprint next settings load.
+            await refreshCapabilities()
+        }
+        return ok ? parsed : nil
     }
 
     // MARK: System
