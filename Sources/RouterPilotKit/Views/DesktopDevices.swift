@@ -426,17 +426,15 @@ struct DesktopDeviceDetail: View {
     @ViewBuilder private var deviceBadge: some View {
         let tint = d.online ? Color.accentColor : Color.secondary
         Group {
-            if let img = identity.productImage {
-                Image(nsImage: img)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 52, height: 52)
+            if let img = identity.productPicture {
+                img.resizable().scaledToFit()
+                    .frame(width: 72, height: 72)
             } else {
                 Image(systemName: identity.symbol)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(tint)
                     .symbolRenderingMode(.hierarchical)
-                    .frame(width: 52, height: 52)
+                    .frame(width: 56, height: 56)
                     .background(tint.opacity(0.14), in: Circle())
             }
         }

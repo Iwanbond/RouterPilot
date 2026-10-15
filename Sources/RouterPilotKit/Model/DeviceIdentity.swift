@@ -319,7 +319,8 @@ struct DeviceIdentity: Equatable {
 extension DeviceIdentity {
     /// Apple's own picture of the model (Mac16,10 → Mac mini 2024), from
     /// the type declarations macOS ships with. Nil for other makers and
-    /// for models this macOS does not know yet. iOS has no such pictures.
+    /// for models this macOS does not know yet. iOS uses bundled PNGs via
+    /// `productPicture` / `DeviceArt` (scripts/export-device-art.swift).
     var productImage: NSImage? {
         guard let code = modelCode,
               let t = UTType(tag: code, tagClass: UTTagClass(rawValue: "com.apple.device-model-code"), conformingTo: nil),

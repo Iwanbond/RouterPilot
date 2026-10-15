@@ -260,7 +260,9 @@ struct DeviceScreen: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
-    @ScaledMetric(relativeTo: .largeTitle) private var badge: CGFloat = 64
+    /// Product photos are the hero of the header (phone width ~400 pt); SF Symbol fallback stays in a smaller circle.
+    @ScaledMetric(relativeTo: .largeTitle) private var picture: CGFloat = 176
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolBadge: CGFloat = 72
 
     private var device: LANDevice? { service.devices.first { $0.ip == ip } }
     private var saved: DeviceLimits {
@@ -324,14 +326,23 @@ struct DeviceScreen: View {
 
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
+        let tint = d.online ? Color.accentColor : Color.secondary
         return Section {
-            VStack(spacing: 8) {
-                Image(systemName: id.symbol)
-                    .font(.title.weight(.semibold))
-                    .foregroundStyle(d.online ? Color.accentColor : .secondary)
-                    .frame(width: badge, height: badge)
-                    .background((d.online ? Color.accentColor : Color.secondary).opacity(0.14), in: Circle())
-                    .symbolRenderingMode(.hierarchical)
+            VStack(spacing: 10) {
+                Group {
+                    if let img = id.productPicture {
+                        img.resizable().scaledToFit()
+                            .frame(width: picture, height: picture)
+                    } else {
+                        Image(systemName: id.symbol)
+                            .font(.largeTitle.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .symbolRenderingMode(.hierarchical)
+                            .frame(width: symbolBadge, height: symbolBadge)
+                            .background(tint.opacity(0.14), in: Circle())
+                    }
+                }
+                .accessibilityHidden(true)
                 Text(d.displayName)
                     .font(.title2.weight(.semibold))
                     .multilineTextAlignment(.center)
