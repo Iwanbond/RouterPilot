@@ -130,13 +130,17 @@ struct MobileRoot: View {
                         }
                 }
             } label: {
-                // SF Symbol “Gear” (`gear`): wiggle once on select (Telegram-style).
+                // SF Symbol `gear.circle` (outline). TabView prefers .fill when
+                // selected — lock `.none` so it stays gear.circle, not gear.circle.fill.
                 Label {
                     Text(MobileTab.router.title)
                 } icon: {
                     Image(systemName: MobileTab.router.icon)
                         .symbolEffect(.wiggle, options: .nonRepeating, value: tabSymbolPulse)
                 }
+                // TabView injects .fill; `.symbolVariant(.none)` is ignored — set the
+                // environment directly so we keep outline `gear.circle`.
+                .environment(\.symbolVariants, .none)
             }
             .accessibilityIdentifier("tab.router")
         }
@@ -338,8 +342,11 @@ struct HomeRow: View {
                 }
             }
         } icon: {
-            Image(systemName: icon).foregroundStyle(Color.accentColor)
+            Image(systemName: icon)
+                .foregroundStyle(Color.accentColor)
         }
+        // Keep named glyphs (e.g. gear.circle), not automatic .fill.
+        .environment(\.symbolVariants, .none)
         .padding(.vertical, 2)
     }
 }
@@ -651,10 +658,16 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
         let tab = self.tab
         let pulse = self.pulse
         DispatchQueue.main.async {
-            guard pulse > 0 else { return }
             guard let root = uiView.window ?? Self.keyWindow else { return }
             guard let bar = Self.firstSubview(ofType: UITabBar.self, in: root) else { return }
+            // TabView swaps selected icons to the .fill variant; pin Настройки
+            // to outline `gear.circle` for both normal and selected images.
+            Self.pinOutlineGear(on: bar)
+            guard pulse > 0 else { return }
             guard let imageView = Self.iconImageView(for: tab, in: bar) else { return }
+            if tab == .router, let outline = UIImage(systemName: MobileTab.router.icon) {
+                imageView.image = outline.withRenderingMode(.alwaysTemplate)
+            }
             imageView.removeAllSymbolEffects()
             switch tab {
             case .network:
@@ -666,6 +679,38 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
                 break
             }
         }
+    }
+
+    /// Force `gear.circle` (not `gear.circle.fill`) on the settings tab item.
+    private static func pinOutlineGear(on bar: UITabBar) {
+        guard let outline = UIImage(systemName: MobileTab.router.icon)?.withRenderingMode(.alwaysTemplate)
+        else { return }
+        if let items = bar.items,
+           let index = MobileTab.allCases.firstIndex(of: .router),
+           index < items.count {
+            items[index].image = outline
+            items[index].selectedImage = outline
+        }
+        // iOS 18+ UITab path (Liquid Glass TabView).
+        if let host = bar.next as? UIViewController ?? bar.window?.rootViewController {
+            if let tbc = firstTabBarController(from: host),
+               let index = MobileTab.allCases.firstIndex(of: .router),
+               index < tbc.tabs.count {
+                tbc.tabs[index].image = outline
+                tbc.tabs[index].selectedImage = outline
+            }
+        }
+    }
+
+    private static func firstTabBarController(from root: UIViewController) -> UITabBarController? {
+        if let tbc = root as? UITabBarController { return tbc }
+        for child in root.children {
+            if let found = firstTabBarController(from: child) { return found }
+        }
+        if let presented = root.presentedViewController {
+            return firstTabBarController(from: presented)
+        }
+        return nil
     }
 
     private static var keyWindow: UIWindow? {
