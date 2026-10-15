@@ -189,58 +189,136 @@ struct MobileRoot: View {
     }
 }
 
-/// The phone's tab bar: a floating glass capsule like the system one, but
-/// with a real button per tab. Tapping the current tab returns to its root.
-/// Restored from dcd8603 — compact floatingGlass, no matte material shell.
+/// The phone's tab bar: compact floating glass capsule with a draggable
+/// Liquid Glass selection pill. Drag the pill (or tap a tab) to change
+/// selection; tapping the current tab returns to its root.
+///
+/// History: `71e5efc` dropped the selection pill; `95fb64e` restored an
+/// interactive glass pill inside a matte sample shell; `40267de` kept the
+/// compact shell but left only tap-driven `matchedGeometryEffect` — the pill
+/// jumped on click and could not be grabbed. Buttons stole the drag, so the
+/// gesture lives on the bar itself and the pill tracks the finger.
 private struct MobileTabBar: View {
     @Binding var selection: MobileTab
     let reselect: (MobileTab) -> Void
     @Namespace private var highlight
+    @State private var barWidth: CGFloat = 0
+    /// Finger X while dragging the pill; `nil` when at rest on `selection`.
+    @State private var dragX: CGFloat?
+    @State private var dragMoved = false
+    @State private var touchStartedOn: MobileTab?
+
+    private var tabs: [MobileTab] { Array(MobileTab.allCases) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(MobileTab.allCases, id: \.self) { t in
-                item(t)
-            }
-        }
-        .padding(4)
-        .floatingGlass(in: Capsule(), interactive: true)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 2)
-        .animation(.snappy(duration: 0.25), value: selection)
-    }
+        GlassEffectContainer {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.clear)
+                    .frame(width: pillWidth, height: 52)
+                    .glassEffect(.regular.interactive())
+                    .glassEffectID("selection", in: highlight)
+                    .offset(x: pillOffset)
+                    .allowsHitTesting(false)
 
-    private func item(_ t: MobileTab) -> some View {
-        let selected = selection == t
-        return Button {
-            if selected { reselect(t) } else { selection = t }
-        } label: {
-            // Fixed sizes, as in the system bar: large text sizes get the
-            // large content viewer on a long press instead.
-            VStack(spacing: 3) {
-                Image(systemName: t.icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .frame(height: 24)
-                Text(t.title)
-                    .font(.system(size: 10, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(selected ? Color.accentColor : Color.primary)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                        .matchedGeometryEffect(id: "selection", in: highlight)
+                HStack(spacing: 0) {
+                    ForEach(tabs, id: \.self) { t in
+                        label(t)
+                    }
                 }
             }
+            .frame(minHeight: 52)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+            .padding(4)
+            .floatingGlass(in: Capsule(), interactive: true)
+            // Gesture must sit outside floatingGlass — interactive glass
+            // otherwise eats the drag and the pill only moves on tap.
             .contentShape(Capsule())
+            .highPriorityGesture(finger)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 2)
+        .animation(dragX == nil ? .snappy(duration: 0.25) : nil, value: selection)
+    }
+
+    private var pillWidth: CGFloat {
+        guard barWidth > 0, !tabs.isEmpty else { return 0 }
+        return barWidth / CGFloat(tabs.count)
+    }
+
+    private var pillOffset: CGFloat {
+        let w = pillWidth
+        guard w > 0 else { return 0 }
+        if let dragX {
+            // Gesture coords include the 4pt padding around the track.
+            let x = dragX - 4
+            return min(max(0, x - w / 2), barWidth - w)
+        }
+        guard let idx = tabs.firstIndex(of: selection) else { return 0 }
+        return CGFloat(idx) * w
+    }
+
+    /// One gesture owns tap + drag so nothing else can steal the pill grab.
+    private var finger: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if touchStartedOn == nil {
+                    touchStartedOn = tab(at: value.startLocation.x) ?? selection
+                    dragMoved = false
+                }
+                if abs(value.translation.width) > 6 {
+                    dragMoved = true
+                    dragX = value.location.x
+                    if let t = tab(at: value.location.x), t != selection {
+                        selection = t
+                    }
+                }
+            }
+            .onEnded { value in
+                let end = tab(at: value.location.x) ?? selection
+                if dragMoved {
+                    selection = end
+                } else if end == touchStartedOn, end == selection {
+                    reselect(end)
+                } else {
+                    selection = end
+                }
+                dragX = nil
+                dragMoved = false
+                touchStartedOn = nil
+            }
+    }
+
+    private func tab(at x: CGFloat) -> MobileTab? {
+        guard barWidth > 0, !tabs.isEmpty else { return nil }
+        // Strip the 4pt horizontal padding so indices match the track.
+        let trackX = min(max(0, x - 4), barWidth - 0.001)
+        let idx = Int(trackX / (barWidth / CGFloat(tabs.count)))
+        return tabs[min(max(0, idx), tabs.count - 1)]
+    }
+
+    private func label(_ t: MobileTab) -> some View {
+        let selected = selection == t
+        return VStack(spacing: 3) {
+            Image(systemName: t.icon)
+                .font(.system(size: 19, weight: .medium))
+                .frame(height: 24)
+            Text(t.title)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(selected ? Color.accentColor : Color.primary)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .contentShape(Capsule())
+        .allowsHitTesting(false)
+        .accessibilityElement()
         .accessibilityLabel(t.title)
         .accessibilityIdentifier("tab.\(t.rawValue)")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction {
+            if selected { reselect(t) } else { selection = t }
+        }
         .accessibilityShowsLargeContentViewer {
             Label(t.title, systemImage: t.icon)
         }
