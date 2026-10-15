@@ -27,15 +27,9 @@ enum MobileTab: String, Hashable, CaseIterable {
     }
 }
 
-/// Shared tab selection so each `MobileScreen` can host the floating glass
-/// capsule in its own `safeAreaBar` (correct Liquid Glass + scroll edge).
-@Observable
-@MainActor
-private final class MobileTabChrome {
-    var selection: MobileTab = .overview
-    var visible = false
-    var height: CGFloat = 64
-    var onReselect: (MobileTab) -> Void = { _ in }
+extension EnvironmentValues {
+    /// Extra bottom scroll margin so the last rows clear the floating capsule.
+    @Entry var tabBarInset: CGFloat = 0
 }
 
 /// A screen pushed inside a tab.
@@ -83,7 +77,6 @@ struct MobileRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tab: MobileTab = .overview
-    @State private var tabChrome = MobileTabChrome()
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
     @State private var keyboardShown = false
@@ -137,12 +130,14 @@ struct MobileRoot: View {
             .accessibilityIdentifier("tab.router")
         }
         .tabViewStyle(.sidebarAdaptable)
-        .environment(tabChrome)
-        .onAppear { syncTabChrome() }
-        .onChange(of: tab) { _, new in tabChrome.selection = new }
-        .onChange(of: tabChrome.selection) { _, new in if tab != new { tab = new } }
-        .onChange(of: sizeClass) { _, _ in syncTabChrome() }
-        .onChange(of: keyboardShown) { _, _ in syncTabChrome() }
+        .environment(\.tabBarInset, ownTabBar && !keyboardShown ? 72 : 0)
+        // Yesterday's working host (f487b93): TabView safeAreaInset + compact
+        // floatingGlass — not overlay, not an empty safeAreaBar matte strip.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if ownTabBar, !keyboardShown {
+                MobileTabBar(selection: $tab) { paths[$0] = [] }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardShown = true
         }
@@ -179,18 +174,10 @@ struct MobileRoot: View {
                     MobileDestination(route: route, open: open)
                 }
         }
-        // Capsule is hosted per-screen in MobileScreen.safeAreaBar.
         .overlay(alignment: .bottom) {
-            BusyBanner().padding(.bottom, tabChrome.visible ? tabChrome.height : 0)
+            BusyBanner().padding(.bottom, ownTabBar && !keyboardShown ? 64 : 0)
         }
         .toolbarVisibility(ownTabBar ? .hidden : .automatic, for: .tabBar)
-        .toolbarBackgroundVisibility(ownTabBar ? .hidden : .automatic, for: .tabBar)
-    }
-
-    private func syncTabChrome() {
-        tabChrome.visible = ownTabBar && !keyboardShown
-        tabChrome.selection = tab
-        tabChrome.onReselect = { paths[$0] = [] }
     }
 
     /// Jumps to a Mac-style page from a link inside a screen.
@@ -202,12 +189,13 @@ struct MobileRoot: View {
     }
 }
 
-/// The phone's tab bar: floating Liquid Glass capsule with a sliding
-/// selection pill. Tapping the current tab returns to its root.
+/// The phone's tab bar: a floating glass capsule like the system one, but
+/// with a real button per tab. Tapping the current tab returns to its root.
+/// Restored from dcd8603 — compact floatingGlass, no matte material shell.
 private struct MobileTabBar: View {
     @Binding var selection: MobileTab
     let reselect: (MobileTab) -> Void
-    @Namespace private var animation
+    @Namespace private var highlight
 
     var body: some View {
         HStack(spacing: 0) {
@@ -215,61 +203,36 @@ private struct MobileTabBar: View {
                 item(t)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
-        .background {
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 5)
-        }
-        .overlay {
-            Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.4), .clear, .black.opacity(0.1)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1
-                )
-        }
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .padding(4)
+        .floatingGlass(in: Capsule(), interactive: true)
         .padding(.horizontal, 16)
         .padding(.bottom, 2)
+        .animation(.snappy(duration: 0.25), value: selection)
     }
 
     private func item(_ t: MobileTab) -> some View {
         let selected = selection == t
         return Button {
-            if selected {
-                reselect(t)
-            } else {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                    selection = t
-                }
-            }
+            if selected { reselect(t) } else { selection = t }
         } label: {
             // Fixed sizes, as in the system bar: large text sizes get the
             // large content viewer on a long press instead.
-            VStack(spacing: 4) {
+            VStack(spacing: 3) {
                 Image(systemName: t.icon)
-                    .font(.title3)
-                    .frame(height: 28)
-                    .symbolVariant(selected ? .fill : .none)
+                    .font(.system(size: 19, weight: .medium))
+                    .frame(height: 24)
                 Text(t.title)
-                    .font(.caption2.weight(.medium))
+                    .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 52)
             .background {
                 if selected {
                     Capsule()
-                        .fill(.ultraThinMaterial)
-                        .matchedGeometryEffect(id: "ACTIVE_TAB", in: animation)
-                        .glassEffect(.regular.interactive())
+                        .fill(Color.primary.opacity(0.08))
+                        .matchedGeometryEffect(id: "selection", in: highlight)
                 }
             }
             .contentShape(Capsule())
@@ -288,26 +251,17 @@ private struct MobileTabBar: View {
 /// tab roots the connection status button.
 private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
-    @Environment(MobileTabChrome.self) private var tabChrome
     let title: String
     let root: Bool
     var showConnection: Binding<Bool>?
     let reload: () async -> Void
 
+    @Environment(\.tabBarInset) private var tabBarInset
+
     func body(content: Content) -> some View {
-        @Bindable var tabChrome = tabChrome
-        return content
+        content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Host the capsule here so Liquid Glass and the soft scroll edge
-            // share the same safe-area bar as the scrolling content.
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                if tabChrome.visible {
-                    MobileTabBar(selection: $tabChrome.selection, reselect: tabChrome.onReselect)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                            tabChrome.height = $0
-                        }
-                }
-            }
+            .contentMargins(.bottom, tabBarInset, for: .scrollContent)
             .pageBackground()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
             .refreshable { await reload() }
