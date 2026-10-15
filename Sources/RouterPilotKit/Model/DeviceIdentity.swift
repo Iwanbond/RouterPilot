@@ -352,6 +352,33 @@ enum OUI {
     }
 }
 
+/// This device's Apple product id (iPhone17,3, Mac16,10). Empty on the
+/// simulator. iOS puts the id in `utsname.machine`; macOS keeps the CPU
+/// arch there and exposes the product id as `hw.model`.
+enum SelfDevice {
+    static var modelCode: String? {
+        #if os(iOS)
+        var uts = utsname()
+        guard uname(&uts) == 0 else { return nil }
+        let machine = uts.machine
+        let code = withUnsafeBytes(of: machine) { raw in
+            raw.withMemoryRebound(to: CChar.self) { chars in
+                String(cString: chars.baseAddress!)
+            }
+        }
+        #else
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var buf = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &buf, &size, nil, 0) == 0 else { return nil }
+        let code = String(cString: buf)
+        #endif
+        // Real product ids look like iPhone17,3 / Mac16,10; simulators say arm64.
+        guard code.range(of: #"^[A-Za-z]+\d+,\d+$"#, options: .regularExpression) != nil else { return nil }
+        return code
+    }
+}
+
 /// Apple product ids to names. macOS knows most of them itself (UTType),
 /// iOS knows only old ones, so the common ones are listed here.
 enum AppleModels {

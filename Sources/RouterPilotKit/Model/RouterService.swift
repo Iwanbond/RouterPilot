@@ -244,6 +244,9 @@ public final class RouterService {
             }
             connection = .connected
             note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
+            // iPhone/iPad never put their product id into mDNS; tell the
+            // router ours so device-info / DeviceArt can show the right picture.
+            await reportSelfModel()
             await syncPending(attempts: 1)
             await refresh()
             startPolling()
@@ -445,6 +448,13 @@ public final class RouterService {
     /// Maker, model, kind and SF Symbol of a device (see DeviceIdentity).
     func identity(for device: LANDevice) -> DeviceIdentity {
         DeviceIdentity.resolve(device, info: deviceInfo[device.mac.lowercased()])
+    }
+
+    /// Writes this client's `utsname.machine` onto the router, keyed by the
+    /// SSH peer's LAN MAC (`set-self-model`). No-op on the simulator.
+    private func reportSelfModel() async {
+        guard let code = SelfDevice.modelCode else { return }
+        _ = try? await ssh.helper("set-self-model", code)
     }
 
     /// Re-reads `device-info` at most once a minute; the router itself asks

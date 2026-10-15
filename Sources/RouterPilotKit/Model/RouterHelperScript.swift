@@ -43,6 +43,9 @@ BLOCK_LIST=/etc/vpnsplit/blocked-ips
 BLOCK_MACS=/etc/vpnsplit/blocked-macs
 FULL_NFT=/etc/nftables.d/36-pilot-fullvpn.nft
 NAMES=/etc/vpnsplit/device-names
+# Persistent Apple product ids reported by the app on connect (iPhone/iPad
+# never put their model into mDNS). mac<TAB>model, e.g. iPhone17,3.
+SELF_MODELS=/etc/vpnsplit/device-models
 MDNS_CACHE=/tmp/pilot-mdns
 DEVINFO=/tmp/pilot-devinfo
 DHCP_VC=/tmp/pilot-dhcp-vendor
@@ -219,9 +222,12 @@ local function readname(p, i, depth)
 end
 local function u16(p, i) return (p:byte(i) or 0) * 256 + (p:byte(i + 1) or 0) end
 local function now() local s, us = nixio.gettimeofday(); return s + us / 1e6 end
+-- iPhone/iPad advertise apple-mobdev2 / remotepairing (no model TXT);
+-- Mac / HomePod / Apple TV put the product id in companion-link / airplay /
+-- device-info. Query the phone services so kind detection still works.
 local SVC = { "_services._dns-sd._udp.local", "_device-info._tcp.local", "_companion-link._tcp.local",
               "_airplay._tcp.local", "_raop._tcp.local", "_googlecast._tcp.local", "_hap._tcp.local",
-              "_ipp._tcp.local" }
+              "_ipp._tcp.local", "_apple-mobdev2._tcp.local", "_remotepairing._tcp.local" }
 local query = string.char(0, 0, 0, 0, 0, #SVC, 0, 0, 0, 0, 0, 0)
 for _, q in ipairs(SVC) do query = query .. enc(q) .. "\0\12\0\1" end
 local ssdp = arg[1] == "ssdp"
@@ -800,6 +806,7 @@ device-info)
 	# One line per device seen in the last week:
 	#   mac|model|name|services|homekit|upnp_vendor|upnp_model|upnp_type|dhcp_vendor
 	#   model     Apple product id (Mac16,10, AppleTV11,1), Chromecast/HomeKit/printer model
+	#             or a self-report from set-self-model when mDNS has none (iPhone/iPad)
 	#   name      the name it announces its services under ("Кухня")
 	#   services  DNS-SD service types without "_" and protocol: airplay,companion-link,hap…
 	#   homekit   HomeKit accessory category number
@@ -809,12 +816,55 @@ device-info)
 	{
 		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
 		[ -f $DHCP_VC ] && sed 's/^/V\t/' $DHCP_VC
+		[ -f $SELF_MODELS ] && sed 's/^/S\t/' $SELF_MODELS
 	} 2>/dev/null | awk -F'\t' '
 		function add(m) { if (!(m in seen)) { seen[m]=1; o[++n]=m } }
 		$1=="I" { add($2); r[$2]=$4 "|" $5 "|" $6 "|" $7 "|" $8 "|" $9 "|" $10; next }
-		$1=="V" { add($2); v[$2]=$3 }
-		END { for (i=1; i<=n; i++) { m=o[i]; printf "%s|%s|%s\n", m, (m in r) ? r[m] : "||||||", v[m] } }'
+		$1=="V" { add($2); v[$2]=$3; next }
+		$1=="S" { add($2); self[$2]=$3; next }
+		END {
+			for (i=1; i<=n; i++) {
+				m=o[i]
+				split((m in r) ? r[m] : "||||||", f, "|")
+				# mDNS / UPnP win when they have a model; otherwise the app
+				# self-report (iPhone/iPad never put a product id on the LAN).
+				if (f[1] == "" && (m in self)) f[1]=self[m]
+				printf "%s|%s|%s|%s|%s|%s|%s|%s|%s\n", m, f[1], f[2], f[3], f[4], f[5], f[6], f[7], v[m]
+			}
+		}'
 	[ -f $VC_HOOK ] && echo "vendor_hook=1" || echo "vendor_hook=0"
+	;;
+
+set-self-model)
+	# set-self-model <Apple product id>: remember this SSH client's model by
+	# its LAN MAC. iOS/iPadOS advertise apple-mobdev2 without a model TXT;
+	# the app sends utsname.machine (iPhone17,3…) on connect so DeviceArt
+	# can show the right picture. Idempotent, no network changes.
+	code=$1
+	case "$code" in
+		""|*[!A-Za-z0-9,]*) echo "bad model" >&2; exit 1 ;;
+	esac
+	echo "$code" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$' || { echo "bad model" >&2; exit 1; }
+	cip=${SSH_CLIENT%% *}
+	[ -n "$cip" ] || { echo "no client ip" >&2; exit 1; }
+	mac=$(ip -4 neigh show "$cip" 2>/dev/null | awk -v ip="$cip" 'tolower($1)==tolower(ip) && $2=="lladdr" {print tolower($3); exit}')
+	[ -n "$mac" ] || mac=$(awk -v ip="$cip" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
+	[ -n "$mac" ] && [ ${#mac} -eq 17 ] || { echo "unknown client mac" >&2; exit 1; }
+	mkdir -p /etc/vpnsplit
+	umask 077
+	{ grep -v "^$mac	" $SELF_MODELS 2>/dev/null; printf '%s\t%s\n' "$mac" "$code"; } > $SELF_MODELS.$$ && mv $SELF_MODELS.$$ $SELF_MODELS
+	# Keep the live cache in step so the next device-info read sees it.
+	now=$(date +%s)
+	if [ -f $DEVINFO ] && grep -q "^$mac	" $DEVINFO 2>/dev/null; then
+		awk -F'\t' -v OFS='\t' -v m="$mac" -v c="$code" -v now="$now" '
+			$1==m { $2=now; $3=c; print; next }
+			{ print }
+		' $DEVINFO > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
+	else
+		printf '%s\t%s\t%s\t\t\t\t\t\t\n' "$mac" "$now" "$code" >> $DEVINFO
+	fi
+	echo "mac=$mac"
+	echo "model=$code"
 	;;
 
 set-vendor-hook)
