@@ -261,7 +261,7 @@ struct DeviceScreen: View {
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
     /// Product photos are the hero of the header (phone width ~400 pt); SF Symbol fallback stays in a smaller circle.
-    @ScaledMetric(relativeTo: .largeTitle) private var picture: CGFloat = 176
+    @ScaledMetric(relativeTo: .largeTitle) private var picture: CGFloat = 220
     @ScaledMetric(relativeTo: .largeTitle) private var symbolBadge: CGFloat = 72
 
     private var device: LANDevice? { service.devices.first { $0.ip == ip } }
