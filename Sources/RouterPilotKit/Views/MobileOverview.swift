@@ -217,7 +217,6 @@ private struct VPNSummaryCard: View {
 private struct RouterPreviewCard: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.colorScheme) private var scheme
     let status: RouterStatus
     let action: () -> Void
 
@@ -253,15 +252,6 @@ private struct RouterPreviewCard: View {
         if let img = RouterArt.image(for: model) {
             img.resizable()
                 .scaledToFit()
-                .padding(.vertical, 4)
-                .background {
-                    // A black router on a dark card needs a little light behind it.
-                    if scheme == .dark {
-                        Ellipse()
-                            .fill(RadialGradient(colors: [.white.opacity(0.11), .clear], center: .center, startRadius: 0, endRadius: 90))
-                            .scaleEffect(x: 1.3, y: 1)
-                    }
-                }
                 .accessibilityHidden(true)
         } else {
             Image(systemName: "wifi.router")

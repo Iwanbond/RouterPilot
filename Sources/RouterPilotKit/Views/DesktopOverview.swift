@@ -134,7 +134,6 @@ private struct CardButton<Content: View>: View {
 /// The router as an object: its picture, name and a few live numbers.
 private struct RouterHeroCard: View {
     @Environment(RouterService.self) private var service
-    @Environment(\.colorScheme) private var scheme
     let status: RouterStatus
     let action: () -> Void
 
@@ -179,14 +178,6 @@ private struct RouterHeroCard: View {
         if let img = RouterArt.image(for: model) {
             img.resizable()
                 .scaledToFit()
-                .background {
-                    // A black router on a dark card needs a little light behind it.
-                    if scheme == .dark {
-                        Ellipse()
-                            .fill(RadialGradient(colors: [.white.opacity(0.11), .clear], center: .center, startRadius: 0, endRadius: 100))
-                            .scaleEffect(x: 1.3, y: 1)
-                    }
-                }
                 .accessibilityHidden(true)
         } else {
             Image(systemName: "wifi.router")
