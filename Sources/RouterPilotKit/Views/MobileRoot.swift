@@ -10,19 +10,19 @@ enum MobileTab: String, Hashable, CaseIterable {
 
     var title: String {
         switch self {
-        case .overview: return "Обзор"
+        case .overview: return "Роутер"
         case .vpn: return "VPN"
         case .network: return "Сеть"
-        case .router: return "Роутер"
+        case .router: return "Настройки"
         }
     }
 
     var icon: String {
         switch self {
-        case .overview: return "gauge.with.dots.needle.33percent"
+        case .overview: return "wifi.router"
         case .vpn: return "lock.shield"
         case .network: return "wifi"
-        case .router: return "wifi.router"
+        case .router: return "gear"
         }
     }
 }
@@ -82,7 +82,7 @@ struct MobileRoot: View {
             Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
                 stack(.overview) {
                     MobileOverview(open: open, select: { tab = $0 })
-                        .mobileScreen("Обзор", root: true, showConnection: $showConnection) {
+                        .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
                             await service.refresh()
                             await service.loadSettings()
                         }
@@ -109,13 +109,21 @@ struct MobileRoot: View {
                 }
             }
             .accessibilityIdentifier("tab.network")
-            Tab(MobileTab.router.title, systemImage: MobileTab.router.icon, value: .router) {
+            Tab(value: .router) {
                 stack(.router) {
                     RouterHome(showConnection: $showConnection)
-                        .mobileScreen("Роутер", root: true, showConnection: $showConnection) {
+                        .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
                             await service.loadSettings()
                             await service.refresh()
                         }
+                }
+            } label: {
+                // SF Symbol "Gear" (`gear`) with system left–right wiggle.
+                Label {
+                    Text(MobileTab.router.title)
+                } icon: {
+                    Image(systemName: MobileTab.router.icon)
+                        .symbolEffect(.wiggle, options: .repeating)
                 }
             }
             .accessibilityIdentifier("tab.router")
