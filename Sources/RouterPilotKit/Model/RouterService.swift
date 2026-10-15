@@ -583,7 +583,7 @@ public final class RouterService {
                 _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
             let q = SSHClient.quote
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && sh \(q(RouterHelperScript.path)) apply-key \(q(iface)) \(q(remote))"
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
