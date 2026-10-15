@@ -131,11 +131,12 @@ extension View {
         modifier(PagePadding())
     }
 
-    /// Chrome for things that float above the page: banners and the phone's
-    /// tab bar. Liquid Glass on iOS; the Mac keeps its frosted material.
+    /// Floating banners / toasts. On iOS: ordinary grouped fill only — no
+    /// `glassEffect` (system TabView / toolbar supply Liquid Glass). On Mac:
+    /// thin material. `interactive` is unused; kept for call-site stability.
     func floatingGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
         #if os(iOS)
-        glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+        background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
         #else
         background(.thinMaterial, in: shape)
         #endif

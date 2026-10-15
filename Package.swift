@@ -1,9 +1,9 @@
-// swift-tools-version:6.2
+// swift-tools-version:6.4
 import PackageDescription
 
 let package = Package(
     name: "RouterPilot",
-    platforms: [.macOS(.v14), .iOS(.v26)],
+    platforms: [.macOS(.v14), .iOS(.v27)],
     products: [
         .library(name: "RouterPilotKit", targets: ["RouterPilotKit"]),
     ],
