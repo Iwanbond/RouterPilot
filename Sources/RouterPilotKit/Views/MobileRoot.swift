@@ -1,21 +1,5 @@
 #if os(iOS)
 import SwiftUI
-import UIKit
-import OSLog
-
-private let tabAnimLog = Logger(subsystem: "local.vanya.routerpilot", category: "TabAnim")
-
-/// Tiny main-thread flag so delayed tab-animation retries share one success.
-private final class LockedFlag: @unchecked Sendable {
-    private var done = false
-    var value: Bool { done }
-    func trySet() -> Bool {
-        if done { return false }
-        done = true
-        return true
-    }
-    func reset() { done = false }
-}
 
 /// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
 /// short screens. The Mac's thirteen pages map onto them: the overview on
@@ -89,9 +73,6 @@ struct MobileRoot: View {
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
-    /// Bumps so SwiftUI can request a one-shot symbol effect; the real play
-    /// happens on the system tab bar’s UIImageViews (see TabBarSymbolEffects).
-    @State private var tabSymbolPulse = 0
 
     var body: some View {
         // System TabView only — Liquid Glass bar + selection pill come from
@@ -118,21 +99,13 @@ struct MobileRoot: View {
                 }
             }
             .accessibilityIdentifier("tab.vpn")
-            Tab(value: .network) {
+            Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
                 stack(.network) {
                     NetworkHome()
                         .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
                             await service.loadSettings()
                             await service.loadSplit()
                         }
-                }
-            } label: {
-                // SF Symbols “network”: Rotate · Once · Whole Symbol · Default.
-                Label {
-                    Text(MobileTab.network.title)
-                } icon: {
-                    Image(systemName: MobileTab.network.icon)
-                        .symbolEffect(.rotate.wholeSymbol, options: .nonRepeating, value: tabSymbolPulse)
                 }
             }
             .accessibilityIdentifier("tab.network")
@@ -145,27 +118,15 @@ struct MobileRoot: View {
                         }
                 }
             } label: {
-                // SF Symbol `gear.circle` (outline). TabView prefers .fill when
-                // selected — lock `.none` so it stays gear.circle, not gear.circle.fill.
-                Label {
-                    Text(MobileTab.router.title)
-                } icon: {
-                    Image(systemName: MobileTab.router.icon)
-                        .symbolEffect(.wiggle, options: .nonRepeating, value: tabSymbolPulse)
-                }
-                // TabView injects .fill; `.symbolVariant(.none)` is ignored — set the
-                // environment directly so we keep outline `gear.circle`.
-                .environment(\.symbolVariants, .none)
+                // Outline `gear.circle` (TabView would otherwise prefer .fill).
+                Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
+                    .environment(\.symbolVariants, .none)
             }
             .accessibilityIdentifier("tab.router")
         }
         .tabViewStyle(.sidebarAdaptable)
         // System API: bar recedes so more content stays under Liquid Glass.
         .tabBarMinimizeBehavior(.onScrollDown)
-        // SwiftUI ignores Tab label symbolEffect — drive UIImageViews in the
-        // system UITabBar (Telegram uses a custom bar; we keep Liquid Glass).
-        .background { TabBarSymbolEffects(tab: tab, pulse: tabSymbolPulse) }
-        .onChange(of: tab) { _, _ in tabSymbolPulse &+= 1 }
         .sheet(isPresented: $showConnection) {
             NavigationStack {
                 ConnectView()
@@ -650,117 +611,6 @@ private struct WiFiBandScreen: View {
                 PagePlaceholder(icon: "wifi")
             }
         }
-    }
-}
-
-// MARK: - Tab bar SF Symbol effects
-
-/// SwiftUI `Tab` labels ignore `.symbolEffect`. We only call
-/// `UIImageView.addSymbolEffect` on a view whose accessibility label equals
-/// the tab title — never by x-index and never by replacing `image` (that
-/// previously painted `gear.circle` onto «Сеть»).
-private struct TabBarSymbolEffects: UIViewRepresentable {
-    var tab: MobileTab
-    var pulse: Int
-
-    final class Coordinator {
-        var lastPlayedPulse = 0
-        let gate = LockedFlag()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: .zero)
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        let tab = self.tab
-        let pulse = self.pulse
-        let coordinator = context.coordinator
-        guard pulse > 0, tab == .network || tab == .router, pulse != coordinator.lastPlayedPulse else { return }
-        coordinator.gate.reset()
-        coordinator.lastPlayedPulse = pulse
-        for delay in [0.0, 0.05, 0.12, 0.28] as [TimeInterval] {
-            let wait = delay
-            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-                guard let root = uiView.window ?? Self.keyWindow else { return }
-                guard pulse == coordinator.lastPlayedPulse, !coordinator.gate.value else { return }
-                guard let imageView = Self.iconImageView(matching: tab, in: root) else { return }
-                guard coordinator.gate.trySet() else { return }
-                Self.playEffect(for: tab, on: imageView)
-                tabAnimLog.info("played \(tab.rawValue, privacy: .public) on titled icon")
-            }
-        }
-    }
-
-    private static func playEffect(for tab: MobileTab, on imageView: UIImageView) {
-        // Do not assign `imageView.image` — wrong-target bugs permanently swap tab glyphs.
-        imageView.removeAllSymbolEffects()
-        switch tab {
-        case .network:
-            imageView.addSymbolEffect(.rotate.wholeSymbol, options: .nonRepeating, animated: true)
-        case .router:
-            imageView.addSymbolEffect(.wiggle, options: .nonRepeating, animated: true)
-        default:
-            break
-        }
-    }
-
-    private static var keyWindow: UIWindow? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first { $0.isKeyWindow }
-    }
-
-    /// Exact title / id match only. No positional fallback.
-    private static func iconImageView(matching tab: MobileTab, in root: UIView) -> UIImageView? {
-        let wantedId = "tab.\(tab.rawValue)"
-        let wantedTitle = tab.title
-        var match: UIImageView?
-
-        func labeledHost(_ host: UIView) -> (id: String?, title: String?) {
-            var identifier = host.accessibilityIdentifier
-            var label = host.accessibilityLabel
-            var ancestor: UIView? = host
-            while let cur = ancestor {
-                if identifier == nil || identifier?.isEmpty == true {
-                    identifier = cur.accessibilityIdentifier
-                }
-                if label == nil || label?.isEmpty == true {
-                    label = cur.accessibilityLabel
-                }
-                ancestor = cur.superview
-            }
-            return (identifier, label)
-        }
-
-        func consider(_ imageView: UIImageView, host: UIView) {
-            guard imageView.image != nil,
-                  imageView.bounds.width >= 10, imageView.bounds.height >= 10
-            else { return }
-            let meta = labeledHost(host)
-            let idHit = meta.id == wantedId
-            let titleHit = meta.title == wantedTitle
-            guard idHit || titleHit else { return }
-            match = imageView
-        }
-
-        func walk(_ view: UIView) {
-            if let imageView = view as? UIImageView {
-                consider(imageView, host: view)
-            }
-            if let button = view as? UIButton, let imageView = button.imageView {
-                consider(imageView, host: button)
-            }
-            view.subviews.forEach(walk)
-        }
-        walk(root)
-        return match
     }
 }
 #endif
