@@ -1,6 +1,20 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
+import OSLog
+
+private let tabAnimLog = Logger(subsystem: "local.vanya.routerpilot", category: "TabAnim")
+
+/// Tiny main-thread flag so delayed tab-animation retries share one success.
+private final class LockedFlag: @unchecked Sendable {
+    private var done = false
+    var value: Bool { done }
+    func trySet() -> Bool {
+        if done { return false }
+        done = true
+        return true
+    }
+}
 
 /// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
 /// short screens. The Mac's thirteen pages map onto them: the overview on
@@ -640,9 +654,9 @@ private struct WiFiBandScreen: View {
 
 // MARK: - Tab bar SF Symbol effects
 
-/// SwiftUI’s `Tab` labels ignore `.symbolEffect`. Telegram animates tab icons
-/// in its own custom bar; we keep the system Liquid Glass `UITabBar` and apply
-/// `UIImageView.addSymbolEffect` to the selected icon when `pulse` changes.
+/// SwiftUI’s `Tab` labels ignore `.symbolEffect`. Telegram animates icons in a
+/// custom bar; we keep system Liquid Glass and poke the real `UIImageView`s
+/// (bottom strip / `UITabBar`) with `addSymbolEffect` when selection pulses.
 private struct TabBarSymbolEffects: UIViewRepresentable {
     var tab: MobileTab
     var pulse: Int
@@ -657,48 +671,61 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         let tab = self.tab
         let pulse = self.pulse
-        DispatchQueue.main.async {
-            guard let root = uiView.window ?? Self.keyWindow else { return }
-            guard let bar = Self.firstSubview(ofType: UITabBar.self, in: root) else { return }
-            // TabView swaps selected icons to the .fill variant; pin Настройки
-            // to outline `gear.circle` for both normal and selected images.
-            Self.pinOutlineGear(on: bar)
-            guard pulse > 0 else { return }
-            guard let imageView = Self.iconImageView(for: tab, in: bar) else { return }
-            if tab == .router, let outline = UIImage(systemName: MobileTab.router.icon) {
-                imageView.image = outline.withRenderingMode(.alwaysTemplate)
-            }
-            imageView.removeAllSymbolEffects()
-            switch tab {
-            case .network:
-                // SF Symbols: Rotate · Once · Whole Symbol · Default direction.
-                imageView.addSymbolEffect(.rotate.wholeSymbol, options: .nonRepeating, animated: true)
-            case .router:
-                imageView.addSymbolEffect(.wiggle, options: .nonRepeating, animated: true)
-            default:
-                break
+        // Liquid Glass rebuilds tab chrome after selection — retry until one play sticks.
+        // Only the first success runs the effect; later retries would cancel it.
+        let played = LockedFlag()
+        for delay in [0.0, 0.05, 0.12, 0.28] as [TimeInterval] {
+            let wait = delay
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
+                guard let root = uiView.window ?? Self.keyWindow else { return }
+                Self.pinOutlineGear(in: root)
+                guard pulse > 0, tab == .network || tab == .router else { return }
+                guard !played.value else { return }
+                guard let imageView = Self.iconImageView(for: tab, in: root) else { return }
+                guard played.trySet() else { return }
+                Self.playEffect(for: tab, on: imageView)
+                tabAnimLog.info("played \(tab.rawValue, privacy: .public)")
             }
         }
     }
 
+    private static func playEffect(for tab: MobileTab, on imageView: UIImageView) {
+        if tab == .router || tab == .network,
+           let symbol = UIImage(systemName: tab.icon)?.withRenderingMode(.alwaysTemplate) {
+            // Ensure the view hosts a symbol image (required for addSymbolEffect).
+            imageView.image = symbol
+            imageView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(scale: .medium)
+        }
+        imageView.removeAllSymbolEffects()
+        switch tab {
+        case .network:
+            // SF Symbols: Rotate · Once · Whole Symbol · Default direction.
+            imageView.addSymbolEffect(.rotate.wholeSymbol, options: .nonRepeating, animated: true)
+        case .router:
+            imageView.addSymbolEffect(.wiggle, options: .nonRepeating, animated: true)
+        default:
+            break
+        }
+    }
+
     /// Force `gear.circle` (not `gear.circle.fill`) on the settings tab item.
-    private static func pinOutlineGear(on bar: UITabBar) {
+    private static func pinOutlineGear(in root: UIView) {
         guard let outline = UIImage(systemName: MobileTab.router.icon)?.withRenderingMode(.alwaysTemplate)
         else { return }
-        if let items = bar.items,
+        if let bar = firstSubview(ofType: UITabBar.self, in: root),
+           let items = bar.items,
            let index = MobileTab.allCases.firstIndex(of: .router),
            index < items.count {
             items[index].image = outline
             items[index].selectedImage = outline
         }
-        // iOS 18+ UITab path (Liquid Glass TabView).
-        if let host = bar.next as? UIViewController ?? bar.window?.rootViewController {
-            if let tbc = firstTabBarController(from: host),
-               let index = MobileTab.allCases.firstIndex(of: .router),
-               index < tbc.tabs.count {
-                tbc.tabs[index].image = outline
-                tbc.tabs[index].selectedImage = outline
-            }
+        if let host = (root as? UIWindow)?.rootViewController
+            ?? firstSubview(ofType: UITabBar.self, in: root)?.next as? UIViewController,
+           let tbc = firstTabBarController(from: host),
+           let index = MobileTab.allCases.firstIndex(of: .router),
+           index < tbc.tabs.count {
+            tbc.tabs[index].image = outline
+            tbc.tabs[index].selectedImage = outline
         }
     }
 
@@ -728,30 +755,59 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
         return nil
     }
 
-    private static func iconImageView(for tab: MobileTab, in bar: UITabBar) -> UIImageView? {
-        var hits: [(label: String, view: UIImageView, x: CGFloat)] = []
-        func walk(_ view: UIView) {
-            if let imageView = view as? UIImageView,
-               imageView.image != nil,
-               imageView.bounds.width >= 10, imageView.bounds.height >= 10 {
-                var label = view.accessibilityLabel
-                var ancestor: UIView? = view.superview
-                while (label == nil || label?.isEmpty == true), let next = ancestor {
-                    label = next.accessibilityLabel
-                    ancestor = next.superview
+    private static func iconImageView(for tab: MobileTab, in root: UIView) -> UIImageView? {
+        let searchRoots: [UIView] = {
+            if let bar = firstSubview(ofType: UITabBar.self, in: root) { return [bar, root] }
+            return [root]
+        }()
+        let screenH = root.bounds.height > 1 ? root.bounds.height : (root.window?.bounds.height ?? 0)
+        let wantedId = "tab.\(tab.rawValue)"
+        var byId: UIImageView?
+        var byTitle: UIImageView?
+        var bottomStrip: [(view: UIImageView, x: CGFloat)] = []
+
+        func consider(_ imageView: UIImageView, host: UIView) {
+            guard imageView.image != nil,
+                  imageView.bounds.width >= 10, imageView.bounds.height >= 10
+            else { return }
+            let frame = imageView.convert(imageView.bounds, to: nil)
+            // Tab chrome lives in the bottom band (incl. minimized floating pill).
+            guard screenH < 1 || frame.midY > screenH - 140 else { return }
+
+            var identifier = host.accessibilityIdentifier ?? imageView.accessibilityIdentifier
+            var label = host.accessibilityLabel ?? imageView.accessibilityLabel
+            var ancestor: UIView? = host.superview
+            while ancestor != nil, (identifier == nil || identifier?.isEmpty == true) || (label == nil || label?.isEmpty == true) {
+                if identifier == nil || identifier?.isEmpty == true {
+                    identifier = ancestor?.accessibilityIdentifier
                 }
-                let midX = imageView.convert(imageView.bounds, to: nil).midX
-                hits.append((label ?? "", imageView, midX))
+                if label == nil || label?.isEmpty == true {
+                    label = ancestor?.accessibilityLabel
+                }
+                ancestor = ancestor?.superview
+            }
+            if identifier == wantedId { byId = imageView }
+            if let label, label == tab.title || label.localizedCaseInsensitiveContains(tab.title) {
+                byTitle = imageView
+            }
+            bottomStrip.append((imageView, frame.midX))
+        }
+
+        func walk(_ view: UIView) {
+            if let imageView = view as? UIImageView {
+                consider(imageView, host: view)
+            }
+            if let button = view as? UIButton, let imageView = button.imageView {
+                consider(imageView, host: button)
             }
             view.subviews.forEach(walk)
         }
-        walk(bar)
+        searchRoots.forEach(walk)
 
-        if let byTitle = hits.first(where: { $0.label == tab.title || $0.label.localizedCaseInsensitiveContains(tab.title) }) {
-            return byTitle.view
-        }
-        let ordered = hits.sorted { $0.x < $1.x }.map(\.view)
-        // Deduplicate stacked image views that share nearly the same x.
+        if let byId { return byId }
+        if let byTitle { return byTitle }
+
+        let ordered = bottomStrip.sorted { $0.x < $1.x }.map(\.view)
         var unique: [UIImageView] = []
         for view in ordered {
             if let last = unique.last {
