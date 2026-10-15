@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import CryptoKit
 
 enum ConnectionState: Equatable {
     case disconnected
@@ -1013,6 +1014,202 @@ public final class RouterService {
             data = d
         }
         return data
+    }
+
+    // MARK: Firmware (Z5)
+
+    /// Staged image path on the router (RAM only — never on flash).
+    static let firmwareRemotePath = "/tmp/pilot-fw.bin"
+
+    /// Live `sysupgrade -c/-n` is off by default. Test mode (`-T`) always works.
+    /// Turn on only after an explicit UI confirm; Synara workers keep this false.
+    var allowLiveFirmwareFlash: Bool = UserDefaults.standard.bool(forKey: "allowLiveFirmwareFlash") {
+        didSet { UserDefaults.standard.set(allowLiveFirmwareFlash, forKey: "allowLiveFirmwareFlash") }
+    }
+
+    /// Last firmware flow phase for the Прошивка UI.
+    var firmwarePhase: FirmwarePhase = .idle
+    /// Human-readable log lines from the last test/apply.
+    var firmwareLog: String = ""
+
+    /// Refuse catalog images that do not match the connected router's board/target.
+    func assertImageMatchesRouter(_ image: FirmwareSelector.MatchedImage) throws {
+        guard let s = settings else {
+            throw SSHError.failed("Сначала подключитесь к роутеру.")
+        }
+        let board = s.boardName
+        let target = s.openwrtTarget
+        guard !target.isEmpty else {
+            throw SSHError.failed("Роутер не сообщил OpenWrt target — отказ.")
+        }
+        guard image.target == target else {
+            throw SSHError.failed("Образ для \(image.target), а роутер — \(target). Отказ.")
+        }
+        guard FirmwareSelector.accepts(image: image, boardName: board, target: target) else {
+            throw SSHError.failed("Образ «\(image.profileId)» не для платы «\(board)». Отказ.")
+        }
+        guard image.image.isSysupgrade else {
+            throw SSHError.failed("Нужен образ типа sysupgrade, не factory/initramfs.")
+        }
+    }
+
+    /// Download from Firmware Selector / downloads.openwrt.org, stage under `/tmp`, run `sysupgrade -T`.
+    @discardableResult
+    func testFirmware(from catalog: FirmwareSelector.MatchedImage) async -> Bool {
+        do {
+            try assertImageMatchesRouter(catalog)
+        } catch {
+            firmwarePhase = .failed(error.localizedDescription)
+            fail("Проверка прошивки", error)
+            return false
+        }
+        firmwarePhase = .downloading
+        firmwareLog = ""
+        var data: Data?
+        let okDownload = await busy("Скачивание образа \(catalog.image.name)", "Скачиваю sysupgrade с downloads.openwrt.org…") {
+            data = try await FirmwareSelector.download(catalog.downloadURL, expectedSHA256: catalog.image.sha256)
+        }
+        guard okDownload, let data else {
+            firmwarePhase = .failed(lastError ?? "Скачивание не удалось")
+            return false
+        }
+        return await stageAndTestFirmware(data, expectedSHA256: catalog.image.sha256, label: catalog.image.name)
+    }
+
+    /// Stage a local `.bin` the user picked, then `sysupgrade -T`. Still refuses non-`/tmp` staging.
+    @discardableResult
+    func testFirmware(localData: Data, expectedSHA256: String? = nil, fileName: String) async -> Bool {
+        await stageAndTestFirmware(localData, expectedSHA256: expectedSHA256, label: fileName)
+    }
+
+    private func stageAndTestFirmware(_ data: Data, expectedSHA256: String?, label: String) async -> Bool {
+        firmwarePhase = .uploading
+        let remote = Self.firmwareRemotePath
+        let okUp = await busy("Загрузка образа на роутер", "Копирую \(label) в \(remote)…") {
+            let cmd = "cat > \(SSHClient.quote(remote)) && echo uploaded"
+            let r = try await ssh.run(cmd, stdin: data, connectTimeout: 30)
+            guard r.ok, r.out.contains("uploaded") else {
+                throw SSHError.failed(r.err.isEmpty ? "Не удалось загрузить образ" : r.err)
+            }
+            let shaOut = try await ssh.helper("fw-sha", remote)
+            let got = Self.value("sha256", in: shaOut)?.lowercased() ?? ""
+            if let expected = expectedSHA256?.lowercased(), !expected.isEmpty, got != expected {
+                _ = try? await ssh.helper("fw-cleanup")
+                throw SSHError.failed("SHA-256 на роутере не совпала с каталогом — образ удалён.")
+            }
+            let local = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            if !got.isEmpty, got != local {
+                _ = try? await ssh.helper("fw-cleanup")
+                throw SSHError.failed("SHA-256 после загрузки не совпала — отказ.")
+            }
+        }
+        guard okUp else {
+            firmwarePhase = .failed(lastError ?? "Загрузка не удалась")
+            return false
+        }
+
+        firmwarePhase = .testing
+        var log = ""
+        let okTest = await busy("Проверка образа (sysupgrade -T)", "Тестирую совместимость — flash не трогаем…") {
+            let out = try await ssh.helper("fw-test", remote)
+            log = out
+            guard out.contains("test=ok") else {
+                throw SSHError.failed("sysupgrade -T отклонил образ (несовместим или повреждён).")
+            }
+        }
+        firmwareLog = log
+        if okTest {
+            firmwarePhase = .testOK(label)
+            note(.info, "Прошивка: тест OK", label)
+        } else {
+            firmwarePhase = .failed(lastError ?? "Тест не прошёл")
+            _ = try? await ssh.helper("fw-cleanup")
+        }
+        return okTest
+    }
+
+    /// Live flash. Requires `allowLiveFirmwareFlash`, a prior successful `-T`, and keep/wipe choice.
+    @discardableResult
+    func applyFirmware(keep: FirmwareKeepConfig) async -> Bool {
+        guard allowLiveFirmwareFlash else {
+            let msg = "Запись прошивки выключена (режим проверки). Включите «Разрешить запись» после теста -T."
+            firmwarePhase = .failed(msg)
+            lastError = msg
+            note(.fail, "Прошивка: запись запрещена", msg)
+            return false
+        }
+        guard case .testOK = firmwarePhase else {
+            let msg = "Сначала успешно выполните проверку sysupgrade -T."
+            firmwarePhase = .failed(msg)
+            lastError = msg
+            return false
+        }
+
+        firmwarePhase = .applying
+        let mode = keep.rawValue
+        let ok = await busy(
+            keep == .keep ? "Прошивка с сохранением настроек" : "Прошивка без сохранения настроек",
+            "Записываю образ (sysupgrade)… роутер перезагрузится"
+        ) {
+            // Env flag is the shell-side hard guard; UserDefaults is the app-side gate.
+            let cmd = "PILOT_ALLOW_LIVE_FLASH=1 " + SSHClient.helperCommand + " fw-apply " + mode + " " + SSHClient.quote(Self.firmwareRemotePath)
+            let r = try await ssh.run(cmd, connectTimeout: 15, retry: false)
+            if r.err.contains("live flash refused") || r.err.contains("image rejected") {
+                throw SSHError.failed(r.err)
+            }
+            // Helper backgrounds sysupgrade and prints apply=started; drop mid-flight also OK.
+            if r.out.contains("apply=started") { return }
+            if SSHClient.isTransient(r.err) || SSHClient.isTransient(r.out + r.err) { return }
+            guard r.ok else {
+                throw SSHError.failed(r.err.isEmpty ? "sysupgrade не подтвердил запись" : r.err)
+            }
+        }
+
+        if !ok {
+            // Transient drop during apply still means the router is likely flashing.
+            if let err = lastError, SSHClient.isTransient(err) {
+                await waitForRouterAfterFirmware()
+                return true
+            }
+            firmwarePhase = .failed(lastError ?? "Запись не удалась")
+            return false
+        }
+        await waitForRouterAfterFirmware()
+        return true
+    }
+
+    /// After sysupgrade reboot: drop SSH, wait, reconnect (longer than a plain reboot).
+    func waitForRouterAfterFirmware() async {
+        firmwarePhase = .waitingReconnect
+        stopPolling()
+        ssh.dropMaster()
+        status = nil
+        settings = nil
+        connection = .connecting
+        busyText = "Роутер прошивается и перезагружается — жду возвращения…"
+        isBusy = true
+        defer { isBusy = false; busyText = "" }
+        // First quiet window: flash + bootloader + kernel.
+        try? await Task.sleep(for: .seconds(45))
+        for _ in 0..<40 {
+            let probe = try? await ssh.run("echo up", connectTimeout: 4, retry: false)
+            if probe?.ok == true { break }
+            try? await Task.sleep(for: .seconds(5))
+        }
+        await connect()
+        if connection == .connected {
+            firmwarePhase = .done
+            _ = try? await ssh.helper("fw-cleanup")
+            note(.ok, "Прошивка: роутер снова на связи", host)
+        } else {
+            firmwarePhase = .failed("Роутер не ответил после прошивки. Проверьте питание и Wi‑Fi.")
+        }
+    }
+
+    func cleanupStagedFirmware() async {
+        _ = try? await ssh.helper("fw-cleanup")
+        if case .testOK = firmwarePhase { firmwarePhase = .idle }
+        firmwareLog = ""
     }
 
     // MARK: Diagnostics

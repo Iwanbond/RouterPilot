@@ -32,6 +32,7 @@ struct SystemView: View {
                         BackupCard()
                         MaintenanceCard()
                     }
+                    FirmwareCard()
                     #else
                     MaintenanceCard()
                     #endif

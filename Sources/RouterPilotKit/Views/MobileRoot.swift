@@ -36,7 +36,7 @@ enum MobileRoute: Hashable {
     case devices(DeviceGroup)
     /// One device, by IP address.
     case device(String)
-    case password, leds, rebootSchedule, backup
+    case password, leds, rebootSchedule, backup, firmware
 }
 
 extension Page {
@@ -256,6 +256,12 @@ private struct MobileDestination: View {
         case .backup:
             ScrollView { BackupCard().pagePadding() }
                 .mobileScreen("Резервная копия") {}
+        case .firmware:
+            FirmwareView()
+                .mobileScreen("Прошивка") {
+                    await service.loadSettings()
+                    await service.refreshCapabilities()
+                }
         }
     }
 
@@ -566,6 +572,8 @@ private struct RouterHome: View {
                          icon: "clock.arrow.circlepath", detail: s.map { rebootSummary($0.reboot) })
                 HomeLink(route: .backup, id: "router.backup", title: "Резервная копия", icon: "externaldrive",
                          detail: "Архив всех настроек роутера")
+                HomeLink(route: .firmware, id: "router.firmware", title: "Прошивка", icon: "internaldrive",
+                         detail: firmwareDetail(s))
             }
             Section {
                 HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: "Диагностика",
@@ -590,6 +598,12 @@ private struct RouterHome: View {
         guard r.enabled else { return "Выключена" }
         let day = r.weekday.map { RebootSchedule.weekdays[$0] } ?? "каждый день"
         return "\(day.prefix(1).uppercased() + day.dropFirst()) в \(String(format: "%02d:%02d", r.hour, r.minute))"
+    }
+
+    private func firmwareDetail(_ s: RouterSettings?) -> String {
+        guard let s else { return "OpenWrt Firmware Selector, sysupgrade -T" }
+        let line = [s.openwrtRelease, s.boardName].filter { !$0.isEmpty }.joined(separator: " · ")
+        return line.isEmpty ? "OpenWrt Firmware Selector, sysupgrade -T" : line
     }
 }
 

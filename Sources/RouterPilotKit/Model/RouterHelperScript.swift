@@ -25,7 +25,11 @@ CMD=$1
 # themselves cron|router. Stdin is never written down, and for commands
 # that carry secrets or key files not even the arguments are.
 CMDLOG=/tmp/pilot-cmdlog
-if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
+# Skip the journal for read-only polls: the app hits these every few seconds
+# and would otherwise wash out real actions from the ring buffer.
+case "$CMD" in
+""|cmdlog|status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list) ;;
+*)
 	case "$CMD" in
 		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
 		*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
@@ -35,7 +39,8 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
 		tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
 	fi
-fi
+	;;
+esac
 
 SECRETS=/etc/vpnsplit/secrets
 BLOCK_NFT=/etc/nftables.d/35-pilot-block.nft
@@ -395,11 +400,43 @@ devinfo_refresh() {
 # alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
 # Traffic to the router and inside the LAN is never touched.
 
+# IPv4 LAN prefix for nft "local traffic" exceptions (e.g. 192.168.1.0/24).
+# Live br-lan first, then UCI ipaddr[/prefix] or ipaddr+netmask; /24 last.
+lan_v4_cidr() {
+	n=$(ip -o -4 addr show dev br-lan 2>/dev/null | awk '$3=="inet" {print $4; exit}')
+	[ -n "$n" ] && { echo "$n"; return; }
+	ipaddr=$(uci -q get network.lan.ipaddr)
+	case "$ipaddr" in
+		*/*) [ -n "$ipaddr" ] && { echo "$ipaddr"; return; } ;;
+	esac
+	mask=$(uci -q get network.lan.netmask)
+	if [ -n "$ipaddr" ] && [ -n "$mask" ]; then
+		p=$(echo "$mask" | awk -F. '{
+			n=0
+			for (i=1; i<=4; i++) {
+				v=$i+0
+				if (v==255) n+=8
+				else if (v==254) n+=7
+				else if (v==252) n+=6
+				else if (v==248) n+=5
+				else if (v==240) n+=4
+				else if (v==224) n+=3
+				else if (v==192) n+=2
+				else if (v==128) n+=1
+				else if (v!=0) { print ""; exit }
+			}
+			print n
+		}')
+		[ -n "$p" ] && { echo "$ipaddr/$p"; return; }
+	fi
+	[ -n "$ipaddr" ] && { echo "${ipaddr%.*}.0/24"; return; }
+	echo "192.168.1.0/24"
+}
+
 # The table as an idempotent nft script: re-running it replaces the rules and
 # keeps the "off" set (its members are the cron tick's business).
 ctl_nft() {
-	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
-	net=${lan%.*}.0/24
+	net=$(lan_v4_cidr)
 	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
 	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
 	echo "add table netdev pilot_ctl"
@@ -610,10 +647,12 @@ mac_online() {
 	ip -4 neigh show dev br-lan | awk -v m="$1" 'tolower($3)==m && $NF ~ /^(REACHABLE|DELAY|PROBE)$/ {f=1} END {exit !f}'
 }
 
-# MAC currently behind a LAN address: lease, then ARP, then reservation.
+# MAC currently behind a LAN address: live neigh (dev br-lan so $2==lladdr),
+# then dhcp.leases, then a DHCP reservation. Neigh first so static Wi‑Fi IPs
+# that never appear in leases still resolve.
 mac_of_ip() {
-	m=$(awk -v ip="$1" '$3==ip {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$m" ] || m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	m=$(ip -4 neigh show "$1" dev br-lan 2>/dev/null | awk '$2=="lladdr" {print tolower($3); exit}')
+	[ -n "$m" ] || m=$(awk -v ip="$1" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
 	if [ -z "$m" ]; then
 		i=0
 		while uci -q get dhcp.@host[$i] >/dev/null 2>&1; do
@@ -847,9 +886,10 @@ set-self-model)
 	echo "$code" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$' || { echo "bad model" >&2; exit 1; }
 	cip=${SSH_CLIENT%% *}
 	[ -n "$cip" ] || { echo "no client ip" >&2; exit 1; }
-	mac=$(ip -4 neigh show "$cip" 2>/dev/null | awk -v ip="$cip" 'tolower($1)==tolower(ip) && $2=="lladdr" {print tolower($3); exit}')
-	[ -n "$mac" ] || mac=$(awk -v ip="$cip" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
-	[ -n "$mac" ] && [ ${#mac} -eq 17 ] || { echo "unknown client mac" >&2; exit 1; }
+	# mac_of_ip uses neigh with "dev br-lan" (so $2==lladdr) then leases /
+	# DHCP reservations — works for static Wi‑Fi IPs that never hit dhcp.leases.
+	mac=$(mac_of_ip "$cip")
+	[ -n "$mac" ] || { echo "unknown client mac" >&2; exit 1; }
 	mkdir -p /etc/vpnsplit
 	umask 077
 	{ grep -v "^$mac	" $SELF_MODELS 2>/dev/null; printf '%s\t%s\n' "$mac" "$code"; } > $SELF_MODELS.$$ && mv $SELF_MODELS.$$ $SELF_MODELS
@@ -1466,13 +1506,22 @@ caps)
 	# the radio setup (see caps_key), so the app keeps it between launches.
 	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
+	echo "board_name=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
+	# Shell-out openwrt_release so DISTRIB_* are available without eval.
+	DISTRIB_RELEASE=""; DISTRIB_TARGET=""; DISTRIB_REVISION=""; DISTRIB_ID=""
+	[ -f /etc/openwrt_release ] && . /etc/openwrt_release
+	echo "openwrt_release=$DISTRIB_RELEASE"
+	echo "openwrt_target=$DISTRIB_TARGET"
+	echo "openwrt_revision=$DISTRIB_REVISION"
+	echo "openwrt_id=$DISTRIB_ID"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
 	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
+	command -v sysupgrade >/dev/null 2>&1 && echo "sysupgrade=1" || echo "sysupgrade=0"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
@@ -1759,6 +1808,79 @@ backup)
 	sysupgrade -b $f >/dev/null 2>&1 || { echo "sysupgrade -b failed" >&2; exit 1; }
 	base64 $f
 	rm -f $f
+	;;
+
+# Firmware path is always under /tmp (RAM): never stage images on flash.
+# fw-test runs sysupgrade -T only. fw-apply refuses unless PILOT_ALLOW_LIVE_FLASH=1
+# is set by the app (UserDefaults allowLiveFirmwareFlash); default is dry-run.
+fw-sha)
+	# fw-sha <path> — sha256 of a staged image (verify before -T / apply).
+	img=${1:-/tmp/pilot-fw.bin}
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	sum=$(sha256sum "$img" 2>/dev/null | awk '{print $1}')
+	[ -n "$sum" ] || sum=$(sha256 "$img" 2>/dev/null | awk '{print $NF}')
+	[ -n "$sum" ] || { echo "sha256 unavailable" >&2; exit 1; }
+	echo "sha256=$sum"
+	echo "bytes=$(wc -c < "$img" | tr -d ' ')"
+	;;
+
+fw-test)
+	# fw-test [path] — dry-run only. Never writes flash. Default path /tmp/pilot-fw.bin.
+	img=${1:-/tmp/pilot-fw.bin}
+	case "$img" in
+		/tmp/*) ;;
+		*) echo "image must live under /tmp" >&2; exit 1 ;;
+	esac
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	command -v sysupgrade >/dev/null 2>&1 || { echo "sysupgrade not found" >&2; exit 1; }
+	# -T: test compatibility / metadata; exit non-zero on mismatch.
+	out=$(sysupgrade -T "$img" 2>&1)
+	rc=$?
+	echo "$out" | sed 's/^/log=/'
+	if [ $rc -ne 0 ]; then
+		echo "test=fail" >&2
+		echo "$out" >&2
+		exit 1
+	fi
+	echo "test=ok"
+	echo "board_name=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+	;;
+
+fw-apply)
+	# fw-apply keep|wipe [path]
+	# keep → sysupgrade -c (preserve config); wipe → sysupgrade -n (factory-ish).
+	# HARD GUARD: refuses to flash unless the app exported PILOT_ALLOW_LIVE_FLASH=1.
+	if [ "$PILOT_ALLOW_LIVE_FLASH" != 1 ]; then
+		echo "live flash refused: dry-run guard (set allowLiveFirmwareFlash in app)" >&2
+		exit 1
+	fi
+	mode=$1
+	img=${2:-/tmp/pilot-fw.bin}
+	case "$mode" in keep|wipe) ;; *) echo "mode must be keep or wipe" >&2; exit 1 ;; esac
+	case "$img" in
+		/tmp/*) ;;
+		*) echo "image must live under /tmp" >&2; exit 1 ;;
+	esac
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	command -v sysupgrade >/dev/null 2>&1 || { echo "sysupgrade not found" >&2; exit 1; }
+	# Re-run -T immediately before write; refuse on mismatch.
+	sysupgrade -T "$img" >/tmp/pilot-fw-test.log 2>&1 || {
+		echo "image rejected by sysupgrade -T (mismatch or corrupt)" >&2
+		cat /tmp/pilot-fw-test.log >&2
+		exit 1
+	}
+	# Background like `reboot`: return over SSH, then flash+reboot. App monitors reconnect.
+	if [ "$mode" = keep ]; then
+		( sleep 2; sysupgrade -c "$img" ) >/tmp/pilot-fw-apply.log 2>&1 &
+	else
+		( sleep 2; sysupgrade -n "$img" ) >/tmp/pilot-fw-apply.log 2>&1 &
+	fi
+	echo "apply=started"
+	;;
+
+fw-cleanup)
+	rm -f /tmp/pilot-fw.bin /tmp/pilot-fw-test.log /tmp/pilot-fw.meta
+	echo "cleaned=1"
 	;;
 
 set-mode)
