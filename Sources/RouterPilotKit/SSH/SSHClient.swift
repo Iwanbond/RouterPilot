@@ -25,11 +25,11 @@ enum SSHError: LocalizedError {
     }
 }
 
-/// Runs commands on the router as root. The router runs Dropbear.
+/// Runs commands on the router over SSH. The router usually runs Dropbear.
 ///
-/// Authentication: with no password the router must let root in with a blank
-/// password; with one, password authentication is used. The same code path
-/// works whether or not the router has a password set.
+/// Authentication: with no password the account must allow a blank login;
+/// with one, password authentication is used. Username and port come from the
+/// selected profile (defaults: `root`, 22).
 ///
 /// The connection is kept open and reused: the first call opens the TCP/SSH
 /// session, every following call rides on it and completes in tens of
@@ -37,9 +37,11 @@ enum SSHError: LocalizedError {
 /// once.
 ///
 /// macOS drives the system `ssh` through a control socket; iOS has no
-/// processes and uses the in-process client from RouterPilotSSH.
+/// processes and uses the in-process client from RouterPilotSSH (Citadel).
 struct SSHClient {
     let host: String
+    var port: Int = 22
+    var username: String = "root"
     var password: String? = nil
 
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true) async throws -> SSHResult {
@@ -99,23 +101,27 @@ struct SSHClient {
 #if os(macOS)
 extension SSHClient {
     private var controlPath: String {
-        NSTemporaryDirectory() + "routerpilot-\(host).sock"
+        let safeUser = username.replacingOccurrences(of: "/", with: "_")
+        return NSTemporaryDirectory() + "routerpilot-\(safeUser)@\(host)-\(port).sock"
     }
+
+    private var sshTarget: String { "\(username)@\(host)" }
 
     func dropMaster() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-o", "ControlPath=\(controlPath)", "-O", "exit", "root@\(host)"]
+        p.arguments = ["-o", "ControlPath=\(controlPath)", "-O", "exit", sshTarget]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try? p.run()
         p.waitUntilExit()
     }
 
-    static func forgetHostKey(_ host: String) {
+    static func forgetHostKey(_ host: String, port: Int = 22) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
-        p.arguments = ["-R", host]
+        // OpenSSH known_hosts uses [host]:port when port ≠ 22.
+        p.arguments = ["-R", port == 22 ? host : "[\(host)]:\(port)"]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try? p.run()
@@ -145,6 +151,7 @@ extension SSHClient {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
                 var args: [String] = [
+                    "-p", "\(port)",
                     "-o", "ConnectTimeout=\(connectTimeout)",
                     "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "LogLevel=ERROR",
@@ -164,7 +171,7 @@ extension SSHClient {
                 } else {
                     args += ["-o", "BatchMode=yes"]
                 }
-                args += ["root@\(host)", command]
+                args += [sshTarget, command]
                 p.arguments = args
                 p.environment = env
                 let outPipe = Pipe()
@@ -206,15 +213,15 @@ extension SSHClient {
 #else
 extension SSHClient {
     func dropMaster() {
-        SSHSessionPool.shared.drop(host: host)
+        SSHSessionPool.shared.drop(host: host, port: port, username: username)
     }
 
     static func dropAllConnections() {
         SSHSessionPool.shared.dropAll()
     }
 
-    static func forgetHostKey(_ host: String) {
-        SSHSessionPool.forgetHostKey(host: host)
+    static func forgetHostKey(_ host: String, port: Int = 22) {
+        SSHSessionPool.forgetHostKey(host: host, port: port)
     }
 
     /// Transport failures come back as exit code 255 with an OpenSSH-style
@@ -223,6 +230,8 @@ extension SSHClient {
         do {
             let r = try await SSHSessionPool.shared.run(
                 host: host,
+                port: port,
+                username: username,
                 password: password,
                 command: command,
                 stdin: stdin,

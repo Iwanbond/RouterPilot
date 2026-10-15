@@ -34,6 +34,8 @@ public final class SSHSessionPool: @unchecked Sendable {
 
     private struct Key: Hashable {
         let host: String
+        let port: Int
+        let username: String
         let password: String?
     }
 
@@ -44,13 +46,20 @@ public final class SSHSessionPool: @unchecked Sendable {
 
     public func run(
         host: String,
+        port: Int = 22,
+        username: String = "root",
         password: String?,
         command: String,
         stdin: Data? = nil,
         connectTimeout: Int = 6,
         timeout: Int = 90
     ) async throws -> SSHExecResult {
-        let key = Key(host: host, password: password?.isEmpty == false ? password : nil)
+        let key = Key(
+            host: host,
+            port: port,
+            username: username,
+            password: password?.isEmpty == false ? password : nil
+        )
         let conn = try await connection(for: key, connectTimeout: connectTimeout)
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
@@ -61,10 +70,14 @@ public final class SSHSessionPool: @unchecked Sendable {
         }
     }
 
-    /// Closes every connection to `host`.
-    public func drop(host: String) {
+    /// Closes connections matching host (and optional port/username).
+    public func drop(host: String, port: Int? = nil, username: String? = nil) {
         let victims: [Task<Connection, Error>] = lock.withLock {
-            let keys = entries.keys.filter { $0.host == host }
+            let keys = entries.keys.filter { k in
+                k.host == host
+                    && (port == nil || k.port == port)
+                    && (username == nil || k.username == username)
+            }
             return keys.compactMap { entries.removeValue(forKey: $0) }
         }
         for t in victims {
@@ -83,15 +96,23 @@ public final class SSHSessionPool: @unchecked Sendable {
     }
 
     /// Forgets the pinned host key, e.g. after the router was reflashed.
-    public static func forgetHostKey(host: String) {
-        UserDefaults.standard.removeObject(forKey: HostKeyPinning.defaultsKey(host))
+    public static func forgetHostKey(host: String, port: Int = 22) {
+        UserDefaults.standard.removeObject(forKey: HostKeyPinning.defaultsKey(host, port: port))
     }
 
     private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
         for _ in 0..<2 {
             let task: Task<Connection, Error> = lock.withLock {
                 if let t = entries[key] { return t }
-                let t = Task { try await Connection.open(host: key.host, password: key.password, connectTimeout: connectTimeout) }
+                let t = Task {
+                    try await Connection.open(
+                        host: key.host,
+                        port: key.port,
+                        username: key.username,
+                        password: key.password,
+                        connectTimeout: connectTimeout
+                    )
+                }
                 entries[key] = t
                 return t
             }
@@ -145,13 +166,19 @@ final class Connection: @unchecked Sendable {
         self.handler = handler
     }
 
-    static func open(host: String, password: String?, connectTimeout: Int) async throws -> Connection {
+    static func open(
+        host: String,
+        port: Int,
+        username: String,
+        password: String?,
+        connectTimeout: Int
+    ) async throws -> Connection {
         let loop = MultiThreadedEventLoopGroup.singleton.next()
         let authenticated = loop.makePromise(of: Void.self)
 
         var config = SSHClientConfiguration(
-            userAuthDelegate: SingleShotAuth(password: password),
-            serverAuthDelegate: HostKeyPinning(host: host)
+            userAuthDelegate: SingleShotAuth(username: username, password: password),
+            serverAuthDelegate: HostKeyPinning(host: host, port: port)
         )
         // Dropbear on OpenWrt offers chacha20-poly1305 and aes-ctr only.
         config.transportProtectionSchemes.append(AES128CTR.self)
@@ -172,7 +199,7 @@ final class Connection: @unchecked Sendable {
                         ])
                     }
                 }
-                .connect(host: host, port: 22)
+                .connect(host: host, port: port)
                 .get()
         } catch {
             authenticated.fail(error)
@@ -341,10 +368,12 @@ private final class ExecHandler: ChannelInboundHandler {
 /// rejection ends the handshake with "Permission denied" instead of leaving
 /// the connection hanging, which is what NIOSSH does on a nil offer.
 private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
+    private let username: String
     private let password: String?
     private var offered = false
 
-    init(password: String?) {
+    init(username: String, password: String?) {
+        self.username = username
         self.password = password
     }
 
@@ -362,9 +391,9 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
                 nextChallengePromise.fail(SSHTransportError.auth)
                 return
             }
-            nextChallengePromise.succeed(.init(username: "root", serviceName: "", offer: .password(.init(password: password))))
+            nextChallengePromise.succeed(.init(username: username, serviceName: "", offer: .password(.init(password: password))))
         } else {
-            nextChallengePromise.succeed(.init(username: "root", serviceName: "", offer: .none))
+            nextChallengePromise.succeed(.init(username: username, serviceName: "", offer: .none))
         }
     }
 }
@@ -372,16 +401,20 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
 /// Trust on first use, like `StrictHostKeyChecking=accept-new`.
 private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     private let host: String
+    private let port: Int
 
-    init(host: String) {
+    init(host: String, port: Int) {
         self.host = host
+        self.port = port
     }
 
-    static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
+    static func defaultsKey(_ host: String, port: Int) -> String {
+        port == 22 ? "sshHostKey.\(host)" : "sshHostKey.[\(host)]:\(port)"
+    }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let presented = String(openSSHPublicKey: hostKey)
-        let key = Self.defaultsKey(host)
+        let key = Self.defaultsKey(host, port: port)
         if let known = UserDefaults.standard.string(forKey: key), known != presented {
             validationCompletePromise.fail(SSHTransportError(
                 kind: .hostKey,
