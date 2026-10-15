@@ -28,9 +28,25 @@ struct KeyApplyResult {
 @MainActor
 @Observable
 public final class RouterService {
-    var host: String = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1" {
-        didSet { UserDefaults.standard.set(host, forKey: "routerHost") }
+    /// Multi-router store. Z6 binds a selector to `profiles` / `selectProfile`.
+    let deviceManager = DeviceManager()
+
+    /// Host of the selected profile (ConnectView and legacy call sites).
+    var host: String {
+        get { deviceManager.selected.endpoint.host }
+        set { deviceManager.updateSelectedHost(newValue) }
     }
+
+    /// SSH/HTTPS endpoint of the selected profile.
+    var selectedEndpoint: RouterEndpoint { deviceManager.selected.endpoint }
+
+    /// Saved routers for the Z6 profile selector.
+    var profiles: [RouterProfile] { deviceManager.profiles }
+
+    var selectedProfileID: UUID { deviceManager.selectedID }
+
+    var selectedProfile: RouterProfile { deviceManager.selected }
+
     var connection: ConnectionState = .disconnected
     /// Set when the router refused a blank login: the Connect page asks for one.
     var needsPassword = false
@@ -88,7 +104,17 @@ public final class RouterService {
     private var previousStats: StatsSample?
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
-    private var ssh: SSHClient { SSHClient(host: host, password: password) }
+    /// Live transport for the selected profile (SSH today; HTTPS seam throws).
+    private var transport: any RouterTransport {
+        let ep = deviceManager.selected.endpoint
+        switch ep.kind {
+        case .ssh:
+            return SSHTransport(endpoint: ep, password: password)
+        case .https:
+            return UbusHTTPSTransport(endpoint: ep, password: password)
+        }
+    }
+
     private var backgroundedAt: Date?
 
     /// Last answers on disk, so pages show data before the router replies.
@@ -106,9 +132,62 @@ public final class RouterService {
     public init() {}
 
     public func start() async {
-        if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        if password == nil, rememberPassword {
+            password = Keychain.password(forProfile: deviceManager.selectedID)
+        }
         restoreCache()
         await connect()
+    }
+
+    // MARK: - Profile API (Z6 selector)
+
+    /// Switches the active router. Drops the old session and reconnects.
+    func selectProfile(_ id: UUID, reconnect: Bool = true) async {
+        guard id != deviceManager.selectedID else { return }
+        disconnect()
+        deviceManager.select(id)
+        password = rememberPassword ? Keychain.password(forProfile: id) : nil
+        cacheHost = ""
+        restoreCache()
+        if reconnect { await connect() }
+    }
+
+    @discardableResult
+    func addProfile(
+        name: String? = nil,
+        host: String,
+        port: Int = 22,
+        username: String = "root",
+        kind: RouterTransportKind = .ssh
+    ) -> RouterProfile {
+        deviceManager.addProfile(name: name, host: host, port: port, username: username, kind: kind)
+    }
+
+    func renameProfile(_ id: UUID, to name: String) {
+        deviceManager.rename(id, to: name)
+    }
+
+    @discardableResult
+    func removeProfile(_ id: UUID) async -> Bool {
+        let wasSelected = id == deviceManager.selectedID
+        guard deviceManager.remove(id) else { return false }
+        if wasSelected {
+            password = rememberPassword ? Keychain.password(forProfile: deviceManager.selectedID) : nil
+            cacheHost = ""
+            restoreCache()
+            await connect()
+        }
+        return true
+    }
+
+    /// Updates SSH user/port (or transport kind) on the selected profile.
+    func updateSelectedEndpoint(
+        host: String? = nil,
+        port: Int? = nil,
+        username: String? = nil,
+        kind: RouterTransportKind? = nil
+    ) {
+        deviceManager.updateSelectedEndpoint(host: host, port: port, username: username, kind: kind)
     }
 
     /// Fills the pages from the last session with this router.
@@ -162,7 +241,7 @@ public final class RouterService {
     /// dropped long ago; requests riding on it would hang until keepalives
     /// give up. Open a fresh one, giving Wi‑Fi a few seconds to come back.
     public func didWake() async {
-        ssh.dropMaster()
+        transport.dropMaster()
         await resumeAfterPause(attempts: 4)
     }
 
@@ -188,7 +267,7 @@ public final class RouterService {
 
     /// The router was reflashed or replaced: trust the key it presents now.
     func trustNewHostKey() async {
-        SSHClient.forgetHostKey(host)
+        SSHClient.forgetHostKey(host, port: selectedEndpoint.port)
         hostKeyChanged = false
         note(.info, "Ключ роутера \(host) сброшен", "новый ключ будет запомнен при подключении")
         await connect()
@@ -211,21 +290,23 @@ public final class RouterService {
         hostKeyChanged = false
         pollFailures = 0
         if let typed { password = typed.isEmpty ? nil : typed }
-        if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        if password == nil, rememberPassword {
+            password = Keychain.password(forProfile: deviceManager.selectedID)
+        }
         do {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
-            var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            var r = try await transport.exec(install, stdin: Data(RouterHelperScript.text.utf8), connectTimeout: 6, retry: true)
             if r.authFailed, password != nil {
                 // Stored password is stale or the router currently has none.
                 // Blank login is only a session fallback — keep the Keychain
                 // copy so the user can type the same password again.
-                let blank = SSHClient(host: host, password: nil)
-                let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
+                let blank = SSHTransport(endpoint: selectedEndpoint, password: nil)
+                let r2 = try await blank.exec(install, stdin: Data(RouterHelperScript.text.utf8), connectTimeout: 6, retry: true)
                 if r2.ok { password = nil; r = r2 }
             }
             if r.authFailed {
                 needsPassword = true
-                if password != nil { Keychain.delete(for: host) }
+                if password != nil { Keychain.delete(forProfile: deviceManager.selectedID) }
                 password = nil
                 connection = .failed("Роутер требует пароль.")
                 note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
@@ -240,7 +321,11 @@ public final class RouterService {
                 throw SSHError.failed(friendly(r.err))
             }
             if let pw = password {
-                if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+                if rememberPassword {
+                    Keychain.save(pw, forProfile: deviceManager.selectedID)
+                } else {
+                    Keychain.delete(forProfile: deviceManager.selectedID)
+                }
             }
             connection = .connected
             note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
@@ -272,24 +357,28 @@ public final class RouterService {
         let title = new.isEmpty ? "Пароль роутера снят" : (settings?.passwordSet == true ? "Пароль роутера изменён" : "Пароль роутера установлен")
         let ok = await busy(title, new.isEmpty ? "Снимаю пароль…" : "Ставлю пароль…") {
             let payload = old + "\n" + new + "\n"
-            _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
+            _ = try await transport.helper("set-password", stdin: Data(payload.utf8))
         }
         guard ok else { return false }
-        ssh.dropMaster()
+        transport.dropMaster()
         password = new.isEmpty ? nil : new
-        if let pw = password, rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+        if let pw = password, rememberPassword {
+            Keychain.save(pw, forProfile: deviceManager.selectedID)
+        } else {
+            Keychain.delete(forProfile: deviceManager.selectedID)
+        }
         await loadSettings(force: true)
         return true
     }
 
     func forgetPassword() {
-        Keychain.delete(for: host)
+        Keychain.delete(forProfile: deviceManager.selectedID)
         note(.info, "Сохранённый пароль удалён", "при следующем запуске приложение спросит его снова")
     }
 
     func disconnect() {
         stopPolling()
-        ssh.dropMaster()
+        transport.dropMaster()
         connection = .disconnected
         status = nil
         settings = nil
@@ -315,7 +404,7 @@ public final class RouterService {
     }
 
     private func sampleStats() async {
-        guard let out = try? await ssh.helper("stats"), let s = StatsSample.parse(out) else { return }
+        guard let out = try? await transport.helper("stats"), let s = StatsSample.parse(out) else { return }
         defer { previousStats = s; latestStats = s }
         guard let p = previousStats else { return }
         let dt = s.time.timeIntervalSince(p.time)
@@ -343,7 +432,7 @@ public final class RouterService {
 
     func loadUsage() async {
         do {
-            let out = try await ssh.helper("usage")
+            let out = try await transport.helper("usage")
             let parts = out.components(separatedBy: "\n---\n")
             guard parts.count == 2 else { throw SSHError.failed("vnstat вернул неожиданный ответ") }
             usage = UsageReport.parse(daily: Data(parts[0].utf8), monthly: Data(parts[1].utf8))
@@ -388,7 +477,7 @@ public final class RouterService {
     func refresh() async {
         guard connection != .disconnected else { return }
         do {
-            let out = try await ssh.helper("status")
+            let out = try await transport.helper("status")
             status = RouterStatus.parse(out)
             lastRefresh = Date()
             remember("status", out)
@@ -427,8 +516,8 @@ public final class RouterService {
 
     private func fetchSplit() async {
         do {
-            async let d = ssh.helper("devices")
-            async let dom = ssh.helper("domains")
+            async let d = transport.helper("devices")
+            async let dom = transport.helper("domains")
             async let info: Void = refreshDeviceInfo()
             let devText = try await d, domText = try await dom
             await info
@@ -454,7 +543,7 @@ public final class RouterService {
     /// SSH peer's LAN MAC (`set-self-model`). No-op on the simulator.
     private func reportSelfModel() async {
         guard let code = SelfDevice.modelCode else { return }
-        _ = try? await ssh.helper("set-self-model", code)
+        _ = try? await transport.helper("set-self-model", code)
     }
 
     /// Re-reads `device-info` at most once a minute; the router itself asks
@@ -462,7 +551,7 @@ public final class RouterService {
     private func refreshDeviceInfo(force: Bool = false) async {
         if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
         deviceInfoAt = Date()
-        guard let out = try? await ssh.helper("device-info") else { deviceInfoAt = nil; return }
+        guard let out = try? await transport.helper("device-info") else { deviceInfoAt = nil; return }
         applyDeviceInfo(out)
         remember("device-info", out)
     }
@@ -478,7 +567,7 @@ public final class RouterService {
     func setVendorHook(_ on: Bool) async {
         _ = await busy(on ? "Класс DHCP устройств: запоминать" : "Класс DHCP устройств: не запоминать",
                        on ? "Ставлю обработчик DHCP…" : "Убираю обработчик DHCP…") {
-            _ = try await ssh.helper("set-vendor-hook", on ? "on" : "off")
+            _ = try await transport.helper("set-vendor-hook", on ? "on" : "off")
             await refreshDeviceInfo(force: true)
         }
     }
@@ -487,7 +576,7 @@ public final class RouterService {
 
     func loadLimits() async {
         do {
-            limits = DeviceLimitsState.parse(try await ssh.helper("ctl-list"))
+            limits = DeviceLimitsState.parse(try await transport.helper("ctl-list"))
         } catch {
             fail("Ограничения устройств", error)
         }
@@ -497,7 +586,7 @@ public final class RouterService {
     func setLimits(_ l: DeviceLimits, name: String) async {
         let body = l.isEmpty ? "clear=1\n" : l.body
         _ = await busy(l.isEmpty ? "\(name): ограничения сняты" : "\(name): ограничения сохранены", "Сохраняю ограничения…") {
-            _ = try await ssh.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
+            _ = try await transport.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
             await loadLimits()
         }
     }
@@ -505,7 +594,7 @@ public final class RouterService {
     /// Lifts every device limit at once.
     func clearAllLimits() async {
         _ = await busy("Все ограничения устройств сняты", "Снимаю ограничения…") {
-            _ = try await ssh.helper("ctl-clear")
+            _ = try await transport.helper("ctl-clear")
             await loadLimits()
         }
     }
@@ -538,7 +627,7 @@ public final class RouterService {
         for x in d { body += "direct=\(x)\n" }
         for x in v { body += "vpn=\(x)\n" }
         _ = await busy("Домены: напрямую \(d.count), через VPN \(v.count)", "Сохраняю списки доменов…") {
-            _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+            _ = try await transport.helper("set-domains", stdin: Data(body.utf8))
             domains = d
             vpnDomains = v
         }
@@ -548,7 +637,7 @@ public final class RouterService {
 
     func loadDNS() async {
         do {
-            let out = try await ssh.helper("dns")
+            let out = try await transport.helper("dns")
             dns = DNSSettings.parse(out)
             remember("dns", out)
         } catch {
@@ -559,7 +648,7 @@ public final class RouterService {
     func saveDNS(ru: [String], global: [String]) async {
         let body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
         _ = await busy("DNS: российские \(ru.count), глобальные \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
-            _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
+            _ = try await transport.helper("set-dns", stdin: Data(body.utf8))
             await loadDNS()
             await refresh()
         }
@@ -571,7 +660,7 @@ public final class RouterService {
         if let idx { devices[idx].bypass = on }
         let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через VPN"
         let ok = await busy(title, on ? "Пускаю \(device.ip) напрямую…" : "Возвращаю \(device.ip) в туннель…") {
-            let out = try await ssh.helper("set-bypass", device.ip, on ? "on" : "off")
+            let out = try await transport.helper("set-bypass", device.ip, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "они переоткроются уже по новому пути")
             }
@@ -590,11 +679,11 @@ public final class RouterService {
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
         _ = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится") {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+                _ = try? await transport.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
-            let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
+            let r = try await transport.exec(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
             await loadKeys()
@@ -610,7 +699,7 @@ public final class RouterService {
         let remote = "/etc/vpnsplit/secrets/\(base).conf"
         _ = await busy("Сохранена конфигурация «\(base)»", "Сохраняю конфигурацию на роутер…") {
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(SSHClient.quote(remote)) && echo ok"
-            let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
+            let r = try await transport.exec(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             await loadKeys()
         }
@@ -618,7 +707,7 @@ public final class RouterService {
 
     func loadKeys() async {
         do {
-            savedKeys = SavedKey.parse(try await ssh.helper("keys"))
+            savedKeys = SavedKey.parse(try await transport.helper("keys"))
         } catch {
             fail("Список сохранённых конфигураций", error)
         }
@@ -630,9 +719,9 @@ public final class RouterService {
         _ = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится") {
             // Keep the current config retrievable before replacing it.
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
+                _ = try? await transport.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
             }
-            let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
+            let out = try await transport.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             await loadKeys()
             await refresh()
@@ -641,14 +730,14 @@ public final class RouterService {
 
     func deleteKey(_ key: SavedKey) async {
         _ = await busy("Удалить «\(key.title)»", "Удаляю конфигурацию…") {
-            _ = try await ssh.helper("delete-key", key.file)
+            _ = try await transport.helper("delete-key", key.file)
             await loadKeys()
         }
     }
 
     func restartTunnel(_ iface: String) async {
         _ = await busy("Перезапуск \(iface)", "Перезапускаю туннель \(iface)…") {
-            let out = try await ssh.helper("restart-tunnel", iface)
+            let out = try await transport.helper("restart-tunnel", iface)
             let age = Int(out.split(separator: "=").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? -1
             note(.info, "\(iface) после перезапуска", age >= 0 && age < 180 ? "рукопожатие есть" : "рукопожатия пока нет")
             await refresh()
@@ -660,7 +749,7 @@ public final class RouterService {
         if let idx { devices[idx].blocked = on }
         let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
         let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
-            let out = try await ssh.helper("set-block", device.ip, device.mac.isEmpty ? "-" : device.mac, on ? "on" : "off")
+            let out = try await transport.helper("set-block", device.ip, device.mac.isEmpty ? "-" : device.mac, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
             }
@@ -674,7 +763,7 @@ public final class RouterService {
     func forgetDevice(_ device: LANDevice) async {
         let title = "\(device.displayName) (\(device.ip)) забыто"
         let work: () async throws -> Void = { [self] in
-            let out = try await ssh.helper("forget-device", device.mac.isEmpty ? "-" : device.mac, device.ip)
+            let out = try await transport.helper("forget-device", device.mac.isEmpty ? "-" : device.mac, device.ip)
             if out.contains("direct-kept") {
                 note(.info, "Адрес \(device.ip) оставлен в списке «напрямую»", "его уже занимает другое устройство")
             }
@@ -703,7 +792,7 @@ public final class RouterService {
 
     func migrateBlocks() async {
         _ = await busy("Блокировки переведены на MAC-адреса", "Перевожу блокировки на MAC-адреса…") {
-            let out = try await ssh.helper("migrate-block")
+            let out = try await transport.helper("migrate-block")
             if out.contains("kept="), !out.contains("kept=0") {
                 note(.info, "Часть блокировок осталась по IP", "для этих адресов роутер не знает MAC")
             }
@@ -717,7 +806,7 @@ public final class RouterService {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = n.isEmpty ? "\(device.ip): своё имя убрано" : "\(device.ip) → «\(n)»"
         _ = await busy(title, "Сохраняю имя устройства…") {
-            _ = try await ssh.helper("set-alias", device.mac, n)
+            _ = try await transport.helper("set-alias", device.mac, n)
             if let i = devices.firstIndex(where: { $0.ip == device.ip }) { devices[i].alias = n }
         }
     }
@@ -742,7 +831,7 @@ public final class RouterService {
 
     func loadJournal() async {
         do {
-            journal = try await ssh.helper("journal")
+            journal = try await transport.helper("journal")
         } catch {
             fail("Журнал сторожа", error)
         }
@@ -750,7 +839,7 @@ public final class RouterService {
 
     func restartWatchdog() async {
         _ = await busy("Перезапуск сторожа", "Перезапускаю сторож…") {
-            _ = try await ssh.helper("restart-watchdog")
+            _ = try await transport.helper("restart-watchdog")
             try? await Task.sleep(for: .seconds(2))
             await loadJournal()
             await refresh()
@@ -785,11 +874,12 @@ public final class RouterService {
 
     private func fetchSettings(refreshCaps: Bool) async {
         do {
-            let text = try await ssh.helper("settings")
+            let text = try await transport.helper("settings")
             if refreshCaps || capsText.isEmpty || Self.value("caps_key", in: text) != Self.value("caps_key", in: capsText) {
-                capsText = try await ssh.helper("caps")
+                capsText = try await transport.helper("caps")
                 capsUpdatedAt = Date()
                 remember("caps", capsText)
+                deviceManager.setLastCaps(capsText)
             }
             settings = RouterSettings.parse(text + "\n" + capsText)
             settingsLoadedAt = Date()
@@ -806,7 +896,7 @@ public final class RouterService {
 
     func setMode(_ mode: PathMode) async {
         _ = await busy("Режим: \(mode.title)", "Переключаю режим… сторож перезапустится") {
-            _ = try await ssh.helper("set-mode", mode.rawValue)
+            _ = try await transport.helper("set-mode", mode.rawValue)
             settings?.mode = mode
             try? await Task.sleep(for: .seconds(2))
             await refresh()
@@ -823,7 +913,7 @@ public final class RouterService {
         body += "hidden=\(radio.hidden ? 1 : 0)\n"
         body += "txpower=\(radio.txpower)\n"
         _ = await guarded(["wireless"], "Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
-            _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
+            _ = try await transport.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
             await loadSettings(force: true)
         }
@@ -836,7 +926,7 @@ public final class RouterService {
     /// Read-only, clients notice nothing.
     func loadAir(seconds: Int = 2) async {
         do {
-            let out = try await ssh.helper("wifi-air", String(min(max(seconds, 1), 10)))
+            let out = try await transport.helper("wifi-air", String(min(max(seconds, 1), 10)))
             air = WiFiAir.parse(out)
             remember("wifi-air", out)
         } catch {
@@ -851,7 +941,7 @@ public final class RouterService {
     func scanAir(radio: Int) async {
         let band = air?.radios.first { $0.id == radio }?.bandTitle ?? "Wi‑Fi"
         _ = await busy("Сканирование эфира \(band)", "Сканирую каналы \(band)… связь может на миг прерваться") {
-            _ = try await ssh.helper("wifi-scan", String(radio))
+            _ = try await transport.helper("wifi-scan", String(radio))
             await loadAir(seconds: 1)
         }
     }
@@ -868,7 +958,7 @@ public final class RouterService {
             title += ", \(width) МГц"
         }
         _ = await guarded(["wireless"], title, "Переключаю канал… устройства на миг отключатся от Wi‑Fi") {
-            _ = try await ssh.helper("set-wifi", String(radio), stdin: Data(body.utf8))
+            _ = try await transport.helper("set-wifi", String(radio), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
             await loadSettings(force: true)
         }
@@ -893,7 +983,7 @@ public final class RouterService {
             return
         }
         _ = await guarded(["system"], "Имя роутера: \(name)", "Меняю имя роутера…") {
-            _ = try await ssh.helper("set-hostname", name)
+            _ = try await transport.helper("set-hostname", name)
             await loadSettings(force: true)
             await refresh()
         }
@@ -901,14 +991,14 @@ public final class RouterService {
 
     func setTimeZone(_ tz: TimeZoneChoice) async {
         _ = await busy("Часовой пояс: \(tz.title)", "Меняю часовой пояс…") {
-            _ = try await ssh.helper("set-timezone", tz.zonename, tz.tz)
+            _ = try await transport.helper("set-timezone", tz.zonename, tz.tz)
             await loadSettings(force: true)
         }
     }
 
     func setWatchdogEnabled(_ on: Bool) async {
         _ = await busy(on ? "Сторож включён" : "Сторож выключен", on ? "Включаю сторож…" : "Выключаю сторож…") {
-            _ = try await ssh.helper("set-watchdog", on ? "on" : "off")
+            _ = try await transport.helper("set-watchdog", on ? "on" : "off")
             try? await Task.sleep(for: .seconds(1))
             await loadSettings(force: true)
             await refresh()
@@ -917,7 +1007,7 @@ public final class RouterService {
 
     func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
         _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
-            _ = try await ssh.helper("set-watchdog-params", String(interval), String(fails), String(oks))
+            _ = try await transport.helper("set-watchdog-params", String(interval), String(fails), String(oks))
             await loadSettings(force: true)
         }
     }
@@ -926,7 +1016,7 @@ public final class RouterService {
 
     func loadLeases() async {
         do {
-            let out = try await ssh.helper("leases")
+            let out = try await transport.helper("leases")
             leases = StaticLease.parse(out)
             remember("leases", out)
         } catch {
@@ -936,28 +1026,28 @@ public final class RouterService {
 
     func addLease(name: String, mac: String, ip: String) async {
         _ = await busy("\(name): закреплён адрес \(ip)", "Закрепляю адрес…") {
-            _ = try await ssh.helper("set-name", ip, mac, name)
+            _ = try await transport.helper("set-name", ip, mac, name)
             await loadLeases()
         }
     }
 
     func deleteLease(_ lease: StaticLease) async {
         _ = await guarded(["dhcp"], "\(lease.name): адрес \(lease.ip) больше не закреплён", "Снимаю закрепление…") {
-            _ = try await ssh.helper("delete-lease", lease.mac)
+            _ = try await transport.helper("delete-lease", lease.mac)
             await loadLeases()
         }
     }
 
     func setDHCP(start: Int, limit: Int, lease: String) async {
         _ = await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
-            _ = try await ssh.helper("set-dhcp", String(start), String(limit), lease)
+            _ = try await transport.helper("set-dhcp", String(start), String(limit), lease)
             await loadSettings(force: true)
         }
     }
 
     func setUPnP(_ on: Bool) async {
         _ = await guarded(["upnpd"], on ? "UPnP включён" : "UPnP выключен", on ? "Включаю UPnP…" : "Выключаю UPnP…") {
-            _ = try await ssh.helper("set-upnp", on ? "on" : "off")
+            _ = try await transport.helper("set-upnp", on ? "on" : "off")
             await loadSettings(force: true)
         }
     }
@@ -966,7 +1056,7 @@ public final class RouterService {
 
     func loadAdblock() async {
         do {
-            let out = try await ssh.helper("adblock")
+            let out = try await transport.helper("adblock")
             adblock = AdblockStatus.parse(out)
             remember("adblock", out)
         } catch {
@@ -978,7 +1068,7 @@ public final class RouterService {
         let body = lists.sorted().map(String.init).joined(separator: "\n") + "\n"
         let title = enabled ? "Блокировка рекламы: включена, списков \(lists.count)" : "Блокировка рекламы выключена"
         _ = await busy(title, enabled ? "Скачиваю списки и перезапускаю DNS… это может занять минуту" : "Выключаю блокировку рекламы…") {
-            _ = try await ssh.helper("set-adblock", enabled ? "on" : "off", stdin: Data(body.utf8))
+            _ = try await transport.helper("set-adblock", enabled ? "on" : "off", stdin: Data(body.utf8))
             await loadAdblock()
         }
     }
@@ -987,7 +1077,7 @@ public final class RouterService {
 
     func setLEDs(_ on: Bool) async {
         _ = await busy(on ? "Индикаторы включены" : "Индикаторы погашены", on ? "Включаю индикаторы…" : "Гашу индикаторы…") {
-            _ = try await ssh.helper("set-leds", on ? "on" : "off")
+            _ = try await transport.helper("set-leds", on ? "on" : "off")
             await loadSettings(force: true)
         }
     }
@@ -997,7 +1087,7 @@ public final class RouterService {
         let when = s.weekday.map { "каждое \(RebootSchedule.weekdays[$0])" } ?? "каждый день"
         let title = s.enabled ? "Плановая перезагрузка: \(when) в \(String(format: "%02d:%02d", s.hour, s.minute))" : "Плановая перезагрузка выключена"
         _ = await busy(title, "Сохраняю расписание…") {
-            _ = try await ssh.helper(["set-reboot-schedule"] + args)
+            _ = try await transport.helper(["set-reboot-schedule"] + args)
             await loadSettings(force: true)
         }
     }
@@ -1006,7 +1096,7 @@ public final class RouterService {
     func downloadBackup() async -> Data? {
         var data: Data?
         _ = await busy("Резервная копия настроек", "Собираю архив настроек на роутере…") {
-            let out = try await ssh.helper("backup")
+            let out = try await transport.helper("backup")
             guard let d = Data(base64Encoded: out.replacingOccurrences(of: "\n", with: "")), !d.isEmpty else {
                 throw SSHError.failed("Роутер вернул пустой архив.")
             }
@@ -1025,7 +1115,7 @@ public final class RouterService {
             return nil
         }
         do {
-            let out = try await ssh.helper(["diag", kind, h] + (via.isEmpty ? [] : [via]))
+            let out = try await transport.helper(["diag", kind, h] + (via.isEmpty ? [] : [via]))
             note(.info, "Диагностика: \(kind) \(h)" + (via.isEmpty ? "" : " через \(via)"), "")
             return out
         } catch {
@@ -1041,17 +1131,17 @@ public final class RouterService {
 
     func restartWiFi() async {
         _ = await busy("Перезапуск Wi‑Fi", "Перезапускаю Wi‑Fi…") {
-            _ = try await ssh.helper("restart-wifi")
+            _ = try await transport.helper("restart-wifi")
         }
     }
 
     func rebootRouter() async {
         let ok = await busy("Перезагрузка роутера", "Отправляю команду перезагрузки…") {
-            _ = try await ssh.helper("reboot")
+            _ = try await transport.helper("reboot")
         }
         guard ok else { return }
         stopPolling()
-        ssh.dropMaster()
+        transport.dropMaster()
         status = nil
         settings = nil
         connection = .connecting
@@ -1060,7 +1150,7 @@ public final class RouterService {
         defer { isBusy = false; busyText = "" }
         try? await Task.sleep(for: .seconds(25))
         for _ in 0..<20 {
-            let probe = try? await ssh.run("echo up", connectTimeout: 4, retry: false)
+            let probe = try? await transport.exec("echo up", connectTimeout: 4, retry: false)
             if probe?.ok == true { break }
             try? await Task.sleep(for: .seconds(5))
         }
@@ -1079,7 +1169,7 @@ public final class RouterService {
         var armed = false
         var dropped = false
         let ok = await busy(title, text) {
-            _ = try await ssh.helper(["safe-arm", String(Self.confirmSeconds)] + configs, stdin: Data((title + "\n").utf8))
+            _ = try await transport.helper(["safe-arm", String(Self.confirmSeconds)] + configs, stdin: Data((title + "\n").utf8))
             armed = true
             do {
                 try await work()
@@ -1092,7 +1182,7 @@ public final class RouterService {
             await syncPending(attempts: dropped ? 10 : 1)
         } else if armed {
             // The router rejected the values before changing anything.
-            if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
+            if wasPending { await syncPending(attempts: 1) } else { _ = try? await transport.helper("safe-rollback") }
         }
         return ok
     }
@@ -1101,7 +1191,7 @@ public final class RouterService {
     /// connection comes back after a change.
     func syncPending(attempts: Int) async {
         for i in 0..<max(attempts, 1) {
-            if let out = try? await ssh.helper("safe-status") {
+            if let out = try? await transport.helper("safe-status") {
                 let now = PendingChange.parse(out)
                 if now == nil, let old = pendingConfirm {
                     // Settled while we were away: rolled back on timeout, or
@@ -1121,7 +1211,7 @@ public final class RouterService {
     func confirmPending() async {
         guard let p = pendingConfirm else { return }
         let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
-            let out = try await ssh.helper("safe-confirm")
+            let out = try await transport.helper("safe-confirm")
             if out.contains("nothing pending") {
                 throw SSHError.failed("Не успели: роутер уже вернул прежние настройки.")
             }
@@ -1133,7 +1223,7 @@ public final class RouterService {
     func revertPending() async {
         guard let p = pendingConfirm else { return }
         _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
-            _ = try await ssh.helper("safe-rollback")
+            _ = try await transport.helper("safe-rollback")
         }
         setPending(nil)
         await reloadAfterRollback()
