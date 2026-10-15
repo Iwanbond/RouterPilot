@@ -260,9 +260,10 @@ struct DeviceScreen: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
-    /// Product photos are the hero of the header (phone width ~400 pt); SF Symbol fallback stays in a smaller circle.
-    @ScaledMetric(relativeTo: .largeTitle) private var picture: CGFloat = 220
-    @ScaledMetric(relativeTo: .largeTitle) private var symbolBadge: CGFloat = 72
+    /// CoreTypes PNGs carry empty padding; a short frame + scaledToFill crops it so the device sits under the nav bar.
+    @ScaledMetric(relativeTo: .largeTitle) private var pictureWidth: CGFloat = 152
+    @ScaledMetric(relativeTo: .largeTitle) private var pictureHeight: CGFloat = 96
+    @ScaledMetric(relativeTo: .largeTitle) private var symbolBadge: CGFloat = 56
 
     private var device: LANDevice? { service.devices.first { $0.ip == ip } }
     private var saved: DeviceLimits {
@@ -272,15 +273,21 @@ struct DeviceScreen: View {
 
     var body: some View {
         if let d = device {
-            List {
+            // Hero outside the List: insetGrouped adds a tall top margin to the
+            // first section and pushed a 220 pt picture into the middle of the screen.
+            VStack(spacing: 0) {
                 header(d)
-                nameSection(d)
-                connectionSection(d)
-                internetSection(d)
-                if !d.mac.isEmpty { limitsSection(d) }
-                if !d.online { forgetSection(d) }
+                List {
+                    nameSection(d)
+                    connectionSection(d)
+                    internetSection(d)
+                    if !d.mac.isEmpty { limitsSection(d) }
+                    if !d.online { forgetSection(d) }
+                }
+                .listStyle(.insetGrouped)
+                .contentMargins(.top, 4, for: .scrollContent)
+                .listSectionSpacing(12)
             }
-            .listStyle(.insetGrouped)
             .disabled(service.isBusy)
             .onAppear { syncDraft(from: d) }
             .onChange(of: saved) { old, new in if draft == old { draft = new } }
@@ -327,44 +334,47 @@ struct DeviceScreen: View {
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
         let tint = d.online ? Color.accentColor : Color.secondary
-        return Section {
-            VStack(spacing: 10) {
-                Group {
-                    if let img = id.productPicture {
-                        img.resizable().scaledToFit()
-                            .frame(width: picture, height: picture)
-                    } else {
-                        Image(systemName: id.symbol)
-                            .font(.largeTitle.weight(.semibold))
-                            .foregroundStyle(tint)
-                            .symbolRenderingMode(.hierarchical)
-                            .frame(width: symbolBadge, height: symbolBadge)
-                            .background(tint.opacity(0.14), in: Circle())
-                    }
+        return VStack(spacing: 4) {
+            Group {
+                if let img = id.productPicture {
+                    // PNGs from CoreTypes are padded; pin to the top of a short
+                    // frame so empty space is cropped below, not above the device.
+                    img.resizable()
+                        .scaledToFill()
+                        .frame(width: pictureWidth, height: pictureHeight, alignment: .top)
+                        .clipped()
+                } else {
+                    Image(systemName: id.symbol)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .symbolRenderingMode(.hierarchical)
+                        .frame(width: symbolBadge, height: symbolBadge)
+                        .background(tint.opacity(0.14), in: Circle())
                 }
-                .accessibilityHidden(true)
-                Text(d.displayName)
-                    .font(.title2.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                Text(id.summary)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("device.model")
-                if let sys = id.system {
-                    Text(sys).font(.caption).foregroundStyle(.tertiary)
-                }
-                Text(statusLine(d))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .listRowBackground(Color.clear)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("device.header")
+            .accessibilityHidden(true)
+            Text(d.displayName)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text(id.summary)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("device.model")
+            if let sys = id.system {
+                Text(sys).font(.caption).foregroundStyle(.tertiary)
+            }
+            Text(statusLine(d))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.top, -6)
+        .padding(.bottom, 2)
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("device.header")
     }
 
     private func statusLine(_ d: LANDevice) -> String {
