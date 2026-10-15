@@ -1,10 +1,9 @@
 import Foundation
 
-/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. The app
-/// uploads it on every connect, so the router always runs the version that
-/// matches the app. BusyBox ash only: no bashisms.
+/// Shell helper uploaded to the router on every connect. Path comes from
+/// `VPNBackends` so call sites do not hardcode `/etc/vpnsplit`. BusyBox ash only.
 enum RouterHelperScript {
-    static let path = "/etc/vpnsplit/pilot.sh"
+    static var path: String { VPNBackends.current.helperPath }
 
     /// Fingerprint of `text` (FNV-1a). Cached answers from another helper
     /// version are thrown away.
@@ -1453,8 +1452,13 @@ journal)
 	;;
 
 restart-watchdog)
-	/etc/init.d/vpnfailover restart
-	echo ok
+	# Сторож is optional; stock OpenWrt without vpnfailover must not fail hard.
+	if [ -x /etc/init.d/vpnfailover ]; then
+		/etc/init.d/vpnfailover restart
+		echo ok
+	else
+		echo "watchdog_absent=1"
+	fi
 	;;
 
 # ---- settings -------------------------------------------------------------
@@ -1504,16 +1508,48 @@ settings)
 caps)
 	# What the router is and can do. Changes only with firmware, packages or
 	# the radio setup (see caps_key), so the app keeps it between launches.
+	# Fields: overlay, kmod-wireguard / kmod-amneziawg, wifi radios, zapret /
+	# adblock, vpnsplit tree, proprietary watchdog (Сторож) presence.
 	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
+	echo "board=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3; print "overlay_free_kb=" $4}'
+	KVER=$(uname -r)
+	if [ -d /sys/module/wireguard ] || ls /lib/modules/$KVER/wireguard.ko* >/dev/null 2>&1 \
+		|| grep -q '^kmod-wireguard ' /usr/lib/opkg/status 2>/dev/null \
+		|| apk info -e kmod-wireguard >/dev/null 2>&1; then
+		echo "kmod_wireguard=1"
+	else
+		echo "kmod_wireguard=0"
+	fi
+	if [ -d /sys/module/amneziawg ] || command -v awg >/dev/null 2>&1 \
+		|| ls /lib/modules/$KVER/amneziawg.ko* >/dev/null 2>&1 \
+		|| grep -qE '^(kmod-amneziawg|amneziawg-tools) ' /usr/lib/opkg/status 2>/dev/null \
+		|| apk info -e kmod-amneziawg >/dev/null 2>&1; then
+		echo "kmod_amneziawg=1"
+	else
+		echo "kmod_amneziawg=0"
+	fi
+	wr=0
+	for r in 0 1 2 3; do
+		[ -n "$(uci -q get wireless.radio$r)" ] && wr=$((wr+1))
+	done
+	echo "wifi_radios=$wr"
 	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
-	for r in 0 1; do
+	[ -d /etc/vpnsplit ] && echo "vpnsplit=1" || echo "vpnsplit=0"
+	# Сторож = proprietary failover; not an OpenWrt package. Report presence only.
+	if [ -x /etc/init.d/vpnfailover ] || [ -f /etc/vpnsplit/failover.sh ]; then
+		echo "watchdog_present=1"
+	else
+		echo "watchdog_present=0"
+	fi
+	for r in 0 1 2 3; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
 		[ -n "$p" ] || continue
@@ -1802,11 +1838,13 @@ backup)
 	;;
 
 set-mode)
-	# auto  watchdog picks awg0 > awg1 > WAN+zapret; Russian sites direct
-	# full  the same watchdog, Russian sites through the tunnel as well
-	# awg0 | wan | direct  path pinned by hand, watchdog does not switch
-	# (A manual awg1 is no longer offered; the watchdog still honours an old
-	# /etc/vpnsplit/force=awg1 until another mode is picked.)
+	# Routing policy (not «Сторож mode»):
+	# auto  split tunnel: Russian sites direct, rest via primary tunnel
+	# full  same split rules, but Russian sites take the tunnel too
+	# awg0 | wan | direct  path pinned by hand
+	# Сторож (vpnfailover), when present, may switch tunnels under auto/full;
+	# when absent, policy still applies and we must not fail the mode change.
+	# (A manual awg1 is no longer offered; an old force=awg1 is still honoured.)
 	m=$1
 	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
@@ -1816,8 +1854,8 @@ set-mode)
 	esac
 	if [ "$m" = full ]; then full_on; else full_off; fi
 	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	# Restart so the loop picks a new pin up right away instead of in 20 s.
-	if [ "$before" != "$after" ]; then
+	# Restart Сторож only if it exists, so stock OpenWrt without it does not fail.
+	if [ "$before" != "$after" ] && [ -x /etc/init.d/vpnfailover ]; then
 		/etc/init.d/vpnfailover restart
 		sleep 3
 	fi
@@ -1906,6 +1944,11 @@ set-timezone)
 	;;
 
 set-watchdog)
+	# Absent Сторож: report and exit 0 so Auto/policy never depends on it.
+	if [ ! -x /etc/init.d/vpnfailover ]; then
+		echo "watchdog_absent=1"
+		exit 0
+	fi
 	case "$1" in
 		on) /etc/init.d/vpnfailover enable; /etc/init.d/vpnfailover start ;;
 		off) /etc/init.d/vpnfailover stop; /etc/init.d/vpnfailover disable ;;

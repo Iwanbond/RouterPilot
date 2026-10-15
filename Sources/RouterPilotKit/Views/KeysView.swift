@@ -148,7 +148,7 @@ struct KeysView: View {
     }
 
     private var savedCard: some View {
-        Card(title: "Сохранённые конфигурации", trailing: "на роутере, /etc/vpnsplit/secrets") {
+        Card(title: "Сохранённые конфигурации", trailing: "на роутере, \(VPNBackends.current.secretsDir)") {
             Text("Любую из них можно поставить на основной или запасной туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Routing policy (PathMode) plus the separate «Сторож» capability and its tuning.
-/// Auto ≠ Сторож: Auto is split tunneling; Сторож is failover.sh on the router.
+/// Routing policy («Автоматически» = split) plus optional Сторож controls.
+/// Auto ≠ Сторож: Auto is PathMode; Сторож is WatchdogCapability (failover.sh).
 struct ModeView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
@@ -11,11 +11,22 @@ struct ModeView: View {
         ScrollView {
             if let s = service.settings {
                 VStack(alignment: .leading, spacing: 16) {
+                    VPNSupportBanner(status: service.vpnSupportStatus)
                     modeCard(s)
                     AdaptiveStack {
-                        guardCard(s)
-                        WatchdogTuningCard(settings: s)
+                        WatchdogCapabilityCard(
+                            watchdog: liveWatchdog(s),
+                            onToggle: liveWatchdog(s).present
+                                ? { on in Task { await service.setWatchdogEnabled(on) } } : nil,
+                            onRestart: liveWatchdog(s).present
+                                ? { Task { await service.restartWatchdog() } } : nil,
+                            isBusy: service.isBusy
+                        )
+                        if liveWatchdog(s).present {
+                            WatchdogTuningCard(settings: s)
+                        }
                     }
+                    zapretRow(s)
                 }
                 .padding(compact ? 16 : 20)
             } else {
@@ -42,7 +53,7 @@ struct ModeView: View {
 
     private func modeCard(_ s: RouterSettings) -> some View {
         Card(title: "Политика маршрутизации") {
-            Text("Режим задаёт, куда идёт трафик — это не Сторож. «Автоматически» = раздельное туннелирование; «Всё через VPN» = полный туннель. Сторож туннелей — отдельная программа на роутере (карточка ниже): при «Автоматически» и «Всё через VPN» он может переключать живой туннель; в ручных режимах — нет.")
+            Text("Режим задаёт, куда идёт трафик — это не Сторож. «Автоматически» = раздельное туннелирование; «Всё через VPN» = полный туннель. Сторож — отдельная программа на роутере (карточка ниже): при Auto/Full может переключать живой туннель; в ручных режимах — нет.")
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PathMode.allCases + (s.mode == .awg1 ? [.awg1] : [])) { m in
@@ -52,10 +63,44 @@ struct ModeView: View {
             if s.mode.isManual {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Ручной режим. Сторож не переключает туннели, пока вы не вернёте «Автоматически» или «Всё через VPN».")
+                    Text("Ручной режим. Сторож (если есть) не переключает туннели, пока вы не вернёте «Автоматически» или «Всё через VPN».")
                         .font(.callout)
                 }
                 .padding(.top, 4)
+            }
+        }
+    }
+
+    /// Caps decide presence; settings/status overlay live enabled/running.
+    private func liveWatchdog(_ s: RouterSettings) -> WatchdogCapability {
+        var w = service.capabilities?.watchdog ?? .absent
+        guard w.present else { return .absent }
+        w.enabled = s.watchdogEnabled
+        w.running = s.watchdogRunning
+        w.interval = s.watchdogInterval
+        w.failsNeeded = s.watchdogFails
+        w.oksNeeded = s.watchdogOKs
+        return w
+    }
+
+    private func zapretRow(_ s: RouterSettings) -> some View {
+        Card(title: "zapret") {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    StatusDot(ok: s.zapretInstalled, neutral: true)
+                    Text("zapret установлен").font(.callout)
+                    Spacer()
+                    Text(s.zapretInstalled ? "да, включается только когда оба туннеля мертвы" : "нет")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    StatusDot(ok: s.zapretInstalled, neutral: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("zapret установлен").font(.callout)
+                        Text(s.zapretInstalled ? "да, включается только когда оба туннеля мертвы" : "нет")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -97,55 +142,6 @@ struct ModeView: View {
         }
     }
 
-    // MARK: Watchdog
-
-    private func guardCard(_ s: RouterSettings) -> some View {
-        Card(title: "Сторож туннелей") {
-            Text("Отдельная capability на роутере (не пакет OpenWrt и не режим «Автоматически»). Следит за живостью туннелей и при необходимости переключает путь.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle(isOn: Binding(
-                get: { s.watchdogEnabled },
-                set: { on in Task { await service.setWatchdogEnabled(on) } }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Сторож включён")
-                    Text("Выключать не стоит: без него упавший туннель никто не заменит.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-            .disabled(service.isBusy)
-            HStack(spacing: 8) {
-                StatusDot(ok: s.watchdogRunning)
-                Text(s.watchdogRunning ? "Сейчас работает" : "Сейчас не работает")
-                Spacer()
-                Button("Перезапустить") { Task { await service.restartWatchdog() } }
-                    .disabled(service.isBusy || !s.watchdogEnabled)
-            }
-            .font(.callout)
-            Divider()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    StatusDot(ok: s.zapretInstalled, neutral: true)
-                    Text("zapret установлен").font(.callout)
-                    Spacer()
-                    zapretNote(s)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    StatusDot(ok: s.zapretInstalled, neutral: true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("zapret установлен").font(.callout)
-                        zapretNote(s)
-                    }
-                }
-            }
-        }
-    }
-
-    private func zapretNote(_ s: RouterSettings) -> some View {
-        Text(s.zapretInstalled ? "да, включается только когда оба туннеля мертвы" : "нет")
-            .font(.caption).foregroundStyle(.secondary)
-    }
 }
 
 extension PathMode {
@@ -170,18 +166,18 @@ extension PathMode {
         case .direct:
             return "VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Не забудьте вернуть «Автоматически»."
         case .full:
-            return "Российские сайты пойдут через зарубежный туннель. Банки, госуслуги и магазины могут не пустить с зарубежного адреса — такие сайты добавьте в «Напрямую» в разделе «Маршруты». Почта и устройства с переключателем «Напрямую» не меняются, сторож работает как обычно. Уже открытые соединения доработают по прежнему пути."
+            return "Российские сайты пойдут через зарубежный туннель. Банки, госуслуги и магазины могут не пустить с зарубежного адреса — такие сайты добавьте в «Напрямую» в разделе «Маршруты». Почта и устройства с переключателем «Напрямую» не меняются. Политика full ортогональна Сторожу. Уже открытые соединения доработают по прежнему пути."
         case .awg1 where dead:
             return "Запасной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
         case .awg0 where dead:
             return "Основной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
         default:
-            return "Сторож перестанет переключать туннели. Если этот туннель упадёт, интернет за рубеж пропадёт, пока вы не вернёте «Автоматически»."
+            return "Путь будет закреплён вручную. Если на роутере есть Сторож, он перестанет переключать туннели. Если этот туннель упадёт, интернет за рубеж пропадёт, пока вы не вернёте «Автоматически»."
         }
     }
 }
 
-/// Interval and thresholds of the watchdog loop (variables in failover.sh).
+/// Interval and thresholds of Сторож (variables in failover.sh). Hidden when absent.
 private struct WatchdogTuningCard: View {
     @Environment(RouterService.self) private var service
     let settings: RouterSettings

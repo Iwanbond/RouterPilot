@@ -136,7 +136,7 @@ Z1 Чистка багов и Swift 6 → Z2 Транспорт и Мульти-
 `RouterTransport`, `UbusHTTPSTransport`, SSH без hardcode root/22, `DeviceManager` + Keychain по UUID.
 
 ### Заход 3 — capabilities и VPN status
-Парсер caps, `VPNSupportStatus`, `VPNUnsupportedDiagnosticView`.
+**Сделано (Z3):** `RouterCapabilities` из `caps` (overlay, kmod-wg/awg, wifi, zapret/adblock, vpnsplit, `watchdog_present`); `VPNSupportStatus` ready|needsPackage|unsupported; `RoutingPolicy` / `WatchdogCapability` разделены (Auto≠Сторож); VPN tab всегда доступен + CTA stubs Z4/Z5; пути vpnsplit за `VPNLayout`; embeddable views для Z6.
 
 ### Заход 4 — пакеты
 `PackageManager`, сценарии AWG/Podkop/Zapret, UI каталога (Mac sidebar / iOS System).

@@ -356,21 +356,35 @@ private struct HomeLink: View {
     }
 }
 
-/// Current path with a quick mode switch on top, then the VPN screens.
+/// VPN tab is always usable: path/policy when ready, diagnostic + Z4/Z5 CTAs otherwise.
 private struct VPNHome: View {
     @Environment(RouterService.self) private var service
     @State private var confirmMode: PathMode?
     @State private var country: ExitCountry.Info?
+    @State private var ctaNote: String?
 
     var body: some View {
         List {
+            if !service.vpnSupportStatus.isReady {
+                Section("Поддержка VPN") {
+                    VPNUnsupportedDiagnosticView(
+                        status: service.vpnSupportStatus,
+                        onInstallModule: { ctaNote = "Установка модулей появится в Z4" },
+                        onUpdateFirmware: { ctaNote = "Обновление прошивки появится в Z5" }
+                    )
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
+                }
+            }
             Section("Сейчас") {
+                if let chip = service.capabilities {
+                    VPNSupportStatusChip(status: chip.vpnSupport)
+                }
                 currentPath
                 modeMenu
             }
             Section {
                 HomeLink(route: .page(.mode), id: "vpn.mode", title: "Режим работы", icon: Page.mode.icon,
-                         detail: "Политика маршрутизации; Сторож — отдельно ниже на экране")
+                         detail: modeDetail)
                 HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
                          detail: tunnelsSummary)
                 HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
@@ -380,6 +394,14 @@ private struct VPNHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .alert("Скоро", isPresented: Binding(
+            get: { ctaNote != nil },
+            set: { if !$0 { ctaNote = nil } }
+        )) {
+            Button("OK", role: .cancel) { ctaNote = nil }
+        } message: {
+            Text(ctaNote ?? "")
+        }
         .loadWhenConnected {
             await service.loadSettings()
             if service.status == nil { await service.refresh() }
@@ -467,10 +489,20 @@ private struct VPNHome: View {
     }
 
     private var tunnelsSummary: String {
-        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации awg0 и awg1" }
+        let layout = VPNBackends.current
+        guard let s = service.status, !s.tunnels.isEmpty else {
+            return "Конфигурации \(layout.primaryIface) и \(layout.backupIface)"
+        }
         return s.tunnels.map { t in
             "\(t.id): " + (!t.present ? "не поднят" : (t.alive ? "живой" : "не отвечает"))
         }.joined(separator: " · ")
+    }
+
+    private var modeDetail: String {
+        let wd = service.capabilities?.watchdog.present == true
+        return wd
+            ? "Политика split/full и отдельно Сторож"
+            : "Политика маршрутизации (Авто = split); Сторож не установлен"
     }
 }
 
