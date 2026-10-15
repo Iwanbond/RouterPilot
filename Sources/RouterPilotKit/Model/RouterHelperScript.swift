@@ -27,7 +27,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls: the app hits these every few seconds
 # and would otherwise wash out real actions from the ring buffer.
 case "$CMD" in
-""|cmdlog|status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list) ;;
+""|cmdlog|status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|pkg-status) ;;
 *)
 	case "$CMD" in
 		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
@@ -70,6 +70,70 @@ caps_key() {
 		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status 2>/dev/null
 		uci -q show wireless | grep -E '^wireless\.radio[0-9]+\.(band|country|disabled)='
 	} | md5sum | cut -c1-12
+}
+
+# --- Package manager (opkg / apk): catalog modules only. Сторож is NOT a package. ---
+
+# Which package tool the firmware ships (OpenWrt classic = opkg, alpine-ish = apk).
+pkg_backend() {
+	if command -v apk >/dev/null 2>&1 && [ -d /lib/apk/db ]; then
+		echo apk
+	elif command -v opkg >/dev/null 2>&1; then
+		echo opkg
+	else
+		echo none
+	fi
+}
+
+# Catalog id → space-separated package names to install/remove.
+# Ids: amneziawg | podkop | zapret | adblock-fast | adguardhome
+pkg_names() {
+	case "$1" in
+		amneziawg) echo "kmod-amneziawg amneziawg-tools" ;;
+		podkop) echo "podkop" ;;
+		zapret) echo "zapret" ;;
+		adblock-fast) echo "adblock-fast" ;;
+		adguardhome) echo "adguardhome" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Installed? Prefer runtime presence over the package index (custom builds).
+pkg_is_installed() {
+	case "$1" in
+		amneziawg)
+			command -v awg >/dev/null 2>&1 && return 0
+			lsmod 2>/dev/null | grep -qi amnezia && return 0
+			ls /lib/modules/*/amneziawg.ko /lib/modules/*/amneziawg.ko.gz 2>/dev/null | grep -q . && return 0
+			return 1
+			;;
+		podkop)
+			[ -x /etc/init.d/podkop ] || command -v podkop >/dev/null 2>&1
+			;;
+		zapret)
+			[ -x /etc/init.d/zapret2 ] || [ -x /etc/init.d/zapret ]
+			;;
+		adblock-fast)
+			[ -x /etc/init.d/adblock-fast ]
+			;;
+		adguardhome)
+			[ -x /etc/init.d/adguardhome ] || command -v AdGuardHome >/dev/null 2>&1
+			;;
+		*) return 1 ;;
+	esac
+}
+
+# Free space on /overlay (flash for packages and settings).
+pkg_overlay() {
+	df -k /overlay 2>/dev/null | awk 'NR==2 {
+		tot=$2+0; used=$3+0; avail=$4+0
+		if (tot <= 0) tot = used + avail
+		pct = (tot > 0) ? int(100 * used / tot) : 0
+		print "overlay_total_kb=" tot
+		print "overlay_used_kb=" used
+		print "overlay_free_kb=" avail
+		print "overlay_used_pct=" pct
+	}'
 }
 
 valid_mac() {
@@ -2061,6 +2125,130 @@ safe-status)
 	else
 		echo "armed=0"
 	fi
+	;;
+
+pkg-status)
+	# Read-only: backend, overlay free, and catalog module install state.
+	# Catalog never includes Сторож (failover/watchdog is a logical capability).
+	be=$(pkg_backend)
+	echo "backend=$be"
+	pkg_overlay
+	for id in amneziawg podkop zapret adblock-fast adguardhome; do
+		pkgs=$(pkg_names "$id")
+		if pkg_is_installed "$id"; then st=installed
+		else st=missing
+		fi
+		echo "module=$id|$st|$pkgs"
+	done
+	;;
+
+pkg-install)
+	# pkg-install <id> [apply]
+	# Default is dry-run (no flash write). Pass "apply" only after the user confirms.
+	id=$1; mode=${2:-dry-run}
+	case "$id" in amneziawg|podkop|zapret|adblock-fast|adguardhome) ;;
+		*) echo "unknown module" >&2; exit 1 ;; esac
+	case "$mode" in dry-run|apply) ;;
+		*) echo "mode must be dry-run or apply" >&2; exit 1 ;; esac
+	be=$(pkg_backend)
+	echo "backend=$be"
+	echo "module=$id"
+	echo "mode=$mode"
+	pkg_overlay
+	pkgs=$(pkg_names "$id")
+	echo "packages=$pkgs"
+	if pkg_is_installed "$id"; then
+		echo "result=already"
+		echo "detail=already installed"
+		exit 0
+	fi
+	if [ "$be" = none ]; then
+		echo "result=error" >&2
+		echo "detail=no opkg or apk on this firmware" >&2
+		exit 1
+	fi
+	if [ "$mode" = dry-run ]; then
+		case "$be" in
+			opkg)
+				# --noaction: resolve deps without writing. Needs opkg lists.
+				out=$(opkg --noaction install $pkgs 2>&1)
+				rc=$?
+				;;
+			apk)
+				out=$(apk add --simulate $pkgs 2>&1)
+				rc=$?
+				;;
+		esac
+		echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+		if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+		exit 0
+	fi
+	# apply: real install (network + flash). Caller must have confirmed in the UI.
+	case "$be" in
+		opkg)
+			opkg update >/tmp/pilot-pkg-upd.log 2>&1 || true
+			out=$(opkg install $pkgs 2>&1)
+			rc=$?
+			;;
+		apk)
+			apk update >/tmp/pilot-pkg-upd.log 2>&1 || true
+			out=$(apk add $pkgs 2>&1)
+			rc=$?
+			;;
+	esac
+	echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+	pkg_overlay
+	if pkg_is_installed "$id"; then
+		echo "result=ok"
+		exit 0
+	fi
+	if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+	;;
+
+pkg-remove)
+	# pkg-remove <id> [apply] — dry-run by default; "apply" removes packages.
+	id=$1; mode=${2:-dry-run}
+	case "$id" in amneziawg|podkop|zapret|adblock-fast|adguardhome) ;;
+		*) echo "unknown module" >&2; exit 1 ;; esac
+	case "$mode" in dry-run|apply) ;;
+		*) echo "mode must be dry-run or apply" >&2; exit 1 ;; esac
+	be=$(pkg_backend)
+	echo "backend=$be"
+	echo "module=$id"
+	echo "mode=$mode"
+	pkg_overlay
+	pkgs=$(pkg_names "$id")
+	echo "packages=$pkgs"
+	if ! pkg_is_installed "$id"; then
+		echo "result=already"
+		echo "detail=not installed"
+		exit 0
+	fi
+	if [ "$be" = none ]; then
+		echo "result=error" >&2
+		echo "detail=no opkg or apk on this firmware" >&2
+		exit 1
+	fi
+	if [ "$mode" = dry-run ]; then
+		case "$be" in
+			opkg) out=$(opkg --noaction remove $pkgs 2>&1); rc=$? ;;
+			apk) out=$(apk del --simulate $pkgs 2>&1); rc=$? ;;
+		esac
+		echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+		if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
+		exit 0
+	fi
+	case "$be" in
+		opkg) out=$(opkg remove $pkgs 2>&1); rc=$? ;;
+		apk) out=$(apk del $pkgs 2>&1); rc=$? ;;
+	esac
+	echo "detail=$(echo "$out" | tr '\n' ' ' | cut -c1-400)"
+	pkg_overlay
+	if ! pkg_is_installed "$id"; then
+		echo "result=ok"
+		exit 0
+	fi
+	if [ $rc -eq 0 ]; then echo "result=ok"; else echo "result=error"; exit 1; fi
 	;;
 
 *)

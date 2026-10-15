@@ -139,7 +139,7 @@ Z1 Чистка багов и Swift 6 → Z2 Транспорт и Мульти-
 **Сделано (Z3):** `RouterCapabilities` из `caps` (overlay, kmod-wg/awg, wifi, zapret/adblock, vpnsplit, `watchdog_present`); `VPNSupportStatus` ready|needsPackage|unsupported; `RoutingPolicy` / `WatchdogCapability` разделены (Auto≠Сторож); VPN tab всегда доступен + CTA stubs Z4/Z5; пути vpnsplit за `VPNLayout`; embeddable views для Z6.
 
 ### Заход 4 — пакеты
-`PackageManager`, сценарии AWG/Podkop/Zapret, UI каталога (Mac sidebar / iOS System).
+**Сделано (Z4):** `PackageManager` / `pkg-status|install|remove` (opkg|apk, dry-run default); каталог AmneziaWG/Подкоп/Zapret/Adblock/AdGuard Home (без Сторожа); Mac «Модули» + iOS Настройки→Модули.
 
 ### Заход 5 — sysupgrade
 Firmware Selector API, upload, `-T`, мониторинг gateway.

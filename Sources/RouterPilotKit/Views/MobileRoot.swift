@@ -262,8 +262,8 @@ private struct MobileDestination: View {
             ScrollView { BackupCard().pagePadding() }
                 .mobileScreen("Резервная копия") {}
         case .modules:
-            ModulesStubView()
-                .mobileScreen("Модули") {}
+            ModulesView()
+                .mobileScreen("Модули") { await service.loadModules() }
         case .firmware:
             FirmwareStubView()
                 .mobileScreen("Прошивка") {}
@@ -282,7 +282,7 @@ private struct MobileDestination: View {
         case .devices: DevicesView()
         case .wifi: NetworkHome()
         case .lan: LANView()
-        case .modules: ModulesStubView()
+        case .modules: ModulesView()
         case .system: SystemView()
         case .firmware: FirmwareStubView()
         case .diagnostics: DiagnosticsView()
@@ -614,7 +614,7 @@ private struct SystemHome: View {
             }
             Section("Расширения") {
                 HomeLink(route: .modules, id: "system.modules", title: "Модули", icon: Page.modules.icon,
-                         detail: "Каталог пакетов — заглушка до Z4")
+                         detail: modulesSummary)
                 HomeLink(route: .firmware, id: "system.firmware", title: "Прошивка", icon: Page.firmware.icon,
                          detail: "sysupgrade — заглушка до Z5")
             }
@@ -634,7 +634,19 @@ private struct SystemHome: View {
             }
         }
         .listStyle(.insetGrouped)
-        .loadWhenConnected { await service.loadSettings() }
+        .loadWhenConnected {
+            await service.loadSettings()
+            await service.loadModules()
+        }
+    }
+
+    private var modulesSummary: String {
+        guard let cat = service.modules else {
+            return "AmneziaWG, Подкоп, Zapret, блокировка рекламы"
+        }
+        let n = cat.modules.filter(\.isInstalled).count
+        let free = cat.overlay.isKnown ? " · \(cat.overlay.freeTitle)" : ""
+        return "Установлено \(n) из \(cat.modules.count)" + free
     }
 
     private func rebootSummary(_ r: RebootSchedule) -> String {
