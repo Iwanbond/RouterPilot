@@ -202,11 +202,12 @@ struct MobileRoot: View {
     }
 }
 
-/// The phone's tab bar: a floating glass capsule like the system one, but
-/// with a real button per tab. Tapping the current tab returns to its root.
+/// The phone's tab bar: floating Liquid Glass capsule with a sliding
+/// selection pill. Tapping the current tab returns to its root.
 private struct MobileTabBar: View {
     @Binding var selection: MobileTab
     let reselect: (MobileTab) -> Void
+    @Namespace private var animation
 
     var body: some View {
         HStack(spacing: 0) {
@@ -215,34 +216,63 @@ private struct MobileTabBar: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        // No extra .background — fills fight Liquid Glass (Apple HIG).
+        .padding(.vertical, 8)
+        .background {
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .shadow(color: .black.opacity(0.08), radius: 10, x: 0, y: 5)
+        }
+        .overlay {
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.4), .clear, .black.opacity(0.1)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+        }
         .glassEffect(.regular.interactive(), in: Capsule())
         .padding(.horizontal, 16)
         .padding(.bottom, 2)
-        .animation(.snappy(duration: 0.25), value: selection)
     }
 
     private func item(_ t: MobileTab) -> some View {
         let selected = selection == t
         return Button {
-            if selected { reselect(t) } else { selection = t }
+            if selected {
+                reselect(t)
+            } else {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    selection = t
+                }
+            }
         } label: {
             // Fixed sizes, as in the system bar: large text sizes get the
             // large content viewer on a long press instead.
-            VStack(spacing: 2) {
+            VStack(spacing: 4) {
                 Image(systemName: t.icon)
-                    .font(.system(size: 19, weight: .semibold))
-                    .frame(height: 24)
+                    .font(.title3)
+                    .frame(height: 28)
                     .symbolVariant(selected ? .fill : .none)
                 Text(t.title)
-                    .font(.system(size: 10, weight: selected ? .bold : .medium))
+                    .font(.caption2.weight(.medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.9))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .contentShape(Rectangle())
+            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background {
+                if selected {
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .matchedGeometryEffect(id: "ACTIVE_TAB", in: animation)
+                        .glassEffect(.regular.interactive())
+                }
+            }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(t.title)
