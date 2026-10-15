@@ -142,10 +142,12 @@ extension View {
         #endif
     }
 
-    /// The page background behind the cards.
+    /// Page fill behind cards. On iOS use `containerBackground` so the system
+    /// TabView / navigation Liquid Glass can sample scrolling content (Apple:
+    /// Adopting Liquid Glass — remove custom plates behind bars).
     func pageBackground() -> some View {
         #if os(iOS)
-        background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
         #else
         self
         #endif

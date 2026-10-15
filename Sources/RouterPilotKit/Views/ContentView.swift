@@ -261,48 +261,56 @@ struct ConnectionBadge: View {
 struct BusyBanner: View {
     @Environment(RouterService.self) private var service
 
+    private var hasContent: Bool {
+        service.pendingConfirm != nil || service.isBusy || service.lastSuccess != nil || service.lastError != nil
+    }
+
     var body: some View {
-        VStack(spacing: 8) {
-            SafeApplyBanner()
-            if service.isBusy {
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small)
-                    Text(service.busyText)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .floatingGlass(in: Capsule())
-            }
-            if let ok = service.lastSuccess, !service.isBusy {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text("Готово: \(ok)")
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .floatingGlass(in: Capsule())
-                .frame(maxWidth: 560)
-            }
-            if let err = service.lastError {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(err).textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    Button {
-                        service.lastError = nil
-                    } label: {
-                        Image(systemName: "xmark")
+        // Empty overlay must not sit over the system tab bar — it blocks
+        // Liquid Glass from sampling the scrolling content underneath.
+        if hasContent {
+            VStack(spacing: 8) {
+                SafeApplyBanner()
+                if service.isBusy {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(service.busyText)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .floatingGlass(in: Capsule())
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .floatingGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .frame(maxWidth: 560)
+                if let ok = service.lastSuccess, !service.isBusy {
+                    HStack(spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text("Готово: \(ok)")
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .floatingGlass(in: Capsule())
+                    .frame(maxWidth: 560)
+                }
+                if let err = service.lastError {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(err).textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        Button {
+                            service.lastError = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .floatingGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .frame(maxWidth: 560)
+                }
             }
+            .padding(16)
+            .animation(.default, value: service.isBusy)
+            .animation(.default, value: service.lastError)
+            .animation(.default, value: service.lastSuccess)
+            .animation(.default, value: service.pendingConfirm)
         }
-        .padding(16)
-        .animation(.default, value: service.isBusy)
-        .animation(.default, value: service.lastError)
-        .animation(.default, value: service.lastSuccess)
-        .animation(.default, value: service.pendingConfirm)
     }
 }
 

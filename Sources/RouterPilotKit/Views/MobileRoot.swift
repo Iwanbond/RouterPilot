@@ -121,6 +121,8 @@ struct MobileRoot: View {
             .accessibilityIdentifier("tab.router")
         }
         .tabViewStyle(.sidebarAdaptable)
+        // System API: bar recedes so more content stays under Liquid Glass.
+        .tabBarMinimizeBehavior(.onScrollDown)
         .sheet(isPresented: $showConnection) {
             NavigationStack {
                 ConnectView()
@@ -176,19 +178,20 @@ private struct MobileScreen: ViewModifier {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .pageBackground()
-            .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])
+            // Do not override scrollEdgeEffectStyle — iOS applies the system
+            // edge blur under TabView / toolbar Liquid Glass automatically.
             .refreshable { await reload() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
             .toolbar {
                 if root, let showConnection {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showConnection.wrappedValue = true } label: {
-                            HStack(spacing: 6) {
-                                Circle().fill(service.connection.color).frame(width: 8, height: 8)
-                                Text("Подключение")
-                                    .font(.subheadline.weight(.medium))
-                            }
+                        Button {
+                            showConnection.wrappedValue = true
+                        } label: {
+                            Label("Подключение", systemImage: "circle.fill")
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(service.connection.color, Color.primary)
                         }
                         .accessibilityLabel("Подключение")
                         .accessibilityValue(service.connection.title)
