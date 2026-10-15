@@ -54,7 +54,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .modules: await service.loadModules()
         case .system: await service.loadSettings()
         case .lan: await service.loadSettings(); await service.loadLeases()
-        case .modules, .firmware, .diagnostics, .connection: break
+        case .firmware: await service.loadSettings(); await service.refreshCapabilities()
+        case .diagnostics, .connection: break
         case .journal: await service.loadJournal()
         }
     }
@@ -132,7 +133,7 @@ private struct DesktopRoot: View {
                 case .lan: LANView()
                 case .modules: ModulesView()
                 case .system: SystemView()
-                case .firmware: FirmwareStubView()
+                case .firmware: FirmwareView()
                 case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()
                 case .connection: ConnectView()

@@ -265,8 +265,11 @@ private struct MobileDestination: View {
             ModulesView()
                 .mobileScreen("Модули") { await service.loadModules() }
         case .firmware:
-            FirmwareStubView()
-                .mobileScreen("Прошивка") {}
+            FirmwareView()
+                .mobileScreen("Прошивка") {
+                    await service.loadSettings()
+                    await service.refreshCapabilities()
+                }
         }
     }
 
@@ -284,7 +287,7 @@ private struct MobileDestination: View {
         case .lan: LANView()
         case .modules: ModulesView()
         case .system: SystemView()
-        case .firmware: FirmwareStubView()
+        case .firmware: FirmwareView()
         case .diagnostics: DiagnosticsView()
         case .journal: JournalView()
         case .connection: ConnectView()
@@ -616,7 +619,7 @@ private struct SystemHome: View {
                 HomeLink(route: .modules, id: "system.modules", title: "Модули", icon: Page.modules.icon,
                          detail: modulesSummary)
                 HomeLink(route: .firmware, id: "system.firmware", title: "Прошивка", icon: Page.firmware.icon,
-                         detail: "sysupgrade — заглушка до Z5")
+                         detail: firmwareDetail(s))
             }
             Section {
                 HomeLink(route: .page(.diagnostics), id: "system.diagnostics", title: "Диагностика",
@@ -653,6 +656,12 @@ private struct SystemHome: View {
         guard r.enabled else { return "Выключена" }
         let day = r.weekday.map { RebootSchedule.weekdays[$0] } ?? "каждый день"
         return "\(day.prefix(1).uppercased() + day.dropFirst()) в \(String(format: "%02d:%02d", r.hour, r.minute))"
+    }
+
+    private func firmwareDetail(_ s: RouterSettings?) -> String {
+        guard let s else { return "OpenWrt Firmware Selector, sysupgrade -T" }
+        let line = [s.openwrtRelease, s.boardName].filter { !$0.isEmpty }.joined(separator: " · ")
+        return line.isEmpty ? "OpenWrt Firmware Selector, sysupgrade -T" : line
     }
 }
 

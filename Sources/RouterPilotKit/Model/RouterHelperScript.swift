@@ -1577,7 +1577,15 @@ caps)
 	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
 	echo "board=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+	echo "board_name=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
+	# Shell-out openwrt_release so DISTRIB_* are available without eval.
+	DISTRIB_RELEASE=""; DISTRIB_TARGET=""; DISTRIB_REVISION=""; DISTRIB_ID=""
+	[ -f /etc/openwrt_release ] && . /etc/openwrt_release
+	echo "openwrt_release=$DISTRIB_RELEASE"
+	echo "openwrt_target=$DISTRIB_TARGET"
+	echo "openwrt_revision=$DISTRIB_REVISION"
+	echo "openwrt_id=$DISTRIB_ID"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
 	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3; print "overlay_free_kb=" $4}'
@@ -1613,6 +1621,7 @@ caps)
 	else
 		echo "watchdog_present=0"
 	fi
+	command -v sysupgrade >/dev/null 2>&1 && echo "sysupgrade=1" || echo "sysupgrade=0"
 	for r in 0 1 2 3; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
@@ -1899,6 +1908,79 @@ backup)
 	sysupgrade -b $f >/dev/null 2>&1 || { echo "sysupgrade -b failed" >&2; exit 1; }
 	base64 $f
 	rm -f $f
+	;;
+
+# Firmware path is always under /tmp (RAM): never stage images on flash.
+# fw-test runs sysupgrade -T only. fw-apply refuses unless PILOT_ALLOW_LIVE_FLASH=1
+# is set by the app (UserDefaults allowLiveFirmwareFlash); default is dry-run.
+fw-sha)
+	# fw-sha <path> — sha256 of a staged image (verify before -T / apply).
+	img=${1:-/tmp/pilot-fw.bin}
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	sum=$(sha256sum "$img" 2>/dev/null | awk '{print $1}')
+	[ -n "$sum" ] || sum=$(sha256 "$img" 2>/dev/null | awk '{print $NF}')
+	[ -n "$sum" ] || { echo "sha256 unavailable" >&2; exit 1; }
+	echo "sha256=$sum"
+	echo "bytes=$(wc -c < "$img" | tr -d ' ')"
+	;;
+
+fw-test)
+	# fw-test [path] — dry-run only. Never writes flash. Default path /tmp/pilot-fw.bin.
+	img=${1:-/tmp/pilot-fw.bin}
+	case "$img" in
+		/tmp/*) ;;
+		*) echo "image must live under /tmp" >&2; exit 1 ;;
+	esac
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	command -v sysupgrade >/dev/null 2>&1 || { echo "sysupgrade not found" >&2; exit 1; }
+	# -T: test compatibility / metadata; exit non-zero on mismatch.
+	out=$(sysupgrade -T "$img" 2>&1)
+	rc=$?
+	echo "$out" | sed 's/^/log=/'
+	if [ $rc -ne 0 ]; then
+		echo "test=fail" >&2
+		echo "$out" >&2
+		exit 1
+	fi
+	echo "test=ok"
+	echo "board_name=$(cat /tmp/sysinfo/board_name 2>/dev/null)"
+	;;
+
+fw-apply)
+	# fw-apply keep|wipe [path]
+	# keep → sysupgrade -c (preserve config); wipe → sysupgrade -n (factory-ish).
+	# HARD GUARD: refuses to flash unless the app exported PILOT_ALLOW_LIVE_FLASH=1.
+	if [ "$PILOT_ALLOW_LIVE_FLASH" != 1 ]; then
+		echo "live flash refused: dry-run guard (set allowLiveFirmwareFlash in app)" >&2
+		exit 1
+	fi
+	mode=$1
+	img=${2:-/tmp/pilot-fw.bin}
+	case "$mode" in keep|wipe) ;; *) echo "mode must be keep or wipe" >&2; exit 1 ;; esac
+	case "$img" in
+		/tmp/*) ;;
+		*) echo "image must live under /tmp" >&2; exit 1 ;;
+	esac
+	[ -f "$img" ] || { echo "image missing: $img" >&2; exit 1; }
+	command -v sysupgrade >/dev/null 2>&1 || { echo "sysupgrade not found" >&2; exit 1; }
+	# Re-run -T immediately before write; refuse on mismatch.
+	sysupgrade -T "$img" >/tmp/pilot-fw-test.log 2>&1 || {
+		echo "image rejected by sysupgrade -T (mismatch or corrupt)" >&2
+		cat /tmp/pilot-fw-test.log >&2
+		exit 1
+	}
+	# Background like `reboot`: return over SSH, then flash+reboot. App monitors reconnect.
+	if [ "$mode" = keep ]; then
+		( sleep 2; sysupgrade -c "$img" ) >/tmp/pilot-fw-apply.log 2>&1 &
+	else
+		( sleep 2; sysupgrade -n "$img" ) >/tmp/pilot-fw-apply.log 2>&1 &
+	fi
+	echo "apply=started"
+	;;
+
+fw-cleanup)
+	rm -f /tmp/pilot-fw.bin /tmp/pilot-fw-test.log /tmp/pilot-fw.meta
+	echo "cleaned=1"
 	;;
 
 set-mode)

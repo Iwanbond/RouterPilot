@@ -142,7 +142,7 @@ Z1 Чистка багов и Swift 6 → Z2 Транспорт и Мульти-
 **Сделано (Z4):** `PackageManager` / `pkg-status|install|remove` (opkg|apk, dry-run default); каталог AmneziaWG/Подкоп/Zapret/Adblock/AdGuard Home (без Сторожа); Mac «Модули» + iOS Настройки→Модули.
 
 ### Заход 5 — sysupgrade
-Firmware Selector API, upload, `-T`, мониторинг gateway.
+**Сделано (Z5):** Firmware Selector client, upload → `sysupgrade -T`, optional `-c/-n` behind live-flash guard, reconnect wait, UI Система→Прошивка. См. [docs/Z5-firmware.md](Z5-firmware.md). Persist: образы только `/tmp`; Сторож/`pilot.sh` — `/etc/vpnsplit`.
 
 ### Заход 6 — UI
 DesktopRoot 5 групп, MobileRoot 4 таба, универсальный DeviceArt.

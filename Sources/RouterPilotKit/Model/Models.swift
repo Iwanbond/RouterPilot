@@ -694,11 +694,20 @@ struct RouterSettings {
     var watchdogOKs = 3
     var reboot = RebootSchedule()
     var model = ""
+    /// OpenWrt board id, e.g. `xiaomi,redmi-router-ax6000-stock` (`/tmp/sysinfo/board_name`).
+    var boardName = ""
     var firmware = ""
+    /// `DISTRIB_RELEASE` (e.g. `24.10.0`).
+    var openwrtRelease = ""
+    /// `DISTRIB_TARGET` (e.g. `mediatek/filogic`).
+    var openwrtTarget = ""
+    var openwrtRevision = ""
     var kernel = ""
     var overlayTotalKB = 0
     var overlayUsedKB = 0
     var memTotalKB = 0
+    /// `sysupgrade` binary present on the router.
+    var sysupgradeAvailable = false
 
     static func parse(_ text: String) -> RouterSettings {
         var kv: [String: String] = [:]
@@ -746,11 +755,16 @@ struct RouterSettings {
         s.watchdogOKs = Int(kv["wd_OK_NEEDED"] ?? "") ?? 3
         s.reboot = RebootSchedule.parse(kv["reboot_cron"] ?? "")
         s.model = kv["model"] ?? ""
+        s.boardName = kv["board_name"] ?? ""
         s.firmware = kv["firmware"] ?? ""
+        s.openwrtRelease = kv["openwrt_release"] ?? ""
+        s.openwrtTarget = kv["openwrt_target"] ?? ""
+        s.openwrtRevision = kv["openwrt_revision"] ?? ""
         s.kernel = kv["kernel"] ?? ""
         let ov = (kv["overlay_kb"] ?? "").split(separator: " ").compactMap { Int($0) }
         if ov.count == 2 { s.overlayTotalKB = ov[0]; s.overlayUsedKB = ov[1] }
         s.memTotalKB = Int(kv["mem_total_kb"] ?? "") ?? 0
+        s.sysupgradeAvailable = kv["sysupgrade"] == "1"
         return s
     }
 }
