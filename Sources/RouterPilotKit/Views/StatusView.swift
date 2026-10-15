@@ -134,6 +134,8 @@ struct StatusView: View {
 
     private func guardsCard(_ s: RouterStatus) -> some View {
         Card(title: "Защита") {
+            Text("Сторож — отдельная программа на роутере, не режим «Автоматически».")
+                .font(.caption).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 StatusDot(ok: s.watchdogRunning)
                 Text("Сторож туннелей")

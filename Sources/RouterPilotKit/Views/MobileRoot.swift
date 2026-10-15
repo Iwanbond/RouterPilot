@@ -2,27 +2,26 @@
 import SwiftUI
 
 /// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
-/// short screens. The Mac's thirteen pages map onto them: the overview on
-/// its own, the rest as rows inside VPN, Network and Router. Devices live
-/// in Network, under the Wi‑Fi band or cable they are on.
+/// short screens. Mac's five sidebar groups map onto them: overview alone,
+/// VPN / Network as stacks, Modules + Firmware nested under Система.
 enum MobileTab: String, Hashable, CaseIterable {
-    case overview, vpn, network, router
+    case overview, vpn, network, system
 
     var title: String {
         switch self {
-        case .overview: return "Роутер"
+        case .overview: return "Обзор"
         case .vpn: return "VPN"
         case .network: return "Сеть"
-        case .router: return "Настройки"
+        case .system: return "Система"
         }
     }
 
     var icon: String {
         switch self {
-        case .overview: return "wifi.router"
+        case .overview: return "gauge.with.dots.needle.33percent"
         case .vpn: return "lock.shield"
         case .network: return "network"
-        case .router: return "gear.circle"
+        case .system: return "gear.circle"
         }
     }
 }
@@ -37,6 +36,7 @@ enum MobileRoute: Hashable {
     /// One device, by IP address.
     case device(String)
     case password, leds, rebootSchedule, backup
+    case modules, firmware
 }
 
 extension Page {
@@ -57,7 +57,7 @@ extension Page {
         case .status, .traffic: return .overview
         case .mode, .tunnels, .rules, .dns: return .vpn
         case .devices, .wifi, .lan: return .network
-        case .system, .diagnostics, .journal, .connection: return .router
+        case .modules, .system, .firmware, .diagnostics, .journal, .connection: return .system
         }
     }
 
@@ -109,20 +109,20 @@ struct MobileRoot: View {
                 }
             }
             .accessibilityIdentifier("tab.network")
-            Tab(value: .router) {
-                stack(.router) {
-                    RouterHome(showConnection: $showConnection)
-                        .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
+            Tab(value: .system) {
+                stack(.system) {
+                    SystemHome(showConnection: $showConnection)
+                        .mobileScreen(MobileTab.system.title, root: true, showConnection: $showConnection) {
                             await service.loadSettings()
                             await service.refresh()
                         }
                 }
             } label: {
                 // Outline `gear.circle` (TabView would otherwise prefer .fill).
-                Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
+                Label(MobileTab.system.title, systemImage: MobileTab.system.icon)
                     .environment(\.symbolVariants, .none)
             }
-            .accessibilityIdentifier("tab.router")
+            .accessibilityIdentifier("tab.system")
         }
         .tabViewStyle(.sidebarAdaptable)
         // System API: bar recedes so more content stays under Liquid Glass.
@@ -188,18 +188,23 @@ private struct MobileScreen: ViewModifier {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
             .toolbar {
-                if root, let showConnection {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showConnection.wrappedValue = true
-                        } label: {
-                            Label("Подключение", systemImage: "circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(service.connection.color, Color.primary)
+                if root {
+                    ToolbarItem(placement: .topBarLeading) {
+                        RouterSelectorControl(compact: true)
+                    }
+                    if let showConnection {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button {
+                                showConnection.wrappedValue = true
+                            } label: {
+                                Label("Подключение", systemImage: "circle.fill")
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(service.connection.color, Color.primary)
+                            }
+                            .accessibilityLabel("Подключение")
+                            .accessibilityValue(service.connection.title)
+                            .accessibilityIdentifier("connectionButton")
                         }
-                        .accessibilityLabel("Подключение")
-                        .accessibilityValue(service.connection.title)
-                        .accessibilityIdentifier("connectionButton")
                     }
                 }
             }
@@ -256,6 +261,12 @@ private struct MobileDestination: View {
         case .backup:
             ScrollView { BackupCard().pagePadding() }
                 .mobileScreen("Резервная копия") {}
+        case .modules:
+            ModulesStubView()
+                .mobileScreen("Модули") {}
+        case .firmware:
+            FirmwareStubView()
+                .mobileScreen("Прошивка") {}
         }
     }
 
@@ -271,7 +282,9 @@ private struct MobileDestination: View {
         case .devices: DevicesView()
         case .wifi: NetworkHome()
         case .lan: LANView()
+        case .modules: ModulesStubView()
         case .system: SystemView()
+        case .firmware: FirmwareStubView()
         case .diagnostics: DiagnosticsView()
         case .journal: JournalView()
         case .connection: ConnectView()
@@ -357,7 +370,7 @@ private struct VPNHome: View {
             }
             Section {
                 HomeLink(route: .page(.mode), id: "vpn.mode", title: "Режим работы", icon: Page.mode.icon,
-                         detail: "Пять режимов, сторож и его чувствительность")
+                         detail: "Политика маршрутизации; Сторож — отдельно ниже на экране")
                 HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
                          detail: tunnelsSummary)
                 HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
@@ -548,7 +561,7 @@ private struct NetworkHome: View {
     }
 }
 
-private struct RouterHome: View {
+private struct SystemHome: View {
     @Environment(RouterService.self) private var service
     @Binding var showConnection: Bool
 
@@ -556,21 +569,27 @@ private struct RouterHome: View {
         let s = service.settings
         List {
             Section {
-                HomeLink(route: .page(.system), id: "router.system", title: "Система", icon: Page.system.icon,
+                HomeLink(route: .page(.system), id: "system.info", title: "Система", icon: Page.system.icon,
                          detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "Имя, часовой пояс, сведения")
-                HomeLink(route: .password, id: "router.password", title: "Пароль", icon: "key",
+                HomeLink(route: .password, id: "system.password", title: "Пароль", icon: "key",
                          detail: s.map { $0.passwordSet ? "Установлен" : "Не установлен — вход свободный" })
-                HomeLink(route: .leds, id: "router.leds", title: "Индикаторы", icon: "lightbulb",
+                HomeLink(route: .leds, id: "system.leds", title: "Индикаторы", icon: "lightbulb",
                          detail: s.map { $0.ledsOn ? "Включены" : "Погашены" })
-                HomeLink(route: .rebootSchedule, id: "router.rebootSchedule", title: "Перезагрузка по расписанию",
+                HomeLink(route: .rebootSchedule, id: "system.rebootSchedule", title: "Перезагрузка по расписанию",
                          icon: "clock.arrow.circlepath", detail: s.map { rebootSummary($0.reboot) })
-                HomeLink(route: .backup, id: "router.backup", title: "Резервная копия", icon: "externaldrive",
+                HomeLink(route: .backup, id: "system.backup", title: "Резервная копия", icon: "externaldrive",
                          detail: "Архив всех настроек роутера")
             }
+            Section("Расширения") {
+                HomeLink(route: .modules, id: "system.modules", title: "Модули", icon: Page.modules.icon,
+                         detail: "Каталог пакетов — заглушка до Z4")
+                HomeLink(route: .firmware, id: "system.firmware", title: "Прошивка", icon: Page.firmware.icon,
+                         detail: "sysupgrade — заглушка до Z5")
+            }
             Section {
-                HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: "Диагностика",
+                HomeLink(route: .page(.diagnostics), id: "system.diagnostics", title: "Диагностика",
                          icon: Page.diagnostics.icon, detail: "Куда идёт сайт, ping, трассировка")
-                HomeLink(route: .page(.journal), id: "router.journal", title: "Журнал", icon: Page.journal.icon,
+                HomeLink(route: .page(.journal), id: "system.journal", title: "Журнал", icon: Page.journal.icon,
                          detail: "Сторож на роутере и команды приложения")
             }
             Section {
@@ -579,7 +598,7 @@ private struct RouterHome: View {
                             detail: "\(service.connection.title) · \(service.host)")
                 }
                 .foregroundStyle(.primary)
-                .accessibilityIdentifier("router.connection")
+                .accessibilityIdentifier("system.connection")
             }
         }
         .listStyle(.insetGrouped)

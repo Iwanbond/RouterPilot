@@ -209,8 +209,10 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
-/// How the router chooses the path. `auto` and `full` = the watchdog decides
-/// which tunnel; the others pin the path by hand.
+/// Routing policy (PathMode). Orthogonal to «Сторож» (watchdog / failover.sh):
+/// Auto = split tunneling; Full = full-tunnel; manual modes pin a path.
+/// Сторож is a separate capability that may fail over tunnels while Auto/Full
+/// are selected — it is not itself the Auto mode.
 enum PathMode: String, CaseIterable, Identifiable {
     case auto, full, awg0, wan, direct
     /// Pinned backup tunnel. No longer offered; shown only if the router was
@@ -220,7 +222,7 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
 
-    /// The watchdog does not switch tunnels in these modes.
+    /// Manual modes pin a path; Сторож does not switch tunnels in these.
     var isManual: Bool { self != .auto && self != .full }
 
     var title: String {
@@ -236,10 +238,10 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .auto: return "Российские сайты напрямую, остальное через основной туннель. Если он молчит, сторож переключит на запасной, если молчат оба — напрямую с zapret."
-        case .full: return "Как «Автоматически», но российские сайты тоже идут через туннель. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
-        case .awg0: return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож не переключает."
-        case .awg1: return "Этот ручной режим убран: запасной туннель включается сам в «Автоматически». Выберите другой режим."
+        case .auto: return "Раздельное туннелирование: российские сайты напрямую, остальное через основной туннель. Почта и списки «Напрямую» — без VPN. Это политика маршрутизации, не Сторож."
+        case .full: return "Полный туннель: как «Автоматически», но российские сайты тоже через VPN. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
+        case .awg0: return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож в этом режиме не переключает туннели."
+        case .awg1: return "Этот ручной режим убран: запасной туннель больше не выбирается вручную. Выберите другой режим."
         case .direct: return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
         case .wan: return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         }

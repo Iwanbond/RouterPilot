@@ -12,7 +12,7 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterPreviewCard(status: s) { select(.router) }
+                    RouterPreviewCard(status: s) { select(.system) }
                     VPNSummaryCard(status: s) { select(.vpn) }
                     NavigationLink(value: MobileRoute.page(.traffic)) {
                         LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
@@ -81,6 +81,8 @@ struct MobileOverview: View {
 
     private func protectionCard(_ s: RouterStatus) -> some View {
         Card(title: "Защита") {
+            Text("Сторож ≠ «Автоматически»: это отдельный сторож туннелей на роутере.")
+                .font(.caption).foregroundStyle(.secondary)
             flag("Сторож туннелей", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
             flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
             flag("Российский интернет", s.ruReachable ? "доступен" : "недоступен", ok: s.ruReachable)

@@ -6,3 +6,8 @@ xcuserdata/
 *.xcuserstate
 DerivedData/
 .swiftpm/
+
+# Local Xcode DerivedData for simulator builds (Synara)
+.derivedData-sim/
+.derivedData*/
+dist/

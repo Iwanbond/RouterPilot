@@ -68,6 +68,8 @@ struct DesktopOverview: View {
 
     private func protectionCard(_ s: RouterStatus) -> some View {
         Card(title: "Защита") {
+            Text("Сторож ≠ «Автоматически»: отдельная программа на роутере.")
+                .font(.caption).foregroundStyle(.secondary)
             flag("Сторож туннелей", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
             flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
             flag("Российский интернет", s.ruReachable ? "доступен" : "недоступен", ok: s.ruReachable)

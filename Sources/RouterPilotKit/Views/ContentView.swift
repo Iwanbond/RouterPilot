@@ -10,7 +10,9 @@ enum Page: String, CaseIterable, Identifiable {
     case devices = "Устройства"
     case wifi = "Wi‑Fi"
     case lan = "Локальная сеть"
+    case modules = "Модули"
     case system = "Система"
+    case firmware = "Прошивка"
     case diagnostics = "Диагностика"
     case journal = "Журналы"
     case connection = "Подключение"
@@ -28,7 +30,9 @@ enum Page: String, CaseIterable, Identifiable {
         case .devices: return "laptopcomputer.and.iphone"
         case .wifi: return "wifi"
         case .lan: return "network"
+        case .modules: return "shippingbox"
         case .system: return "gear.circle"
+        case .firmware: return "arrow.down.app"
         case .diagnostics: return "stethoscope"
         case .journal: return "list.bullet.rectangle"
         case .connection: return "wifi.router"
@@ -49,26 +53,29 @@ enum Page: String, CaseIterable, Identifiable {
         case .wifi: await service.loadSettings(); await service.loadAir()
         case .system: await service.loadSettings()
         case .lan: await service.loadSettings(); await service.loadLeases()
-        case .diagnostics, .connection: break
+        case .modules, .firmware, .diagnostics, .connection: break
         case .journal: await service.loadJournal()
         }
     }
 }
 
+/// macOS sidebar: five groups per RouterPilot 2.0 shell (Z6).
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и VPN"
+    case vpn = "VPN и Защита"
     case home = "Домашняя сеть"
-    case router = "Роутер"
+    case modules = "Модули"
+    case system = "Система и Прошивка"
 
     var id: String { rawValue }
 
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.mode, .tunnels, .rules, .dns]
+        case .vpn: return [.mode, .tunnels, .rules, .dns]
         case .home: return [.devices, .wifi, .lan]
-        case .router: return [.system, .diagnostics, .journal, .connection]
+        case .modules: return [.modules]
+        case .system: return [.system, .firmware, .diagnostics, .journal, .connection]
         }
     }
 }
@@ -122,7 +129,9 @@ private struct DesktopRoot: View {
                 case .devices: DesktopDevices(page: pageBinding)
                 case .wifi: WiFiView()
                 case .lan: LANView()
+                case .modules: ModulesStubView()
                 case .system: SystemView()
+                case .firmware: FirmwareStubView()
                 case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()
                 case .connection: ConnectView()
@@ -153,6 +162,9 @@ private struct Sidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer().frame(height: 36)   // room for the traffic lights
+            RouterSelectorControl()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(PageGroup.allCases) { g in

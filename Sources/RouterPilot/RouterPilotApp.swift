@@ -6,13 +6,18 @@ import RouterPilotKit
 struct RouterPilotApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var service = RouterService()
+    @State private var directory = RouterDirectory()
 
     var body: some Scene {
         WindowGroup("RouterPilot") {
             ContentView()
                 .environment(service)
+                .environment(directory)
                 .frame(minWidth: 980, minHeight: 560)
-                .task { await service.start() }
+                .task {
+                    directory.attach(service)
+                    await service.start()
+                }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     Task { await service.didWake() }
                 }

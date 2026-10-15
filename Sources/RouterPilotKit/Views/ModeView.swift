@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// How traffic leaves the house: path mode, the watchdog that picks the path
-/// in automatic mode, and how touchy that watchdog is.
+/// Routing policy (PathMode) plus the separate «Сторож» capability and its tuning.
+/// Auto ≠ Сторож: Auto is split tunneling; Сторож is failover.sh on the router.
 struct ModeView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
@@ -41,8 +41,8 @@ struct ModeView: View {
     // MARK: Mode
 
     private func modeCard(_ s: RouterSettings) -> some View {
-        Card(title: "Куда пускать трафик") {
-            Text("Обычно туннель выбирает сторож: в «Автоматически» и «Всё через VPN» он сам переходит на запасной туннель и обратно. Ручной режим нужен, когда надо принудительно проверить основной туннель, отключить VPN совсем или оставить только zapret.")
+        Card(title: "Политика маршрутизации") {
+            Text("Режим задаёт, куда идёт трафик — это не Сторож. «Автоматически» = раздельное туннелирование; «Всё через VPN» = полный туннель. Сторож туннелей — отдельная программа на роутере (карточка ниже): при «Автоматически» и «Всё через VPN» он может переключать живой туннель; в ручных режимах — нет.")
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PathMode.allCases + (s.mode == .awg1 ? [.awg1] : [])) { m in
@@ -52,7 +52,7 @@ struct ModeView: View {
             if s.mode.isManual {
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Ручной режим. Сторож ничего не переключает, пока вы не вернёте «Автоматически».")
+                    Text("Ручной режим. Сторож не переключает туннели, пока вы не вернёте «Автоматически» или «Всё через VPN».")
                         .font(.callout)
                 }
                 .padding(.top, 4)
@@ -101,13 +101,15 @@ struct ModeView: View {
 
     private func guardCard(_ s: RouterSettings) -> some View {
         Card(title: "Сторож туннелей") {
+            Text("Отдельная capability на роутере (не пакет OpenWrt и не режим «Автоматически»). Следит за живостью туннелей и при необходимости переключает путь.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle(isOn: Binding(
                 get: { s.watchdogEnabled },
                 set: { on in Task { await service.setWatchdogEnabled(on) } }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Сторож включён")
-                    Text("Следит за туннелями и переключает путь. Выключать не стоит: без него упавший туннель никто не заменит.")
+                    Text("Выключать не стоит: без него упавший туннель никто не заменит.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
