@@ -41,14 +41,15 @@ func icon(for code: String) -> NSImage? {
     return NSWorkspace.shared.icon(for: t)
 }
 
-func writePNG(_ image: NSImage, to url: URL, edge: CGFloat = 256) -> Bool {
-    let size = NSSize(width: edge, height: edge)
-    let scaled = NSImage(size: size)
+func writePNG(_ image: NSImage, to url: URL, edge: CGFloat = 512) -> Bool {
+    // Ask the icon for a large representation so the device fills the canvas.
+    let src = image.copy() as! NSImage
+    src.size = NSSize(width: edge, height: edge)
+    let scaled = NSImage(size: NSSize(width: edge, height: edge))
     scaled.lockFocus()
     NSGraphicsContext.current?.imageInterpolation = .high
-    image.draw(in: NSRect(origin: .zero, size: size),
-               from: NSRect(origin: .zero, size: image.size),
-               operation: .copy, fraction: 1)
+    src.draw(in: NSRect(origin: .zero, size: NSSize(width: edge, height: edge)),
+             from: .zero, operation: .copy, fraction: 1)
     scaled.unlockFocus()
     guard let tiff = scaled.tiffRepresentation,
           let rep = NSBitmapImageRep(data: tiff),
