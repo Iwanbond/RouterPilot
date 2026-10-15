@@ -23,7 +23,7 @@ enum MobileTab: String, Hashable, CaseIterable {
         case .overview: return "wifi.router"
         case .vpn: return "lock.shield"
         case .network: return "network"
-        case .router: return "gear"
+        case .router: return "gear.circle"
         }
     }
 }

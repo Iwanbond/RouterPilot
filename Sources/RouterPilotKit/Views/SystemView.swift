@@ -38,7 +38,7 @@ struct SystemView: View {
                 }
                 .padding(compact ? 16 : 20)
             } else {
-                PagePlaceholder(icon: "gear")
+                PagePlaceholder(icon: "gear.circle")
             }
         }
         .loadWhenConnected { await service.loadSettings() }

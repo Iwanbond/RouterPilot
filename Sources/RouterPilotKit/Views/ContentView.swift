@@ -28,7 +28,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .devices: return "laptopcomputer.and.iphone"
         case .wifi: return "wifi"
         case .lan: return "network"
-        case .system: return "gear"
+        case .system: return "gear.circle"
         case .diagnostics: return "stethoscope"
         case .journal: return "list.bullet.rectangle"
         case .connection: return "wifi.router"
