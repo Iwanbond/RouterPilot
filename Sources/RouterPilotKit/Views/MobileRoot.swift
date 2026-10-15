@@ -14,6 +14,7 @@ private final class LockedFlag: @unchecked Sendable {
         done = true
         return true
     }
+    func reset() { done = false }
 }
 
 /// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
@@ -661,6 +662,13 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
     var tab: MobileTab
     var pulse: Int
 
+    final class Coordinator {
+        var lastPlayedPulse = 0
+        let gate = LockedFlag()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
         view.isUserInteractionEnabled = false
@@ -671,18 +679,25 @@ private struct TabBarSymbolEffects: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         let tab = self.tab
         let pulse = self.pulse
+        let coordinator = context.coordinator
+        DispatchQueue.main.async {
+            if let root = uiView.window ?? Self.keyWindow {
+                Self.pinOutlineGear(in: root)
+            }
+        }
+        // New selection pulse only — duplicate updateUIView must not re-arm retries.
+        guard pulse > 0, tab == .network || tab == .router, pulse != coordinator.lastPlayedPulse else { return }
+        coordinator.gate.reset()
+        coordinator.lastPlayedPulse = pulse
         // Liquid Glass rebuilds tab chrome after selection — retry until one play sticks.
-        // Only the first success runs the effect; later retries would cancel it.
-        let played = LockedFlag()
         for delay in [0.0, 0.05, 0.12, 0.28] as [TimeInterval] {
             let wait = delay
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
                 guard let root = uiView.window ?? Self.keyWindow else { return }
                 Self.pinOutlineGear(in: root)
-                guard pulse > 0, tab == .network || tab == .router else { return }
-                guard !played.value else { return }
+                guard pulse == coordinator.lastPlayedPulse, !coordinator.gate.value else { return }
                 guard let imageView = Self.iconImageView(for: tab, in: root) else { return }
-                guard played.trySet() else { return }
+                guard coordinator.gate.trySet() else { return }
                 Self.playEffect(for: tab, on: imageView)
                 tabAnimLog.info("played \(tab.rawValue, privacy: .public)")
             }
