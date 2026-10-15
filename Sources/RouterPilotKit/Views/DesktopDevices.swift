@@ -427,8 +427,7 @@ struct DesktopDeviceDetail: View {
         let tint = d.online ? Color.accentColor : Color.secondary
         Group {
             if let img = identity.productPicture {
-                img.resizable().scaledToFit()
-                    .frame(width: 72, height: 72)
+                ProductPicture(image: img, maxWidth: 72, maxHeight: 72)
             } else {
                 Image(systemName: identity.symbol)
                     .font(.title2.weight(.semibold))

@@ -27,10 +27,15 @@ enum MobileTab: String, Hashable, CaseIterable {
     }
 }
 
-extension EnvironmentValues {
-    /// Height of the phone's floating tab bar over the current screen; 0
-    /// when it is hidden (iPad sidebar, keyboard up).
-    @Entry var tabBarInset: CGFloat = 0
+/// Shared tab selection so each `MobileScreen` can host the floating glass
+/// capsule in its own `safeAreaBar` (correct Liquid Glass + scroll edge).
+@Observable
+@MainActor
+private final class MobileTabChrome {
+    var selection: MobileTab = .overview
+    var visible = false
+    var height: CGFloat = 64
+    var onReselect: (MobileTab) -> Void = { _ in }
 }
 
 /// A screen pushed inside a tab.
@@ -78,10 +83,10 @@ struct MobileRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var tab: MobileTab = .overview
+    @State private var tabChrome = MobileTabChrome()
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
     @State private var keyboardShown = false
-    @State private var barHeight: CGFloat = 64
 
     /// The system tab bar (iOS 26–27) shows up to accessibility and UI tests
     /// as one opaque group with no buttons in it, so a phone gets its own bar
@@ -132,6 +137,12 @@ struct MobileRoot: View {
             .accessibilityIdentifier("tab.router")
         }
         .tabViewStyle(.sidebarAdaptable)
+        .environment(tabChrome)
+        .onAppear { syncTabChrome() }
+        .onChange(of: tab) { _, new in tabChrome.selection = new }
+        .onChange(of: tabChrome.selection) { _, new in if tab != new { tab = new } }
+        .onChange(of: sizeClass) { _, _ in syncTabChrome() }
+        .onChange(of: keyboardShown) { _, _ in syncTabChrome() }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardShown = true
         }
@@ -168,23 +179,19 @@ struct MobileRoot: View {
                     MobileDestination(route: route, open: open)
                 }
         }
-        // The bar floats over the stack; each screen makes room for it itself
-        // (see MobileScreen), since a safe-area inset on the stack does not
-        // reach the scroll views inside the navigation controller.
-        .environment(\.tabBarInset, barShown ? barHeight : 0)
+        // Capsule is hosted per-screen in MobileScreen.safeAreaBar.
         .overlay(alignment: .bottom) {
-            BusyBanner().padding(.bottom, barShown ? barHeight : 0)
-        }
-        .overlay(alignment: .bottom) {
-            if barShown {
-                MobileTabBar(selection: $tab) { paths[$0] = [] }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-            }
+            BusyBanner().padding(.bottom, tabChrome.visible ? tabChrome.height : 0)
         }
         .toolbarVisibility(ownTabBar ? .hidden : .automatic, for: .tabBar)
+        .toolbarBackgroundVisibility(ownTabBar ? .hidden : .automatic, for: .tabBar)
     }
 
-    private var barShown: Bool { ownTabBar && !keyboardShown }
+    private func syncTabChrome() {
+        tabChrome.visible = ownTabBar && !keyboardShown
+        tabChrome.selection = tab
+        tabChrome.onReselect = { paths[$0] = [] }
+    }
 
     /// Jumps to a Mac-style page from a link inside a screen.
     private func open(_ page: Page) {
@@ -200,7 +207,6 @@ struct MobileRoot: View {
 private struct MobileTabBar: View {
     @Binding var selection: MobileTab
     let reselect: (MobileTab) -> Void
-    @Namespace private var highlight
 
     var body: some View {
         HStack(spacing: 0) {
@@ -208,8 +214,10 @@ private struct MobileTabBar: View {
                 item(t)
             }
         }
-        .padding(4)
-        .floatingGlass(in: Capsule(), interactive: true)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        // No extra .background — fills fight Liquid Glass (Apple HIG).
+        .glassEffect(.regular.interactive(), in: Capsule())
         .padding(.horizontal, 16)
         .padding(.bottom, 2)
         .animation(.snappy(duration: 0.25), value: selection)
@@ -222,25 +230,19 @@ private struct MobileTabBar: View {
         } label: {
             // Fixed sizes, as in the system bar: large text sizes get the
             // large content viewer on a long press instead.
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 Image(systemName: t.icon)
-                    .font(.system(size: 19, weight: .medium))
+                    .font(.system(size: 19, weight: .semibold))
                     .frame(height: 24)
+                    .symbolVariant(selected ? .fill : .none)
                 Text(t.title)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 10, weight: selected ? .bold : .medium))
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
-            .foregroundStyle(selected ? Color.accentColor : Color.primary)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background {
-                if selected {
-                    Capsule()
-                        .fill(Color.primary.opacity(0.08))
-                        .matchedGeometryEffect(id: "selection", in: highlight)
-                }
-            }
-            .contentShape(Capsule())
+            .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.9))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(t.title)
@@ -256,19 +258,25 @@ private struct MobileTabBar: View {
 /// tab roots the connection status button.
 private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
-    @Environment(\.tabBarInset) private var tabBarInset
+    @Environment(MobileTabChrome.self) private var tabChrome
     let title: String
     let root: Bool
     var showConnection: Binding<Bool>?
     let reload: () async -> Void
 
     func body(content: Content) -> some View {
-        content
+        @Bindable var tabChrome = tabChrome
+        return content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // An empty bar the height of the floating tab bar: the last row
-            // stays reachable and content blurs softly as it slides under.
+            // Host the capsule here so Liquid Glass and the soft scroll edge
+            // share the same safe-area bar as the scrolling content.
             .safeAreaBar(edge: .bottom, spacing: 0) {
-                Color.clear.frame(height: tabBarInset)
+                if tabChrome.visible {
+                    MobileTabBar(selection: $tabChrome.selection, reselect: tabChrome.onReselect)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            tabChrome.height = $0
+                        }
+                }
             }
             .pageBackground()
             .scrollEdgeEffectStyle(.soft, for: [.top, .bottom])

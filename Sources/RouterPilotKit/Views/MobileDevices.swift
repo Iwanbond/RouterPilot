@@ -260,9 +260,9 @@ struct DeviceScreen: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
-    /// CoreTypes PNGs carry empty padding; a short frame + scaledToFill crops it so the device sits under the nav bar.
-    @ScaledMetric(relativeTo: .largeTitle) private var pictureWidth: CGFloat = 152
-    @ScaledMetric(relativeTo: .largeTitle) private var pictureHeight: CGFloat = 96
+    /// Fit the full silhouette (volume / Action Button and similar) without clipping.
+    @ScaledMetric(relativeTo: .largeTitle) private var pictureWidth: CGFloat = 200
+    @ScaledMetric(relativeTo: .largeTitle) private var pictureHeight: CGFloat = 148
     @ScaledMetric(relativeTo: .largeTitle) private var symbolBadge: CGFloat = 56
 
     private var device: LANDevice? { service.devices.first { $0.ip == ip } }
@@ -336,12 +336,7 @@ struct DeviceScreen: View {
             VStack(spacing: 4) {
                 Group {
                     if let img = id.productPicture {
-                        // PNGs from CoreTypes are padded; pin to the top of a short
-                        // frame so empty space is cropped below, not above the device.
-                        img.resizable()
-                            .scaledToFill()
-                            .frame(width: pictureWidth, height: pictureHeight, alignment: .top)
-                            .clipped()
+                        ProductPicture(image: img, maxWidth: pictureWidth, maxHeight: pictureHeight)
                     } else {
                         Image(systemName: id.symbol)
                             .font(.title2.weight(.semibold))
@@ -349,9 +344,9 @@ struct DeviceScreen: View {
                             .symbolRenderingMode(.hierarchical)
                             .frame(width: symbolBadge, height: symbolBadge)
                             .background(tint.opacity(0.14), in: Circle())
+                            .accessibilityHidden(true)
                     }
                 }
-                .accessibilityHidden(true)
                 Text(d.displayName)
                     .font(.title3.weight(.semibold))
                     .multilineTextAlignment(.center)

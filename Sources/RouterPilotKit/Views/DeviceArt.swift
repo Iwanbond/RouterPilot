@@ -106,3 +106,19 @@ extension DeviceIdentity {
         return DeviceArt.image(for: self)
     }
 }
+
+/// Product PNG (or CoreTypes image) sized so the full silhouette stays visible —
+/// side buttons, Action Button, stands, etc. Never use `scaledToFill` here.
+struct ProductPicture: View {
+    let image: Image
+    var maxWidth: CGFloat = 168
+    var maxHeight: CGFloat = 120
+
+    var body: some View {
+        image
+            .resizable()
+            .scaledToFit()
+            .frame(maxWidth: maxWidth, maxHeight: maxHeight)
+            .accessibilityHidden(true)
+    }
+}
