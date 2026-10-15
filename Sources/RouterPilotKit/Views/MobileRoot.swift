@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 /// Four tabs on a phone (a sidebar on an iPad), each a navigation stack of
 /// short screens. The Mac's thirteen pages map onto them: the overview on
@@ -21,7 +22,7 @@ enum MobileTab: String, Hashable, CaseIterable {
         switch self {
         case .overview: return "wifi.router"
         case .vpn: return "lock.shield"
-        case .network: return "wifi"
+        case .network: return "network"
         case .router: return "gear"
         }
     }
@@ -73,6 +74,9 @@ struct MobileRoot: View {
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
+    /// Bumps so SwiftUI can request a one-shot symbol effect; the real play
+    /// happens on the system tab bar’s UIImageViews (see TabBarSymbolEffects).
+    @State private var tabSymbolPulse = 0
 
     var body: some View {
         // System TabView only — Liquid Glass bar + selection pill come from
@@ -99,13 +103,21 @@ struct MobileRoot: View {
                 }
             }
             .accessibilityIdentifier("tab.vpn")
-            Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
+            Tab(value: .network) {
                 stack(.network) {
                     NetworkHome()
                         .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
                             await service.loadSettings()
                             await service.loadSplit()
                         }
+                }
+            } label: {
+                // SF Symbols “network”: Rotate · Once · Whole Symbol · Default.
+                Label {
+                    Text(MobileTab.network.title)
+                } icon: {
+                    Image(systemName: MobileTab.network.icon)
+                        .symbolEffect(.rotate.wholeSymbol, options: .nonRepeating, value: tabSymbolPulse)
                 }
             }
             .accessibilityIdentifier("tab.network")
@@ -118,12 +130,12 @@ struct MobileRoot: View {
                         }
                 }
             } label: {
-                // SF Symbol "Gear" (`gear`) with system left–right wiggle.
+                // SF Symbol “Gear” (`gear`): wiggle once on select (Telegram-style).
                 Label {
                     Text(MobileTab.router.title)
                 } icon: {
                     Image(systemName: MobileTab.router.icon)
-                        .symbolEffect(.wiggle, options: .repeating)
+                        .symbolEffect(.wiggle, options: .nonRepeating, value: tabSymbolPulse)
                 }
             }
             .accessibilityIdentifier("tab.router")
@@ -131,6 +143,10 @@ struct MobileRoot: View {
         .tabViewStyle(.sidebarAdaptable)
         // System API: bar recedes so more content stays under Liquid Glass.
         .tabBarMinimizeBehavior(.onScrollDown)
+        // SwiftUI ignores Tab label symbolEffect — drive UIImageViews in the
+        // system UITabBar (Telegram uses a custom bar; we keep Liquid Glass).
+        .background { TabBarSymbolEffects(tab: tab, pulse: tabSymbolPulse) }
+        .onChange(of: tab) { _, _ in tabSymbolPulse &+= 1 }
         .sheet(isPresented: $showConnection) {
             NavigationStack {
                 ConnectView()
@@ -186,8 +202,8 @@ private struct MobileScreen: ViewModifier {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .pageBackground()
-            // Do not override scrollEdgeEffectStyle — iOS applies the system
-            // edge blur under TabView / toolbar Liquid Glass automatically.
+            // Progressive soft blur under the status / nav bar as content scrolls.
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable { await reload() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
@@ -612,6 +628,95 @@ private struct WiFiBandScreen: View {
                 PagePlaceholder(icon: "wifi")
             }
         }
+    }
+}
+
+// MARK: - Tab bar SF Symbol effects
+
+/// SwiftUI’s `Tab` labels ignore `.symbolEffect`. Telegram animates tab icons
+/// in its own custom bar; we keep the system Liquid Glass `UITabBar` and apply
+/// `UIImageView.addSymbolEffect` to the selected icon when `pulse` changes.
+private struct TabBarSymbolEffects: UIViewRepresentable {
+    var tab: MobileTab
+    var pulse: Int
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        let tab = self.tab
+        let pulse = self.pulse
+        DispatchQueue.main.async {
+            guard pulse > 0 else { return }
+            guard let root = uiView.window ?? Self.keyWindow else { return }
+            guard let bar = Self.firstSubview(ofType: UITabBar.self, in: root) else { return }
+            guard let imageView = Self.iconImageView(for: tab, in: bar) else { return }
+            imageView.removeAllSymbolEffects()
+            switch tab {
+            case .network:
+                // SF Symbols: Rotate · Once · Whole Symbol · Default direction.
+                imageView.addSymbolEffect(.rotate.wholeSymbol, options: .nonRepeating, animated: true)
+            case .router:
+                imageView.addSymbolEffect(.wiggle, options: .nonRepeating, animated: true)
+            default:
+                break
+            }
+        }
+    }
+
+    private static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }
+    }
+
+    private static func firstSubview<T: UIView>(ofType type: T.Type, in root: UIView) -> T? {
+        if let match = root as? T { return match }
+        for child in root.subviews {
+            if let found = firstSubview(ofType: type, in: child) { return found }
+        }
+        return nil
+    }
+
+    private static func iconImageView(for tab: MobileTab, in bar: UITabBar) -> UIImageView? {
+        var hits: [(label: String, view: UIImageView, x: CGFloat)] = []
+        func walk(_ view: UIView) {
+            if let imageView = view as? UIImageView,
+               imageView.image != nil,
+               imageView.bounds.width >= 10, imageView.bounds.height >= 10 {
+                var label = view.accessibilityLabel
+                var ancestor: UIView? = view.superview
+                while (label == nil || label?.isEmpty == true), let next = ancestor {
+                    label = next.accessibilityLabel
+                    ancestor = next.superview
+                }
+                let midX = imageView.convert(imageView.bounds, to: nil).midX
+                hits.append((label ?? "", imageView, midX))
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(bar)
+
+        if let byTitle = hits.first(where: { $0.label == tab.title || $0.label.localizedCaseInsensitiveContains(tab.title) }) {
+            return byTitle.view
+        }
+        let ordered = hits.sorted { $0.x < $1.x }.map(\.view)
+        // Deduplicate stacked image views that share nearly the same x.
+        var unique: [UIImageView] = []
+        for view in ordered {
+            if let last = unique.last {
+                let dx = abs(view.convert(view.bounds, to: nil).midX - last.convert(last.bounds, to: nil).midX)
+                if dx < 8 { continue }
+            }
+            unique.append(view)
+        }
+        guard let index = MobileTab.allCases.firstIndex(of: tab), index < unique.count else { return nil }
+        return unique[index]
     }
 }
 #endif
