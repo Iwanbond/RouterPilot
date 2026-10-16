@@ -60,6 +60,14 @@ struct DeviceLimits: Equatable {
 
     var isEmpty: Bool { downKbit == 0 && upKbit == 0 && dailyMinutes == 0 && cutoff == nil && schedule.isEmpty }
 
+    /// Limits fields that the user edits (ignores live usage / off reason).
+    var editable: DeviceLimits {
+        var c = self
+        c.usedMinutes = 0
+        c.offReason = nil
+        return c
+    }
+
     /// Lines for ctl-set's stdin.
     var body: String {
         """
