@@ -8,9 +8,7 @@ struct TrafficView: View {
         ScrollView {
             if service.connection == .connected || !service.rates.isEmpty {
                 VStack(alignment: .leading, spacing: 16) {
-                    #if os(macOS)
                     SpeedChart()
-                    #endif
                     LoadChart()
                     UsageChart()
                 }

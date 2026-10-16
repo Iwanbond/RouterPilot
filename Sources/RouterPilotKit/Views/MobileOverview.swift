@@ -18,7 +18,6 @@ struct MobileOverview: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("overview.traffic")
-                    CompactSpeedWidget()
                     tunnelsCard(s)
                     protectionCard(s)
                     dnsCard(s)
@@ -154,6 +153,7 @@ private struct RouterVPNCard: View {
             .accessibilityIdentifier("overview.router")
 
             stats
+            OverviewSpeedMini()
 
             Button(action: openVPN) {
                 HStack(alignment: .top, spacing: 12) {

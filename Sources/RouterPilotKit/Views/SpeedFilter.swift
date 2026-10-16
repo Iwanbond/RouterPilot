@@ -1,7 +1,6 @@
 import SwiftUI
-import Charts
 
-/// Which throughput series to show on overview / traffic charts.
+/// Which throughput series to show on the traffic SpeedChart.
 enum SpeedFilter: String, CaseIterable, Identifiable {
     case vpn, direct, upload, all
 
@@ -59,52 +58,34 @@ struct SpeedFilterPicker: View {
     }
 }
 
-/// Compact live speed for the overview: numbers + tiny sparkline, not a full chart.
-struct CompactSpeedWidget: View {
+/// Mini live totals for the overview card: ↓ / ↑ only (VPN + direct), no chart.
+struct OverviewSpeedMini: View {
     @Environment(RouterService.self) private var service
-    @State private var filter: SpeedFilter = .all
 
     var body: some View {
         let last = service.rates.last
-        Card(title: "Скорость", trailing: filter.nowText(last)) {
-            SpeedFilterPicker(filter: $filter)
-            if service.rates.count < 2 {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Собираю первые замеры…").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44)
-            } else {
-                Chart {
-                    ForEach(service.rates) { p in
-                        if filter != .upload {
-                            AreaMark(
-                                x: .value("Время", p.time),
-                                y: .value("Мбит/с", filter.down(p)),
-                                series: .value("Поток", "↓")
-                            )
-                            .foregroundStyle(Color.accentColor.opacity(0.35))
-                            .interpolationMethod(.monotone)
-                        }
-                        LineMark(
-                            x: .value("Время", p.time),
-                            y: .value("Мбит/с", filter == .upload ? filter.up(p) : -filter.up(p)),
-                            series: .value("Поток", "↑")
-                        )
-                        .foregroundStyle(Color.blue.opacity(0.9))
-                        .interpolationMethod(.monotone)
-                        .lineStyle(StrokeStyle(lineWidth: 1.2))
-                    }
-                }
-                .chartLegend(.hidden)
-                .chartYAxis(.hidden)
-                .chartXAxis(.hidden)
-                .chartPlotStyle { $0.background(.clear) }
-                .frame(height: 56)
-                Text("Раз в 3 с · приём вверх, отдача вниз")
-                    .font(.caption2).foregroundStyle(.tertiary)
+        HStack(spacing: 20) {
+            Label {
+                Text(last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
+                    .font(.callout.monospacedDigit().weight(.semibold))
+            } icon: {
+                Image(systemName: "arrow.down")
+                    .foregroundStyle(.secondary)
             }
+            Label {
+                Text(last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
+                    .font(.callout.monospacedDigit().weight(.semibold))
+            } icon: {
+                Image(systemName: "arrow.up")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
         }
+        .labelStyle(.titleAndIcon)
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("overview.speed")
+        .accessibilityLabel(last.map {
+            "Приём \(Format.mbit($0.vpnDown + $0.directDown)), отдача \(Format.mbit($0.vpnUp + $0.directUp))"
+        } ?? "Скорость ещё не измерена")
     }
 }
