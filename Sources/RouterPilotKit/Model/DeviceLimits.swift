@@ -2,8 +2,12 @@ import Foundation
 
 /// Per-device speed limit, daily time and internet schedule (helper's
 /// ctl-list / ctl-set). Enforced on the router in "netdev pilot_ctl", before
-/// flow offload, so established connections obey it too. Times follow the
-/// router's clock and time zone.
+/// flow offload, so established connections obey it too.
+///
+/// **Semantics:** schedule/cutoff mean the user's wall-clock (phone TZ).
+/// Values in this model as stored on the router (and in ctl-list) are
+/// **router-local numbers** — a technical translation so the same moments fire.
+/// The app converts phone ↔ router via `ScheduleClock` on read/write.
 struct DeviceLimits: Equatable {
     var mac: String
     /// kbit/s, 0 = no limit.

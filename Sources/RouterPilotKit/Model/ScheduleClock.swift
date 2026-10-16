@@ -1,8 +1,13 @@
 import Foundation
 
-/// Converts device-limit schedule windows between the phone's time zone and
-/// the router's. Stored `DeviceLimits` times are always **router-local**; the
-/// UI edits phone-local values and converts on read/write.
+/// Phone wall-clock ↔ router-local translation for device-limit windows.
+///
+/// **Rule meaning:** “разрешено с 06:00” = 06:00 on the **phone**, not “when
+/// the router’s clock shows 06:00”. Example: phone 06:00 / router 03:00 → user
+/// sets 06:00–20:00 → ctl-set writes 03:00–17:00 so access opens **now**.
+///
+/// Stored `DeviceLimits` / ctl-list times are always **router-local** (what
+/// `pilot_ctl` compares to `/etc/TZ`). The UI edits phone-local values.
 enum ScheduleClock {
     /// Prefer IANA zonename from settings; map known POSIX `tz=` strings; else phone.
     static func routerTimeZone(zonename: String, posix: String) -> TimeZone {
@@ -26,6 +31,8 @@ enum ScheduleClock {
         convert(w, from: phone, to: router)
     }
 
+    /// Shift an absolute weekday+time from one zone to another (days may move
+    /// across midnight).
     static func convert(_ w: DeviceLimits.Window, from: TimeZone, to: TimeZone) -> DeviceLimits.Window {
         if from.identifier == to.identifier { return w }
         let sampleDays = w.days.isEmpty ? Set(1...7) : w.days
@@ -39,8 +46,9 @@ enum ScheduleClock {
         }
         var end = endShift.minutes
         if w.end >= 24 * 60 { end = 24 * 60 }
+        // Router stores one start/end for the day set; keep duration if the
+        // end landed on another calendar day relative to start.
         if end <= startShift.minutes && w.end > w.start {
-            // Crossed midnight relative to the anchor — keep duration.
             end = min(startShift.minutes + (w.end - w.start), 24 * 60)
         }
         return DeviceLimits.Window(days: days, start: startShift.minutes, end: end)
@@ -77,15 +85,20 @@ enum ScheduleClock {
         return (isoWeekday(wd), h * 60 + m)
     }
 
+    /// Dual label when zones differ: phone is the rule, router is the stored translation.
     static func previewLine(phone: DeviceLimits.Window, router: DeviceLimits.Window) -> String {
-        let days = phone.days.sorted().map { weekdayShort[$0 - 1] }.joined(separator: " ")
+        let phoneDays = dayPart(phone.days)
+        let routerDays = dayPart(router.days)
         let phoneRange = rangeText(phone)
         let routerRange = rangeText(router)
-        let dayPart = days.isEmpty ? "дни" : days
-        if phoneRange == routerRange {
-            return "\(dayPart) \(phoneRange)"
+        if phoneRange == routerRange && phone.days == router.days {
+            return "\(phoneDays) \(phoneRange)"
         }
-        return "\(dayPart) на телефоне \(phoneRange) · на роутере \(routerRange)"
+        let phoneBit = "\(phoneDays) \(phoneRange)"
+        let routerBit = phone.days == router.days
+            ? routerRange
+            : "\(routerDays) \(routerRange)"
+        return "на телефоне \(phoneBit) · на роутере \(routerBit)"
     }
 
     static func rangeText(_ w: DeviceLimits.Window) -> String {
@@ -95,6 +108,12 @@ enum ScheduleClock {
     static let weekdayShort = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 
     // MARK: - helpers
+
+    private static func dayPart(_ days: Set<Int>) -> String {
+        let sorted = days.sorted()
+        if sorted.isEmpty { return "дни" }
+        return sorted.map { weekdayShort[$0 - 1] }.joined(separator: " ")
+    }
 
     private static func calendar(_ tz: TimeZone) -> Calendar {
         var c = Calendar(identifier: .gregorian)

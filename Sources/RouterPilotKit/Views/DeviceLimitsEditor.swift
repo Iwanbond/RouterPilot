@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Speed / daily / cutoff / schedule editor. Draft times are **phone-local**;
-/// `ctl-set` receives router-local values via `ScheduleClock`.
+/// Speed / daily / cutoff / schedule editor.
+/// Draft times are the **user’s wall-clock** (phone TZ). On save, `ScheduleClock`
+/// writes the equivalent router-local numbers so the same moments open/close.
 struct DeviceLimitsEditor: View {
     @Environment(RouterService.self) private var service
     @Binding var draft: DeviceLimits
@@ -153,7 +154,7 @@ struct DeviceLimitsEditor: View {
             }
             .font(.callout)
             if let phone = draft.cutoff, let router = ScheduleClock.cutoffToRouter(phone, phone: phoneTZ, router: routerTZ), phone != router {
-                Text("на телефоне \(phone) · на роутере \(router)")
+                Text("правило на телефоне \(phone) · в файле на роутере \(router)")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -163,7 +164,7 @@ struct DeviceLimitsEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Расписание доступа")
                 .font(.subheadline.weight(.semibold))
-            Text("Интернет разрешён только в выбранные окна. Время правите по часам телефона — на роутер уходит пересчёт.")
+            Text("Окна — по часам телефона («с 6 утра» = 6 утра у вас). Роутер хранит сдвинутые цифры своего пояса, чтобы момент совпал; это не «открыть, когда на роутере станет 6:00».")
                 .font(.caption).foregroundStyle(.secondary)
             if draft.schedule.isEmpty {
                 Text("Окон нет — расписание не ограничивает доступ.")
@@ -230,8 +231,8 @@ struct DeviceLimitsEditor: View {
             .font(.callout)
             let phone = draft.schedule[index]
             let router = ScheduleClock.toRouter(phone, phone: phoneTZ, router: routerTZ)
-            if ScheduleClock.rangeText(phone) != ScheduleClock.rangeText(router) {
-                Text("на телефоне \(ScheduleClock.rangeText(phone)) · на роутере \(ScheduleClock.rangeText(router))")
+            if ScheduleClock.rangeText(phone) != ScheduleClock.rangeText(router) || phone.days != router.days {
+                Text(ScheduleClock.previewLine(phone: phone, router: router))
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -242,12 +243,13 @@ struct DeviceLimitsEditor: View {
 
     private var footer: String {
         var parts: [String] = []
+        parts.append("Расписание и отбой считаются по времени телефона; на роутер пишется перевод в его пояс.")
         let zone = service.settings?.zonename.isEmpty == false
             ? (service.settings?.zonename ?? "")
             : service.limits.routerTZ
         if !zone.isEmpty {
-            var line = "Часы роутера: \(zone)"
-            if !service.limits.routerNow.isEmpty { line += ", сейчас \(service.limits.routerNow)" }
+            var line = "Пояс роутера (технический): \(zone)"
+            if !service.limits.routerNow.isEmpty { line += ", сейчас там \(service.limits.routerNow)" }
             parts.append(line)
         }
         parts.append("Пустые значения — без ограничения. Минута дневного лимита засчитывается, если устройство отправило больше 20 КБ.")
