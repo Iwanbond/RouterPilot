@@ -12,14 +12,13 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterPreviewCard(status: s) { select(.router) }
-                    VPNSummaryCard(status: s) { select(.vpn) }
+                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.vpn) })
                     NavigationLink(value: MobileRoute.page(.traffic)) {
                         LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("overview.traffic")
-                    SpeedChart()
+                    CompactSpeedWidget()
                     tunnelsCard(s)
                     protectionCard(s)
                     dnsCard(s)
@@ -76,6 +75,9 @@ struct MobileOverview: View {
     private func tunnelDetail(_ t: TunnelStatus) -> String {
         guard t.present else { return "интерфейс не поднят" }
         let state = t.alive ? "живой" : "не отвечает"
+        if let ping = t.pingText {
+            return "\(state), \(t.handshakeText), пинг \(ping)"
+        }
         return "\(state), \(t.handshakeText)"
     }
 
@@ -117,142 +119,77 @@ struct MobileOverview: View {
     }
 }
 
-/// VPN state and the exit country in one glance; opens the VPN tab.
-private struct VPNSummaryCard: View {
+/// Router + VPN in one card: art, live stats, path, ping, exit IP.
+private struct RouterVPNCard: View {
+    @Environment(RouterService.self) private var service
     @Environment(\.dynamicTypeSize) private var typeSize
     let status: RouterStatus
-    let action: () -> Void
+    let openRouter: () -> Void
+    let openVPN: () -> Void
     @State private var country: ExitCountry.Info?
-    @ScaledMetric(relativeTo: .title2) private var badge: CGFloat = 46
+    @ScaledMetric(relativeTo: .title2) private var badge: CGFloat = 40
 
     var body: some View {
-        Button(action: action) {
-            Group {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack { shield; Spacer(); Chevron() }
-                        texts
-                    }
-                } else {
-                    HStack(spacing: 14) {
-                        shield
-                        texts
-                        Spacer(minLength: 8)
-                        Chevron()
+        VStack(alignment: .leading, spacing: 14) {
+            Button(action: openRouter) {
+                Group {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 12) {
+                            art.frame(maxWidth: 220)
+                            HStack { titles; Spacer(minLength: 8); Chevron() }
+                        }
+                    } else {
+                        HStack(spacing: 14) {
+                            art.frame(width: 132)
+                            titles
+                            Spacer(minLength: 8)
+                            Chevron()
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardPadding()
-            .glassCard()
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("overview.router")
+
+            stats
+
+            Button(action: openVPN) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: icon)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: badge, height: badge)
+                        .background(tint.opacity(0.15), in: Circle())
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(headline).font(.subheadline.weight(.semibold))
+                        Text(pathLine).font(.footnote).foregroundStyle(.secondary)
+                        pingLine
+                        exitLine
+                    }
+                    Spacer(minLength: 8)
+                    Chevron()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("overview.vpnStatus")
         }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("overview.vpnStatus")
+        .cardPadding()
+        .glassCard()
         .task(id: status.exitIP) {
             country = ExitCountry.cached(status.exitIP)
             if let found = await ExitCountry.lookup(status.exitIP) { country = found }
         }
     }
 
-    private var shield: some View {
-        Image(systemName: icon)
-            .font(.title2.weight(.semibold))
-            .foregroundStyle(tint)
-            .frame(width: badge, height: badge)
-            .background(tint.opacity(0.15), in: Circle())
-    }
-
-    private var texts: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(headline).font(.headline)
-            Text(pathLine).font(.subheadline).foregroundStyle(.secondary)
-            exitLine
-        }
-    }
-
-    @ViewBuilder private var exitLine: some View {
-        if status.exitIP.isEmpty {
-            Text("Внешний адрес не определён").font(.subheadline).foregroundStyle(.secondary)
-        } else {
-            let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
-            Group {
-                if let country {
-                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
-                } else {
-                    ip
-                }
-            }
-            .font(.subheadline)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Выход в интернет: \(country?.name ?? "страна неизвестна"), адрес \(status.exitIP)")
-        }
-    }
-
-    private var activeTunnel: TunnelStatus? { status.tunnels.first { $0.id == status.activePath } }
-
-    private var tunnelDown: Bool { !status.isDirect && activeTunnel?.alive == false }
-
-    private var headline: String {
-        if status.isDirect { return "VPN выключен" }
-        return tunnelDown ? "VPN не отвечает" : "VPN включён"
-    }
-
-    private var pathLine: String {
-        status.pathTitle + (status.forcedMode.isEmpty ? "" : " · вручную")
-    }
-
-    private var icon: String {
-        if status.isDirect || tunnelDown { return "exclamationmark.shield.fill" }
-        return "lock.shield.fill"
-    }
-
-    private var tint: Color {
-        if status.activePath == "direct" { return .red }
-        return status.isDirect || tunnelDown ? .orange : .green
-    }
-}
-
-/// The router as an object: its picture, name and a few live numbers.
-private struct RouterPreviewCard: View {
-    @Environment(RouterService.self) private var service
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let status: RouterStatus
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 14) {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 12) {
-                        art.frame(maxWidth: 220)
-                        HStack { titles; Spacer(minLength: 8); Chevron() }
-                    }
-                } else {
-                    HStack(spacing: 14) {
-                        art.frame(width: 132)
-                        titles
-                        Spacer(minLength: 8)
-                        Chevron()
-                    }
-                }
-                stats
-            }
-            .cardPadding()
-            .glassCard()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("overview.router")
-    }
-
     private var model: String { service.settings?.model ?? "" }
 
     @ViewBuilder private var art: some View {
         if let img = RouterArt.image(for: model) {
-            img.resizable()
-                .scaledToFit()
-                .accessibilityHidden(true)
+            img.resizable().scaledToFit().accessibilityHidden(true)
         } else {
             Image(systemName: "wifi.router")
                 .font(.system(size: 44, weight: .light))
@@ -274,7 +211,6 @@ private struct RouterPreviewCard: View {
 
     private var subtitle: String {
         let fw = service.settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
-        // The default name "OpenWrt" says nothing next to "OpenWrt 25.12.0".
         let name = fw.hasPrefix(status.hostname) ? "" : status.hostname
         return [name, fw].filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -295,6 +231,56 @@ private struct RouterPreviewCard: View {
                 InfoRow("Устройств в сети", clients)
             }
         }
+    }
+
+    @ViewBuilder private var pingLine: some View {
+        if status.isDirect {
+            Text("Пинг VPN: не через туннель").font(.footnote).foregroundStyle(.secondary)
+        } else if let ms = activeTunnel?.pingText {
+            Text("Пинг \(ms)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+        } else if activeTunnel?.probeOK == true {
+            Text("Пинг: нет данных").font(.footnote).foregroundStyle(.tertiary)
+        } else {
+            Text("Пинг: недоступен").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var exitLine: some View {
+        if status.exitIP.isEmpty {
+            Text("Внешний адрес не определён").font(.footnote).foregroundStyle(.secondary)
+        } else {
+            let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
+            Group {
+                if let country {
+                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
+                } else {
+                    ip
+                }
+            }
+            .font(.footnote)
+        }
+    }
+
+    private var activeTunnel: TunnelStatus? { status.tunnels.first { $0.id == status.activePath } }
+    private var tunnelDown: Bool { !status.isDirect && activeTunnel?.alive == false }
+
+    private var headline: String {
+        if status.isDirect { return "VPN выключен" }
+        return tunnelDown ? "VPN не отвечает" : "VPN включён"
+    }
+
+    private var pathLine: String {
+        status.pathTitle + (status.forcedMode.isEmpty ? "" : " · вручную")
+    }
+
+    private var icon: String {
+        if status.isDirect || tunnelDown { return "exclamationmark.shield.fill" }
+        return "lock.shield.fill"
+    }
+
+    private var tint: Color {
+        if status.activePath == "direct" { return .red }
+        return status.isDirect || tunnelDown ? .orange : .green
     }
 }
 

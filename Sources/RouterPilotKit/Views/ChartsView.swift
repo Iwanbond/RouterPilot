@@ -6,25 +6,51 @@ struct SpeedChart: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var filter: SpeedFilter = .all
 
     var body: some View {
         let last = service.rates.last
-        Card(title: "Скорость", trailing: last.map { "сейчас: ↓ \(Format.mbit($0.vpnDown + $0.directDown))  ↑ \(Format.mbit($0.vpnUp + $0.directUp))" }) {
+        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(last))") {
+            SpeedFilterPicker(filter: $filter)
             if service.rates.count < 2 {
                 waiting
             } else {
                 Chart {
                     ForEach(service.rates) { p in
-                        AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnDown), series: .value("Поток", "VPN ↓"))
-                            .foregroundStyle(by: .value("Поток", "VPN ↓"))
-                            .interpolationMethod(.monotone)
-                        AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.directDown), series: .value("Поток", "Напрямую ↓"))
-                            .foregroundStyle(by: .value("Поток", "Напрямую ↓"))
-                            .interpolationMethod(.monotone)
-                        LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -(p.vpnUp + p.directUp)), series: .value("Поток", "Отдача ↑"))
-                            .foregroundStyle(by: .value("Поток", "Отдача ↑"))
-                            .interpolationMethod(.monotone)
-                            .lineStyle(StrokeStyle(lineWidth: 1.2))
+                        switch filter {
+                        case .all:
+                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnDown), series: .value("Поток", "VPN ↓"))
+                                .foregroundStyle(by: .value("Поток", "VPN ↓"))
+                                .interpolationMethod(.monotone)
+                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.directDown), series: .value("Поток", "Напрямую ↓"))
+                                .foregroundStyle(by: .value("Поток", "Напрямую ↓"))
+                                .interpolationMethod(.monotone)
+                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -(p.vpnUp + p.directUp)), series: .value("Поток", "Отдача ↑"))
+                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
+                                .interpolationMethod(.monotone)
+                                .lineStyle(StrokeStyle(lineWidth: 1.2))
+                        case .vpn:
+                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnDown), series: .value("Поток", "VPN ↓"))
+                                .foregroundStyle(by: .value("Поток", "VPN ↓"))
+                                .interpolationMethod(.monotone)
+                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -p.vpnUp), series: .value("Поток", "Отдача ↑"))
+                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
+                                .interpolationMethod(.monotone)
+                                .lineStyle(StrokeStyle(lineWidth: 1.2))
+                        case .direct:
+                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.directDown), series: .value("Поток", "Напрямую ↓"))
+                                .foregroundStyle(by: .value("Поток", "Напрямую ↓"))
+                                .interpolationMethod(.monotone)
+                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -p.directUp), series: .value("Поток", "Отдача ↑"))
+                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
+                                .interpolationMethod(.monotone)
+                                .lineStyle(StrokeStyle(lineWidth: 1.2))
+                        case .upload:
+                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnUp + p.directUp), series: .value("Поток", "Отдача ↑"))
+                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
+                                .interpolationMethod(.monotone)
+                                .lineStyle(StrokeStyle(lineWidth: 1.5))
+                        }
                     }
                 }
                 .chartForegroundStyleScale([
@@ -46,18 +72,29 @@ struct SpeedChart: View {
                         AxisValueLabel(format: .dateTime.hour().minute(), centered: false)
                     }
                 }
-                // A phone has the same colours in the legend right below.
                 .chartLegend(compact ? .hidden : .automatic)
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: compact ? 150 : 170)
                 let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
                 let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
-                let note = Text(compact ? "Приём — вверх, отдача (синяя линия) — вниз. Раз в 3 с." : "Приём — вверх, отдача — вниз. Обновляется каждые 3 с.")
+                let note = Text(compact ? "Приём — вверх, отдача — вниз. Раз в 3 с." : "Приём — вверх, отдача — вниз. Обновляется каждые 3 с.")
                     .font(.caption).foregroundStyle(.secondary)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) { vpn; direct; Spacer(); note }
-                    VStack(alignment: .leading, spacing: 6) { vpn; direct; note }
+                if filter == .all || filter == .vpn || filter == .direct {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) {
+                            if filter != .direct { vpn }
+                            if filter != .vpn { direct }
+                            Spacer(); note
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            if filter != .direct { vpn }
+                            if filter != .vpn { direct }
+                            note
+                        }
+                    }
+                } else {
+                    note
                 }
             }
         }

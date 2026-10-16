@@ -11,13 +11,12 @@ struct DesktopOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterHeroCard(status: s) { page = .system }
+                    RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode })
                     AdaptiveStack {
-                        VPNCard(status: s) { page = .mode }
                         LoadCard { page = .traffic }
+                        CompactSpeedWidget()
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    SpeedChart()
                     AdaptiveStack {
                         tunnelsCard(s)
                         protectionCard(s)
@@ -53,7 +52,7 @@ struct DesktopOverview: View {
                     StatusDot(ok: t.alive, neutral: !t.present)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(t.role) · \(t.id)")
-                        Text(t.present ? "\(t.alive ? "живой" : "не отвечает"), \(t.handshakeText)" : "интерфейс не поднят")
+                        Text(tunnelDetail(t))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 6)
@@ -85,6 +84,13 @@ struct DesktopOverview: View {
             Button("DNS и блокировка рекламы…") { page = .dns }
                 .buttonStyle(.link).font(.callout)
         }
+    }
+
+    private func tunnelDetail(_ t: TunnelStatus) -> String {
+        guard t.present else { return "интерфейс не поднят" }
+        let state = t.alive ? "живой" : "не отвечает"
+        if let ping = t.pingText { return "\(state), \(t.handshakeText), пинг \(ping)" }
+        return "\(state), \(t.handshakeText)"
     }
 
     private func flag(_ title: String, _ value: String, ok: Bool, neutral: Bool = false) -> some View {
@@ -131,33 +137,88 @@ private struct CardButton<Content: View>: View {
     }
 }
 
-/// The router as an object: its picture, name and a few live numbers.
-private struct RouterHeroCard: View {
+/// Router art + VPN path/ping/exit in one card.
+private struct RouterVPNHeroCard: View {
     @Environment(RouterService.self) private var service
     let status: RouterStatus
-    let action: () -> Void
+    let openRouter: () -> Void
+    let openVPN: () -> Void
+    @State private var country: ExitCountry.Info?
 
     private var model: String { service.settings?.model ?? "" }
 
     var body: some View {
-        CardButton(help: "Система роутера", action: action) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 20) {
-                    art.frame(width: 170, height: 96)
-                    titles
-                    Spacer(minLength: 16)
-                    stats
-                }
-                HStack(spacing: 18) {
-                    art.frame(width: 150, height: 86)
-                    VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
+            Button(action: openRouter) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 20) {
+                        art.frame(width: 170, height: 96)
                         titles
+                        Spacer(minLength: 16)
                         stats
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    HStack(spacing: 18) {
+                        art.frame(width: 150, height: 86)
+                        VStack(alignment: .leading, spacing: 12) {
+                            titles
+                            stats
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .help("Система роутера")
+            .accessibilityIdentifier("overview.router")
+
+            Divider().opacity(0.35)
+
+            Button(action: openVPN) {
+                HStack(alignment: .top, spacing: 14) {
+                    Image(systemName: icon)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 46, height: 46)
+                        .background(tint.opacity(0.15), in: Circle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(headline).font(.headline)
+                        Text(pathLine).foregroundStyle(.secondary)
+                        pingLine
+                        exitLine
+                        Text(StatusView.pathDetail(status))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 2)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 4)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Режим работы")
+            .accessibilityIdentifier("overview.vpnStatus")
         }
-        .accessibilityIdentifier("overview.router")
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .glassCard()
+        .task(id: status.exitIP) {
+            country = ExitCountry.cached(status.exitIP)
+            if let found = await ExitCountry.lookup(status.exitIP) { country = found }
+        }
     }
 
     private var titles: some View {
@@ -176,9 +237,7 @@ private struct RouterHeroCard: View {
 
     @ViewBuilder private var art: some View {
         if let img = RouterArt.image(for: model) {
-            img.resizable()
-                .scaledToFit()
-                .accessibilityHidden(true)
+            img.resizable().scaledToFit().accessibilityHidden(true)
         } else {
             Image(systemName: "wifi.router")
                 .font(.system(size: 54, weight: .light))
@@ -189,7 +248,6 @@ private struct RouterHeroCard: View {
 
     private var subtitle: String {
         let fw = service.settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
-        // The default name "OpenWrt" says nothing next to "OpenWrt 25.12.0".
         let name = fw.hasPrefix(status.hostname) ? "" : status.hostname
         return [name, fw].filter { !$0.isEmpty }.joined(separator: " · ")
     }
@@ -204,52 +262,16 @@ private struct RouterHeroCard: View {
             Stat(title: "Устройств в сети", value: clients)
         }
     }
-}
 
-private struct Stat: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
-            Text(title).font(.caption).foregroundStyle(.secondary)
-        }
-        .fixedSize()
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// VPN state and the exit country in one glance; opens the mode page.
-private struct VPNCard: View {
-    let status: RouterStatus
-    let action: () -> Void
-    @State private var country: ExitCountry.Info?
-
-    var body: some View {
-        CardButton(help: "Режим работы", action: action) {
-            HStack(alignment: .top, spacing: 14) {
-                Image(systemName: icon)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 46, height: 46)
-                    .background(tint.opacity(0.15), in: Circle())
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(headline).font(.headline)
-                    Text(pathLine).foregroundStyle(.secondary)
-                    exitLine
-                    Text(StatusView.pathDetail(status))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 2)
-                }
-            }
-        }
-        .accessibilityIdentifier("overview.vpnStatus")
-        .task(id: status.exitIP) {
-            country = ExitCountry.cached(status.exitIP)
-            if let found = await ExitCountry.lookup(status.exitIP) { country = found }
+    @ViewBuilder private var pingLine: some View {
+        if status.isDirect {
+            Text("Пинг VPN: не через туннель").font(.callout).foregroundStyle(.secondary)
+        } else if let ms = activeTunnel?.pingText {
+            Text("Пинг \(ms)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+        } else if activeTunnel?.probeOK == true {
+            Text("Пинг: нет данных").font(.callout).foregroundStyle(.tertiary)
+        } else {
+            Text("Пинг: недоступен").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -266,13 +288,10 @@ private struct VPNCard: View {
                 }
             }
             .textSelection(.enabled)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Выход в интернет: \(country?.name ?? "страна неизвестна"), адрес \(status.exitIP)")
         }
     }
 
     private var activeTunnel: TunnelStatus? { status.tunnels.first { $0.id == status.activePath } }
-
     private var tunnelDown: Bool { !status.isDirect && activeTunnel?.alive == false }
 
     private var headline: String {
@@ -292,6 +311,20 @@ private struct VPNCard: View {
     private var tint: Color {
         if status.activePath == "direct" { return .red }
         return status.isDirect || tunnelDown ? .orange : .green
+    }
+}
+
+private struct Stat: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
     }
 }
 

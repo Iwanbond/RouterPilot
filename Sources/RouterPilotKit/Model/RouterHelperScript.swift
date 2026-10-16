@@ -778,8 +778,21 @@ status)
 			echo "${d}_present=0"
 		fi
 	done
-	ping -c 1 -W 2 -I awg0 9.9.9.9 >/dev/null 2>&1 && echo awg0_probe=1 || echo awg0_probe=0
-	ping -c 1 -W 2 -I awg1 9.9.9.10 >/dev/null 2>&1 && echo awg1_probe=1 || echo awg1_probe=0
+	# Probe + RTT (ms). BusyBox prints "time=12.345 ms"; empty ping_ms when unreachable.
+	awg0_out=$(ping -c 1 -W 2 -I awg0 9.9.9.9 2>/dev/null)
+	if echo "$awg0_out" | grep -q 'time='; then
+		echo awg0_probe=1
+		echo "awg0_ping_ms=$(echo "$awg0_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
+	else
+		echo awg0_probe=0
+	fi
+	awg1_out=$(ping -c 1 -W 2 -I awg1 9.9.9.10 2>/dev/null)
+	if echo "$awg1_out" | grep -q 'time='; then
+		echo awg1_probe=1
+		echo "awg1_ping_ms=$(echo "$awg1_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
+	else
+		echo awg1_probe=0
+	fi
 	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && echo ru_probe=1 || echo ru_probe=0
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
 	[ -z "$dev" ] && dev=awg0

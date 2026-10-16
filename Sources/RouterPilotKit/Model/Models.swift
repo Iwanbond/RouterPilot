@@ -8,6 +8,8 @@ struct TunnelStatus: Identifiable {
     let address: String
     let handshakeAge: Int?
     let probeOK: Bool
+    /// Round-trip ms from the last status probe, if the helper reported it.
+    let pingMs: Int?
     let rx: String
     let tx: String
 
@@ -21,6 +23,11 @@ struct TunnelStatus: Identifiable {
     var handshakeText: String {
         guard let age = handshakeAge else { return "рукопожатия не было" }
         return "рукопожатие \(Format.age(age)) назад"
+    }
+
+    var pingText: String? {
+        guard let pingMs else { return nil }
+        return "\(pingMs) мс"
     }
 }
 
@@ -77,6 +84,7 @@ struct RouterStatus {
         for (dev, role) in [("awg0", "Основной"), ("awg1", "Запасной")] {
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
+            let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
             s.tunnels.append(TunnelStatus(
                 id: dev,
                 role: role,
@@ -85,6 +93,7 @@ struct RouterStatus {
                 address: kv["\(dev)_addr"] ?? "",
                 handshakeAge: ageRaw >= 0 ? ageRaw : nil,
                 probeOK: kv["\(dev)_probe"] == "1",
+                pingMs: pingRaw >= 0 ? pingRaw : nil,
                 rx: kv["\(dev)_rx"] ?? "",
                 tx: kv["\(dev)_tx"] ?? ""
             ))
