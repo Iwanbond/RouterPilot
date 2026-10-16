@@ -233,12 +233,12 @@ private struct PageRefresh: View {
 #endif
 
 extension ConnectionState {
+    /// Toolbar connection indicator: green = up, yellow = weak/in progress, red = down.
     var color: Color {
         switch self {
         case .connected: return .green
         case .connecting: return .yellow
-        case .disconnected: return .gray
-        case .failed: return .red
+        case .disconnected, .failed: return .red
         }
     }
 }
