@@ -805,7 +805,7 @@ public final class RouterService {
     }
 
     func setMode(_ mode: PathMode) async {
-        _ = await busy("Режим: \(mode.title)", "Переключаю режим… сторож перезапустится") {
+        _ = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…") {
             _ = try await ssh.helper("set-mode", mode.rawValue)
             settings?.mode = mode
             try? await Task.sleep(for: .seconds(2))

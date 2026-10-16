@@ -59,7 +59,7 @@ struct JournalView: View {
 
     private var watchdogJournal: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Записи сторожа с роутера, время по часам роутера (пояс меняется в разделе «\(Self.systemPlace)»). Переключения и смена состояния туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
+            Text("Журнал программы-сторожа на роутере (не режим «Автоматически»). Время по часам роутера (пояс — в «\(Self.systemPlace)»). Переключения туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in

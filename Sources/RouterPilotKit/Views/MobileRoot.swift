@@ -358,7 +358,7 @@ private struct VPNHome: View {
             }
             Section {
                 HomeLink(route: .page(.mode), id: "vpn.mode", title: "Режим работы", icon: Page.mode.icon,
-                         detail: "Пять режимов, сторож и его чувствительность")
+                         detail: "Маршрутизация (раздельно / VPN) и отдельно сторож")
                 HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
                          detail: tunnelsSummary)
                 HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,

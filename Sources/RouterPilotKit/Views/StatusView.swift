@@ -67,7 +67,7 @@ struct StatusView: View {
                 AdaptiveStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                        Text("Ручной режим: путь выбран вручную, сторож не переключает.")
+                        Text("Путь закреплён вручную — программа-сторож не сменит туннель, пока закрепление не снимете.")
                             .font(.callout)
                     }
                     Button("Режим работы…") { page = .mode }
@@ -95,11 +95,11 @@ struct StatusView: View {
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
                 : "Оба туннеля молчат, zapret не запущен."
         case "awg1":
-            return "Основной туннель упал, работает запасной. Сторож вернёт основной, когда тот оживёт."
+            return "Основной туннель упал, работает запасной. Программа-сторож вернёт основной, когда тот оживёт (это не смена режима «Автоматически»)."
         default:
             return s.fullTunnel
                 ? "Всё через туннель, российские сайты тоже. Напрямую только почта и сайты из списка «Напрямую»."
-                : "Российские сайты идут напрямую, остальное через туннель. Почта напрямую."
+                : "Раздельное туннелирование: российские сайты напрямую, остальное через туннель. Почта напрямую."
         }
     }
 
@@ -133,10 +133,13 @@ struct StatusView: View {
     }
 
     private func guardsCard(_ s: RouterStatus) -> some View {
-        Card(title: "Защита") {
+        Card(title: "Сторож и защита") {
             HStack(spacing: 8) {
                 StatusDot(ok: s.watchdogRunning)
-                Text("Сторож туннелей")
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Сторож туннелей")
+                    Text("отдельная программа на роутере").font(.caption2).foregroundStyle(.tertiary)
+                }
                 Spacer()
                 Text(s.watchdogRunning ? "работает" : "остановлен").foregroundStyle(.secondary)
             }

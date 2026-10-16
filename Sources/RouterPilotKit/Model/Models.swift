@@ -51,8 +51,8 @@ struct RouterStatus {
 
     var pathTitle: String {
         switch activePath {
-        case "awg0": return fullTunnel ? "Всё через VPN, основной туннель" : "Основной туннель"
-        case "awg1": return fullTunnel ? "Всё через VPN, запасной туннель" : "Запасной туннель"
+        case "awg0": return fullTunnel ? "Всё через VPN · основной" : "Раздельно · основной туннель"
+        case "awg1": return fullTunnel ? "Всё через VPN · запасной" : "Раздельно · запасной туннель"
         case "wan": return "Напрямую + zapret"
         case "direct": return "Напрямую, без VPN"
         default: return activePath
@@ -218,8 +218,8 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
-/// How the router chooses the path. `auto` and `full` = the watchdog decides
-/// which tunnel; the others pin the path by hand.
+/// Routing policy (split / full / pinned path). Independent of the watchdog
+/// program: `auto` means **split tunneling**, not “let the watchdog decide”.
 enum PathMode: String, CaseIterable, Identifiable {
     case auto, full, awg0, wan, direct
     /// Pinned backup tunnel. No longer offered; shown only if the router was
@@ -229,8 +229,12 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
 
-    /// The watchdog does not switch tunnels in these modes.
+    /// Path is pinned with a force file; the watchdog will not change tunnels
+    /// until the pin is cleared (`auto` / `full`).
     var isManual: Bool { self != .auto && self != .full }
+
+    /// Cleared force pin — split or full-tunnel routing without a locked path.
+    var allowsWatchdogFailover: Bool { !isManual }
 
     var title: String {
         switch self {
@@ -245,12 +249,18 @@ enum PathMode: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .auto: return "Российские сайты напрямую, остальное через основной туннель. Если он молчит, сторож переключит на запасной, если молчат оба — напрямую с zapret."
-        case .full: return "Как «Автоматически», но российские сайты тоже идут через туннель. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
-        case .awg0: return "Держать основной туннель, даже если он не отвечает. Российские сайты напрямую. Сторож не переключает."
-        case .awg1: return "Этот ручной режим убран: запасной туннель включается сам в «Автоматически». Выберите другой режим."
-        case .direct: return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
-        case .wan: return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
+        case .auto:
+            return "Раздельное туннелирование: российские сайты — напрямую через провайдера, остальное — через VPN. Это политика маршрутизации, а не сторож."
+        case .full:
+            return "Почти весь трафик через VPN, в том числе российские сайты. Напрямую остаются почта, сайты из списка «Напрямую» и устройства с переключателем «Напрямую»."
+        case .awg0:
+            return "Закрепить основной туннель. Российские сайты — напрямую. Пока путь закреплён, сторож не сменит туннель."
+        case .awg1:
+            return "Этот ручной режим убран. Запасной туннель при падении основного поднимает сторож, если путь не закреплён вручную. Выберите другой режим."
+        case .direct:
+            return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
+        case .wan:
+            return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         }
     }
 }

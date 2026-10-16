@@ -1855,11 +1855,13 @@ backup)
 	;;
 
 set-mode)
-	# auto  watchdog picks awg0 > awg1 > WAN+zapret; Russian sites direct
-	# full  the same watchdog, Russian sites through the tunnel as well
-	# awg0 | wan | direct  path pinned by hand, watchdog does not switch
-	# (A manual awg1 is no longer offered; the watchdog still honours an old
-	# /etc/vpnsplit/force=awg1 until another mode is picked.)
+	# Routing policy (not the watchdog program itself):
+	# auto  split tunneling: Russian sites direct, rest via VPN; clears force pin
+	# full  full tunnel (RU via VPN too); clears force pin
+	# awg0 | wan | direct  path pinned by hand; watchdog will not switch while pinned
+	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
+	# is still honoured until another mode is picked.)
+	# Failover between tunnels is the separate custom watchdog (failover.sh).
 	m=$1
 	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
