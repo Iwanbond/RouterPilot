@@ -35,6 +35,7 @@ struct SystemView: View {
                     #else
                     MaintenanceCard()
                     #endif
+                    AppBuildCard()
                 }
                 .padding(compact ? 16 : 20)
             } else {
@@ -42,6 +43,17 @@ struct SystemView: View {
             }
         }
         .loadWhenConnected { await service.loadSettings() }
+    }
+}
+
+/// App version / CFBundleVersion at the bottom of System settings.
+struct AppBuildCard: View {
+    var body: some View {
+        Card(title: "Приложение") {
+            InfoRow("Версия", AppBuildInfo.version)
+            InfoRow("Сборка", AppBuildInfo.build)
+        }
+        .accessibilityIdentifier("system.build")
     }
 }
 

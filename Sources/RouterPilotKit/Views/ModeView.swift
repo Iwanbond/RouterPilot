@@ -188,17 +188,25 @@ private struct WatchdogTuningCard: View {
     @State private var oks = 3
 
     var body: some View {
-        Card(title: "Чувствительность сторожа") {
+        Card(title: "Политики сторожа") {
+            Text("Пороги переключения пути. Режимы PathMode (Автоматически / вручную / всё через VPN) не меняются — здесь только то, как быстро сторож реагирует в автоматических режимах.")
+                .font(.caption).foregroundStyle(.secondary)
+
+            appliedBlock
+
             Stepper(value: $interval, in: 10...60, step: 5) {
-                stepRow("Проверять туннели", "раз в \(interval) с")
+                stepRow("Интервал проверки", "раз в \(interval) с",
+                        hint: "Как часто пинговать туннели. Меньше — быстрее реакция и больше ложных срабатываний.")
             }
             Stepper(value: $fails, in: 2...6) {
-                stepRow("Переключать после", "\(fails) промахов подряд")
+                stepRow("Промахов до смены", "\(fails)",
+                        hint: "Сколько подряд неудачных проверок нужно, чтобы уйти на запасной путь.")
             }
             Stepper(value: $oks, in: 2...6) {
-                stepRow("Возвращать основной после", "\(oks) удачных проверок")
+                stepRow("Удач до возврата", "\(oks)",
+                        hint: "Сколько подряд удачных проверок основного, чтобы вернуться с запасного.")
             }
-            Text("Упавший туннель заменится примерно через \(interval * fails) с, ожившим основной станет через \(interval * oks) с. Чем меньше значения, тем быстрее реакция, но выше риск лишних переключений из‑за одного потерянного пакета.")
+            Text("Упавший туннель заменится примерно через \(interval * fails) с, ожившим основной станет через \(interval * oks) с.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Button("По умолчанию") { interval = 20; fails = 3; oks = 3 }
@@ -217,6 +225,24 @@ private struct WatchdogTuningCard: View {
         .onChange(of: settings.watchdogOKs) { _, _ in seed() }
     }
 
+    private var appliedBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Сейчас на роутере")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text("интервал \(settings.watchdogInterval) с · промахов \(settings.watchdogFails) · удач \(settings.watchdogOKs)")
+                .font(.callout.monospacedDigit())
+            Text(settings.watchdogEnabled
+                 ? (settings.watchdogRunning ? "Сторож включён и работает." : "Сторож включён, но сейчас не запущен.")
+                 : "Сторож выключен — пороги не применяются, пока его не включат.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityIdentifier("mode.watchdog.applied")
+    }
+
     private var dirty: Bool {
         interval != settings.watchdogInterval || fails != settings.watchdogFails || oks != settings.watchdogOKs
     }
@@ -227,18 +253,21 @@ private struct WatchdogTuningCard: View {
         oks = settings.watchdogOKs
     }
 
-    private func stepRow(_ k: String, _ v: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack {
-                Text(k)
-                Spacer()
-                Text(v).foregroundStyle(.secondary).monospacedDigit()
+    private func stepRow(_ k: String, _ v: String, hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(k)
+                    Spacer()
+                    Text(v).foregroundStyle(.secondary).monospacedDigit()
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(k)
+                    Text(v).foregroundStyle(.secondary).monospacedDigit()
+                }
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(k)
-                Text(v).foregroundStyle(.secondary).monospacedDigit()
-            }
+            .font(.callout)
+            Text(hint).font(.caption2).foregroundStyle(.tertiary)
         }
-        .font(.callout)
     }
 }

@@ -582,6 +582,12 @@ private struct RouterHome: View {
                 .foregroundStyle(.primary)
                 .accessibilityIdentifier("router.connection")
             }
+            Section {
+                LabeledContent("Сборка приложения", value: AppBuildInfo.label)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("router.build")
+            }
         }
         .listStyle(.insetGrouped)
         .loadWhenConnected { await service.loadSettings() }
