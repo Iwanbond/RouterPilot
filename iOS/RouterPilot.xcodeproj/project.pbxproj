@@ -216,7 +216,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nCOUNTER=\"${SRCROOT}/build_number\"\nif [ ! -f \"$COUNTER\" ]; then echo 1 > \"$COUNTER\"; fi\nN=$(cat \"$COUNTER\")\nN=$((N + 1))\necho \"$N\" > \"$COUNTER\"\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$PLIST\" 2>/dev/null \\\n    || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$PLIST\"\nfi\nWIDGET_PLIST=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/PlugIns/RouterPilotWidget.appex/Info.plist\"\nif [ -f \"$WIDGET_PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$WIDGET_PLIST\" 2>/dev/null \\\n    || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$WIDGET_PLIST\"\nfi\necho \"note: RouterPilot build number $N\"\n";
+			shellScript = "set -e\nCOUNTER=\"${SRCROOT}/build_number\"\nif [ ! -f \"$COUNTER\" ]; then echo 1 > \"$COUNTER\"; fi\nN=$(cat \"$COUNTER\")\nN=$((N + 1))\necho \"$N\" > \"$COUNTER\"\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$PLIST\" 2>/dev/null || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$PLIST\"\nfi\necho \"note: RouterPilot build number $N\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -408,7 +408,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.g;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -435,7 +435,7 @@
 					"@executable_path/../../Frameworks",
 				);
 				MARKETING_VERSION = 0.1;
-				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.widget;
+				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.g;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
