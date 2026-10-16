@@ -771,19 +771,19 @@ struct ActivityEntry: Identifiable {
     let detail: String
 }
 
-enum Format {
-    static func age(_ seconds: Int) -> String {
+public enum Format {
+    public static func age(_ seconds: Int) -> String {
         if seconds < 60 { return "\(seconds) с" }
         if seconds < 3600 { return "\(seconds / 60) мин" }
         if seconds < 86400 { return "\(seconds / 3600) ч \((seconds % 3600) / 60) мин" }
         return "\(seconds / 86400) д \((seconds % 86400) / 3600) ч"
     }
 
-    static func megabytes(_ kb: Int) -> String {
+    public static func megabytes(_ kb: Int) -> String {
         "\(kb / 1024) МБ"
     }
 
-    static func bytes(_ b: Int) -> String {
+    public static func bytes(_ b: Int) -> String {
         let d = Double(b)
         if d >= 1_099_511_627_776 { return String(format: "%.2f ТБ", d / 1_099_511_627_776) }
         if d >= 1_073_741_824 { return String(format: "%.2f ГБ", d / 1_073_741_824) }
@@ -792,7 +792,7 @@ enum Format {
         return "\(b) Б"
     }
 
-    static func mbit(_ v: Double) -> String {
+    public static func mbit(_ v: Double) -> String {
         if v >= 100 { return String(format: "%.0f Мбит/с", v) }
         if v >= 10 { return String(format: "%.1f Мбит/с", v) }
         if v >= 1 { return String(format: "%.2f Мбит/с", v) }

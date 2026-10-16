@@ -8,16 +8,61 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* RouterPilotKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* RouterPilotKit */; };
+		A10000000000000000000030 /* RouterPilotKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000031 /* RouterPilotKit */; };
+		A10000000000000000000032 /* RouterPilotWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000033 /* RouterPilotWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A10000000000000000000034 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1000000000000000000000C /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000038;
+			remoteInfo = RouterPilotWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A10000000000000000000035 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000000000000000000032 /* RouterPilotWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000003 /* RouterPilot.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RouterPilot.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000033 /* RouterPilotWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RouterPilotWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A10000000000000000000036 /* Exceptions for "RouterPilotWidget" folder in "RouterPilotWidget" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = A10000000000000000000038 /* RouterPilotWidget */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000004 /* RouterPilot */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = RouterPilot;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000037 /* RouterPilotWidget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000036 /* Exceptions for "RouterPilotWidget" folder in "RouterPilotWidget" target */,
+			);
+			path = RouterPilotWidget;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -31,6 +76,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000039 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000030 /* RouterPilotKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -38,6 +91,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000004 /* RouterPilot */,
+				A10000000000000000000037 /* RouterPilotWidget */,
 				A10000000000000000000007 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -46,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000003 /* RouterPilot.app */,
+				A10000000000000000000033 /* RouterPilotWidget.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -60,11 +115,13 @@
 				A1000000000000000000000A /* Sources */,
 				A10000000000000000000005 /* Frameworks */,
 				A1000000000000000000000B /* Resources */,
+				A10000000000000000000035 /* Embed Foundation Extensions */,
 				A10000000000000000000013 /* Bump Build Number */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A1000000000000000000003A /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000004 /* RouterPilot */,
@@ -77,6 +134,29 @@
 			productReference = A10000000000000000000003 /* RouterPilot.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A10000000000000000000038 /* RouterPilotWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1000000000000000000003B /* Build configuration list for PBXNativeTarget "RouterPilotWidget" */;
+			buildPhases = (
+				A1000000000000000000003C /* Sources */,
+				A10000000000000000000039 /* Frameworks */,
+				A1000000000000000000003D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000037 /* RouterPilotWidget */,
+			);
+			name = RouterPilotWidget;
+			packageProductDependencies = (
+				A10000000000000000000031 /* RouterPilotKit */,
+			);
+			productName = RouterPilotWidget;
+			productReference = A10000000000000000000033 /* RouterPilotWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -88,6 +168,9 @@
 				LastUpgradeCheck = 2700;
 				TargetAttributes = {
 					A10000000000000000000008 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					A10000000000000000000038 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -110,6 +193,7 @@
 			projectRoot = "";
 			targets = (
 				A10000000000000000000008 /* RouterPilot */,
+				A10000000000000000000038 /* RouterPilotWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -132,12 +216,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\nCOUNTER=\"${SRCROOT}/build_number\"\nif [ ! -f \"$COUNTER\" ]; then echo 1 > \"$COUNTER\"; fi\nN=$(cat \"$COUNTER\")\nN=$((N + 1))\necho \"$N\" > \"$COUNTER\"\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$PLIST\" 2>/dev/null \\\n    || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$PLIST\"\nfi\necho \"note: RouterPilot build number $N\"\n";
+			shellScript = "set -e\nCOUNTER=\"${SRCROOT}/build_number\"\nif [ ! -f \"$COUNTER\" ]; then echo 1 > \"$COUNTER\"; fi\nN=$(cat \"$COUNTER\")\nN=$((N + 1))\necho \"$N\" > \"$COUNTER\"\nPLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$PLIST\" 2>/dev/null \\\n    || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$PLIST\"\nfi\nWIDGET_PLIST=\"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/PlugIns/RouterPilotWidget.appex/Info.plist\"\nif [ -f \"$WIDGET_PLIST\" ]; then\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $N\" \"$WIDGET_PLIST\" 2>/dev/null \\\n    || /usr/libexec/PlistBuddy -c \"Add :CFBundleVersion string $N\" \"$WIDGET_PLIST\"\nfi\necho \"note: RouterPilot build number $N\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A1000000000000000000000B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1000000000000000000003D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -154,7 +245,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1000000000000000000003C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1000000000000000000003A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000038 /* RouterPilotWidget */;
+			targetProxy = A10000000000000000000034 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1000000000000000000000F /* Debug */ = {
@@ -220,6 +326,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = RouterPilot/RouterPilot.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				ENABLE_PREVIEWS = YES;
@@ -254,6 +361,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = RouterPilot/RouterPilot.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				ENABLE_PREVIEWS = YES;
@@ -284,6 +392,60 @@
 			};
 			name = Release;
 		};
+		A1000000000000000000003E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RouterPilotWidget/RouterPilotWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = RouterPilotWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = RouterPilot;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A1000000000000000000003F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = RouterPilotWidget/RouterPilotWidget.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = RouterPilotWidget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = RouterPilot;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = local.vanya.routerpilot.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -305,6 +467,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A1000000000000000000003B /* Build configuration list for PBXNativeTarget "RouterPilotWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1000000000000000000003E /* Debug */,
+				A1000000000000000000003F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -316,6 +487,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000000002 /* RouterPilotKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RouterPilotKit;
+		};
+		A10000000000000000000031 /* RouterPilotKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RouterPilotKit;
 		};

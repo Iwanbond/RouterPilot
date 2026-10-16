@@ -66,5 +66,26 @@ if [ -f Resources/AppIcon.icns ]; then
 	cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# Home Screen / desktop WidgetKit extension (same sources as iOS).
+WIDGET_DD=.build/mac-widget
+WIDGET_LOG=$(mktemp -t routerpilot-widget-build)
+if xcodebuild -project Mac/RouterPilotWidget.xcodeproj -scheme RouterPilotWidget \
+	-configuration Release -derivedDataPath "$WIDGET_DD" \
+	-destination 'platform=macOS' build >"$WIDGET_LOG" 2>&1; then
+	mkdir -p "$APP/Contents/PlugIns"
+	cp -R "$WIDGET_DD/Build/Products/Release/RouterPilotWidget.appex" "$APP/Contents/PlugIns/"
+	codesign --force --sign - --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
+		"$APP/Contents/PlugIns/RouterPilotWidget.appex" >/dev/null 2>&1 || true
+else
+	grep -E "error:" "$WIDGET_LOG" | cut -c1-300 | head -20 >&2 || true
+	echo "warning: Mac widget extension failed to build; app packaged without it" >&2
+fi
+rm -f "$WIDGET_LOG"
+
+# App Group so the Mac app shares the widget snapshot with the extension.
+if [ -f Resources/RouterPilot.entitlements ]; then
+	codesign --force --sign - --entitlements Resources/RouterPilot.entitlements "$APP" >/dev/null 2>&1 || true
+else
+	codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+fi
 echo "built: $APP"

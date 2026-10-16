@@ -133,6 +133,8 @@ public final class RouterService {
         if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
         deviceInfoAt = nil
         if let t = cache["device-info"] { applyDeviceInfo(t) }
+        // Cached status is better than an empty widget until SSH answers.
+        if status != nil { publishWidgetSnapshot() }
     }
 
     private func remember(_ command: String, _ text: String) {
@@ -295,7 +297,17 @@ public final class RouterService {
         settings = nil
         latestStats = nil
         previousStats = nil
+        WidgetSnapshotStore.clear()
         note(.info, "Отключено", "")
+    }
+
+    /// Pushes VPN / speed / protection into the App Group for Home Screen widgets.
+    private func publishWidgetSnapshot() {
+        WidgetSnapshotStore.publish(
+            status: status,
+            rate: rates.last,
+            connected: connection == .connected
+        )
     }
 
     // MARK: Live stats (every 3 s, cheap)
@@ -339,6 +351,7 @@ public final class RouterService {
             cpuPercent: cpu, memUsedPercent: mem, load1: s.load1, tempC: s.tempC, conns: s.conns
         ))
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
+        publishWidgetSnapshot()
     }
 
     func loadUsage() async {
@@ -397,6 +410,7 @@ public final class RouterService {
             }
             connection = .connected
             pollFailures = 0
+            publishWidgetSnapshot()
         } catch {
             pollFailures += 1
             if pollFailures >= 3 || status == nil {
@@ -405,6 +419,7 @@ public final class RouterService {
                     note(.fail, "Потеряна связь с роутером", msg)
                 }
                 connection = .failed(msg)
+                publishWidgetSnapshot()
             }
         }
     }
