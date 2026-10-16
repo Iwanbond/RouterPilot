@@ -357,7 +357,7 @@ enum OUI {
 /// arch there and exposes the product id as `hw.model`.
 enum SelfDevice {
     static var modelCode: String? {
-        #if os(iOS)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
         var uts = utsname()
         guard uname(&uts) == 0 else { return nil }
         let machine = uts.machine

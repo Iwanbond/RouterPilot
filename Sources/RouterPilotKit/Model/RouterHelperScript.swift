@@ -25,16 +25,23 @@ CMD=$1
 # themselves cron|router. Stdin is never written down, and for commands
 # that carry secrets or key files not even the arguments are.
 CMDLOG=/tmp/pilot-cmdlog
+# Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		set-password|apply-key|export-key|delete-key|keys|set-wifi) LOGARGS="(hidden)" ;;
-		*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
+		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+			: ;;
+		*)
+			case "$CMD" in
+				set-password|apply-key|export-key|delete-key|set-wifi) LOGARGS="(hidden)" ;;
+				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
+			esac
+			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
+			# Ring buffer: past ~1200 lines keep the newest 800.
+			if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
+				tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
+			fi
+			;;
 	esac
-	echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
-	# Ring buffer: past ~1200 lines keep the newest 800.
-	if [ "$(wc -l < $CMDLOG 2>/dev/null)" -gt 1200 ] 2>/dev/null; then
-		tail -n 800 $CMDLOG > $CMDLOG.$$ 2>/dev/null && mv $CMDLOG.$$ $CMDLOG
-	fi
 fi
 
 SECRETS=/etc/vpnsplit/secrets
@@ -395,11 +402,84 @@ devinfo_refresh() {
 # alone, and nothing in table inet fw4 (VPN marks, DNS rules, IoT QoS) changes.
 # Traffic to the router and inside the LAN is never touched.
 
+# Dotted IPv4 netmask → prefix length (BusyBox ash; octets 255…0 only).
+mask2cidr() {
+	c=0
+	oifs=$IFS; IFS=.
+	# shellcheck disable=SC2086
+	set -- $1
+	IFS=$oifs
+	for o; do
+		case "$o" in
+			255) c=$((c + 8)) ;;
+			254) c=$((c + 7)); break ;;
+			252) c=$((c + 6)); break ;;
+			248) c=$((c + 5)); break ;;
+			240) c=$((c + 4)); break ;;
+			224) c=$((c + 3)); break ;;
+			192) c=$((c + 2)); break ;;
+			128) c=$((c + 1)); break ;;
+			0) break ;;
+			*) echo 24; return ;;
+		esac
+	done
+	echo "$c"
+}
+
+# Prefix length → dotted IPv4 netmask.
+cidr2mask() {
+	n=$1
+	[ -n "$n" ] || n=24
+	m=""
+	i=0
+	while [ "$i" -lt 4 ]; do
+		if [ "$n" -ge 8 ]; then o=255; n=$((n - 8))
+		elif [ "$n" -gt 0 ]; then o=$((256 - (1 << (8 - n)))); n=0
+		else o=0; fi
+		[ -n "$m" ] && m="$m."
+		m="$m$o"
+		i=$((i + 1))
+	done
+	echo "$m"
+}
+
+# $1=ip $2=mask → network address (octet-wise AND).
+ip_and_mask() {
+	ip=$1; mask=$2
+	oifs=$IFS; IFS=.
+	# shellcheck disable=SC2086
+	set -- $ip; ia=$1; ib=$2; ic=$3; id=$4
+	# shellcheck disable=SC2086
+	set -- $mask; ma=$1; mb=$2; mc=$3; md=$4
+	IFS=$oifs
+	echo "$((ia & ma)).$((ib & mb)).$((ic & mc)).$((id & md))"
+}
+
+# LAN IPv4 as network/CIDR from UCI (ipaddr[/prefix] + netmask). No hard-coded /24.
+lan_v4_cidr() {
+	addr=$(uci -q get network.lan.ipaddr)
+	if [ -z "$addr" ]; then echo "192.168.1.0/24"; return; fi
+	case "$addr" in
+	*/*)
+		ip=${addr%%/*}
+		pfx=${addr#*/}
+		mask=$(cidr2mask "$pfx")
+		;;
+	*)
+		ip=$addr
+		mask=$(uci -q get network.lan.netmask)
+		[ -n "$mask" ] || mask=255.255.255.0
+		pfx=$(mask2cidr "$mask")
+		;;
+	esac
+	net=$(ip_and_mask "$ip" "$mask")
+	echo "${net}/${pfx}"
+}
+
 # The table as an idempotent nft script: re-running it replaces the rules and
 # keeps the "off" set (its members are the cron tick's business).
 ctl_nft() {
-	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
-	net=${lan%.*}.0/24
+	net=$(lan_v4_cidr)
 	echo "# Managed by RouterPilot: per-device speed limits, schedules and daily time."
 	echo "# Remove this file and the table (nft delete table netdev pilot_ctl) to lift them."
 	echo "add table netdev pilot_ctl"
@@ -847,8 +927,8 @@ set-self-model)
 	echo "$code" | grep -qE '^[A-Za-z]+[0-9]+,[0-9]+$' || { echo "bad model" >&2; exit 1; }
 	cip=${SSH_CLIENT%% *}
 	[ -n "$cip" ] || { echo "no client ip" >&2; exit 1; }
-	mac=$(ip -4 neigh show "$cip" 2>/dev/null | awk -v ip="$cip" 'tolower($1)==tolower(ip) && $2=="lladdr" {print tolower($3); exit}')
-	[ -n "$mac" ] || mac=$(awk -v ip="$cip" 'tolower($3)==tolower(ip) {print tolower($2); exit}' /tmp/dhcp.leases 2>/dev/null)
+	# mac_of_ip: leases → neigh … dev br-lan → dhcp.@host (not bare neigh where $2=dev).
+	mac=$(mac_of_ip "$cip")
 	[ -n "$mac" ] && [ ${#mac} -eq 17 ] || { echo "unknown client mac" >&2; exit 1; }
 	mkdir -p /etc/vpnsplit
 	umask 077

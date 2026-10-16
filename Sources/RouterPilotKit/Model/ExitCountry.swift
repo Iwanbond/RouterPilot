@@ -46,7 +46,8 @@ enum ExitCountry {
         return Info(code: code)
     }
 
-    private static let sources: [(url: String, key: String)] = [
+    // nonisolated: read from `fetch` off the main actor.
+    private nonisolated static let sources: [(url: String, key: String)] = [
         ("https://api.country.is/%@", "country"),
         ("https://ipwho.is/%@?fields=country_code", "country_code"),
     ]

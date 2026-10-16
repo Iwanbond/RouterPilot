@@ -78,7 +78,7 @@ public final class RouterService {
     var pendingConfirm: PendingChange?
 
     /// How long the router waits for "keep" before restoring the old settings.
-    static let confirmSeconds = 90
+    nonisolated static let confirmSeconds = 90
 
     private var pollTask: Task<Void, Never>?
     private var pendingTask: Task<Void, Never>?
