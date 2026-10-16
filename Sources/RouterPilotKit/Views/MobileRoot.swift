@@ -193,9 +193,10 @@ private struct MobileScreen: ViewModifier {
                         Button {
                             showConnection.wrappedValue = true
                         } label: {
-                            Label("Подключение", systemImage: "circle.fill")
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(service.connection.color, Color.primary)
+                            // Status dot only — palette+Color.primary made this a black disc.
+                            Image(systemName: "circle.fill")
+                                .font(.body)
+                                .foregroundStyle(service.connection.color)
                         }
                         .accessibilityLabel("Подключение")
                         .accessibilityValue(service.connection.title)
