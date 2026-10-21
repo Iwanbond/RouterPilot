@@ -20,8 +20,23 @@ struct DeviceInfo: Equatable {
     var upnpModel = ""
     /// UPnP device type: MediaRenderer, InternetGatewayDevice…
     var upnpType = ""
+    /// Absolute URL of the first UPnP `<icon><url>` when known (`clients-json`).
+    var upnpIconURL = ""
     /// DHCP option 60: android-dhcp-14, MSFT 5.0, dhcpcd-…
     var dhcpVendor = ""
+    /// DHCP option 55 parameter-request list, comma-separated (`clients-json`).
+    var dhcpOptionsFingerprint = ""
+
+    /// Merge richer fingerprint fields without wiping mDNS/UPnP identity.
+    mutating func merge(fingerprint fp: ClientFingerprint) {
+        if model.isEmpty, !fp.mdnsModel.isEmpty { model = fp.mdnsModel }
+        if upnpModel.isEmpty, !fp.upnpModel.isEmpty { upnpModel = fp.upnpModel }
+        if upnpIconURL.isEmpty, !fp.upnpIconURL.isEmpty { upnpIconURL = fp.upnpIconURL }
+        if dhcpVendor.isEmpty, !fp.dhcpVendorClass.isEmpty { dhcpVendor = fp.dhcpVendorClass }
+        if dhcpOptionsFingerprint.isEmpty, !fp.dhcpOptionsFingerprint.isEmpty {
+            dhcpOptionsFingerprint = fp.dhcpOptionsFingerprint
+        }
+    }
 
     /// Devices keyed by MAC, and whether the DHCP vendor hook is on.
     static func parse(_ text: String) -> (devices: [String: DeviceInfo], vendorHook: Bool) {

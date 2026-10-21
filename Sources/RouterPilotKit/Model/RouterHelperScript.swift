@@ -28,7 +28,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
 			: ;;
 		*)
 			case "$CMD" in
@@ -342,6 +342,7 @@ LUA
 # Model and kind of each device, cached in /tmp like the mDNS names:
 #   mac <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
 #   homekit category <TAB> upnp manufacturer <TAB> upnp model <TAB> upnp type
+#   <TAB> upnp icon URL (optional; older caches omit it)
 # A device is asked again after a day, a silent one after an hour; the UPnP
 # search runs at most every 6 hours.
 devinfo_refresh() {
@@ -361,11 +362,25 @@ devinfo_refresh() {
 	lan=${lan%%/*}
 	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
 	# UPnP descriptions: only from the device that answered, only on the LAN.
+	# Icon URL is the first <url> inside an <icon> block, absolutized against LOCATION.
 	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
 		x=$(curl -s -m 2 --max-filesize 65536 "$loc" 2>/dev/null | tr -d '\r\n\t' | head -c 65536)
 		[ -n "$x" ] || continue
 		tag() { echo "$x" | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p" | head -1 | tr -d '|' | cut -c1-60; }
-		printf 'U\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')"
+		icon=$(echo "$x" | sed -n 's:.*<[Ii][Cc][Oo][Nn]>.*<[Uu][Rr][Ll]>\([^<]*\)</[Uu][Rr][Ll]>.*:\1:p' | head -1 | tr -d '|' | cut -c1-200)
+		case "$icon" in
+			http://*|https://*) ;;
+			/*)
+				base=$(printf '%s' "$loc" | sed -n 's:^\(http://[^/]*\).*:\1:p')
+				[ -n "$base" ] && icon="$base$icon"
+				;;
+			"") ;;
+			*)
+				base=$(printf '%s' "$loc" | sed 's:/[^/]*$:/:')
+				icon="$base$icon"
+				;;
+		esac
+		printf 'U\t%s\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')" "$icon"
 	done)
 	{
 		echo "$due" | awk 'NF==2 {printf "Q\t%s\t%s\n", $1, $2}'
@@ -377,14 +392,14 @@ devinfo_refresh() {
 		$1=="Q" { q[$2]=$3; next }
 		$1=="N" { mac[$2]=$3; next }
 		$1=="D" { d[$2]=$3 OFS $4 OFS $5 OFS $6; next }
-		$1=="U" { u[$2]=$3 OFS $4 OFS $5; next }
-		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10; ts[$2]=$3; next }
+		$1=="U" { u[$2]=$3 OFS $4 OFS $5 OFS $6; next }
+		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10 OFS $11; ts[$2]=$3; next }
 		END {
 			for (ip in u) if ((ip in mac) && !(mac[ip] in q)) q[mac[ip]]=ip
 			for (m in q) {
 				ip=q[m]
 				a = (ip in d) ? d[ip] : ((m in old) ? old[m] : OFS OFS OFS)
-				b = (ip in u) ? u[ip] : ((m in oldu) ? oldu[m] : OFS OFS)
+				b = (ip in u) ? u[ip] : ((m in oldu) ? oldu[m] : OFS OFS OFS)
 				print m, now, a, b
 			}
 			for (m in old) if (!(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
@@ -905,6 +920,7 @@ device-info)
 	#   homekit   HomeKit accessory category number
 	#   dhcp_vendor  DHCP option 60 (android-dhcp-14…), only with the vendor hook on
 	# Last line: vendor_hook=0|1
+	# Pipe format is stable for the app; richer fields live in clients-json.
 	devinfo_refresh
 	{
 		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
@@ -926,6 +942,80 @@ device-info)
 			}
 		}'
 	[ -f $VC_HOOK ] && echo "vendor_hook=1" || echo "vendor_hook=0"
+	;;
+
+clients-json)
+	# Fingerprint snapshot for DeviceIconResolver. Does not replace devices /
+	# device-info. Cascade: mDNS model → UPnP model/icon → DHCP 60/55 → LAA.
+	# oui_vendor is left empty (app fills from bundled IEEE table).
+	devinfo_refresh
+	{
+		awk 'NF>=3 {
+			mac=tolower($2); ip=$3; host=$4
+			if (host == "*") host=""
+			print "L\t" mac "\t" ip "\t" host
+		}' /tmp/dhcp.leases 2>/dev/null
+		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" {
+			print "N\t" tolower($3) "\t" $1
+		}'
+		for p in phy0-ap0 phy1-ap0 phy2-ap0; do
+			iwinfo "$p" assoclist 2>/dev/null | awk '
+				/^[0-9a-fA-F:]{17}/ { mac=tolower($1); sig=$2; gsub(/dBm/,"",sig); print "W\t" mac "\t" sig }
+			'
+		done
+		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
+		[ -f $DHCP_VC ] && sed 's/^/V\t/' $DHCP_VC
+		[ -f $SELF_MODELS ] && sed 's/^/S\t/' $SELF_MODELS
+	} 2>/dev/null | awk -F'\t' '
+		function jesc(s, t) {
+			t = s
+			gsub(/\\/, "\\\\", t)
+			gsub(/"/, "\\\"", t)
+			gsub(/\t/, "\\t", t)
+			gsub(/\r/, "", t)
+			gsub(/\n/, "\\n", t)
+			return t
+		}
+		function add(m) { if (m == "") return; if (!(m in seen)) { seen[m]=1; o[++n]=m } }
+		function hexbyte(s, i, c, v, d) {
+			v = 0
+			for (i = 1; i <= length(s); i++) {
+				c = tolower(substr(s, i, 1))
+				v *= 16
+				d = index("0123456789abcdef", c)
+				if (d > 0) v += d - 1
+			}
+			return v
+		}
+		# Locally administered bit (0x02) of the first octet — no and() on BusyBox awk.
+		function laa(m, hex, b) {
+			hex = tolower(m); gsub(/:/, "", hex)
+			if (length(hex) < 2) return 0
+			b = hexbyte(substr(hex, 1, 2))
+			return int(b / 2) % 2
+		}
+		$1=="L" { add($2); if ($3 != "") ip[$2]=$3; if ($4 != "") host[$2]=$4; next }
+		$1=="N" { add($2); if (!($2 in ip) && $3 != "") ip[$2]=$3; next }
+		$1=="W" { add($2); rssi[$2]=$3; next }
+		$1=="I" { add($2); mdns[$2]=$4; upnp_model[$2]=$9; upnp_icon[$2]=$11; next }
+		$1=="V" { add($2); dhcp_v[$2]=$3; dhcp_fp[$2]=$4; next }
+		$1=="S" { add($2); self[$2]=$3; next }
+		END {
+			print "{\"clients\":["
+			c = 0
+			for (i = 1; i <= n; i++) {
+				m = o[i]
+				model = mdns[m]
+				if (model == "" && (m in self)) model = self[m]
+				printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"is_random_mac\":%s,\"hostname\":\"%s\",\"mdns_model\":\"%s\",\"dhcp_vendor_class\":\"%s\",\"dhcp_options_fingerprint\":\"%s\",\"upnp_model\":\"%s\",\"upnp_icon_url\":\"%s\",\"oui_vendor\":\"\",\"rssi\":%s}",
+					(c++ ? "," : ""),
+					jesc(m), jesc(ip[m]), (laa(m) ? "true" : "false"),
+					jesc(host[m]), jesc(model), jesc(dhcp_v[m]), jesc(dhcp_fp[m]),
+					jesc(upnp_model[m]), jesc(upnp_icon[m]),
+					((m in rssi) ? rssi[m] : "null")
+			}
+			print "]}"
+		}'
 	;;
 
 set-self-model)
@@ -961,21 +1051,24 @@ set-self-model)
 	;;
 
 set-vendor-hook)
-	# set-vendor-hook on|off: remember the DHCP vendor class (option 60) of
-	# each device that takes a new lease. A dnsmasq hotplug hook writing to
-	# /tmp; dnsmasq itself and its config stay as they are.
+	# set-vendor-hook on|off: remember DHCP option 60 (vendor class) and
+	# option 55 (parameter-request list fingerprint) per lease. A dnsmasq
+	# hotplug hook writing to /tmp; dnsmasq itself and its config stay as they are.
+	# File: mac <TAB> vendor_class <TAB> options_fingerprint
 	case "$1" in
 	on)
 		mkdir -p ${VC_HOOK%/*}
 		cat > $VC_HOOK.tmp << 'EOS'
 #!/bin/sh
-# RouterPilot: DHCP vendor class (option 60) per device, for the device list.
+# RouterPilot: DHCP opt 60 + opt 55 fingerprint per device, for clients-json.
 case "$ACTION" in add|update) ;; *) exit 0 ;; esac
-[ -n "$DNSMASQ_VENDOR_CLASS" ] && [ -n "$MACADDR" ] || exit 0
+[ -n "$MACADDR" ] || exit 0
+[ -n "$DNSMASQ_VENDOR_CLASS$DNSMASQ_REQUESTED_OPTIONS" ] || exit 0
 F=/tmp/pilot-dhcp-vendor
 m=$(echo "$MACADDR" | tr 'A-F' 'a-f')
 v=$(printf '%s' "$DNSMASQ_VENDOR_CLASS" | tr -d '\t|\r\n' | cut -c1-64)
-{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\n' "$m" "$v"; } > $F.$$ && mv $F.$$ $F
+fp=$(printf '%s' "$DNSMASQ_REQUESTED_OPTIONS" | tr -d '\t|\r\n ' | cut -c1-128)
+{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\t%s\n' "$m" "$v" "$fp"; } > $F.$$ && mv $F.$$ $F
 EOS
 		mv $VC_HOOK.tmp $VC_HOOK
 		;;

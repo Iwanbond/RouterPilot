@@ -281,7 +281,15 @@ struct DesktopDevices: View {
     }
 
     private func row(_ d: LANDevice) -> some View {
-        HStack(spacing: 8) {
+        let identity = service.identity(for: d)
+        return HStack(spacing: 8) {
+            DeviceIconView(
+                device: d,
+                identity: identity,
+                info: service.info(for: d),
+                size: 22,
+                tint: d.online ? .accentColor : .secondary
+            )
             Circle()
                 .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 7, height: 7)
@@ -428,17 +436,28 @@ struct DesktopDeviceDetail: View {
     }
 
     @ViewBuilder private var deviceBadge: some View {
+        let info = service.info(for: d)
+        let resolved = DeviceIconResolver.resolve(device: d, identity: identity, info: info)
         let tint = d.online ? Color.accentColor : Color.secondary
-        Group {
-            if let img = identity.productPicture {
+        ZStack(alignment: .bottomTrailing) {
+            switch resolved.kind {
+            case .asset(let img):
                 ProductPicture(image: img, maxWidth: 72, maxHeight: 72)
-            } else {
-                Image(systemName: identity.symbol)
+            case .symbol(let name):
+                Image(systemName: name)
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(tint)
                     .symbolRenderingMode(.hierarchical)
                     .frame(width: 56, height: 56)
                     .background(tint.opacity(0.14), in: Circle())
+            }
+            if resolved.showRandomMACBadge {
+                Image(systemName: "shuffle")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .help("Случайный MAC")
             }
         }
     }

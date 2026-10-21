@@ -58,12 +58,21 @@ extension Array where Element == LANDevice {
     }
 }
 
-/// One line of a device list: the name and, at most, a small status mark.
+/// One line of a device list: icon, name and, at most, a small status mark.
 struct DeviceNameRow: View {
+    @Environment(RouterService.self) private var service
     let device: LANDevice
 
     var body: some View {
+        let identity = service.identity(for: device)
         HStack(spacing: 10) {
+            DeviceIconView(
+                device: device,
+                identity: identity,
+                info: service.info(for: device),
+                size: 28,
+                tint: device.online ? .accentColor : .secondary
+            )
             Circle()
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
@@ -335,20 +344,33 @@ struct DeviceScreen: View {
 
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
+        let info = service.info(for: d)
+        let resolved = DeviceIconResolver.resolve(device: d, identity: id, info: info)
         let tint = d.online ? Color.accentColor : Color.secondary
         return Section {
             VStack(spacing: 4) {
                 Group {
-                    if let img = id.productPicture {
-                        ProductPicture(image: img, maxWidth: pictureWidth, maxHeight: pictureHeight)
-                    } else {
-                        Image(systemName: id.symbol)
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(tint)
-                            .symbolRenderingMode(.hierarchical)
-                            .frame(width: symbolBadge, height: symbolBadge)
-                            .background(tint.opacity(0.14), in: Circle())
-                            .accessibilityHidden(true)
+                    ZStack(alignment: .bottomTrailing) {
+                        switch resolved.kind {
+                        case .asset(let img):
+                            ProductPicture(image: img, maxWidth: pictureWidth, maxHeight: pictureHeight)
+                        case .symbol(let name):
+                            Image(systemName: name)
+                                .font(.title2.weight(.semibold))
+                                .foregroundStyle(tint)
+                                .symbolRenderingMode(.hierarchical)
+                                .frame(width: symbolBadge, height: symbolBadge)
+                                .background(tint.opacity(0.14), in: Circle())
+                                .accessibilityHidden(true)
+                        }
+                        if resolved.showRandomMACBadge {
+                            Image(systemName: "shuffle")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.secondary)
+                                .padding(5)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .accessibilityLabel("Случайный MAC")
+                        }
                     }
                 }
                 Text(d.displayName)

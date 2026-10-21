@@ -69,6 +69,8 @@ public final class RouterService {
     var air: WiFiAir?
     /// What devices announce about themselves, by MAC (`identity(for:)`).
     var deviceInfo: [String: DeviceInfo] = [:]
+    /// Fingerprint rows from `clients-json` (icons + DHCP opt 55 / UPnP icon URL).
+    var clientFingerprints: [String: ClientFingerprint] = [:]
     /// The router remembers DHCP vendor classes (`setVendorHook`).
     var vendorHook = false
     /// Speed limits, daily time and schedules per device (`loadLimits`).
@@ -133,6 +135,7 @@ public final class RouterService {
         if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
         deviceInfoAt = nil
         if let t = cache["device-info"] { applyDeviceInfo(t) }
+        if let t = cache["clients-json"] { applyClientsJSON(t) }
         // Cached status is better than an empty widget until SSH answers.
         if status != nil { publishWidgetSnapshot() }
     }
@@ -203,7 +206,7 @@ public final class RouterService {
     func connect(with typed: String? = nil) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
-            deviceInfo = [:]; vendorHook = false
+            deviceInfo = [:]; clientFingerprints = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -465,6 +468,11 @@ public final class RouterService {
         DeviceIdentity.resolve(device, info: deviceInfo[device.mac.lowercased()])
     }
 
+    /// Fingerprint + identity inputs for `DeviceIconResolver`.
+    func info(for device: LANDevice) -> DeviceInfo? {
+        deviceInfo[device.mac.lowercased()]
+    }
+
     /// Writes this client's `utsname.machine` onto the router, keyed by the
     /// SSH peer's LAN MAC (`set-self-model`). No-op on the simulator.
     private func reportSelfModel() async {
@@ -472,20 +480,51 @@ public final class RouterService {
         _ = try? await ssh.helper("set-self-model", code)
     }
 
-    /// Re-reads `device-info` at most once a minute; the router itself asks
-    /// each device at most once a day (a silent one once an hour).
+    /// Re-reads identity: prefer `clients-json`, always keep `device-info` for
+    /// services / HomeKit. At most once a minute; the router probes slowly.
     private func refreshDeviceInfo(force: Bool = false) async {
         if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
         deviceInfoAt = Date()
-        guard let out = try? await ssh.helper("device-info") else { deviceInfoAt = nil; return }
-        applyDeviceInfo(out)
-        remember("device-info", out)
+        async let jsonTask = ssh.helper("clients-json")
+        async let infoTask = ssh.helper("device-info")
+        let jsonOut = try? await jsonTask
+        let infoOut = try? await infoTask
+        if infoOut == nil && jsonOut == nil { deviceInfoAt = nil; return }
+        if let infoOut {
+            applyDeviceInfo(infoOut)
+            remember("device-info", infoOut)
+        }
+        if let jsonOut {
+            applyClientsJSON(jsonOut)
+            remember("clients-json", jsonOut)
+        }
     }
 
     private func applyDeviceInfo(_ text: String) {
         let parsed = DeviceInfo.parse(text)
         deviceInfo = parsed.devices
         vendorHook = parsed.vendorHook
+        mergeFingerprintsIntoDeviceInfo()
+    }
+
+    private func applyClientsJSON(_ text: String) {
+        guard let parsed = ClientsJSON.parse(text) else { return }
+        clientFingerprints = parsed.byMAC
+        mergeFingerprintsIntoDeviceInfo()
+        for fp in parsed.clients where !fp.upnpIconURL.isEmpty {
+            DeviceIconCache.prefetch(fp.upnpIconURL)
+        }
+    }
+
+    private func mergeFingerprintsIntoDeviceInfo() {
+        for (mac, fp) in clientFingerprints {
+            if var info = deviceInfo[mac] {
+                info.merge(fingerprint: fp)
+                deviceInfo[mac] = info
+            } else {
+                deviceInfo[mac] = fp.asDeviceInfo()
+            }
+        }
     }
 
     /// Turns the DHCP vendor class hook on or off (a hotplug script in
