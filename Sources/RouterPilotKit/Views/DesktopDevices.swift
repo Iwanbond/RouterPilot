@@ -195,7 +195,7 @@ struct DesktopDevices: View {
                     }
                 }
             }
-            Text("Зелёная точка — в сети. Оранжевая стрелка — напрямую, мимо VPN; красный знак — интернет выключен.")
+            Text("Зелёная точка — в сети. Оранжевая стрелка — VPN выключен; красный знак — интернет выключен.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -300,15 +300,15 @@ struct DesktopDevices: View {
             if d.blocked {
                 Image(systemName: "nosign").foregroundStyle(.red).help("Интернет выключен")
             } else if d.bypass {
-                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("Напрямую, мимо VPN")
+                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("VPN выключен")
             }
         }
         .padding(.vertical, 2)
         .tag(d.ip)
         .contextMenu {
-            Toggle("Напрямую, мимо VPN", isOn: Binding(
-                get: { d.bypass },
-                set: { on in Task { await service.setBypass(d, on: on) } }
+            Toggle("VPN", isOn: Binding(
+                get: { !d.bypass },
+                set: { on in Task { await service.setBypass(d, on: !on) } }
             ))
             Toggle("Доступ в интернет", isOn: Binding(
                 get: { !d.blocked },
@@ -466,7 +466,7 @@ struct DesktopDeviceDetail: View {
         guard d.online else { return "Не в сети" }
         var s = ["В сети"]
         if let l = d.linkTitle { s.append(l) }
-        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("напрямую") }
+        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("VPN выкл") }
         return s.joined(separator: " · ")
     }
 
@@ -581,8 +581,8 @@ struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: "Интернет") {
-            switchRow("Напрямую, мимо VPN", "Устройство целиком идёт через провайдера, мимо туннеля.", tint: .orange, id: "device.bypass",
-                      isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
+            switchRow("VPN", "Вкл — через туннель; выкл — напрямую через провайдера.", tint: .orange, id: "device.bypass",
+                      isOn: Binding(get: { !d.bypass }, set: { on in Task { await service.setBypass(d, on: !on) } }))
             switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
                       isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
             Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")

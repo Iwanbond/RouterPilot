@@ -94,7 +94,7 @@ struct DeviceNameRow: View {
 
     private var accessibilityState: String {
         var s = [device.online ? "в сети" : "не в сети"]
-        if device.blocked { s.append("интернет выключен") } else if device.bypass { s.append("напрямую") }
+        if device.blocked { s.append("интернет выключен") } else if device.bypass { s.append("VPN выкл") }
         return s.joined(separator: ", ")
     }
 }
@@ -110,7 +110,7 @@ private struct DeviceLink: View {
     }
 }
 
-private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — идёт напрямую, мимо VPN; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им."
+private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — VPN выключен; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им."
 
 /// Wired, offline, undetermined or all devices.
 struct DeviceListScreen: View {
@@ -403,7 +403,7 @@ struct DeviceScreen: View {
         guard d.online else { return "Не в сети" }
         var s = ["В сети"]
         if let l = d.linkTitle { s.append(l) }
-        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("напрямую") }
+        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("VPN выкл") }
         return s.joined(separator: " · ")
     }
 
@@ -485,9 +485,9 @@ struct DeviceScreen: View {
 
     private func internetSection(_ d: LANDevice) -> some View {
         Section {
-            Toggle("Напрямую, мимо VPN", isOn: Binding(
-                get: { d.bypass },
-                set: { on in Task { await service.setBypass(d, on: on) } }
+            Toggle("VPN", isOn: Binding(
+                get: { !d.bypass },
+                set: { on in Task { await service.setBypass(d, on: !on) } }
             ))
             .tint(.orange)
             .accessibilityIdentifier("device.bypass")
@@ -501,7 +501,7 @@ struct DeviceScreen: View {
             Text("Интернет")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("«Напрямую» — устройство целиком идёт мимо туннеля, через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                Text("VPN — трафик устройства через туннель; выкл — напрямую через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
                 if d.blocked, d.blockedBy == "ip" {
                     Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно в списке «Все устройства».")
                         .foregroundStyle(.orange)
