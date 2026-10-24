@@ -12,7 +12,9 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.vpn) })
+                    RouterVPNCard(status: s, openRouter: { select(.settings) }, openVPN: {
+                        if service.capabilities?.routing == .available { open(.mode) } else { select(.network) }
+                    })
                     NavigationLink(value: MobileRoute.page(.traffic)) {
                         LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
                     }

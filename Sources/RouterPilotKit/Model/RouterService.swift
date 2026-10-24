@@ -61,6 +61,7 @@ public final class RouterService {
     var devices: [LANDevice] = []
     var registeredMACs: Set<String> = []
     var ports: [NetworkPort] = []
+    var portLimits: [String: PortLimit] = [:]
     var wanConnections: [WANConnection] = []
     var devicesRefreshedAt: Date?
     var portsRefreshedAt: Date?
@@ -153,7 +154,7 @@ public final class RouterService {
     }
 
     private func clearRouterData() {
-        status = nil; settings = nil; capabilities = nil; devices = []; registeredMACs = []; ports = []; wanConnections = []; leases = []; dns = nil; adblock = nil; air = nil
+        status = nil; settings = nil; capabilities = nil; devices = []; registeredMACs = []; ports = []; portLimits = [:]; wanConnections = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; deviceTraffic = nil; deviceTrafficLoadedAt = nil; latestStats = nil; previousStats = nil
@@ -194,6 +195,7 @@ public final class RouterService {
             ports = NetworkPort.parse(text)
             portsRefreshedAt = cache.times["ports"]
         }
+        if let text = cache["port-limits"] { portLimits = PortLimit.parse(text) }
         if let t = cache["domains"] { applyDomains(t) }
         if let t = cache["leases"] { leases = StaticLease.parse(t) }
         if let t = cache["dns"] { dns = DNSSettings.parse(t) }
@@ -339,6 +341,8 @@ public final class RouterService {
                 guard generation == sessionID else { return }
                 await loadRegistry()
                 guard generation == sessionID else { return }
+                if capabilities?.deviceUsage == .available { await loadDeviceTraffic() }
+                guard generation == sessionID else { return }
                 startPolling()
                 startStats()
             }
@@ -391,10 +395,45 @@ public final class RouterService {
             ports = NetworkPort.parse(result.out)
             portsRefreshedAt = Date()
             remember("ports", result.out)
+            if helperReady { await loadPortLimits() }
         } catch {
             guard !(error is CancellationError) else { return }
             fail("Сетевые порты", error)
         }
+    }
+
+    func loadPortLimits() async {
+        guard connection == .connected, helperReady else { return }
+        let generation = sessionID
+        do {
+            let text = try await ssh.helper("port-limits")
+            guard generation == sessionID else { return }
+            portLimits = PortLimit.parse(text)
+            remember("port-limits", text)
+        } catch {
+            guard !(error is CancellationError) else { return }
+            fail("Ограничения портов", error)
+        }
+    }
+
+    func setPortLimit(_ port: String, downKbit: Int, upKbit: Int) async {
+        guard connection == .connected, helperReady else {
+            lastError = "Чтобы ограничить порт, установите помощник RouterPilot"
+            return
+        }
+        guard port.range(of: #"^lan[0-9]+$"#, options: .regularExpression) != nil else { return }
+        let body = "down=\(downKbit)\nup=\(upKbit)\n"
+        let ok = await busy("Ограничение порта \(port)", "Применяю ограничение…") {
+            let result = try await ssh.helper("port-limit-set", port, stdin: Data(body.utf8))
+            guard result.contains("ok") else { throw SSHError.failed("Роутер не подтвердил ограничение порта") }
+        }
+        if ok { await loadPortLimits() }
+    }
+
+    private var busiestDeviceLabel: String? {
+        guard let best = deviceTraffic?.busiest(), best.volume.total > 0 else { return nil }
+        let name = devices.first { $0.mac.lowercased() == best.mac }?.displayName ?? best.mac
+        return "\(name) · \(Format.bytes(best.volume.total))"
     }
 
     /// Standard OpenWrt WAN inventory. The probe omits all credentials.
@@ -502,7 +541,8 @@ public final class RouterService {
             firmware: capabilities?.firmware ?? settings?.firmware,
             exitCountry: status.flatMap { ExitCountry.cached($0.exitIP) }.map { "\($0.flag) \($0.name)" },
             connectedDevices: onlineDeviceCount,
-            watchdogInstalled: capabilities?.watchdog == .available
+            watchdogInstalled: capabilities?.watchdog == .available,
+            busiestDevice: busiestDeviceLabel
         )
     }
 
@@ -574,6 +614,7 @@ public final class RouterService {
             guard generation == sessionID else { return }
             deviceTraffic = DeviceTraffic.parse(result.out)
             deviceTrafficLoadedAt = Date()
+            publishWidgetSnapshot()
         } catch {
             guard !(error is CancellationError) else { return }
             fail("Трафик устройств", error)

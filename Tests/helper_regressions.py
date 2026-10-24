@@ -219,6 +219,20 @@ class HelperTests(unittest.TestCase):
         self.env['TEST_NOW']='2026-10-23T19:30:00+00:00'
         self.assertIn('|cutoff|-|MSK-3',self.run_helper('ctl-list').stdout)
 
+    def test_lan_port_speed_limit_rejects_wan_and_writes_nft(self):
+        (self.root/'sysnet'/'lan2').mkdir(parents=True)
+        self.env['PILOT_SYS_NET']=str(self.root/'sysnet')
+        self.run_helper('port-limit-set','lan2',stdin='down=8000\nup=1000\n')
+        self.assertEqual((self.router/'port-limits').read_text(),'lan2\t8000\t1000\n')
+        self.assertIn('port=lan2|8000|1000',self.run_helper('port-limits').stdout)
+        nft=(self.root/'nftshare'/'ruleset-post'/'38-pilot-ports.nft').read_text()
+        self.assertIn('device "lan2"',nft)
+        self.assertIn('hook ingress',nft)
+        self.assertIn('hook egress',nft)
+        self.run_helper('port-limit-set','wan',stdin='down=1000\nup=0\n',ok=False)
+        self.run_helper('port-limit-set','lan2',stdin='down=0\nup=0\n')
+        self.assertEqual((self.router/'port-limits').read_text().strip(),'')
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

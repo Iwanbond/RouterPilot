@@ -14,6 +14,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var exitCountry: String?
     public var connectedDevices: Int?
     public var watchdogInstalled: Bool?
+    /// Name and traffic of the device that moved the most data this accounting period.
+    public var busiestDevice: String?
     /// Short VPN line, e.g. "VPN включён" / "VPN выключен" / "VPN не отвечает".
     public var vpnHeadline: String
     /// Path detail from `RouterStatus.pathTitle`.
@@ -45,7 +47,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         firmware: String? = nil,
         exitCountry: String? = nil,
         connectedDevices: Int? = nil,
-        watchdogInstalled: Bool? = nil
+        watchdogInstalled: Bool? = nil,
+        busiestDevice: String? = nil
     ) {
         self.updatedAt = updatedAt
         self.hostname = hostname
@@ -54,6 +57,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.exitCountry = exitCountry
         self.connectedDevices = connectedDevices
         self.watchdogInstalled = watchdogInstalled
+        self.busiestDevice = busiestDevice
         self.vpnHeadline = vpnHeadline
         self.vpnPath = vpnPath
         self.downMbit = downMbit
@@ -103,6 +107,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         exitCountry: String? = nil,
         connectedDevices: Int? = nil,
         watchdogInstalled: Bool? = nil,
+        busiestDevice: String? = nil,
         at time: Date = Date()
     ) -> WidgetSnapshot {
         guard let status else {
@@ -135,8 +140,18 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             firmware: firmware,
             exitCountry: exitCountry,
             connectedDevices: connectedDevices,
-            watchdogInstalled: watchdogInstalled
+            watchdogInstalled: watchdogInstalled,
+            busiestDevice: busiestDevice
         )
+    }
+
+    func differsMeaningfully(from previous: WidgetSnapshot) -> Bool {
+        hostname != previous.hostname || vpnHeadline != previous.vpnHeadline ||
+            vpnPath != previous.vpnPath || connected != previous.connected ||
+            connectedDevices != previous.connectedDevices || exitCountry != previous.exitCountry ||
+            routerModel != previous.routerModel || firmware != previous.firmware ||
+            watchdogInstalled != previous.watchdogInstalled || busiestDevice != previous.busiestDevice ||
+            downText != previous.downText || upText != previous.upText
     }
 
     public var downText: String {
@@ -182,18 +197,13 @@ public enum WidgetSnapshotStore {
 
     static func publish(status: RouterStatus?, rate: RatePoint?, connected: Bool,
                         routerModel: String?, firmware: String?, exitCountry: String?, connectedDevices: Int?,
-                        watchdogInstalled: Bool?) {
+                        watchdogInstalled: Bool?, busiestDevice: String? = nil) {
         let next = WidgetSnapshot.make(status: status, rate: rate, connected: connected,
                                        routerModel: routerModel, firmware: firmware,
                                        exitCountry: exitCountry, connectedDevices: connectedDevices,
-                                       watchdogInstalled: watchdogInstalled)
+                                       watchdogInstalled: watchdogInstalled, busiestDevice: busiestDevice)
         let previous = load()
-        let changed = previous.hostname != next.hostname || previous.vpnHeadline != next.vpnHeadline ||
-            previous.vpnPath != next.vpnPath || previous.connected != next.connected ||
-            previous.connectedDevices != next.connectedDevices || previous.exitCountry != next.exitCountry ||
-            previous.routerModel != next.routerModel || previous.firmware != next.firmware ||
-            previous.watchdogInstalled != next.watchdogInstalled
-        if !changed, next.updatedAt.timeIntervalSince(previous.updatedAt) < 60 { return }
+        if !next.differsMeaningfully(from: previous), next.updatedAt.timeIntervalSince(previous.updatedAt) < 60 { return }
         save(next)
     }
 

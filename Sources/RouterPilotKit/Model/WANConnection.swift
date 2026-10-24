@@ -15,6 +15,13 @@ struct WANConnection: Equatable {
     let online: Bool?
     let currentAddress: String
     let currentGateway: String
+    /// Physical device that carries the WAN link, when sysfs can name it.
+    let linkDevice: String
+    /// Link speed of that device in Mbit/s. Nil when the port does not report one.
+    let linkSpeedMbps: Int?
+    /// OpenWrt netifd error code, empty when the interface did not report one.
+    let errorCode: String
+    let errorSubsystem: String
 
     var editable: Bool { name == "wan" && ["dhcp", "static", "pppoe"].contains(proto) }
 
@@ -32,6 +39,25 @@ struct WANConnection: Equatable {
             printf 'up=%s\n' "$(printf '%s' "$status" | jsonfilter -e '@.up' 2>/dev/null)"
             printf 'current_ip=%s\n' "$(printf '%s' "$status" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null)"
             printf 'current_gateway=%s\n' "$(printf '%s' "$status" | jsonfilter -e '@.route[0].nexthop' 2>/dev/null)"
+            err=$(printf '%s' "$status" | jsonfilter -e '@.errors[0].code' 2>/dev/null)
+            sub=$(printf '%s' "$status" | jsonfilter -e '@.errors[0].subsystem' 2>/dev/null)
+            case "$err" in null|"") err="" ;; esac
+            case "$sub" in null|"") sub="" ;; esac
+            printf 'error=%s\n' "$err"
+            printf 'error_subsystem=%s\n' "$sub"
+            l3=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
+            case "$l3" in null|"") l3="" ;; esac
+            dev=$(uci -q get network.$iface.device 2>/dev/null)
+            link_dev=""; link_speed=""
+            for cand in "$dev" "$l3"; do
+                [ -n "$cand" ] || continue
+                case "$cand" in pppoe-*|br-*|tun*|awg*|wg*) continue ;; esac
+                sp=$(cat "/sys/class/net/$cand/speed" 2>/dev/null)
+                case "$sp" in ""|-*|0) continue ;; esac
+                link_dev=$cand; link_speed=$sp; break
+            done
+            printf 'link_device=%s\n' "$link_dev"
+            printf 'link_speed=%s\n' "$link_speed"
         fi
     done
     """#
@@ -42,12 +68,19 @@ struct WANConnection: Equatable {
         var fields: [String: String] = [:]
         func connection(_ name: String, _ f: [String: String]) -> WANConnection {
             let up: Bool? = f["up"] == "true" ? true : f["up"] == "false" ? false : nil
+            let speed = Int(f["link_speed"] ?? "").flatMap { $0 > 0 ? $0 : nil }
+            func clean(_ key: String) -> String {
+                let value = f[key] ?? ""
+                return value == "null" ? "" : value
+            }
             return WANConnection(name: name, proto: f["proto"] ?? "", device: f["device"] ?? "",
                                  configuredAddress: f["ipaddr"] ?? "", netmask: f["netmask"] ?? "",
                                  configuredGateway: f["gateway"] ?? "", configuredDNS: f["dns"] ?? "",
                                  peerDNS: f["peerdns"] != "0", mtu: f["mtu"] ?? "",
                                  username: f["username"] ?? "", online: up,
-                                 currentAddress: f["current_ip"] ?? "", currentGateway: f["current_gateway"] ?? "")
+                                 currentAddress: f["current_ip"] ?? "", currentGateway: f["current_gateway"] ?? "",
+                                 linkDevice: clean("link_device"), linkSpeedMbps: speed,
+                                 errorCode: clean("error"), errorSubsystem: clean("error_subsystem"))
         }
         for row in text.split(whereSeparator: \.isNewline) {
             if row.first == "[", row.last == "]" {

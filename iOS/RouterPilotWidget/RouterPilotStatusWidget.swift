@@ -46,11 +46,7 @@ struct StatusWidgetView: View {
         let s = entry.snapshot
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: "wifi.router.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(.tint)
-                    .frame(width: 36)
-                    .accessibilityHidden(true)
+                RouterPicture(model: s.routerModel)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(s.routerModel?.isEmpty == false ? s.routerModel! : (s.hostname.isEmpty ? "Роутер" : s.hostname))
                         .font(.headline).lineLimit(1)
@@ -85,6 +81,12 @@ struct StatusWidgetView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            if let busiest = s.busiestDevice, !busiest.isEmpty {
+                Text("Активнее всех: \(busiest)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
 
             if !s.connected, s.hostname.isEmpty == false || s.vpnHeadline != "Нет данных" {
                 Text("Нет связи с роутером")
@@ -116,7 +118,49 @@ struct StatusWidgetView: View {
     private var accessibilityText: String {
         let s = entry.snapshot
         let devices = s.connectedDevices.map { " Устройств в сети: \($0)." } ?? ""
-        return "\(s.vpnHeadline). \(s.vpnPath). Приём \(s.downText), отдача \(s.upText).\(devices) \(s.protectionLine)"
+        let busiest = s.busiestDevice.map { " Активнее всех: \($0)." } ?? ""
+        return "\(s.vpnHeadline). \(s.vpnPath). Приём \(s.downText), отдача \(s.upText).\(devices)\(busiest) \(s.protectionLine)"
+    }
+}
+
+/// Product photo when this model has one, otherwise a small router drawing.
+private struct RouterPicture: View {
+    let model: String?
+
+    var body: some View {
+        Group {
+            if let model, let image = RouterArt.image(for: model) {
+                image.resizable().scaledToFit()
+            } else {
+                RouterOutline()
+            }
+        }
+        .frame(width: 36, height: 36)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct RouterOutline: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.accentColor.opacity(0.16))
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.accentColor, lineWidth: 1.4)
+            VStack(spacing: 4) {
+                HStack(spacing: 10) {
+                    Capsule().frame(width: 2, height: 7)
+                    Capsule().frame(width: 2, height: 7)
+                }
+                .offset(y: -4)
+                HStack(spacing: 3) {
+                    Circle().frame(width: 3.5, height: 3.5)
+                    Circle().frame(width: 3.5, height: 3.5)
+                    Circle().frame(width: 3.5, height: 3.5)
+                }
+            }
+            .foregroundStyle(Color.accentColor)
+        }
     }
 }
 

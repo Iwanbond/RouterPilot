@@ -27,7 +27,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|registered-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|registered-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|port-limits)
 			: ;;
 		*)
 			case "$CMD" in
@@ -64,15 +64,28 @@ CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
-# installed packages, and the radios' band / country / on-off state (a radio
-# that is off lists no channels).
+# installed packages, radios, and the custom routing / watchdog programs.
+# Installing or removing the watchdog must change this key.
 caps_key() {
 	{
 		cat /etc/openwrt_version 2>/dev/null
 		uname -r
-		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status 2>/dev/null
+		ls -l --full-time /lib/apk/db/installed /usr/lib/opkg/status /etc/vpnsplit/pilot.sh /etc/vpnsplit/tunnel-routes.sh /etc/vpnsplit/failover.sh /etc/init.d/vpnfailover /etc/vpnsplit/port-limits 2>/dev/null
 		uci -q show wireless | grep -E '^wireless\.radio[0-9]+\.(band|country|disabled)='
 	} | md5sum | cut -c1-12
+}
+
+# OpenWrt 25 uses apk; older releases use opkg. Read-only in either case.
+pkg_installed() {
+	if command -v apk >/dev/null 2>&1; then
+		apk info -e "$1" >/dev/null 2>&1
+		return
+	fi
+	if command -v opkg >/dev/null 2>&1; then
+		opkg status "$1" 2>/dev/null | grep -q '^Status: .* installed'
+		return
+	fi
+	return 1
 }
 
 valid_mac() {
@@ -785,6 +798,54 @@ root_has_password() {
 	[ -n "$hash" ] || return 1
 	case "$hash" in "!"|"*"|"!!") return 1 ;; esac
 	return 0
+}
+
+PORT_LIMITS=/etc/vpnsplit/port-limits
+PORT_NFT=/usr/share/nftables.d/ruleset-post/38-pilot-ports.nft
+
+# A whole LAN port, not one MAC. Devices on that cable share the cap.
+# Per-device limits stay in pilot_ctl and still apply to wired clients.
+port_present() {
+	[ -d "${PILOT_SYS_NET:-/sys/class/net}/$1" ]
+}
+
+valid_port_name() {
+	echo "$1" | grep -qE '^lan[0-9]+$' && port_present "$1"
+}
+
+valid_kbit() {
+	case "$1" in *[!0-9]*|"") return 1 ;; esac
+	[ ${#1} -le 7 ] && [ "$1" -le 1000000 ] || return 1
+	[ "$1" = 0 ] || [ "$1" -ge 64 ]
+}
+
+port_apply() {
+	if [ -s "$PORT_LIMITS" ]; then
+		mkdir -p "${PORT_NFT%/*}"
+		{
+			echo "add table netdev pilot_ports"
+			while IFS=$(printf '\t') read -r port down up; do
+				echo "$port" | grep -qE '^lan[0-9]+$' || continue
+				port_present "$port" || continue
+				if [ "${up:-0}" -gt 0 ] 2>/dev/null; then
+					b=$((up * 125 / 4))
+					[ "$b" -lt 65536 ] && b=65536
+					echo "add chain netdev pilot_ports ${port}_in { type filter hook ingress device \"$port\" priority -140; policy accept; }"
+					echo "add rule netdev pilot_ports ${port}_in limit rate over $((up * 125)) bytes/second burst $b bytes drop"
+				fi
+				if [ "${down:-0}" -gt 0 ] 2>/dev/null; then
+					b=$((down * 125 / 4))
+					[ "$b" -lt 65536 ] && b=65536
+					echo "add chain netdev pilot_ports ${port}_out { type filter hook egress device \"$port\" priority -140; policy accept; }"
+					echo "add rule netdev pilot_ports ${port}_out limit rate over $((down * 125)) bytes/second burst $b bytes drop"
+				fi
+			done < "$PORT_LIMITS"
+		} > "$PORT_NFT.tmp" && mv "$PORT_NFT.tmp" "$PORT_NFT"
+		nft -f "$PORT_NFT" || return 1
+	else
+		rm -f "$PORT_NFT"
+		nft list table netdev pilot_ports >/dev/null 2>&1 && nft delete table netdev pilot_ports
+	fi
 }
 
 case "$CMD" in
@@ -1685,17 +1746,28 @@ settings)
 	;;
 
 caps)
-	# What the router is and can do. Changes only with firmware, packages or
-	# the radio setup (see caps_key), so the app keeps it between launches.
+	# What the router is and can do. Changes with firmware, packages, radios,
+	# or when routing / the watchdog is installed or removed (see caps_key).
 	echo "caps_key=$(caps_key)"
 	echo "model=$(cat /tmp/sysinfo/model 2>/dev/null)"
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
+	if command -v apk >/dev/null 2>&1; then echo "pkgman=apk"
+	elif command -v opkg >/dev/null 2>&1; then echo "pkgman=opkg"
+	else echo "pkgman=none"; fi
 	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
-	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
-	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
-	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
+	if [ -x /etc/init.d/miniupnpd ] || pkg_installed miniupnpd; then echo "upnp_installed=1"; else echo "upnp_installed=0"; fi
+	if [ -x /etc/init.d/adblock-fast ] || pkg_installed adblock-fast; then echo "adblock_installed=1"; else echo "adblock_installed=0"; fi
+	if command -v vnstat >/dev/null 2>&1 || pkg_installed vnstat; then echo "vnstat_installed=1"; else echo "vnstat_installed=0"; fi
+	if [ -f /etc/vpnsplit/tunnel-routes.sh ]; then echo "routing_installed=1"; else echo "routing_installed=0"; fi
+	if [ -f /etc/vpnsplit/failover.sh ] && [ -x /etc/init.d/vpnfailover ]; then echo "watchdog_installed=1"; else echo "watchdog_installed=0"; fi
+	ports=""
+	for path in /sys/class/net/lan[0-9]* /sys/class/net/wan /sys/class/net/wan[0-9]*; do
+		[ -e "$path" ] || continue
+		ports="$ports ${path##*/}"
+	done
+	echo "ports=$(echo $ports)"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
@@ -1816,6 +1888,37 @@ delete-lease)
 	uci delete dhcp.@host[$found]
 	uci commit dhcp
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	echo ok
+	;;
+
+port-limits)
+	[ -s "$PORT_LIMITS" ] || exit 0
+	awk -F'\t' 'NF >= 3 { printf "port=%s|%s|%s\n", $1, $2, $3 }' "$PORT_LIMITS"
+	;;
+
+port-limit-set)
+	# port-limit-set <lanN>; stdin: down=<kbit/s> up=<kbit/s>. 0 clears that direction.
+	# The cap covers every device on that physical port. A per-device limit
+	# is still ctl-set and is unchanged.
+	port=$1
+	valid_port_name "$port" || { echo "unknown LAN port" >&2; exit 1; }
+	down=0; up=0
+	while IFS= read -r line; do
+		line=$(echo "$line" | tr -d '\r')
+		case "${line%%=*}" in
+			down) down=${line#*=} ;;
+			up) up=${line#*=} ;;
+		esac
+	done
+	valid_kbit "$down" && valid_kbit "$up" || { echo "speed must be 0 or 64..1000000 kbit/s" >&2; exit 1; }
+	mkdir -p /etc/vpnsplit
+	tmp=$(mktemp /etc/vpnsplit/port-limits.XXXXXX) || exit 1
+	[ -f "$PORT_LIMITS" ] && awk -F'\t' -v p="$port" '$1 != p' "$PORT_LIMITS" > "$tmp"
+	if [ "$down" != 0 ] || [ "$up" != 0 ]; then
+		printf '%s\t%s\t%s\n' "$port" "$down" "$up" >> "$tmp"
+	fi
+	mv "$tmp" "$PORT_LIMITS"
+	port_apply || { echo "could not apply port limit" >&2; exit 1; }
 	echo ok
 	;;
 

@@ -50,6 +50,13 @@ struct RouterCapabilities {
     var deviceUsage: FeatureAvailability
     var upnp: FeatureAvailability
     var adblock: FeatureAvailability
+    /// `apk` on OpenWrt 25, `opkg` on older releases, or empty when neither answered.
+    var packageManager: String
+    var installedPackages: [String]
+    /// Radio bands reported by UCI, such as `2g` and `5g`.
+    var radios: [String]
+    /// Physical port names from sysfs (`lan1`, `wan`), including empty ports.
+    var ports: [String]
     var checkedAt: Date
 
     static let helperSHA256 = SHA256.hash(data: Data(RouterHelperScript.text.utf8))
@@ -88,10 +95,36 @@ struct RouterCapabilities {
     else echo pppoe=0; fi
     if [ -r /etc/config/wireless ]; then echo wifi=1; else echo wifi=0; fi
     if [ -d /sys/class/net/br-lan ]; then echo lan=1; else echo lan=0; fi
-    if command -v vnstat >/dev/null 2>&1; then echo usage=1; else echo usage=0; fi
-    if command -v nlbw >/dev/null 2>&1; then echo device_usage=1; else echo device_usage=0; fi
-    if [ -x /etc/init.d/miniupnpd ]; then echo upnp=1; else echo upnp=0; fi
-    if [ -x /etc/init.d/adblock-fast ]; then echo adblock=1; else echo adblock=0; fi
+    pkg_has() {
+        if command -v apk >/dev/null 2>&1; then apk info -e "$1" >/dev/null 2>&1; return; fi
+        if command -v opkg >/dev/null 2>&1; then opkg status "$1" 2>/dev/null | grep -q '^Status: .* installed'; return; fi
+        return 1
+    }
+    if command -v apk >/dev/null 2>&1; then echo pkgman=apk
+    elif command -v opkg >/dev/null 2>&1; then echo pkgman=opkg
+    else echo pkgman=none; fi
+    pkgs=""
+    for name in vnstat miniupnpd adblock-fast nlbwmon; do
+        if pkg_has "$name"; then pkgs="$pkgs $name"; fi
+    done
+    echo "packages=$(echo $pkgs)"
+    bands=""
+    i=0
+    while uci -q get wireless.radio$i >/dev/null 2>&1; do
+        bands="$bands $(uci -q get wireless.radio$i.band)"
+        i=$((i + 1))
+    done
+    echo "radios=$(echo $bands)"
+    names=""
+    for path in /sys/class/net/lan[0-9]* /sys/class/net/wan /sys/class/net/wan[0-9]*; do
+        [ -e "$path" ] || continue
+        names="$names ${path##*/}"
+    done
+    echo "ports=$(echo $names)"
+    if command -v vnstat >/dev/null 2>&1 || pkg_has vnstat; then echo usage=1; else echo usage=0; fi
+    if command -v nlbw >/dev/null 2>&1 || pkg_has nlbwmon; then echo device_usage=1; else echo device_usage=0; fi
+    if [ -x /etc/init.d/miniupnpd ] || pkg_has miniupnpd; then echo upnp=1; else echo upnp=0; fi
+    if [ -x /etc/init.d/adblock-fast ] || pkg_has adblock-fast; then echo adblock=1; else echo adblock=0; fi
     """#
 
     static func parse(_ text: String, fingerprint: String, at time: Date = Date()) -> Self? {
@@ -121,8 +154,17 @@ struct RouterCapabilities {
             watchdog: state("watchdog"), internet: state("internet"), pppoe: state("pppoe"),
             wifi: state("wifi"), lan: state("lan"), usage: state("usage"),
             deviceUsage: state("device_usage"),
-            upnp: state("upnp"), adblock: state("adblock"), checkedAt: time
+            upnp: state("upnp"), adblock: state("adblock"),
+            packageManager: fields["pkgman"] ?? "",
+            installedPackages: Self.words(fields["packages"]),
+            radios: Self.words(fields["radios"]),
+            ports: Self.words(fields["ports"]),
+            checkedAt: time
         )
+    }
+
+    private static func words(_ value: String?) -> [String] {
+        (value ?? "").split(whereSeparator: \.isWhitespace).map(String.init).filter { !$0.isEmpty }
     }
 
     var canUseHelper: Bool { helperCompatible == .available }

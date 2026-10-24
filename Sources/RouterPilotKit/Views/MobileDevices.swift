@@ -136,6 +136,7 @@ struct DeviceListScreen: View {
                         let clients = shown.filter { $0.link == port.name || $0.iface == port.name }
                         Section {
                             NetworkPortRow(port: port, clients: clients.count)
+                            PortLimitEditor(portName: port.name)
                             ForEach(clients) { DeviceLink(device: $0) }
                         }
                     }
@@ -174,7 +175,10 @@ struct DeviceListScreen: View {
             }
         }
         .loadWhenConnected {
-            if group == .wired, service.ports.isEmpty { await service.loadPorts() }
+            if group == .wired {
+                if service.ports.isEmpty { await service.loadPorts() }
+                if service.helperReady { await service.loadPortLimits() }
+            }
             if service.helperReady, service.devices.isEmpty { await service.loadSplit() }
         }
     }

@@ -17,6 +17,10 @@ struct DeviceTraffic {
 
     func volume(for mac: String) -> Volume? { current[mac.lowercased()] }
 
+    func busiest() -> (mac: String, volume: Volume)? {
+        current.max { $0.value.total < $1.value.total }.map { ($0.key, $0.value) }
+    }
+
     func days(for mac: String) -> [(date: String, volume: Volume)] {
         daily.compactMap { date, values in values[mac.lowercased()].map { (date, $0) } }
             .sorted { $0.date < $1.date }

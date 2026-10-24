@@ -65,18 +65,18 @@ enum Page: String, CaseIterable, Identifiable {
 
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и VPN"
-    case home = "Домашняя сеть"
-    case router = "Роутер"
+    case devices = "Устройства"
+    case network = "Сеть"
+    case settings = "Настройки"
 
     var id: String { rawValue }
 
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.wan, .mode, .tunnels, .rules, .dns]
-        case .home: return [.devices, .registry, .wifi, .lan]
-        case .router: return [.system, .diagnostics, .journal, .connection]
+        case .devices: return [.devices, .registry]
+        case .network: return [.wan, .wifi, .lan, .dns, .mode, .tunnels, .rules]
+        case .settings: return [.system, .diagnostics, .journal, .connection]
         }
     }
 }

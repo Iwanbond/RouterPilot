@@ -35,3 +35,58 @@ struct NetworkPortRow: View {
         }
     }
 }
+
+/// Speed cap for every device on one LAN port. Per-device limits stay on the device page.
+struct PortLimitEditor: View {
+    @Environment(RouterService.self) private var service
+    let portName: String
+    @State private var down = ""
+    @State private var up = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Ограничение скорости порта").font(.subheadline.weight(.medium))
+            if service.helperReady {
+                HStack(spacing: 8) {
+                    field("Приём", text: $down)
+                    field("Отдача", text: $up)
+                    Button("Сохранить") {
+                        Task { await service.setPortLimit(portName, downKbit: DeviceLimits.parseMbit(down), upKbit: DeviceLimits.parseMbit(up)) }
+                    }
+                    .disabled(service.isBusy)
+                }
+                Text("Мбит/с. Пусто или 0 — без ограничения порта. Ограничение одного устройства задаётся на его странице и тоже действует на кабеле.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Чтобы ограничить порт, установите помощник RouterPilot на странице подключения.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { sync() }
+        .onChange(of: service.portLimits[portName]) { _, _ in sync() }
+    }
+
+    private func field(_ title: String, text: Binding<String>) -> some View {
+        TextField(title, text: text)
+            .textFieldStyle(.roundedBorder)
+            #if os(iOS)
+            .keyboardType(.decimalPad)
+            #endif
+            .frame(maxWidth: 90)
+            .accessibilityIdentifier("port.limit.\(portName).\(title)")
+    }
+
+    private func sync() {
+        let limit = service.portLimits[portName]
+        down = limit.map { Self.text($0.downKbit) } ?? ""
+        up = limit.map { Self.text($0.upKbit) } ?? ""
+    }
+
+    private static func text(_ kbit: Int) -> String {
+        guard kbit > 0 else { return "" }
+        let m = Double(kbit) / 1000
+        return m.rounded() == m ? String(Int(m)) : String(format: "%.1f", m).replacingOccurrences(of: ".", with: ",")
+    }
+}

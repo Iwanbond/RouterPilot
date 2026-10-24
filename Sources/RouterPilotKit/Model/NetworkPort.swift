@@ -43,3 +43,24 @@ struct NetworkPort: Identifiable, Hashable {
     done
     """#
 }
+
+/// A speed cap for one physical LAN port. Every device on that cable shares it.
+/// A single device still has its own limit in `DeviceLimits`.
+struct PortLimit: Equatable {
+    var port: String
+    var downKbit: Int
+    var upKbit: Int
+
+    static func parse(_ text: String) -> [String: PortLimit] {
+        var result: [String: PortLimit] = [:]
+        for row in text.split(whereSeparator: \.isNewline) {
+            let fields = row.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard fields.count == 3, fields[0].hasPrefix("port=") else { continue }
+            let name = String(fields[0].dropFirst("port=".count))
+            guard name.range(of: #"^lan[0-9]+$"#, options: .regularExpression) != nil,
+                  let down = Int(fields[1]), let up = Int(fields[2]), down >= 0, up >= 0 else { continue }
+            result[name] = PortLimit(port: name, downKbit: down, upKbit: up)
+        }
+        return result
+    }
+}

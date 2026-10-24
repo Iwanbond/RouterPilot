@@ -84,6 +84,7 @@ struct DesktopDevices: View {
                 await service.loadLimits()
             }
             if service.ports.isEmpty { await service.loadPorts() }
+            if source == .wired, service.helperReady { await service.loadPortLimits() }
         }
         .onChange(of: sourceRaw) { _, _ in filter = "" }
     }
@@ -186,6 +187,9 @@ struct DesktopDevices: View {
                     ForEach(lanPorts) { port in
                         let clients = shown.filter { $0.link == port.name || $0.iface == port.name }
                         NetworkPortRow(port: port, clients: clients.count)
+                            .selectionDisabled()
+                        PortLimitEditor(portName: port.name)
+                            .padding(.horizontal, 14)
                             .selectionDisabled()
                         ForEach(clients) { row($0) }
                     }

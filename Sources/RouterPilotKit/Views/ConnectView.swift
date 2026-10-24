@@ -120,6 +120,16 @@ struct ConnectView: View {
                         ForEach(RouterFeature.allCases) { feature in
                             LabeledContent(feature.title, value: availabilityText(capabilities.availability(of: feature)))
                         }
+                        if !capabilities.radios.isEmpty {
+                            LabeledContent("Радиомодули", value: capabilities.radios.joined(separator: ", "))
+                        }
+                        if !capabilities.ports.isEmpty {
+                            LabeledContent("Порты", value: capabilities.ports.joined(separator: ", "))
+                        }
+                        if !capabilities.packageManager.isEmpty {
+                            let pkgs = capabilities.installedPackages.isEmpty ? "нет из проверяемых" : capabilities.installedPackages.joined(separator: ", ")
+                            LabeledContent("Пакеты (\(capabilities.packageManager))", value: pkgs)
+                        }
                         Text("Проверено: \(capabilities.checkedAt.formatted(date: .abbreviated, time: .shortened))")
                             .font(.footnote).foregroundStyle(.secondary)
                         Button("Проверить возможности снова") {

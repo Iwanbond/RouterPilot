@@ -16,6 +16,9 @@ struct WANView: View {
                     LabeledContent("Состояние", value: connection.online.map { $0 ? "Подключено" : "Нет соединения" } ?? "Неизвестно")
                     LabeledContent("Протокол", value: protocolTitle(connection.proto))
                     if !connection.device.isEmpty { LabeledContent("Интерфейс", value: connection.device) }
+                    if !connection.linkDevice.isEmpty { LabeledContent("Порт", value: connection.linkDevice) }
+                    if let speed = connection.linkSpeedMbps { LabeledContent("Скорость порта", value: "\(speed) Мбит/с") }
+                    if let reason = connection.failureReason { LabeledContent("Причина", value: reason) }
                     if !connection.currentAddress.isEmpty { LabeledContent("Текущий адрес", value: connection.currentAddress) }
                     if !connection.currentGateway.isEmpty { LabeledContent("Шлюз", value: connection.currentGateway) }
                     if !connection.configuredDNS.isEmpty { LabeledContent("DNS", value: connection.configuredDNS) }
@@ -51,6 +54,24 @@ struct WANView: View {
         case "dhcpv6": "Автоматически (DHCPv6)"
         default: proto.isEmpty ? "Не задан" : proto.uppercased()
         }
+    }
+}
+
+extension WANConnection {
+    /// A short explanation of a down WAN. Hidden while the link is up.
+    var failureReason: String? {
+        guard online != true, !errorCode.isEmpty else { return nil }
+        let known: [String: String] = [
+            "NO_DEVICE": "Интерфейс не найден",
+            "NO_IFACE": "Интерфейс не найден",
+            "USER_REQUEST": "Подключение выключено",
+            "AUTH_TOPEER_FAILED": "Провайдер не принял логин или пароль",
+            "NEGOTIATION_FAILED": "Не удалось согласовать соединение",
+            "PEER_DEAD": "Провайдер не отвечает",
+            "OPTION_DENIED": "Провайдер отклонил параметр",
+        ]
+        let text = known[errorCode] ?? errorCode
+        return errorSubsystem.isEmpty ? text : "\(text) (\(errorSubsystem))"
     }
 }
 

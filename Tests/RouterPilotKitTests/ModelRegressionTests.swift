@@ -70,7 +70,12 @@ final class ModelRegressionTests: XCTestCase {
         let wan = WANConnection.parse("[wan]\nproto=dhcp\nup=true\ncurrent_ip=192.0.2.5\n[wan6]\nproto=dhcpv6\nup=false\n")
         XCTAssertEqual(wan.count, 2)
         XCTAssertEqual(wan[0].currentAddress, "192.0.2.5")
+        XCTAssertNil(wan[0].failureReason)
         XCTAssertFalse(wan[1].editable)
+        let down = WANConnection.parse("[wan]\nproto=pppoe\nup=false\ndevice=wan\nlink_device=wan\nlink_speed=1000\nerror=AUTH_TOPEER_FAILED\nerror_subsystem=pppoe\n")
+        XCTAssertEqual(down[0].linkSpeedMbps, 1000)
+        XCTAssertEqual(down[0].linkDevice, "wan")
+        XCTAssertEqual(down[0].failureReason, "Провайдер не принял логин или пароль (pppoe)")
         var change = WANChange(wan[0])
         change.proto = "static"
         change.ip = "192.0.2.10"
@@ -111,5 +116,59 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(daily.hasDailyPeriods)
         XCTAssertEqual(daily.days(for: "aa:bb:cc:dd:ee:ff").map(\.date), ["2026-10-23"])
         XCTAssertNil(DeviceTraffic.parse("available=0\n"))
+        let busiest = DeviceTraffic.parse("available=1\ninterval=1\n[current]\nmac conns rx_bytes rx_pkts tx_bytes tx_pkts\naa:bb:cc:dd:ee:01 1 10 1 10 1\naa:bb:cc:dd:ee:02 1 500 1 20 1\n")!
+        XCTAssertEqual(busiest.busiest()?.mac, "aa:bb:cc:dd:ee:02")
+    }
+
+    func testCapabilityProbeRecordsPackagesRadiosAndPorts() {
+        let text = """
+        routerpilot_probe=1
+        openwrt=1
+        model=Test
+        firmware=OpenWrt 25.12.0
+        helper=0
+        routing=0
+        watchdog=0
+        internet=1
+        pppoe=1
+        wifi=1
+        lan=1
+        usage=1
+        device_usage=0
+        upnp=1
+        adblock=0
+        pkgman=apk
+        packages=vnstat miniupnpd
+        radios=2g 5g
+        ports=lan1 lan2 lan3 wan
+        """
+        let caps = RouterCapabilities.parse(text, fingerprint: "abc")
+        XCTAssertEqual(caps?.packageManager, "apk")
+        XCTAssertEqual(caps?.installedPackages, ["vnstat", "miniupnpd"])
+        XCTAssertEqual(caps?.radios, ["2g", "5g"])
+        XCTAssertEqual(caps?.ports, ["lan1", "lan2", "lan3", "wan"])
+        XCTAssertEqual(caps?.watchdog, .unavailable)
+        let helper = RouterHelperScript.text
+        let body = helper[helper.range(of: "caps_key()")!.lowerBound..<helper.range(of: "pkg_installed()")!.lowerBound]
+        XCTAssertTrue(body.contains("failover.sh"))
+        XCTAssertTrue(body.contains("vpnfailover"))
+        XCTAssertTrue(body.contains("tunnel-routes.sh"))
+        XCTAssertTrue(RouterCapabilities.probeScript.contains("apk info -e"))
+        XCTAssertTrue(RouterCapabilities.probeScript.contains("opkg status"))
+    }
+
+    func testPortLimitParseAndWidgetSpeedChange() {
+        let limits = PortLimit.parse("port=lan2|1000|500\nport=wan|1|1\n")
+        XCTAssertEqual(limits["lan2"]?.downKbit, 1000)
+        XCTAssertNil(limits["wan"])
+        var slow = WidgetSnapshot.placeholder
+        slow.downMbit = 1
+        var fast = slow
+        fast.downMbit = 40
+        fast.updatedAt = slow.updatedAt.addingTimeInterval(1)
+        XCTAssertTrue(fast.differsMeaningfully(from: slow))
+        fast.downMbit = slow.downMbit
+        fast.busiestDevice = "Ноутбук · 2 МБ"
+        XCTAssertTrue(fast.differsMeaningfully(from: slow))
     }
 }
