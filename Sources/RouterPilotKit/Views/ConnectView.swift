@@ -55,9 +55,9 @@ struct ConnectView: View {
                     #endif
                     if service.hostKeyChanged {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("Ключ SSH роутера изменился. Если вы перепрошивали или меняли роутер, доверьтесь новому ключу. Если нет — не подключайтесь из этой сети.", systemImage: "exclamationmark.shield")
+                            Label("Ключ SSH роутера не подтверждён или изменился. Убедитесь, что подключаетесь к своему роутеру, прежде чем доверять ключу.", systemImage: "exclamationmark.shield")
                                 .foregroundStyle(.orange).font(.callout)
-                            Button("Доверять новому ключу") {
+                            Button("Доверять ключу роутера") {
                                 Task { await service.trustNewHostKey() }
                             }
                         }

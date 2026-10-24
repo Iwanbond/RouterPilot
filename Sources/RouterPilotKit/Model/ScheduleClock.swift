@@ -1,13 +1,14 @@
 import Foundation
 
-/// Phone wall-clock ↔ router-local translation for device-limit windows.
+/// Display and migration of legacy router-local windows. New rules keep their
+/// original IANA zone on the router rather than storing a one-time UTC offset.
 ///
 /// **Rule meaning:** “разрешено с 06:00” = 06:00 on the **phone**, not “when
 /// the router’s clock shows 06:00”. Example: phone 06:00 / router 03:00 → user
-/// sets 06:00–20:00 → ctl-set writes 03:00–17:00 so access opens **now**.
+/// sets 06:00–20:00 → ctl-set keeps 06:00–20:00 plus the phone's timezone.
 ///
-/// Stored `DeviceLimits` / ctl-list times are always **router-local** (what
-/// `pilot_ctl` compares to `/etc/TZ`). The UI edits phone-local values.
+/// Only legacy rules without timeZoneID store router-local numbers. New rules
+/// execute in their saved zone, independent of the router's system timezone.
 enum ScheduleClock {
     /// Prefer IANA zonename from settings; map known POSIX `tz=` strings; else phone.
     static func routerTimeZone(zonename: String, posix: String) -> TimeZone {
@@ -22,36 +23,43 @@ enum ScheduleClock {
     }
 
     /// Phone-local window for editing; `w` is router-local from ctl-list.
-    static func toPhone(_ w: DeviceLimits.Window, phone: TimeZone, router: TimeZone) -> DeviceLimits.Window {
+    static func toPhone(_ w: DeviceLimits.Window, phone: TimeZone, router: TimeZone) -> [DeviceLimits.Window] {
         convert(w, from: router, to: phone)
     }
 
     /// Router-local window for ctl-set; `w` is phone-local from the pickers.
-    static func toRouter(_ w: DeviceLimits.Window, phone: TimeZone, router: TimeZone) -> DeviceLimits.Window {
+    static func toRouter(_ w: DeviceLimits.Window, phone: TimeZone, router: TimeZone) -> [DeviceLimits.Window] {
         convert(w, from: phone, to: router)
     }
 
     /// Shift an absolute weekday+time from one zone to another (days may move
     /// across midnight).
-    static func convert(_ w: DeviceLimits.Window, from: TimeZone, to: TimeZone) -> DeviceLimits.Window {
-        if from.identifier == to.identifier { return w }
-        let sampleDays = w.days.isEmpty ? Set(1...7) : w.days
-        guard let anchor = sampleDays.sorted().first else { return w }
-        let startShift = shift(day: anchor, minutes: w.start, from: from, to: to)
-        let endMinutes = min(max(w.end, w.start), 24 * 60)
-        let endShift = shift(day: anchor, minutes: endMinutes == 24 * 60 ? 23 * 60 + 59 : endMinutes, from: from, to: to)
-        var days = Set<Int>()
-        for day in sampleDays {
-            days.insert(shift(day: day, minutes: w.start, from: from, to: to).day)
+    static func convert(_ w: DeviceLimits.Window, from: TimeZone, to: TimeZone, near: Date = Date()) -> [DeviceLimits.Window] {
+        guard w.start >= 0, w.end <= 1440, w.start < w.end else { return [] }
+        if from.identifier == to.identifier { return [w] }
+        var source = calendar(from)
+        let target = calendar(to)
+        var result: [DeviceLimits.Window] = []
+        for day in w.days.sorted() where (1...7).contains(day) {
+            guard let start = date(isoWeekday: day, minutes: w.start, near: near, calendar: &source),
+                  let sourceEnd = source.date(bySettingHour: w.end == 1440 ? 0 : w.end / 60,
+                                              minute: w.end % 60, second: 0, of: start),
+                  let end = w.end == 1440 ? source.date(byAdding: .day, value: 1, to: sourceEnd) : sourceEnd else { continue }
+            var cursor = start
+            while cursor < end {
+                guard let midnight = target.date(byAdding: .day, value: 1, to: target.startOfDay(for: cursor)) else { break }
+                let stop = min(end, midnight)
+                let a = target.component(.hour, from: cursor) * 60 + target.component(.minute, from: cursor)
+                let b = stop == midnight ? 1440 : target.component(.hour, from: stop) * 60 + target.component(.minute, from: stop)
+                let iso = isoWeekday(target.component(.weekday, from: cursor))
+                if a < b {
+                    if let i = result.firstIndex(where: { $0.start == a && $0.end == b }) { result[i].days.insert(iso) }
+                    else { result.append(.init(days: [iso], start: a, end: b)) }
+                }
+                cursor = stop
+            }
         }
-        var end = endShift.minutes
-        if w.end >= 24 * 60 { end = 24 * 60 }
-        // Router stores one start/end for the day set; keep duration if the
-        // end landed on another calendar day relative to start.
-        if end <= startShift.minutes && w.end > w.start {
-            end = min(startShift.minutes + (w.end - w.start), 24 * 60)
-        }
-        return DeviceLimits.Window(days: days, start: startShift.minutes, end: end)
+        return result.sorted { ($0.days.min() ?? 0, $0.start) < ($1.days.min() ?? 0, $1.start) }
     }
 
     static func cutoffToPhone(_ hhmm: String?, phone: TimeZone, router: TimeZone) -> String? {
@@ -102,7 +110,7 @@ enum ScheduleClock {
     }
 
     static func rangeText(_ w: DeviceLimits.Window) -> String {
-        "\(DeviceLimits.Window.hhmm(w.start))–\(DeviceLimits.Window.hhmm(min(w.end, 23 * 60 + 59)))"
+        "\(DeviceLimits.Window.hhmm(w.start))–\(DeviceLimits.Window.hhmm(w.end))"
     }
 
     static let weekdayShort = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]

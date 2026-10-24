@@ -24,11 +24,11 @@ public struct SSHTransportError: Error, LocalizedError, Sendable {
     static let closed = SSHTransportError(kind: .closed, message: "Connection closed by remote host")
 }
 
-/// In-process SSH client for platforms without /usr/bin/ssh.
+/// In-process SSH client shared by iOS and macOS.
 ///
 /// One authenticated connection per host and password is kept open and every
-/// command runs in its own session channel on it, the way the macOS build
-/// multiplexes through an OpenSSH control socket.
+/// command runs in its own session channel on it. The connection stays inside
+/// the app process on both iOS and macOS.
 public final class SSHSessionPool: @unchecked Sendable {
     public static let shared = SSHSessionPool()
 
@@ -85,6 +85,11 @@ public final class SSHSessionPool: @unchecked Sendable {
     /// Forgets the pinned host key, e.g. after the router was reflashed.
     public static func forgetHostKey(host: String) {
         UserDefaults.standard.removeObject(forKey: HostKeyPinning.defaultsKey(host))
+        #if os(macOS)
+        // macOS previously used OpenSSH known_hosts. Require the user to
+        // approve the next key instead of silently trusting a fresh pin.
+        UserDefaults.standard.set(true, forKey: HostKeyPinning.approvalKey(host))
+        #endif
     }
 
     private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
@@ -369,7 +374,7 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
-/// Trust on first use, like `StrictHostKeyChecking=accept-new`.
+/// iOS trusts on first use; macOS requires explicit approval for a new key.
 private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     private let host: String
 
@@ -378,6 +383,7 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     }
 
     static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
+    static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let presented = String(openSSHPublicKey: hostKey)
@@ -389,6 +395,18 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
             ))
             return
         }
+        #if os(macOS)
+        if UserDefaults.standard.string(forKey: key) == nil {
+            guard UserDefaults.standard.bool(forKey: Self.approvalKey(host)) else {
+                validationCompletePromise.fail(SSHTransportError(
+                    kind: .hostKey,
+                    message: "Host key verification failed: approve the SSH key of \(host) before connecting"
+                ))
+                return
+            }
+            UserDefaults.standard.removeObject(forKey: Self.approvalKey(host))
+        }
+        #endif
         UserDefaults.standard.set(presented, forKey: key)
         validationCompletePromise.succeed(())
     }

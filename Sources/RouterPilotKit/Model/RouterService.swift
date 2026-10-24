@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 
+private enum RouterOperation {
+    @TaskLocal static var session: UUID?
+}
+
 enum ConnectionState: Equatable {
     case disconnected
     case connecting
@@ -29,7 +33,15 @@ struct KeyApplyResult {
 @Observable
 public final class RouterService {
     var host: String = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1" {
-        didSet { UserDefaults.standard.set(host, forKey: "routerHost") }
+        didSet {
+            if host != oldValue {
+                invalidateSession()
+                if commandRunner == nil { SSHClient(host: oldValue, password: password).dropMaster() }
+                password = nil
+                clearRouterData()
+            }
+            UserDefaults.standard.set(host, forKey: "routerHost")
+        }
     }
     var connection: ConnectionState = .disconnected
     /// Set when the router refused a blank login: the Connect page asks for one.
@@ -88,7 +100,18 @@ public final class RouterService {
     private var previousStats: StatsSample?
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
-    private var ssh: SSHClient { SSHClient(host: host, password: password) }
+    private var sessionID = UUID()
+    @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
+    private var ssh: SSHClient {
+        let expected = RouterOperation.session ?? sessionID
+        let destination = host
+        let runner = commandRunner
+        return SSHClient(host: destination, password: password, validateSession: { [weak self] in
+            guard self?.sessionID == expected else { throw CancellationError() }
+        }, commandRunner: runner.map { execute in { command, data, _, _ in
+            try await execute(destination, command, data)
+        } })
+    }
     private var backgroundedAt: Date?
 
     /// Last answers on disk, so pages show data before the router replies.
@@ -104,6 +127,28 @@ public final class RouterService {
     private var splitTask: Task<Void, Never>?
 
     public init() {}
+
+    private func invalidateSession() {
+        sessionID = UUID()
+        stopPolling()
+        settingsTask?.cancel(); settingsTask = nil
+        splitTask?.cancel(); splitTask = nil
+        pendingTask?.cancel(); pendingTask = nil
+        successTask?.cancel(); successTask = nil
+        pendingConfirm = nil; lastSuccess = nil; lastError = nil
+        isBusy = false; busyText = ""
+        connection = .disconnected
+    }
+
+    private func clearRouterData() {
+        status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+        deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
+        domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
+        rates = []; usage = nil; usageLoadedAt = nil; latestStats = nil; previousStats = nil
+        limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
+        cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
+        WidgetSnapshotStore.clear()
+    }
 
     public func start() async {
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
@@ -160,9 +205,8 @@ public final class RouterService {
     #endif
 
     #if os(macOS)
-    /// After sleep the control master still holds a TCP session the router
-    /// dropped long ago; requests riding on it would hang until keepalives
-    /// give up. Open a fresh one, giving Wi‑Fi a few seconds to come back.
+    /// After sleep the router may have dropped the idle SSH session. Open a
+    /// fresh one, giving Wi-Fi a few seconds to come back.
     public func didWake() async {
         ssh.dropMaster()
         await resumeAfterPause(attempts: 4)
@@ -177,11 +221,13 @@ public final class RouterService {
     #endif
 
     private func resumeAfterPause(attempts: Int) async {
+        let generation = sessionID
         switch connection {
         case .connected:
             // A Wi‑Fi change may have sent the user away while the
             // rollback timer kept running on the router.
             await syncPending(attempts: attempts)
+            guard generation == sessionID else { return }
             await refresh()
         case .failed where !needsPassword: await connect()
         default: break
@@ -201,6 +247,14 @@ public final class RouterService {
     /// Tries the stored password (or none). If the router wants a password we
     /// do not have, stops with `needsPassword` so the user can type one.
     func connect(with typed: String? = nil) async {
+        invalidateSession()
+        let generation = sessionID
+        await RouterOperation.$session.withValue(generation) {
+            await connectSession(with: typed, generation: generation)
+        }
+    }
+
+    private func connectSession(with typed: String?, generation: UUID) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false
@@ -221,7 +275,8 @@ public final class RouterService {
                 // Stored password is stale or the router currently has none.
                 // Blank login is only a session fallback — keep the Keychain
                 // copy so the user can type the same password again.
-                let blank = SSHClient(host: host, password: nil)
+                var blank = ssh
+                blank.password = nil
                 let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
                 if r2.ok { password = nil; r = r2 }
             }
@@ -249,11 +304,15 @@ public final class RouterService {
             // iPhone/iPad never put their product id into mDNS; tell the
             // router ours so device-info / DeviceArt can show the right picture.
             await reportSelfModel()
+            guard generation == sessionID else { return }
             await syncPending(attempts: 1)
+            guard generation == sessionID else { return }
             await refresh()
+            guard generation == sessionID else { return }
             startPolling()
             startStats()
         } catch {
+            guard !(error is CancellationError) else { return }
             connection = .failed(error.localizedDescription)
             lastError = error.localizedDescription
             note(.fail, "Подключение к \(host)", error.localizedDescription)
@@ -284,20 +343,10 @@ public final class RouterService {
         return true
     }
 
-    func forgetPassword() {
-        Keychain.delete(for: host)
-        note(.info, "Сохранённый пароль удалён", "при следующем запуске приложение спросит его снова")
-    }
-
     func disconnect() {
-        stopPolling()
-        ssh.dropMaster()
-        connection = .disconnected
-        status = nil
-        settings = nil
-        latestStats = nil
-        previousStats = nil
-        WidgetSnapshotStore.clear()
+        if commandRunner == nil { ssh.dropMaster() }
+        invalidateSession()
+        clearRouterData()
         note(.info, "Отключено", "")
     }
 
@@ -412,6 +461,7 @@ public final class RouterService {
             pollFailures = 0
             publishWidgetSnapshot()
         } catch {
+            guard !(error is CancellationError) else { return }
             pollFailures += 1
             if pollFailures >= 3 || status == nil {
                 let msg = friendly(error.localizedDescription)
@@ -430,23 +480,29 @@ public final class RouterService {
     /// share one request instead of queueing their own.
     /// `force` after a change: a request already under way may predate it.
     func loadSplit(force: Bool = false) async {
+        guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
+        let generation = sessionID
         if let running = splitTask {
             await running.value
+            guard generation == sessionID else { return }
             if !force { return }
         }
         let task = Task { await fetchSplit() }
         splitTask = task
         await task.value
-        splitTask = nil
+        if generation == sessionID { splitTask = nil }
     }
 
     private func fetchSplit() async {
+        let generation = sessionID
+        let ssh = self.ssh
         do {
             async let d = ssh.helper("devices")
             async let dom = ssh.helper("domains")
             async let info: Void = refreshDeviceInfo()
             let devText = try await d, domText = try await dom
             await info
+            guard generation == sessionID else { return }
             devices = LANDevice.parse(devText)
             devicesRefreshedAt = Date()
             applyDomains(domText)
@@ -475,9 +531,13 @@ public final class RouterService {
     /// Re-reads `device-info` at most once a minute; the router itself asks
     /// each device at most once a day (a silent one once an hour).
     private func refreshDeviceInfo(force: Bool = false) async {
+        let generation = sessionID
         if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
         deviceInfoAt = Date()
-        guard let out = try? await ssh.helper("device-info") else { deviceInfoAt = nil; return }
+        guard let out = try? await ssh.helper("device-info") else {
+            if generation == sessionID { deviceInfoAt = nil }
+            return
+        }
         applyDeviceInfo(out)
         remember("device-info", out)
     }
@@ -513,14 +573,6 @@ public final class RouterService {
         let body = l.isEmpty ? "clear=1\n" : l.body
         _ = await busy(l.isEmpty ? "\(name): ограничения сняты" : "\(name): ограничения сохранены", "Сохраняю ограничения…") {
             _ = try await ssh.helper("ctl-set", l.mac.lowercased(), stdin: Data(body.utf8))
-            await loadLimits()
-        }
-    }
-
-    /// Lifts every device limit at once.
-    func clearAllLimits() async {
-        _ = await busy("Все ограничения устройств сняты", "Снимаю ограничения…") {
-            _ = try await ssh.helper("ctl-clear")
             await loadLimits()
         }
     }
@@ -581,8 +633,9 @@ public final class RouterService {
     }
 
     func setBypass(_ device: LANDevice, on: Bool) async {
+        let generation = sessionID
         // Flip the switch right away; put it back if the router says no.
-        let idx = devices.firstIndex(where: { $0.ip == device.ip })
+        let idx = index(of: device)
         if let idx { devices[idx].bypass = on }
         let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через VPN"
         let ok = await busy(title, on ? "Пускаю \(device.ip) напрямую…" : "Возвращаю \(device.ip) в туннель…") {
@@ -591,12 +644,14 @@ public final class RouterService {
                 note(.info, "Сброшено соединений устройства: \(n)", "они переоткроются уже по новому пути")
             }
         }
-        if !ok, let idx { devices[idx].bypass = !on }
+        guard generation == sessionID else { return }
+        if let current = index(of: device) { devices[current].bypass = ok ? on : device.bypass }
     }
 
     // MARK: Keys
 
     func applyKey(_ config: AWGConfig, to iface: String, originalName: String) async {
+        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return }
         keyResult = nil
         let stamp = Self.stamp()
         let base = originalName
@@ -608,7 +663,7 @@ public final class RouterService {
                 _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
             let q = SSHClient.quote
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
@@ -619,12 +674,13 @@ public final class RouterService {
 
     /// Stores a config on the router without applying it to any tunnel.
     func saveKeyOnly(_ config: AWGConfig, originalName: String) async {
+        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return }
         let base = originalName
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
-        let remote = "/etc/vpnsplit/secrets/\(base).conf"
+        let remote = "/etc/vpnsplit/secrets/\(base)-\(Self.stamp()).conf"
         _ = await busy("Сохранена конфигурация «\(base)»", "Сохраняю конфигурацию на роутер…") {
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && cat > \(SSHClient.quote(remote)) && echo ok"
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(SSHClient.quote(remote)) && echo ok"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             await loadKeys()
@@ -671,7 +727,8 @@ public final class RouterService {
     }
 
     func setBlocked(_ device: LANDevice, on: Bool) async {
-        let idx = devices.firstIndex(where: { $0.ip == device.ip })
+        let generation = sessionID
+        let idx = index(of: device)
         if let idx { devices[idx].blocked = on }
         let title = on ? "\(device.displayName) (\(device.ip)): интернет выключен" : "\(device.displayName) (\(device.ip)): интернет включён"
         let ok = await busy(title, on ? "Выключаю интернет для \(device.ip)…" : "Включаю интернет для \(device.ip)…") {
@@ -680,13 +737,19 @@ public final class RouterService {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
             }
         }
-        if !ok, let idx { devices[idx].blocked = !on }
-        if ok, let idx { devices[idx].blockedBy = on ? (device.mac.isEmpty ? "ip" : "mac") : "" }
+        guard generation == sessionID, let current = index(of: device) else { return }
+        devices[current].blocked = ok ? on : device.blocked
+        if ok { devices[current].blockedBy = on ? (device.mac.isEmpty ? "ip" : "mac") : "" }
+    }
+
+    private func index(of device: LANDevice) -> Int? {
+        devices.firstIndex { device.mac.isEmpty ? ($0.mac.isEmpty && $0.ip == device.ip) : $0.mac.lowercased() == device.mac.lowercased() }
     }
 
     /// Removes an offline device from the router's memory. Deleting its
     /// reservation changes the DHCP config, so that case runs under safe apply.
     func forgetDevice(_ device: LANDevice) async {
+        let generation = sessionID
         let title = "\(device.displayName) (\(device.ip)) забыто"
         let work: () async throws -> Void = { [self] in
             let out = try await ssh.helper("forget-device", device.mac.isEmpty ? "-" : device.mac, device.ip)
@@ -700,7 +763,9 @@ public final class RouterService {
         } else {
             _ = await guarded(["dhcp"], title, "Удаляю записи об устройстве и закрепление адреса…", work)
         }
+        guard generation == sessionID else { return }
         await loadSplit(force: true)
+        guard generation == sessionID else { return }
         if !device.staticName.isEmpty { await loadLeases() }
     }
 
@@ -708,9 +773,6 @@ public final class RouterService {
     func devices(onRadio id: Int) -> [LANDevice] {
         devices.filter { $0.online && $0.radioID == id }
     }
-
-    /// Devices seen on a LAN port right now.
-    var wiredDevices: [LANDevice] { devices.filter { $0.online && $0.isWired } }
 
     /// Blocks made before MAC blocking existed are keyed by IP and would be
     /// lost when DHCP hands the device another address.
@@ -777,28 +839,35 @@ public final class RouterService {
     /// Pages opening together share one request, and an answer younger than
     /// a few seconds is reused. `force` after a change made by the app.
     func loadSettings(force: Bool = false) async {
+        guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
+        let generation = sessionID
         if let running = settingsTask {
             await running.value
+            guard generation == sessionID else { return }
             if !force { return }
         }
         if !force, let at = settingsLoadedAt, Date().timeIntervalSince(at) < 3 { return }
         let task = Task { await fetchSettings(refreshCaps: false) }
         settingsTask = task
         await task.value
-        settingsTask = nil
+        if generation == sessionID { settingsTask = nil }
     }
 
     /// Reads model, firmware, packages and radio abilities again even though
     /// the router says nothing changed.
     func refreshCapabilities() async {
+        guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
+        let generation = sessionID
         if let running = settingsTask { await running.value }
+        guard generation == sessionID else { return }
         let task = Task { await fetchSettings(refreshCaps: true) }
         settingsTask = task
         await task.value
-        settingsTask = nil
+        if generation == sessionID { settingsTask = nil }
     }
 
     private func fetchSettings(refreshCaps: Bool) async {
+        let ssh = self.ssh
         do {
             let text = try await ssh.helper("settings")
             if refreshCaps || capsText.isEmpty || Self.value("caps_key", in: text) != Self.value("caps_key", in: capsText) {
@@ -884,6 +953,7 @@ public final class RouterService {
     /// through set-wifi with a rollback armed: clients reconnect, and if the
     /// app loses the router the old channel comes back by itself.
     func setChannel(radio: Int, channel: Int, width: Int? = nil) async {
+        let generation = sessionID
         guard let r = settings?.radios.first(where: { $0.id == radio }) else { return }
         var body = "channel=\(channel)\n"
         var title = "Wi‑Fi \(r.bandTitle): канал \(channel)"
@@ -896,6 +966,7 @@ public final class RouterService {
             try? await Task.sleep(for: .seconds(3))
             await loadSettings(force: true)
         }
+        guard generation == sessionID else { return }
         await loadAir(seconds: 1)
     }
 
@@ -1070,24 +1141,27 @@ public final class RouterService {
     }
 
     func rebootRouter() async {
+        let generation = sessionID
         let ok = await busy("Перезагрузка роутера", "Отправляю команду перезагрузки…") {
             _ = try await ssh.helper("reboot")
         }
         guard ok else { return }
         stopPolling()
-        ssh.dropMaster()
+        if commandRunner == nil { ssh.dropMaster() }
         status = nil
         settings = nil
         connection = .connecting
         busyText = "Роутер перезагружается, жду его возвращения…"
         isBusy = true
-        defer { isBusy = false; busyText = "" }
+        defer { if generation == sessionID { isBusy = false; busyText = "" } }
         try? await Task.sleep(for: .seconds(25))
         for _ in 0..<20 {
+            guard generation == sessionID else { return }
             let probe = try? await ssh.run("echo up", connectTimeout: 4, retry: false)
             if probe?.ok == true { break }
             try? await Task.sleep(for: .seconds(5))
         }
+        guard generation == sessionID else { return }
         await connect()
     }
 
@@ -1099,6 +1173,7 @@ public final class RouterService {
     /// old settings.
     @discardableResult
     private func guarded(_ configs: [String], _ title: String, _ text: String, _ work: () async throws -> Void) async -> Bool {
+        let generation = sessionID
         let wasPending = pendingConfirm != nil
         var armed = false
         var dropped = false
@@ -1112,6 +1187,7 @@ public final class RouterService {
                 dropped = true
             }
         }
+        guard generation == sessionID else { return false }
         if ok {
             await syncPending(attempts: dropped ? 10 : 1)
         } else if armed {
@@ -1124,7 +1200,10 @@ public final class RouterService {
     /// Reads what the router is waiting to roll back. Retries while the
     /// connection comes back after a change.
     func syncPending(attempts: Int) async {
+        let generation = sessionID
+        let ssh = self.ssh
         for i in 0..<max(attempts, 1) {
+            guard generation == sessionID else { return }
             if let out = try? await ssh.helper("safe-status") {
                 let now = PendingChange.parse(out)
                 if now == nil, let old = pendingConfirm {
@@ -1143,6 +1222,7 @@ public final class RouterService {
     }
 
     func confirmPending() async {
+        let generation = sessionID
         guard let p = pendingConfirm else { return }
         let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
             let out = try await ssh.helper("safe-confirm")
@@ -1150,15 +1230,18 @@ public final class RouterService {
                 throw SSHError.failed("Не успели: роутер уже вернул прежние настройки.")
             }
         }
+        guard generation == sessionID else { return }
         setPending(nil)
         if !ok { await reloadAfterRollback() }
     }
 
     func revertPending() async {
+        let generation = sessionID
         guard let p = pendingConfirm else { return }
         _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
             _ = try await ssh.helper("safe-rollback")
         }
+        guard generation == sessionID else { return }
         setPending(nil)
         await reloadAfterRollback()
     }
@@ -1177,8 +1260,11 @@ public final class RouterService {
     }
 
     private func reloadAfterRollback() async {
+        let generation = sessionID
         try? await Task.sleep(for: .seconds(3))
+        guard generation == sessionID else { return }
         await loadSettings(force: true)
+        guard generation == sessionID else { return }
         await loadLeases()
     }
 
@@ -1188,13 +1274,17 @@ public final class RouterService {
     /// activity log, flashes a success toast. Returns whether it succeeded.
     @discardableResult
     private func busy(_ title: String, _ text: String, _ work: () async throws -> Void) async -> Bool {
+        let generation = sessionID
+        guard RouterOperation.session == nil || RouterOperation.session == generation else { return false }
+        guard !isBusy else { return false }
         isBusy = true
         busyText = text
         lastError = nil
-        defer { isBusy = false; busyText = "" }
+        defer { if generation == sessionID { isBusy = false; busyText = "" } }
         let started = Date()
         do {
-            try await work()
+            try await RouterOperation.$session.withValue(generation) { try await work() }
+            guard generation == sessionID else { return false }
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             note(.ok, title, "выполнено за \(ms < 1000 ? "\(ms) мс" : String(format: "%.1f с", Double(ms) / 1000))")
             flashSuccess(title)
@@ -1206,6 +1296,7 @@ public final class RouterService {
     }
 
     private func fail(_ title: String, _ error: Error) {
+        guard !(error is CancellationError) else { return }
         let msg = friendly(error.localizedDescription)
         lastError = msg
         note(.fail, title, msg)
@@ -1254,8 +1345,6 @@ public final class RouterService {
     }
 
     private static func stamp() -> String {
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmm"
-        return f.string(from: Date())
+        UUID().uuidString
     }
 }

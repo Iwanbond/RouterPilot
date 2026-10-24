@@ -78,7 +78,6 @@ struct WiFiAir {
         let busyMs: Int
         let rxMs: Int
         let txMs: Int
-        var busyPercent: Int? { activeMs > 500 ? busyMs * 100 / activeMs : nil }
         var othersPercent: Int? { activeMs > 500 ? max(0, busyMs - txMs) * 100 / activeMs : nil }
     }
 

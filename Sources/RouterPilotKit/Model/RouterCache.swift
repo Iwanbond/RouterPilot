@@ -21,11 +21,6 @@ struct RouterCache: Codable {
         times[command] = time
     }
 
-    mutating func drop(_ command: String) {
-        texts[command] = nil
-        times[command] = nil
-    }
-
     /// Wi‑Fi passwords stay on the router. A missing key means "keep the
     /// current one" to set-wifi, so a page seeded from the cache cannot wipe it.
     static func withoutSecrets(_ settings: String) -> String {

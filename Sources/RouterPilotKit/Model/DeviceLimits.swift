@@ -5,9 +5,8 @@ import Foundation
 /// flow offload, so established connections obey it too.
 ///
 /// **Semantics:** schedule/cutoff mean the user's wall-clock (phone TZ).
-/// Values in this model as stored on the router (and in ctl-list) are
-/// **router-local numbers** — a technical translation so the same moments fire.
-/// The app converts phone ↔ router via `ScheduleClock` on read/write.
+/// New rules retain their editing device's IANA zone and TZif data on the router.
+/// Legacy rules without a zone are converted explicitly when edited.
 struct DeviceLimits: Equatable {
     var mac: String
     /// kbit/s, 0 = no limit.
@@ -24,14 +23,18 @@ struct DeviceLimits: Equatable {
     var usedMinutes = 0
     /// Why the device is off right now, nil while it is online.
     var offReason: OffReason?
+    var timeZoneID: String? = nil
+    /// Frozen POSIX zone of a pre-timezone rule, used only for migration.
+    var legacyTimeZone: String? = nil
 
     enum OffReason: String {
-        case quota, cutoff, schedule
+        case quota, cutoff, schedule, clock
         var title: String {
             switch self {
             case .quota: return "время на сегодня вышло"
             case .cutoff: return "после отбоя"
             case .schedule: return "вне расписания"
+            case .clock: return "не удалось определить время правила"
             }
         }
     }
@@ -64,17 +67,24 @@ struct DeviceLimits: Equatable {
 
     var isEmpty: Bool { downKbit == 0 && upKbit == 0 && dailyMinutes == 0 && cutoff == nil && schedule.isEmpty }
 
+    static func parseMbit(_ value: String) -> Int {
+        let text = value.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let m = Double(text), m.isFinite, m > 0 else { return 0 }
+        return Int((min(m, 1000) * 1000).rounded())
+    }
+
     /// Limits fields that the user edits (ignores live usage / off reason).
     var editable: DeviceLimits {
         var c = self
         c.usedMinutes = 0
         c.offReason = nil
+        c.legacyTimeZone = nil
         return c
     }
 
     /// Lines for ctl-set's stdin.
     var body: String {
-        """
+        var text = """
         down=\(downKbit)
         up=\(upKbit)
         daily=\(dailyMinutes)
@@ -82,13 +92,17 @@ struct DeviceLimits: Equatable {
         schedule=\(schedule.isEmpty ? "-" : schedule.map(\.spec).joined(separator: ";"))
 
         """
+        if let id = timeZoneID, let zone = TimeZone(identifier: id) {
+            text += "timezone=\(id)\ntzdata=\((zone as NSTimeZone).data.base64EncodedString())\n"
+        }
+        return text
     }
 }
 
 /// Output of ctl-list.
 struct DeviceLimitsState: Equatable {
     var limits: [String: DeviceLimits] = [:]
-    /// The router's POSIX time zone: schedules run on its clock.
+    /// The router's POSIX time zone, for previews and legacy-rule migration.
     var routerTZ = ""
     /// "4 19:18": ISO weekday and time on the router.
     var routerNow = ""
@@ -113,7 +127,9 @@ struct DeviceLimitsState: Equatable {
                     mac: mac, downKbit: Int(f[1]) ?? 0, upKbit: Int(f[2]) ?? 0, dailyMinutes: Int(f[3]) ?? 0,
                     cutoff: f[4] == "-" ? nil : String(f[4]),
                     schedule: f[5] == "-" ? [] : f[5].split(separator: ";").compactMap(DeviceLimits.Window.parse),
-                    usedMinutes: Int(f[6]) ?? 0, offReason: DeviceLimits.OffReason(rawValue: String(f[7])))
+                    usedMinutes: Int(f[6]) ?? 0, offReason: DeviceLimits.OffReason(rawValue: String(f[7])),
+                    timeZoneID: f.count > 8 && f[8] != "-" ? String(f[8]) : nil,
+                    legacyTimeZone: f.count > 9 && f[9] != "-" ? String(f[9]) : nil)
             default: continue
             }
         }

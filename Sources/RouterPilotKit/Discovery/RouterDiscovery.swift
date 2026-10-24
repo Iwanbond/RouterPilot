@@ -13,9 +13,8 @@ struct DiscoveredRouter: Identifiable, Hashable {
 /// plus a few addresses routers usually take. Port 22 is probed first, then
 /// the box is asked who it is over ssh.
 enum RouterDiscovery {
-    #if os(iOS)
-    /// iOS exposes no routing table to apps. The router is almost always the
-    /// first address of the Wi‑Fi subnet, so that is the guess.
+    /// Guess the gateway from the first IPv4 address of each Wi-Fi subnet.
+    /// This works in the macOS sandbox without spawning an external process.
     static func gateways() -> [String] {
         var found: [String] = []
         var head: UnsafeMutablePointer<ifaddrs>?
@@ -37,27 +36,6 @@ enum RouterDiscovery {
         }
         return found
     }
-    #else
-    static func gateways() -> [String] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-        p.arguments = ["-rn", "-f", "inet"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        var found: [String] = []
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let cols = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard cols.count >= 2, cols[0] == "default" else { continue }
-            let gw = String(cols[1])
-            if isIPv4(gw), !found.contains(gw) { found.append(gw) }
-        }
-        return found
-    }
-    #endif
 
     static func isIPv4(_ s: String) -> Bool {
         let parts = s.split(separator: ".")

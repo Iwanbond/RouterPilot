@@ -1,18 +1,12 @@
 import Foundation
-#if os(iOS)
 import Security
-#endif
 
 /// Router passwords, one per host.
 ///
-/// macOS: a file in Application Support (mode 600). The login keychain was
-/// tied to the ad-hoc code signature and popped a system dialog on every
-/// launch — and often rejected the password the user typed, because that
-/// dialog wants the *keychain* password, not the router’s.
-///
-/// iOS: the app's own keychain, which never prompts.
+/// Both platforms use Keychain instead of a password file. macOS uses the
+/// login Keychain because the local ad-hoc signed build cannot access the
+/// Data Protection Keychain; a legacy password file is removed on first read.
 enum Keychain {
-    #if os(iOS)
     private static let service = "RouterPilot.router-password"
 
     static func password(for host: String) -> String? {
@@ -20,9 +14,24 @@ enum Keychain {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, !data.isEmpty else { return nil }
-        return String(data: data, encoding: .utf8)
+        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+           let data = item as? Data, !data.isEmpty {
+            #if os(macOS)
+            removeLegacyFile(for: host)
+            #endif
+            return String(data: data, encoding: .utf8)
+        }
+        #if os(macOS)
+        let legacy = legacyURL(for: host)
+        guard let data = try? Data(contentsOf: legacy), !data.isEmpty,
+              let password = String(data: data, encoding: .utf8) else { return nil }
+        save(password, for: host)
+        // Never keep a second, unprotected copy, even if Keychain was denied.
+        removeLegacyFile(for: host)
+        return password
+        #else
+        return nil
+        #endif
     }
 
     static func save(_ password: String, for host: String) {
@@ -34,10 +43,16 @@ enum Keychain {
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             SecItemAdd(add as CFDictionary, nil)
         }
+        #if os(macOS)
+        removeLegacyFile(for: host)
+        #endif
     }
 
     static func delete(for host: String) {
         SecItemDelete(baseQuery(host) as CFDictionary)
+        #if os(macOS)
+        removeLegacyFile(for: host)
+        #endif
     }
 
     private static func baseQuery(_ host: String) -> [String: Any] {
@@ -47,37 +62,21 @@ enum Keychain {
             kSecAttrAccount as String: host,
         ]
     }
-    #else
-    private static var dir: URL {
+
+    #if os(macOS)
+    private static var legacyDir: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RouterPilot", isDirectory: true)
             .appendingPathComponent("passwords", isDirectory: true)
     }
 
-    static func password(for host: String) -> String? {
-        let u = url(for: host)
-        guard let data = try? Data(contentsOf: u), !data.isEmpty else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
-    static func save(_ password: String, for host: String) {
-        try? FileManager.default.createDirectory(
-            at: dir,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        let u = url(for: host)
-        try? Data(password.utf8).write(to: u, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: u.path)
-    }
-
-    static func delete(for host: String) {
-        try? FileManager.default.removeItem(at: url(for: host))
-    }
-
-    private static func url(for host: String) -> URL {
+    private static func legacyURL(for host: String) -> URL {
         let safe = host.replacingOccurrences(of: "/", with: "_")
-        return dir.appendingPathComponent(safe)
+        return legacyDir.appendingPathComponent(safe)
+    }
+
+    private static func removeLegacyFile(for host: String) {
+        try? FileManager.default.removeItem(at: legacyURL(for: host))
     }
     #endif
 }

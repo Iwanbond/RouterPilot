@@ -233,9 +233,6 @@ enum PathMode: String, CaseIterable, Identifiable {
     /// until the pin is cleared (`auto` / `full`).
     var isManual: Bool { self != .auto && self != .full }
 
-    /// Cleared force pin — split or full-tunnel routing without a locked path.
-    var allowsWatchdogFailover: Bool { !isManual }
-
     var title: String {
         switch self {
         case .auto: return "Автоматически"
@@ -273,7 +270,13 @@ struct SavedKey: Identifiable, Hashable {
     let activeOn: [String]
     let modified: Date?
     var id: String { file }
-    var title: String { file.hasSuffix(".conf") ? String(file.dropLast(5)) : file }
+    var title: String {
+        let name = file.hasSuffix(".conf") ? String(file.dropLast(5)) : file
+        // The unique storage suffix is not part of the user's configuration name.
+        if name.count > 37, UUID(uuidString: String(name.suffix(36))) != nil,
+           name.dropLast(36).hasSuffix("-") { return String(name.dropLast(37)) }
+        return name
+    }
 
     static func parse(_ text: String) -> [SavedKey] {
         text.split(whereSeparator: \.isNewline).compactMap { line in

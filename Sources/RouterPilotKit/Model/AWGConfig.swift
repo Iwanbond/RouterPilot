@@ -1,8 +1,10 @@
 import Foundation
 
-/// Parsed AmneziaWG client file. Only the fields the UI shows are kept; the
-/// raw text is sent to the router untouched so no key ever lives in the app.
+/// The same LF/CRLF, ASCII-key grammar is enforced by parse_awg on the router.
+/// Preserve the original portable file (sections, comments and other options);
+/// the helper snapshots and validates consumed fields before applying them.
 struct AWGConfig {
+    static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
     let address: String
     let endpoint: String
     let jc: String
@@ -11,27 +13,39 @@ struct AWGConfig {
     let hasPresharedKey: Bool
     let hasHeaderKey: Bool
     let raw: String
+    let parseProblems: [String]
 
-    var isComplete: Bool { hasPrivateKey && hasPublicKey && !address.isEmpty && !endpoint.isEmpty }
+    var isComplete: Bool { problems.isEmpty }
 
     var problems: [String] {
-        var p: [String] = []
+        var p = parseProblems
         if !hasPrivateKey { p.append("нет PrivateKey") }
         if !hasPublicKey { p.append("нет PublicKey пира") }
         if address.isEmpty { p.append("нет Address") }
         if endpoint.isEmpty { p.append("нет Endpoint") }
         if jc.isEmpty { p.append("нет параметров AmneziaWG (Jc)") }
+        if !endpoint.isEmpty, !Self.validEndpoint(endpoint) { p.append("Endpoint: нужен IPv4 или DNS-сервер и порт 1–65535") }
         return p
     }
 
     static func parse(_ text: String) -> AWGConfig {
         var kv: [String: String] = [:]
-        for line in text.split(whereSeparator: \.isNewline) {
-            let t = line.trimmingCharacters(in: .whitespaces)
+        var errors: [String] = []
+        let whitespace = CharacterSet(charactersIn: " \t")
+        for bytes in text.utf8.split(separator: 10, omittingEmptySubsequences: false) {
+            let line = String(decoding: bytes, as: UTF8.self)
+            let unixLine = line.hasSuffix("\r") ? line.dropLast() : line[...]
+            let t = unixLine.trimmingCharacters(in: whitespace)
+            if t.hasPrefix("#") || t.hasPrefix(";") { continue }
             guard let eq = t.firstIndex(of: "=") else { continue }
-            let key = t[..<eq].trimmingCharacters(in: .whitespaces)
-            let val = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-            if kv[key] == nil { kv[key] = val }
+            let key = t[..<eq].trimmingCharacters(in: whitespace)
+            guard fields.contains(key) else { continue }
+            let val = t[t.index(after: eq)...].trimmingCharacters(in: whitespace)
+            guard val.utf8.allSatisfy({ (32...126).contains($0) }) else {
+                errors.append("недопустимые символы в \(key)"); continue
+            }
+            if kv[key] != nil { errors.append("повторное поле \(key)") }
+            kv[key] = val
         }
         return AWGConfig(
             address: kv["Address"] ?? "",
@@ -41,7 +55,28 @@ struct AWGConfig {
             hasPublicKey: !(kv["PublicKey"] ?? "").isEmpty,
             hasPresharedKey: !(kv["PresharedKey"] ?? "").isEmpty,
             hasHeaderKey: !(kv["HeaderProtectionKey"] ?? "").isEmpty,
-            raw: text
+            raw: text,
+            parseProblems: errors
         )
+    }
+
+    static func validEndpoint(_ value: String) -> Bool {
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[1].isEmpty, parts[1].count <= 5,
+              parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+              let port = Int(parts[1]), (1...65535).contains(port) else { return false }
+        let host = String(parts[0])
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        if host.utf8.allSatisfy({ (48...57).contains($0) || $0 == 46 }) {
+            let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+            return octets.count == 4 && octets.allSatisfy { !$0.isEmpty && $0.count <= 3 && Int($0).map { (0...255).contains($0) } == true }
+        }
+        let dns = host.hasSuffix(".") ? String(host.dropLast()) : host
+        let labels = dns.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.allSatisfy { label in
+            let b = Array(label.utf8)
+            func alnum(_ c: UInt8) -> Bool { (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) }
+            return !b.isEmpty && b.count <= 63 && alnum(b[0]) && alnum(b[b.count - 1]) && b.allSatisfy { alnum($0) || $0 == 45 }
+        }
     }
 }

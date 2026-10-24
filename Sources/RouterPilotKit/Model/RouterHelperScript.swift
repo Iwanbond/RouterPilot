@@ -60,6 +60,7 @@ VC_HOOK=/etc/hotplug.d/dhcp/40-pilot-vendor
 CTL_RULES=/etc/vpnsplit/device-rules
 CTL_NFT=/usr/share/nftables.d/ruleset-post/37-pilot-ctl.nft
 CTL_STATE=/tmp/pilot-ctl
+CTL_ZONES=/etc/vpnsplit/timezones
 CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 
@@ -391,9 +392,45 @@ devinfo_refresh() {
 		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
 }
 
+# Parse once, rejecting ambiguous consumed fields before any privileged writes.
+# Match AWGConfig: LF/CRLF, ASCII space/tab around '=', exact recognized keys.
+parse_awg() {
+	LC_ALL=C awk '
+		BEGIN { n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " "); for(i=1;i<=n;i++) known[order[i]]=1 }
+		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
+		  if (line ~ /^[#;]/) next
+		  eq=index(line,"="); if (!eq) next
+		  k=substr(line,1,eq-1); sub(/[ \t]+$/, "", k)
+		  if (!(k in known)) next
+		  v=substr(line,eq+1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+		  if (v ~ /[^ -~]/ || k in seen) { bad=1; next }
+		  seen[k]=1; values[k]=v
+		}
+		END { if (bad) exit 1; for(i=1;i<=n;i++) if(order[i] in seen) printf "%s\t%s\n", order[i], values[order[i]] }
+	' "$1"
+}
+
+# CFG is an immutable parsed snapshot, not another read of the input file.
+kv() {
+	printf '%s\n' "$CFG" | awk -F'\t' -v key="$1" '$1 == key {sub(/^[^\t]*\t/, ""); print; exit}'
+}
+
+valid_endpoint() {
+	# awk -v interprets backslash escapes. Reject them before crossing that
+	# representation boundary, not only after awk has decoded the value.
+	case "$1" in ""|*[!A-Za-z0-9.:-]*) return 1 ;; esac
+	LC_ALL=C awk -v ep="$1" 'BEGIN {
+		n=split(ep,p,":"); if(n!=2 || p[2]!~/^[0-9]+$/ || length(p[2])>5 || p[2]+0<1 || p[2]+0>65535) exit 1
+		h=p[1]; if(length(h)<1 || length(h)>253) exit 1
+		n=split(h,a,/[.]/)
+		if(h ~ /^[0-9.]+$/) { if(n!=4) exit 1; for(i=1;i<=n;i++) if(a[i]!~/^[0-9]+$/ || length(a[i])>3 || a[i]+0>255) exit 1 }
+		else { sub(/[.]$/, "", h); n=split(h,a,/[.]/); for(i=1;i<=n;i++) if(length(a[i])<1 || length(a[i])>63 || a[i]!~/^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/) exit 1 }
+	}'
+}
+
 # ---- per-device limits ------------------------------------------------------
 # /etc/vpnsplit/device-rules, one line per device (TAB-separated):
-#   mac  down_kbit  up_kbit  daily_min  cutoff  schedule
+#   mac  down_kbit  up_kbit  daily_min  cutoff  schedule  TZ-spec  IANA-label
 #   0 = no limit; cutoff HH:MM (internet off from then to midnight) or -;
 #   schedule "12345@07:00-21:00;67@09:00-23:00" (ISO weekdays, allowed
 #   windows; outside them internet is off) or -.
@@ -505,15 +542,29 @@ ctl_nft() {
 	}' $CTL_RULES 2>/dev/null
 }
 
+# Freeze the timezone of legacy rules before the router's own zone can change.
+# New rules use a self-contained TZif file, so DST works with the app closed.
+ctl_migrate_zones() {
+	[ -s "$CTL_RULES" ] || return 0
+	awk -F'\t' 'NF>=6 && NF<8 {old=1} END {exit !old}' "$CTL_RULES" || return 0
+	oldtz=$(tr -d '\r\n\t ' < /etc/TZ 2>/dev/null)
+	[ -n "$oldtz" ] || oldtz=UTC0
+	awk -F'\t' -v OFS='\t' -v tz="$oldtz" 'NF>=6 && NF<8 {$7=tz; $8="-"} {print}' "$CTL_RULES" > "$CTL_RULES.zones" && mv "$CTL_RULES.zones" "$CTL_RULES"
+}
+
 # Who is off right now and why. With "count", a device that sent more than
 # 20 KB since the last tick is charged one minute of its daily time.
 # Prints "mac used_min reason" for every device with rules; reason is
 # quota | cutoff | schedule | "" (online).
 ctl_eval() {
 	count=$1
+	ctl_migrate_zones
 	{
-		echo "T $(date +%Y%m%d) $(date +%u) $(date +%H%M) $(date +%s)"
-		awk -F'\t' 'NF >= 6 {print "R", $1, $4, $5, $6}' $CTL_RULES 2>/dev/null
+		awk -F'\t' 'NF>=6 {print ($7 == "" ? "-" : $7)}' "$CTL_RULES" 2>/dev/null | sort -u | while IFS= read -r zone; do
+			if [ "$zone" = - ]; then clock=$(date '+%Y%m%d %u %H%M'); else clock=$(TZ="$zone" date '+%Y%m%d %u %H%M'); fi
+			printf 'T %s %s\n' "$zone" "$clock"
+		done
+		awk -F'\t' 'NF >= 6 {print "R", $1, $4, $5, $6, ($7 == "" ? "-" : $7)}' $CTL_RULES 2>/dev/null
 		[ -f $CTL_STATE ] && sed 's/^/S /' $CTL_STATE
 		nft list chain netdev pilot_ctl up 2>/dev/null | awk '/comment "use"/ {
 			for (i = 1; i <= NF; i++) { if ($i == "saddr") m = $(i + 1); if ($i == "bytes") b = $(i + 1) }
@@ -529,19 +580,21 @@ ctl_eval() {
 			}
 			return 0
 		}
-		$1 == "T" { day = $2; dow = $3; hm = $4 + 0; next }
-		$1 == "R" { n++; mac[n] = $2; daily[$2] = $3; cut[$2] = $4; sch[$2] = $5; next }
+		$1 == "T" { dates[$2]=$3; weekdays[$2]=$4; times[$2]=$5+0; next }
+		$1 == "R" { n++; mac[n] = $2; daily[$2] = $3; cut[$2] = $4; sch[$2] = $5; zones[$2]=$6; next }
 		$1 == "S" { sday[$2] = $3; sused[$2] = $4; slast[$2] = $5; next }
 		$1 == "B" { bytes[$2] = $3; next }
 		END {
 			for (i = 1; i <= n; i++) {
 				m = mac[i]
+				z=zones[m]; day=dates[z]; dow=weekdays[z]; hm=times[z]
 				used = (sday[m] == day) ? sused[m] + 0 : 0
 				last = slast[m] + 0; b = bytes[m] + 0
 				if (count && b >= last && b - last > 20000) used++
 				if (count || !(m in slast)) last = b
 				why = ""
-				if (daily[m] > 0 && used >= daily[m]) why = "quota"
+				if (!(z in dates)) why = "clock"
+				else if (daily[m] > 0 && used >= daily[m]) why = "quota"
 				else if (cut[m] != "-" && hm >= hhmm(cut[m])) why = "cutoff"
 				else if (sch[m] != "-" && !inwin(sch[m], dow, hm)) why = "schedule"
 				print m, day, used, last > state
@@ -1017,13 +1070,14 @@ ctl-list)
 	nft list table netdev pilot_ctl >/dev/null 2>&1 && echo "active=1" || echo "active=0"
 	grep -q '# pilot-ctl' $CRON 2>/dev/null && echo "cron=1" || echo "cron=0"
 	[ -s $CTL_RULES ] || exit 0
+	ctl_migrate_zones
 	st=$(ctl_eval)
 	{
-		awk -F'\t' 'NF >= 6 {print "R", $1, $2, $3, $4, $5, $6}' $CTL_RULES
+		awk -F'\t' 'NF >= 6 {print "R", $1, $2, $3, $4, $5, $6, $7, $8}' $CTL_RULES
 		echo "$st" | awk 'NF >= 2 {print "E", $0}'
 	} | awk '$1 == "E" { u[$2] = $3; w[$2] = $4; next }
-		{ r[++n] = $2; line[$2] = $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7 }
-		END { for (i = 1; i <= n; i++) print "rule=" line[r[i]] "|" (u[r[i]] + 0) "|" w[r[i]] }'
+		{ r[++n] = $2; line[$2] = $2 "|" $3 "|" $4 "|" $5 "|" $6 "|" $7; zone[$2]=$8; label[$2]=$9 }
+		END { for (i = 1; i <= n; i++) print "rule=" line[r[i]] "|" (u[r[i]] + 0) "|" w[r[i]] "|" label[r[i]] "|" zone[r[i]] }'
 	;;
 
 ctl-set)
@@ -1032,15 +1086,18 @@ ctl-set)
 	# "clear=1" removes every limit of the device.
 	mac=$(echo "$1" | tr 'A-F' 'a-f')
 	valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
+	ctl_migrate_zones
 	old=$(awk -F'\t' -v m="$mac" '$1 == m' $CTL_RULES 2>/dev/null)
 	C_DOWN=$(echo "$old" | cut -f2); C_UP=$(echo "$old" | cut -f3); C_DAILY=$(echo "$old" | cut -f4)
 	C_CUT=$(echo "$old" | cut -f5); C_SCH=$(echo "$old" | cut -f6); CLEAR=0
+	C_ZONE=$(echo "$old" | cut -f7); C_LABEL=$(echo "$old" | cut -f8); C_TZDATA=""; HAS_ZONE=0
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d '\r')
 		v=${line#*=}
 		case "${line%%=*}" in
 			down) C_DOWN=$v ;; up) C_UP=$v ;; daily) C_DAILY=$v ;;
 			cutoff) C_CUT=$v ;; schedule) C_SCH=$v ;; clear) CLEAR=$v ;;
+			timezone) C_LABEL=$v; HAS_ZONE=1 ;; tzdata) C_TZDATA=$v ;;
 		esac
 	done
 	: ${C_DOWN:=0} ${C_UP:=0} ${C_DAILY:=0}
@@ -1059,10 +1116,25 @@ ctl-set)
 		[ ${#C_SCH} -le 300 ] && echo "$C_SCH" | grep -qE "^[1-7]+@$T-($T|24:00)(;[1-7]+@$T-($T|24:00))*$" || { echo "bad schedule" >&2; exit 1; }
 		echo "$C_SCH" | tr ';' '\n' | awk -F'[@-]' '{ a = $2; b = $3; gsub(":", "", a); gsub(":", "", b); if (a + 0 >= b + 0) bad = 1 } END { exit bad }' || { echo "schedule window ends before it starts" >&2; exit 1; }
 	fi
+	if [ "$HAS_ZONE" = 1 ]; then
+		[ ${#C_LABEL} -le 100 ] && printf '%s\n' "$C_LABEL" | LC_ALL=C grep -qE '^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$' || { echo "bad timezone" >&2; exit 1; }
+		[ -n "$C_TZDATA" ] && [ ${#C_TZDATA} -le 131072 ] || { echo "timezone data missing or too large" >&2; exit 1; }
+		umask 077
+		mkdir -p "$CTL_ZONES" && chmod 700 "$CTL_ZONES" || exit 1
+		TZ_TMP=$(mktemp "$CTL_ZONES/zone.XXXXXX") || exit 1
+		trap 'rm -f "$TZ_TMP"' EXIT
+		printf '%s' "$C_TZDATA" | base64 -d > "$TZ_TMP" || { echo "bad timezone data" >&2; exit 1; }
+		[ "$(head -c 4 "$TZ_TMP")" = TZif ] || { echo "timezone requires TZif data" >&2; exit 1; }
+		C_ZONE=$CTL_ZONES/$mac
+		mv "$TZ_TMP" "$CTL_ZONES/$mac" || exit 1
+	fi
+	[ -n "$C_ZONE" ] || C_ZONE=$(tr -d '\r\n\t ' < /etc/TZ 2>/dev/null)
+	[ -n "$C_ZONE" ] || C_ZONE=UTC0
+	[ -n "$C_LABEL" ] || C_LABEL=-
 	touch $CTL_RULES
 	grep -v "^$mac	" $CTL_RULES > $CTL_RULES.tmp
 	if [ "$CLEAR" != 1 ] && { [ "$C_DOWN$C_UP$C_DAILY" != 000 ] || [ "$C_CUT$C_SCH" != -- ]; }; then
-		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" >> $CTL_RULES.tmp
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" "$C_ZONE" "$C_LABEL" >> $CTL_RULES.tmp
 	fi
 	mv $CTL_RULES.tmp $CTL_RULES
 	ctl_apply || { echo "nft rejected the rules" >&2; exit 1; }
@@ -1366,14 +1438,26 @@ apply-key)
 	CONF=$2
 	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
 	[ -f "$CONF" ] || { echo "config not found" >&2; exit 1; }
-	kv() { awk -F " = " -v key="$1" 'index($0, key " = ")==1 { sub(/^[^ ]* = /, ""); print; exit }' "$CONF"; }
+	CFG=$(parse_awg "$CONF") || { echo "invalid or duplicate config field" >&2; exit 1; }
 	ADDR=$(kv Address)
 	EP=$(kv Endpoint)
 	EP_HOST=${EP%:*}
 	EP_PORT=${EP##*:}
+	valid_endpoint "$EP" || { echo "Endpoint requires an IPv4/DNS host and port 1..65535" >&2; exit 1; }
 	for item in "$ADDR" "$EP_HOST" "$EP_PORT" "$(kv PrivateKey)" "$(kv PublicKey)" "$(kv Jc)"; do
 		[ -n "$item" ] || { echo "config is missing a required field" >&2; exit 1; }
 	done
+	if [ "$IF" = awg0 ]; then VAR=PRIMARY_EP; else VAR=BACKUP_EP; fi
+	ROUTES=/etc/vpnsplit/tunnel-routes.sh
+	[ -f "$ROUTES" ] || { echo "tunnel-routes.sh not found" >&2; exit 1; }
+	ROUTES_TMP=$(mktemp "$ROUTES.XXXXXX") || exit 1
+	trap 'rm -f "$ROUTES_TMP"' EXIT
+	# A restricted host alphabet plus a shell literal; awk has no sed replacement
+	# interpretation. Require an actual assignment before committing network state.
+	awk -v name="$VAR" -v host="$EP_HOST" '
+		index($0,name "=")==1 {printf "%s=\047%s\047\n", name, host; found=1; next}
+		{print} END {if(!found) exit 1}
+	' "$ROUTES" > "$ROUTES_TMP" || { echo "endpoint assignment not found" >&2; exit 1; }
 	mkdir -p /root/pilot-backups
 	uci export network > /root/pilot-backups/network-$(date +%Y%m%d-%H%M%S).uci
 	uci set network.$IF=interface
@@ -1413,12 +1497,11 @@ apply-key)
 	uci set network.${IF}_peer.route_allowed_ips="0"
 	uci set network.${IF}_peer.allowed_ips="0.0.0.0/0"
 	uci commit network
-	if [ "$IF" = awg0 ]; then VAR=PRIMARY_EP; else VAR=BACKUP_EP; fi
-	sed -i "s/^$VAR=.*/$VAR=$EP_HOST/" /etc/vpnsplit/tunnel-routes.sh
+	chmod 755 "$ROUTES_TMP" && mv "$ROUTES_TMP" "$ROUTES" || exit 1
 	EXCL=/opt/zapret2/ipset/zapret-hosts-user-exclude.txt
-	[ -f "$EXCL" ] && ! grep -q "^$EP_HOST/32" "$EXCL" && echo "$EP_HOST/32" >> "$EXCL"
+	[ -f "$EXCL" ] && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
 	GW=$(ip route show table main | awk '/via/ && /wan/ {print $3; exit}')
-	[ -n "$GW" ] && ip route replace $EP_HOST/32 via $GW dev wan
+	[ -n "$GW" ] && ip route replace "$EP_HOST/32" via "$GW" dev wan
 	ifdown $IF
 	ifup $IF
 	sleep 8
@@ -1437,9 +1520,11 @@ keys)
 	k1=$(uci -q get network.awg1.private_key)
 	for f in $SECRETS/*.conf; do
 		[ -f "$f" ] || continue
-		pk=$(awk -F ' = ' '/^PrivateKey/{print $2; exit}' "$f")
-		ep=$(awk -F ' = ' '/^Endpoint/{print $2; exit}' "$f")
-		ad=$(awk -F ' = ' '/^Address/{print $2; exit}' "$f")
+		CFG=$(parse_awg "$f") || continue
+		pk=$(kv PrivateKey)
+		ep=$(kv Endpoint)
+		ad=$(kv Address | tr -d '|')
+		valid_endpoint "$ep" || ep="invalid Endpoint"
 		act=""
 		[ -n "$pk" ] && [ "$pk" = "$k0" ] && act="awg0"
 		[ -n "$pk" ] && [ "$pk" = "$k1" ] && act="${act:+$act,}awg1"
@@ -1469,6 +1554,10 @@ export-key)
 		for n in 1 2 3 4; do echo "H$n = $(uci -q get network.$IF.awg_h$n)"; done
 		i1=$(uci -q get network.$IF.awg_i1); [ -n "$i1" ] && echo "I1 = $i1"
 		hp=$(uci -q get network.$IF.awg_header_protection_key); [ -n "$hp" ] && echo "HeaderProtectionKey = $hp"
+		for field in ContentPaddingAddition:content_padding_addition RekeyAfterTime:rekey_after_time RekeyTimeout:rekey_timeout RejectAfterTime:reject_after_time KeepaliveTimeout:keepalive_timeout MaxHandshakeAttempts:max_handshake_attempts; do
+			value=$(uci -q get "network.$IF.awg_${field#*:}")
+			[ -n "$value" ] && printf '%s = %s\n' "${field%%:*}" "$value"
+		done
 		echo ""
 		echo "[Peer]"
 		echo "PublicKey = $(uci -q get network.${IF}_peer.public_key)"
@@ -1483,7 +1572,8 @@ export-key)
 delete-key)
 	f=$SECRETS/$(basename "$1")
 	[ -f "$f" ] || { echo "no such config" >&2; exit 1; }
-	pk=$(awk -F ' = ' '/^PrivateKey/{print $2; exit}' "$f")
+	CFG=$(parse_awg "$f") || { echo "invalid config: cannot determine active key" >&2; exit 1; }
+	pk=$(kv PrivateKey)
 	for IF in awg0 awg1; do
 		[ -n "$pk" ] && [ "$pk" = "$(uci -q get network.$IF.private_key)" ] && { echo "this config is in use on $IF" >&2; exit 1; }
 	done
@@ -1965,6 +2055,7 @@ set-timezone)
 	zn=$1
 	tz=$2
 	[ -n "$zn" ] && [ -n "$tz" ] || { echo "zonename and tz are required" >&2; exit 1; }
+	ctl_migrate_zones
 	uci set system.@system[0].zonename="$zn"
 	uci set system.@system[0].timezone="$tz"
 	uci commit system

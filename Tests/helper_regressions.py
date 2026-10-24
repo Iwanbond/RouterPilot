@@ -1,0 +1,227 @@
+"""Run the actual helper offline with isolated paths and fake router commands.
+
+python3 Tests/helper_regressions.py --work-dir <temporary-directory>
+"""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import zoneinfo
+
+MAC = "aa:bb:cc:dd:ee:ff"
+ROOT = Path(__file__).resolve().parents[1]
+WORK = None
+MOCK = r'''#!/usr/bin/env python3
+import datetime,json,os,sys,zoneinfo
+from pathlib import Path
+root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
+if name == 'date':
+    if '-r' in args: print('0'); sys.exit(0)
+    now=datetime.datetime.fromisoformat(os.environ.get('TEST_NOW','2026-10-23T12:00:00+00:00'))
+    tz=os.environ.get('TZ') or (root/'TZ').read_text().strip()
+    if tz.startswith((':','/')):
+        with open(tz.removeprefix(':'),'rb') as f: zone=zoneinfo.ZoneInfo.from_file(f)
+    elif tz in ('UTC0','UTC'): zone=datetime.timezone.utc
+    elif tz=='MSK-3': zone=datetime.timezone(datetime.timedelta(hours=3))
+    else: zone=zoneinfo.ZoneInfo(tz)
+    print(now.astimezone(zone).strftime(args[0][1:])); sys.exit(0)
+with (root/'commands.jsonl').open('a') as log: log.write(json.dumps([name,args])+'\n')
+if name == 'uci':
+    args=[x for x in args if x!='-q']; dbfile=root/'uci.json'; db=json.loads(dbfile.read_text())
+    if args[0]=='get':
+        if args[1] not in db: sys.exit(1)
+        print(db[args[1]])
+    elif args[0]=='set':
+        key,val=args[1].split('=',1); db[key]=val; dbfile.write_text(json.dumps(db))
+    elif args[0]=='delete': db.pop(args[1],None); dbfile.write_text(json.dumps(db))
+    elif args[0]=='export': print(json.dumps(db))
+elif name=='nft':
+    if os.environ.get('TEST_FULL'):
+        chain=root/'full-chain'
+        if args[:4]==['list','chain','inet','fw4']:
+            sys.exit(0 if chain.exists() else 1)
+        if args[0]=='-f':
+            body=sys.stdin.read() if args[1]=='-' else Path(args[1]).read_text()
+            if os.environ.get('NFT_FAIL'):
+                print('mock nft: rejected transaction',file=sys.stderr); sys.exit(1)
+            if 'delete chain' in body: chain.unlink(missing_ok=True)
+            else: chain.write_text(body)
+            sys.exit(0)
+    if args[:5]==['list','chain','netdev','pilot_ctl','up']:
+        print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
+    if args==['-f','-']: sys.stdin.read()
+elif name=='ip' and args[:2]==['route','show']: print('default via 192.0.2.254 dev wan')
+'''
+
+
+class HelperTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=WORK)
+        self.root = Path(self.temp.name)
+        self.router = self.root/'vpnsplit'
+        (self.router/'secrets').mkdir(parents=True)
+        self.bin = self.root/'bin'; self.bin.mkdir()
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date'):
+            path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
+        (self.root/'TZ').write_text('UTC0\n')
+        (self.root/'uci.json').write_text('{}')
+        self.routes=self.router/'tunnel-routes.sh'
+        self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
+        self.routes.chmod(0o755)
+        services=self.root/'services'; services.mkdir()
+        for name in ('cron','system','vpnfailover'):
+            p=services/name; p.write_text('#!/bin/sh\nexit 0\n'); p.chmod(0o755)
+        source=(ROOT/'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
+        helper=source.split('static let text = #"""\n',1)[1].rsplit('\n"""#',1)[0]
+        replacements={'/etc/vpnsplit':str(self.router),'/root/pilot-backups':str(self.root/'backups'),
+                      '/opt/zapret2':str(self.root/'zapret'),'/etc/nftables.d':str(self.root/'nftables'),
+                      '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
+                      '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
+                      '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active')}
+        for before,after in replacements.items(): helper=helper.replace(before,after)
+        self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
+        self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
+        syntax=subprocess.run(['/bin/sh','-n',str(self.helper)],capture_output=True,text=True)
+        self.assertEqual(syntax.returncode,0,syntax.stderr)
+
+    def tearDown(self): self.temp.cleanup()
+
+    def run_helper(self,*args,stdin='',ok=True):
+        result=subprocess.run(['/bin/sh',str(self.helper),*args],input=stdin,capture_output=True,text=True,env=self.env,timeout=15)
+        if ok: self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+        else: self.assertNotEqual(result.returncode,0,result.stdout)
+        return result
+
+    def setup_full(self):
+        self.env['TEST_FULL']='1'
+        (self.root/'nftables').mkdir()
+        (self.root/'active').write_text('awg0\n')
+        return self.root/'nftables'/'36-pilot-fullvpn.nft'
+
+    def test_full_rejected_transaction_does_not_change_policy_or_pin(self):
+        config=self.setup_full()
+        (self.router/'force').write_text('direct\n')
+        self.env['NFT_FAIL']='1'
+        result=self.run_helper('set-mode','full',ok=False)
+        self.assertIn('rejected transaction',result.stderr)
+        self.assertNotIn('mode=full',result.stdout)
+        self.assertFalse(config.exists())
+        self.assertEqual((self.router/'force').read_text(),'direct\n')
+
+    def test_full_applies_rules_and_confirms_mode(self):
+        config=self.setup_full()
+        result=self.run_helper('set-mode','full')
+        self.assertIn('mode=full',result.stdout)
+        self.assertIn('state=awg0',result.stdout)
+        self.assertTrue(config.exists())
+        self.assertIn('meta mark set 0x0',(self.root/'full-chain').read_text())
+        self.run_helper('set-mode','auto')
+        self.assertFalse(config.exists())
+        self.assertFalse((self.root/'full-chain').exists())
+
+    def test_failed_full_removal_preserves_config_and_pin(self):
+        config=self.setup_full()
+        self.run_helper('set-mode','full')
+        self.env['NFT_FAIL']='1'
+        self.run_helper('set-mode','direct',ok=False)
+        self.assertTrue(config.exists())
+        self.assertTrue((self.root/'full-chain').exists())
+        self.assertFalse((self.router/'force').exists())
+
+    def config(self,endpoint='vpn.example:443',extra=''):
+        path=self.router/'secrets'/'test.conf'
+        path.write_text('PrivateKey = test-private\nPublicKey = test-public\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = '+endpoint+'\n'+extra)
+        return path
+
+    def test_malicious_endpoints_rejected_before_mutation(self):
+        for endpoint in ('192.0.2.1;echo PWN:443','$(id):443','host&value:443','a/b:443','-host:443','a..b:443','999.1.1.1:443','host:0','host:65536','[::1]:443','host:443\u2028Endpoint=x:1',r'\166pn.example:443'):
+            with self.subTest(endpoint=endpoint):
+                before=self.routes.read_bytes()
+                self.run_helper('apply-key','awg0',str(self.config(endpoint)),ok=False)
+                self.assertEqual(self.routes.read_bytes(),before)
+                self.assertEqual(json.loads((self.root/'uci.json').read_text()),{})
+                self.assertFalse((self.root/'commands.jsonl').exists())
+
+    def test_command_separator_rejected_before_any_write(self):
+        self.run_helper('apply-key','awg0',str(self.config('192.0.2.1;printf PROBE:443')),ok=False)
+        self.assertEqual(json.loads((self.root/'uci.json').read_text()),{})
+        self.assertFalse((self.root/'commands.jsonl').exists())
+
+    def test_duplicates_rejected_and_prefix_cannot_mask_endpoint(self):
+        self.run_helper('apply-key','awg0',str(self.config(extra=' Endpoint = evil.example:1\n')),ok=False)
+        path=self.config(extra='EndpointExtra = fake.example:1\n')
+        result=self.run_helper('keys')
+        self.assertIn('|vpn.example:443|',result.stdout)
+        self.assertNotIn('fake.example',result.stdout)
+        self.run_helper('apply-key','awg0',str(path))
+        self.assertIn("PRIMARY_EP='vpn.example'",self.routes.read_text())
+
+    def test_optional_fields_export_and_reapply(self):
+        fields={'ContentPaddingAddition':'11','RekeyAfterTime':'120','RekeyTimeout':'7','RejectAfterTime':'240','KeepaliveTimeout':'30','MaxHandshakeAttempts':'12','I1':'<b 0x1234> = opaque'}
+        self.run_helper('apply-key','awg0',str(self.config(extra=''.join(k+' = '+v+'\n' for k,v in fields.items()))))
+        before=json.loads((self.root/'uci.json').read_text())
+        self.run_helper('export-key','awg0','recovery')
+        exported=self.router/'secrets'/'recovery.conf'
+        for k,v in fields.items(): self.assertIn(k+' = '+v,exported.read_text())
+        self.run_helper('apply-key','awg0',str(exported))
+        self.assertEqual(json.loads((self.root/'uci.json').read_text()),before)
+
+    def test_crlf_spacing_and_literal_generated_assignment(self):
+        path=self.config('192.0.2.1:51820')
+        path.write_bytes(path.read_text().replace('Endpoint = ',' \tEndpoint \t=\t').replace('\n','\r\n').encode())
+        self.run_helper('apply-key','awg0',str(path))
+        result=subprocess.run(['/bin/sh','-c','. "$1"; printf "%s" "$PRIMARY_EP"','sh',str(self.routes)],capture_output=True,text=True)
+        self.assertEqual(result.stdout,'192.0.2.1')
+
+    def tzdata(self,name):
+        for base in zoneinfo.TZPATH:
+            p=Path(base)/name
+            if p.is_file(): return base64.b64encode(p.read_bytes()).decode()
+        self.fail('System TZif not available: '+name)
+
+    def set_rule(self,zone='Europe/Moscow',cutoff='22:00',schedule='-',daily=0):
+        self.run_helper('ctl-set',MAC,stdin=f'down=0\nup=0\ndaily={daily}\ncutoff={cutoff}\nschedule={schedule}\ntimezone={zone}\ntzdata={self.tzdata(zone)}\n')
+
+    def test_timezone_independent_of_router_and_phone_midnight_resets(self):
+        self.set_rule(daily=30)
+        state=self.root/'pilot-ctl'; state.write_text(MAC+' 20261023 30 0\n')
+        self.env['TEST_NOW']='2026-10-23T21:30:00+00:00'
+        out=self.run_helper('ctl-list').stdout
+        self.assertIn('|0||Europe/Moscow|',out)
+        (self.root/'TZ').write_text('America/New_York\n')
+        self.assertEqual(self.run_helper('ctl-list').stdout.split('rule=')[1],out.split('rule=')[1])
+        self.env['TEST_NOW']='2026-10-23T19:30:00+00:00'
+        self.assertIn('|cutoff|Europe/Moscow|',self.run_helper('ctl-list').stdout)
+
+    def test_dst_and_midnight_window_without_app(self):
+        self.set_rule(zone='Europe/Berlin',cutoff='-',schedule='1234567@08:00-09:00')
+        for now in ('2026-01-15T07:30:00+00:00','2026-07-15T06:30:00+00:00',
+                    '2026-03-29T06:30:00+00:00','2026-10-25T07:30:00+00:00'):
+            self.env['TEST_NOW']=now
+            self.assertIn('|0||Europe/Berlin|',self.run_helper('ctl-list').stdout)
+        self.env['TEST_NOW']='2026-07-15T07:30:00+00:00'
+        self.assertIn('|schedule|Europe/Berlin|',self.run_helper('ctl-list').stdout)
+        self.set_rule(zone='Europe/Moscow',cutoff='-',schedule='1@00:00-02:00;7@23:00-24:00')
+        for now in ('2026-10-25T20:30:00+00:00','2026-10-25T21:30:00+00:00'):
+            self.env['TEST_NOW']=now
+            self.assertIn('|0||Europe/Moscow|',self.run_helper('ctl-list').stdout)
+        self.assertEqual(len((self.router/'device-rules').read_text().splitlines()),1)
+
+    def test_legacy_rule_freezes_zone_before_router_change(self):
+        (self.root/'TZ').write_text('MSK-3\n')
+        (self.router/'device-rules').write_text(MAC+'\t0\t0\t0\t22:00\t-\n')
+        self.run_helper('set-timezone','UTC','UTC0')
+        self.assertIn('\tMSK-3\t-',(self.router/'device-rules').read_text())
+        self.env['TEST_NOW']='2026-10-23T19:30:00+00:00'
+        self.assertIn('|cutoff|-|MSK-3',self.run_helper('ctl-list').stdout)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
+    args,remaining=parser.parse_known_args(); WORK=args.work_dir
+    if args.source_root: ROOT=Path(args.source_root)
+    unittest.main(argv=[__file__,*remaining],verbosity=2)
