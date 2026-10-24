@@ -8,15 +8,19 @@ struct JournalView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("", selection: $tab) {
-                    Text("Сторож на роутере").tag(0)
-                    Text("Команды приложения").tag(1)
+                if service.capabilities?.watchdog == .available {
+                    Picker("", selection: $tab) {
+                        Text("Сторож на роутере").tag(0)
+                        Text("Команды приложения").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 360)
+                } else {
+                    Text("Команды приложения").font(.headline)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 360)
                 Spacer(minLength: 8)
-                if tab == 0 {
+                if tab == 0, service.capabilities?.watchdog == .available {
                     Button {
                         Task { await service.restartWatchdog() }
                     } label: {
@@ -36,16 +40,18 @@ struct JournalView: View {
             }
             .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
 
-            if tab == 0 { watchdogJournal } else { activityLog }
+            if tab == 0, service.capabilities?.watchdog == .available { watchdogJournal } else { activityLog }
         }
         .task {
-            if service.connection == .connected {
+            if service.connection == .connected, service.capabilities?.watchdog == .available {
                 await service.loadJournal()
                 loaded = true
             }
         }
         .onChange(of: service.connection) { _, new in
-            if new == .connected, !loaded { Task { await service.loadJournal(); loaded = true } }
+            if new == .connected, !loaded, service.capabilities?.watchdog == .available {
+                Task { await service.loadJournal(); loaded = true }
+            }
         }
     }
 

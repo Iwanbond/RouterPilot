@@ -9,6 +9,11 @@ import WidgetKit
 public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var updatedAt: Date
     public var hostname: String
+    public var routerModel: String?
+    public var firmware: String?
+    public var exitCountry: String?
+    public var connectedDevices: Int?
+    public var watchdogInstalled: Bool?
     /// Short VPN line, e.g. "VPN включён" / "VPN выключен" / "VPN не отвечает".
     public var vpnHeadline: String
     /// Path detail from `RouterStatus.pathTitle`.
@@ -35,10 +40,20 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         watchdogRunning: Bool,
         zapretRunning: Bool,
         ruReachable: Bool,
-        connected: Bool
+        connected: Bool,
+        routerModel: String? = nil,
+        firmware: String? = nil,
+        exitCountry: String? = nil,
+        connectedDevices: Int? = nil,
+        watchdogInstalled: Bool? = nil
     ) {
         self.updatedAt = updatedAt
         self.hostname = hostname
+        self.routerModel = routerModel
+        self.firmware = firmware
+        self.exitCountry = exitCountry
+        self.connectedDevices = connectedDevices
+        self.watchdogInstalled = watchdogInstalled
         self.vpnHeadline = vpnHeadline
         self.vpnPath = vpnPath
         self.downMbit = downMbit
@@ -83,6 +98,11 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         status: RouterStatus?,
         rate: RatePoint?,
         connected: Bool,
+        routerModel: String? = nil,
+        firmware: String? = nil,
+        exitCountry: String? = nil,
+        connectedDevices: Int? = nil,
+        watchdogInstalled: Bool? = nil,
         at time: Date = Date()
     ) -> WidgetSnapshot {
         guard let status else {
@@ -110,7 +130,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             watchdogRunning: status.watchdogRunning,
             zapretRunning: status.zapretRunning,
             ruReachable: status.ruReachable,
-            connected: connected
+            connected: connected,
+            routerModel: routerModel,
+            firmware: firmware,
+            exitCountry: exitCountry,
+            connectedDevices: connectedDevices,
+            watchdogInstalled: watchdogInstalled
         )
     }
 
@@ -124,7 +149,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
 
     public var protectionLine: String {
         var parts: [String] = []
-        parts.append(watchdogRunning ? "Сторож ✓" : "Сторож ✗")
+        if watchdogInstalled == true { parts.append(watchdogRunning ? "Сторож ✓" : "Сторож ✗") }
         parts.append(zapretRunning ? "zapret ✓" : "zapret ✗")
         parts.append(ruReachable ? "RU ✓" : "RU ✗")
         return parts.joined(separator: " · ")
@@ -155,8 +180,21 @@ public enum WidgetSnapshotStore {
         reloadTimelines()
     }
 
-    static func publish(status: RouterStatus?, rate: RatePoint?, connected: Bool) {
-        save(.make(status: status, rate: rate, connected: connected))
+    static func publish(status: RouterStatus?, rate: RatePoint?, connected: Bool,
+                        routerModel: String?, firmware: String?, exitCountry: String?, connectedDevices: Int?,
+                        watchdogInstalled: Bool?) {
+        let next = WidgetSnapshot.make(status: status, rate: rate, connected: connected,
+                                       routerModel: routerModel, firmware: firmware,
+                                       exitCountry: exitCountry, connectedDevices: connectedDevices,
+                                       watchdogInstalled: watchdogInstalled)
+        let previous = load()
+        let changed = previous.hostname != next.hostname || previous.vpnHeadline != next.vpnHeadline ||
+            previous.vpnPath != next.vpnPath || previous.connected != next.connected ||
+            previous.connectedDevices != next.connectedDevices || previous.exitCountry != next.exitCountry ||
+            previous.routerModel != next.routerModel || previous.firmware != next.firmware ||
+            previous.watchdogInstalled != next.watchdogInstalled
+        if !changed, next.updatedAt.timeIntervalSince(previous.updatedAt) < 60 { return }
+        save(next)
     }
 
     static func clear() {

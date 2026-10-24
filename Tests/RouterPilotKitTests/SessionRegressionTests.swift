@@ -10,6 +10,38 @@ private actor HeldReply {
 
 final class SessionRegressionTests: XCTestCase {
     @MainActor
+    func testConnectingWithoutHelperOnlyReadsCapabilities() async {
+        let service = RouterService()
+        service.host = "read-only-\(UUID().uuidString).invalid"
+        var commands: [(String, Data?)] = []
+        service.commandRunner = { _, command, data in
+            commands.append((command, data))
+            let script = String(decoding: data ?? Data(), as: UTF8.self)
+            if script.contains("routerpilot-capability-fingerprint") {
+                return SSHResult(code: 0, out: "fingerprint-1\n", err: "")
+            }
+            if script.contains("routerpilot-capability-probe") {
+                return SSHResult(code: 0, out: "routerpilot_probe=1\nopenwrt=1\nhelper=0\ninternet=1\nwifi=1\nlan=1\n", err: "")
+            }
+            if script.contains("routerpilot-port-probe") {
+                return SSHResult(code: 0, out: "lan1|0|\nlan2|1|1000\n", err: "")
+            }
+            return SSHResult(code: 1, out: "", err: "Unexpected command")
+        }
+        await service.connect(with: "")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.capabilities?.helperInstalled, .unavailable)
+        XCTAssertEqual(commands.count, 3)
+        XCTAssertEqual(service.ports.map(\.name), ["lan1", "lan2"])
+        XCTAssertTrue(commands.allSatisfy { $0.0 == "sh -s" })
+        XCTAssertTrue(commands.allSatisfy { data in
+            let script = String(decoding: data.1 ?? Data(), as: UTF8.self)
+            return !script.contains("mkdir -p") && !script.contains("uci commit")
+        })
+        service.disconnect()
+    }
+
+    @MainActor
     func testFullModeRequiresPolicyConfirmationAndActiveTunnel() async {
         for reply in ["state=awg0\n", "mode=auto\nstate=awg0\n", "mode=full\nstate=wan\n"] {
             let service = RouterService()
@@ -60,6 +92,8 @@ final class SessionRegressionTests: XCTestCase {
             completedReads += 1
             return SSHResult(code: 0, out: "vpn:old.example\n", err: "")
         }
+        service.connection = .connected
+        service.helperReady = true
         let pending = Task { await service.loadSplit() }
         while !(await held.started) || completedReads < 2 { await Task.yield() }
         for _ in 0..<10 { await Task.yield() }

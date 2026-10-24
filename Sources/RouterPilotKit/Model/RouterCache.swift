@@ -11,7 +11,7 @@ struct RouterCache: Codable {
 
     /// Helper commands worth keeping. `keys` and the journal are not: they
     /// are only shown on demand.
-    static let commands: Set<String> = ["caps", "settings", "status", "devices", "domains", "leases", "dns", "adblock", "wifi-air", "device-info"]
+    static let commands: Set<String> = ["capabilities", "capability-key", "ports", "registered-list", "caps", "settings", "status", "devices", "domains", "leases", "dns", "adblock", "wifi-air", "device-info"]
 
     subscript(_ command: String) -> String? { texts[command] }
 

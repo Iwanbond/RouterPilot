@@ -46,6 +46,7 @@ extension Page {
         case .tunnels: return "Туннели"
         case .rules: return "Маршруты"
         case .devices: return DeviceGroup.all.title
+        case .registry: return "Реестр устройств"
         case .lan: return "LAN"
         case .journal: return "Журнал"
         default: return rawValue
@@ -56,7 +57,7 @@ extension Page {
         switch self {
         case .status, .traffic: return .overview
         case .mode, .tunnels, .rules, .dns: return .vpn
-        case .devices, .wifi, .lan: return .network
+        case .wan, .devices, .registry, .wifi, .lan: return .network
         case .system, .diagnostics, .journal, .connection: return .router
         }
     }
@@ -81,11 +82,14 @@ struct MobileRoot: View {
         TabView(selection: $tab) {
             Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
                 stack(.overview) {
-                    MobileOverview(open: open, select: { tab = $0 })
-                        .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
-                            await service.refresh()
-                            await service.loadSettings()
-                        }
+                    Group {
+                        if service.helperReady { MobileOverview(open: open, select: { tab = $0 }) }
+                        else { BasicRouterOverview() }
+                    }
+                    .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
+                        await Page.status.reload(service)
+                        if service.helperReady { await service.loadSettings() }
+                    }
                 }
             }
             .accessibilityIdentifier("tab.overview")
@@ -140,6 +144,12 @@ struct MobileRoot: View {
             // connection sheet. A hiccup mid-session stays where it is.
             if case .failed = new, service.status == nil { showConnection = true }
             if new == .connected, showConnection, !service.needsPassword { showConnection = false }
+        }
+        .onChange(of: service.helperReady) { _, ready in
+            if !ready { paths = [:]; tab = .overview }
+        }
+        .onChange(of: service.capabilities?.routing) { _, routing in
+            if routing != .available { paths[.vpn] = [] }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -263,13 +273,17 @@ private struct MobileDestination: View {
     @ViewBuilder
     private func pageView(_ p: Page) -> some View {
         switch p {
-        case .status: StatusView(page: Binding(get: { .status }, set: { open($0) }))
+        case .status:
+            if service.helperReady { StatusView(page: Binding(get: { .status }, set: { open($0) })) }
+            else { BasicRouterOverview() }
         case .traffic: TrafficView()
+        case .wan: WANView()
         case .mode: ModeView()
         case .tunnels: KeysView()
         case .rules: RulesView()
         case .dns: DNSView()
         case .devices: DevicesView()
+        case .registry: DeviceRegistryView()
         case .wifi: NetworkHome()
         case .lan: LANView()
         case .system: SystemView()
@@ -352,25 +366,43 @@ private struct VPNHome: View {
 
     var body: some View {
         List {
+            if !service.helperReady {
+                Section {
+                    ContentUnavailableView("Помощник RouterPilot не установлен", systemImage: "lock.shield",
+                                           description: Text("Чтобы управлять VPN, установите помощник на странице подключения."))
+                }
+            } else {
             Section("Сейчас") {
-                currentPath
-                modeMenu
+                if service.capabilities?.routing == .available {
+                    currentPath
+                    modeMenu
+                } else {
+                    Text("Режимы RouterPilot на роутере не обнаружены")
+                        .foregroundStyle(.secondary)
+                }
             }
             Section {
-                HomeLink(route: .page(.mode), id: "vpn.mode", title: "Режим работы", icon: Page.mode.icon,
-                         detail: "Режим пути и отдельно сторож туннелей")
-                HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
-                         detail: tunnelsSummary)
-                HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
-                         detail: "Какие сайты идут напрямую, а какие через VPN")
+                if service.capabilities?.routing == .available {
+                    HomeLink(route: .page(.mode), id: "vpn.mode", title: "Режим работы", icon: Page.mode.icon,
+                             detail: service.capabilities?.watchdog == .available ? "Режим пути и отдельно сторож туннелей" : "Режим пути")
+                }
+                if service.capabilities?.routing == .available {
+                    HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
+                             detail: tunnelsSummary)
+                    HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
+                             detail: "Какие сайты идут напрямую, а какие через VPN")
+                }
                 HomeLink(route: .page(.dns), id: "vpn.dns", title: "DNS и реклама", icon: Page.dns.icon,
                          detail: "Серверы имён и блокировка рекламы")
+            }
             }
         }
         .listStyle(.insetGrouped)
         .loadWhenConnected {
-            await service.loadSettings()
-            if service.status == nil { await service.refresh() }
+            if service.helperReady {
+                await service.loadSettings()
+                if service.status == nil { await service.refresh() }
+            }
         }
         .task(id: service.status?.exitIP) {
             guard let ip = service.status?.exitIP else { return }
@@ -388,7 +420,7 @@ private struct VPNHome: View {
             }
             Button("Отмена", role: .cancel) { confirmMode = nil }
         } message: {
-            Text(confirmMode?.switchWarning(service.status) ?? "")
+            Text(confirmMode?.switchWarning(service.status, watchdogInstalled: service.capabilities?.watchdog == .available) ?? "")
         }
     }
 
@@ -473,7 +505,11 @@ private struct NetworkHome: View {
             if !service.devicesBlockedByIP.isEmpty {
                 Section { BlockMigrationBanner() }
             }
-            Section("Wi‑Fi") {
+            Section("Интернет") {
+                HomeLink(route: .page(.wan), id: "network.wan", title: "Интернет-подключение",
+                         icon: Page.wan.icon, detail: wanSummary)
+            }
+            if service.helperReady { Section("Wi‑Fi") {
                 if let radios = service.settings?.radios, !radios.isEmpty {
                     ForEach(radios) { r in
                         HomeLink(route: .wifiBand(r.id), id: "network.wifi.\(r.id)", title: "Wi‑Fi \(r.bandTitle)",
@@ -484,14 +520,18 @@ private struct NetworkHome: View {
                     Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
                         .foregroundStyle(.secondary)
                 }
-            }
+            } }
             Section("Кабель") {
                 HomeLink(route: .devices(.wired), id: "network.wired", title: DeviceGroup.wired.title,
                          icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired))
-                HomeLink(route: .page(.lan), id: "network.lan", title: "LAN: адреса и DHCP", icon: Page.lan.icon,
-                         detail: lanSummary)
+                if service.helperReady {
+                    HomeLink(route: .page(.lan), id: "network.lan", title: "LAN: адреса и DHCP", icon: Page.lan.icon,
+                             detail: lanSummary)
+                }
             }
-            Section("Устройства") {
+            if service.helperReady { Section("Устройства") {
+                HomeLink(route: .page(.registry), id: "network.registry", title: "Свои и новые устройства",
+                         icon: Page.registry.icon, detail: "\(service.registeredMACs.count) зарегистрировано")
                 if devices.contains(where: DeviceGroup.unknown.contains) {
                     HomeLink(route: .devices(.unknown), id: "network.unknown", title: DeviceGroup.unknown.title,
                              icon: DeviceGroup.unknown.icon, detail: devicesDetail(.unknown))
@@ -501,7 +541,7 @@ private struct NetworkHome: View {
                 HomeLink(route: .devices(.all), id: "network.allDevices", title: DeviceGroup.all.title,
                          icon: DeviceGroup.all.icon,
                          detail: devices.isEmpty ? "Поиск по имени, адресу и MAC" : "в сети \(devices.filter(\.online).count) из \(devices.count), поиск")
-            }
+            } }
             Section {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) { WiFiHints() }
@@ -519,9 +559,19 @@ private struct NetworkHome: View {
         }
         .listStyle(.insetGrouped)
         .loadWhenConnected {
-            await service.loadSettings()
-            if service.devices.isEmpty { await service.loadSplit() }
+            await service.loadWAN()
+            if service.helperReady {
+                await service.loadSettings()
+                if service.devices.isEmpty { await service.loadSplit() }
+            }
+            if service.ports.isEmpty { await service.loadPorts() }
         }
+    }
+
+    private var wanSummary: String {
+        guard let wan = service.wanConnections.first(where: { $0.name == "wan" }) else { return "WAN: статус и настройки" }
+        let state = wan.online.map { $0 ? "подключено" : "нет соединения" } ?? "состояние неизвестно"
+        return "\(wan.proto.uppercased()) · \(state)"
     }
 
     private func count(_ n: Int, fallback: Int) -> String {
@@ -556,6 +606,7 @@ private struct RouterHome: View {
     var body: some View {
         let s = service.settings
         List {
+            if service.helperReady {
             Section {
                 HomeLink(route: .page(.system), id: "router.system", title: "Система", icon: Page.system.icon,
                          detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? "Имя, часовой пояс, сведения")
@@ -572,7 +623,8 @@ private struct RouterHome: View {
                 HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: "Диагностика",
                          icon: Page.diagnostics.icon, detail: "Куда идёт сайт, ping, трассировка")
                 HomeLink(route: .page(.journal), id: "router.journal", title: "Журнал", icon: Page.journal.icon,
-                         detail: "Сторож на роутере и команды приложения")
+                         detail: service.capabilities?.watchdog == .available ? "Сторож на роутере и команды приложения" : "Команды приложения")
+            }
             }
             Section {
                 Button { showConnection = true } label: {

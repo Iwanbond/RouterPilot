@@ -54,10 +54,18 @@ public final class RouterService {
     }
     var status: RouterStatus?
     var settings: RouterSettings?
+    /// Read-only feature inventory for the selected router, restored from disk.
+    var capabilities: RouterCapabilities?
     var dns: DNSSettings?
     var lastRefresh: Date?
     var devices: [LANDevice] = []
+    var registeredMACs: Set<String> = []
+    var ports: [NetworkPort] = []
+    var wanConnections: [WANConnection] = []
     var devicesRefreshedAt: Date?
+    var portsRefreshedAt: Date?
+    var onlineDeviceCount: Int? { devicesRefreshedAt.map { _ in devices.filter(\.online).count } }
+    var onlineWiFiCount: Int? { devicesRefreshedAt.map { _ in devices.filter { $0.online && $0.link.hasPrefix("wifi") }.count } }
     var domains: [String] = []          // user list: bypass the tunnel
     var vpnDomains: [String] = []       // user list: force through the tunnel
     var builtinDomains: [String] = []   // read-only rules shipped with the router
@@ -75,6 +83,8 @@ public final class RouterService {
     var latestStats: StatsSample?
     var usage: UsageReport?
     var usageLoadedAt: Date?
+    var deviceTraffic: DeviceTraffic?
+    var deviceTrafficLoadedAt: Date?
     var leases: [StaticLease] = []
     var adblock: AdblockStatus?
     /// Channel load and neighbours per radio (`loadAir`).
@@ -120,6 +130,8 @@ public final class RouterService {
     /// Output of `caps`: model, firmware, packages, radio abilities. Fetched
     /// again only when the router's caps_key changes or on request.
     private var capsText = ""
+    private var capabilityFingerprint = ""
+    var helperReady = false
     /// When `caps` was last read from the router (from the cache until then).
     var capsUpdatedAt: Date?
     private var settingsLoadedAt: Date?
@@ -141,12 +153,13 @@ public final class RouterService {
     }
 
     private func clearRouterData() {
-        status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+        status = nil; settings = nil; capabilities = nil; devices = []; registeredMACs = []; ports = []; wanConnections = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
-        rates = []; usage = nil; usageLoadedAt = nil; latestStats = nil; previousStats = nil
-        limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
-        cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
+        rates = []; usage = nil; usageLoadedAt = nil; deviceTraffic = nil; deviceTrafficLoadedAt = nil; latestStats = nil; previousStats = nil
+        limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil; portsRefreshedAt = nil
+        cacheHost = ""; capsText = ""; capabilityFingerprint = ""; helperReady = false
+        capsUpdatedAt = nil; settingsLoadedAt = nil
         WidgetSnapshotStore.clear()
     }
 
@@ -161,6 +174,11 @@ public final class RouterService {
         guard cacheHost != host else { return }
         cacheHost = host
         cache = RouterCache.load(host: host)
+        capabilityFingerprint = cache["capability-key"] ?? ""
+        if let text = cache["capabilities"] {
+            capabilities = RouterCapabilities.parse(text, fingerprint: capabilityFingerprint,
+                                                    at: cache.times["capabilities"] ?? .distantPast)
+        }
         capsText = cache["caps"] ?? ""
         capsUpdatedAt = cache.times["caps"]
         settingsLoadedAt = nil
@@ -170,6 +188,11 @@ public final class RouterService {
             let at = cache.times["devices"] ?? Date()
             devices = LANDevice.parse(t, at: at)
             devicesRefreshedAt = at
+        }
+        if let text = cache["registered-list"] { registeredMACs = Self.parseRegisteredMACs(text) }
+        if let text = cache["ports"] {
+            ports = NetworkPort.parse(text)
+            portsRefreshedAt = cache.times["ports"]
         }
         if let t = cache["domains"] { applyDomains(t) }
         if let t = cache["leases"] { leases = StaticLease.parse(t) }
@@ -256,7 +279,7 @@ public final class RouterService {
 
     private func connectSession(with typed: String?, generation: UUID) async {
         if cacheHost != host {
-            status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
+            status = nil; settings = nil; devices = []; registeredMACs = []; ports = []; wanConnections = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
@@ -269,15 +292,16 @@ public final class RouterService {
         if let typed { password = typed.isEmpty ? nil : typed }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         do {
-            let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
-            var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            // Authentication and feature discovery never modify the router.
+            // Installation is a separate, explicit action below.
+            var r = try await ssh.run("sh -s", stdin: Data(RouterCapabilities.fingerprintScript.utf8))
             if r.authFailed, password != nil {
                 // Stored password is stale or the router currently has none.
                 // Blank login is only a session fallback — keep the Keychain
                 // copy so the user can type the same password again.
                 var blank = ssh
                 blank.password = nil
-                let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
+                let r2 = try await blank.run("sh -s", stdin: Data(RouterCapabilities.fingerprintScript.utf8))
                 if r2.ok { password = nil; r = r2 }
             }
             if r.authFailed {
@@ -293,24 +317,31 @@ public final class RouterService {
                 hostKeyChanged = true
                 throw SSHError.failed("Роутер \(host) предъявил другой ключ SSH, чем раньше. Так бывает после перепрошивки или замены роутера — или если в сети кто-то выдаёт себя за него.")
             }
-            guard r.ok, r.out.contains("installed") else {
+            guard r.ok, let fingerprint = r.out.split(whereSeparator: \.isNewline).first.map(String.init),
+                  !fingerprint.isEmpty else {
                 throw SSHError.failed(friendly(r.err))
             }
+            try await readCapabilities(fingerprint: fingerprint)
+            guard generation == sessionID else { return }
             if let pw = password {
                 if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
             }
             connection = .connected
-            note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
-            // iPhone/iPad never put their product id into mDNS; tell the
-            // router ours so device-info / DeviceArt can show the right picture.
-            await reportSelfModel()
+            note(.info, "Подключено к \(host)", helperReady ? "помощник RouterPilot обнаружен" : "доступен базовый обзор роутера")
+            await loadPorts()
             guard generation == sessionID else { return }
-            await syncPending(attempts: 1)
-            guard generation == sessionID else { return }
-            await refresh()
-            guard generation == sessionID else { return }
-            startPolling()
-            startStats()
+            if helperReady {
+                await syncPending(attempts: 1)
+                guard generation == sessionID else { return }
+                await refresh()
+                guard generation == sessionID else { return }
+                await loadSplit()
+                guard generation == sessionID else { return }
+                await loadRegistry()
+                guard generation == sessionID else { return }
+                startPolling()
+                startStats()
+            }
         } catch {
             guard !(error is CancellationError) else { return }
             connection = .failed(error.localizedDescription)
@@ -318,6 +349,117 @@ public final class RouterService {
             note(.fail, "Подключение к \(host)", error.localizedDescription)
             stopPolling()
         }
+    }
+
+    /// A lightweight fingerprint is read at connect. The detailed list is
+    /// requested only when it changes or when the user explicitly refreshes.
+    private func readCapabilities(fingerprint: String, force: Bool = false) async throws {
+        if !force, fingerprint == capabilityFingerprint, let capabilities {
+            helperReady = capabilities.canUseHelper
+            return
+        }
+        let result = try await ssh.run("sh -s", stdin: Data(RouterCapabilities.probeScript.utf8))
+        guard result.ok, let found = RouterCapabilities.parse(result.out, fingerprint: fingerprint) else {
+            throw SSHError.failed(friendly(result.err.isEmpty ? "Не удалось проверить возможности роутера" : result.err))
+        }
+        capabilities = found
+        capabilityFingerprint = fingerprint
+        helperReady = found.canUseHelper
+        remember("capability-key", fingerprint)
+        remember("capabilities", result.out)
+    }
+
+    func recheckCapabilities() async {
+        guard connection == .connected else { return }
+        do {
+            let key = try await ssh.run("sh -s", stdin: Data(RouterCapabilities.fingerprintScript.utf8))
+            guard key.ok, let fingerprint = key.out.split(whereSeparator: \.isNewline).first.map(String.init) else {
+                throw SSHError.failed("Не удалось проверить изменения на роутере")
+            }
+            try await readCapabilities(fingerprint: fingerprint, force: true)
+        } catch { fail("Проверка возможностей", error) }
+    }
+
+    /// Port inventory is separate from clients: empty ports are still shown.
+    func loadPorts() async {
+        guard connection == .connected else { return }
+        let generation = sessionID
+        do {
+            let result = try await ssh.run("sh -s", stdin: Data(NetworkPort.probeScript.utf8))
+            guard result.ok else { throw SSHError.failed(friendly(result.err)) }
+            guard generation == sessionID else { return }
+            ports = NetworkPort.parse(result.out)
+            portsRefreshedAt = Date()
+            remember("ports", result.out)
+        } catch {
+            guard !(error is CancellationError) else { return }
+            fail("Сетевые порты", error)
+        }
+    }
+
+    /// Standard OpenWrt WAN inventory. The probe omits all credentials.
+    func loadWAN() async {
+        guard connection == .connected else { return }
+        let generation = sessionID
+        do {
+            let result = try await ssh.run("sh -s", stdin: Data(WANConnection.probeScript.utf8))
+            guard result.ok else { throw SSHError.failed(friendly(result.err)) }
+            guard generation == sessionID else { return }
+            wanConnections = WANConnection.parse(result.out)
+        } catch {
+            guard !(error is CancellationError) else { return }
+            fail("Интернет-подключение", error)
+        }
+    }
+
+    /// WAN writes are always guarded by a router-side rollback timer. The
+    /// live router is never changed by opening or inspecting this editor.
+    func setWAN(_ change: WANChange) async {
+        guard connection == .connected, helperReady else {
+            lastError = "Для изменения WAN установите помощник RouterPilot"
+            return
+        }
+        guard change.isValid else {
+            lastError = "Проверьте параметры интернет-подключения"
+            return
+        }
+        let payload = Data(change.stdin.utf8)
+        let applied = await guarded(["network"], "Интернет-подключение", "Применяю настройки WAN…") {
+            let result = try await ssh.helper("set-wan", stdin: payload)
+            guard result.contains("ok") else { throw SSHError.failed("Роутер не подтвердил настройку WAN") }
+        }
+        if applied { await loadWAN() }
+    }
+
+    /// The only path that uploads the helper; never invoked by connect().
+    func installHelper() async {
+        guard connection == .connected else { return }
+        let install = #"""
+        set -e
+        mkdir -p /etc/vpnsplit
+        tmp=$(mktemp /etc/vpnsplit/.pilot.XXXXXX)
+        trap 'rm -f "$tmp"' EXIT
+        cat > "$tmp"
+        sh -n "$tmp"
+        chmod 755 "$tmp"
+        if [ -f /etc/vpnsplit/pilot.sh ]; then
+            cp -p /etc/vpnsplit/pilot.sh "/etc/vpnsplit/pilot.sh.backup.$(date +%s).$$"
+        fi
+        mv "$tmp" /etc/vpnsplit/pilot.sh
+        echo installed
+        """#
+        do {
+            let result = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            guard result.ok, result.out.contains("installed") else {
+                throw SSHError.failed(friendly(result.err))
+            }
+            await recheckCapabilities()
+            guard helperReady else { throw SSHError.failed("Установленный помощник не прошёл проверку версии") }
+            await refresh()
+            startPolling()
+            startStats()
+            note(.ok, "Помощник RouterPilot установлен", "")
+        } catch { fail("Установка помощника", error) }
     }
 
     /// Sets (or clears, when empty) the router's root password. If a password
@@ -355,7 +497,12 @@ public final class RouterService {
         WidgetSnapshotStore.publish(
             status: status,
             rate: rates.last,
-            connected: connection == .connected
+            connected: connection == .connected,
+            routerModel: capabilities?.model ?? settings?.model,
+            firmware: capabilities?.firmware ?? settings?.firmware,
+            exitCountry: status.flatMap { ExitCountry.cached($0.exitIP) }.map { "\($0.flag) \($0.name)" },
+            connectedDevices: onlineDeviceCount,
+            watchdogInstalled: capabilities?.watchdog == .available
         )
     }
 
@@ -415,13 +562,36 @@ public final class RouterService {
         }
     }
 
+    /// Optional per-MAC accounting. This does not change nlbwmon settings or
+    /// force a database commit on the router.
+    func loadDeviceTraffic(force: Bool = false) async {
+        guard connection == .connected, capabilities?.deviceUsage == .available else { return }
+        if !force, let deviceTrafficLoadedAt, Date().timeIntervalSince(deviceTrafficLoadedAt) < 60 { return }
+        let generation = sessionID
+        do {
+            let result = try await ssh.run("sh -s", stdin: Data(DeviceTraffic.probeScript.utf8))
+            guard result.ok else { throw SSHError.failed(friendly(result.err)) }
+            guard generation == sessionID else { return }
+            deviceTraffic = DeviceTraffic.parse(result.out)
+            deviceTrafficLoadedAt = Date()
+        } catch {
+            guard !(error is CancellationError) else { return }
+            fail("Трафик устройств", error)
+        }
+    }
+
     private func startPolling() {
         stopPolling()
         pollTask = Task { [weak self] in
+            var cycles = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(20))
                 guard !Task.isCancelled, let self else { return }
-                if !self.isBusy { await self.refresh() }
+                if !self.isBusy {
+                    await self.refresh()
+                    cycles += 1
+                    if cycles.isMultiple(of: 3), self.connection == .connected { await self.loadSplit() }
+                }
             }
         }
     }
@@ -449,6 +619,7 @@ public final class RouterService {
     /// A later success always brings the state back without user action.
     func refresh() async {
         guard connection != .disconnected else { return }
+        guard capabilities == nil || helperReady else { return }
         do {
             let out = try await ssh.helper("status")
             status = RouterStatus.parse(out)
@@ -480,6 +651,7 @@ public final class RouterService {
     /// share one request instead of queueing their own.
     /// `force` after a change: a request already under way may predate it.
     func loadSplit(force: Bool = false) async {
+        guard connection == .connected, helperReady else { return }
         guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
         let generation = sessionID
         if let running = splitTask {
@@ -508,10 +680,44 @@ public final class RouterService {
             applyDomains(domText)
             remember("devices", devText)
             remember("domains", domText)
+            publishWidgetSnapshot()
             note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
         }
+    }
+
+    private static func parseRegisteredMACs(_ text: String) -> Set<String> {
+        Set(text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            .filter { $0.range(of: "^([0-9a-f]{2}:){5}[0-9a-f]{2}$", options: .regularExpression) != nil })
+    }
+
+    func loadRegistry() async {
+        guard connection == .connected, helperReady else { return }
+        let generation = sessionID
+        do {
+            let output = try await ssh.helper("registered-list")
+            guard generation == sessionID else { return }
+            registeredMACs = Self.parseRegisteredMACs(output)
+            remember("registered-list", output)
+        } catch { fail("Реестр устройств", error) }
+    }
+
+    /// Registration is a label only. It has no firewall or access effect.
+    func setRegistered(_ mac: String, on: Bool) async {
+        guard connection == .connected, helperReady else { return }
+        let normalized = mac.lowercased()
+        guard Self.parseRegisteredMACs(normalized).contains(normalized) else {
+            lastError = "Неизвестный MAC-адрес"
+            return
+        }
+        let title = on ? "Устройство зарегистрировано" : "Регистрация устройства снята"
+        let ok = await busy(title, "Сохраняю метку устройства…") {
+            let result = try await ssh.helper("registered-set", normalized, on ? "on" : "off")
+            guard result.contains("ok") else { throw SSHError.failed("Роутер не сохранил метку") }
+        }
+        if ok { await loadRegistry() }
     }
 
     // MARK: Device model and picture
@@ -839,6 +1045,7 @@ public final class RouterService {
     /// Pages opening together share one request, and an answer younger than
     /// a few seconds is reused. `force` after a change made by the app.
     func loadSettings(force: Bool = false) async {
+        guard connection != .connected || helperReady else { return }
         guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
         let generation = sessionID
         if let running = settingsTask {

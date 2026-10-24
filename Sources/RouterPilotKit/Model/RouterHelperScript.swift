@@ -1,8 +1,7 @@
 import Foundation
 
 /// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. The app
-/// uploads it on every connect, so the router always runs the version that
-/// matches the app. BusyBox ash only: no bashisms.
+/// installs it only after an explicit user action. BusyBox ash only.
 enum RouterHelperScript {
     static let path = "/etc/vpnsplit/pilot.sh"
 
@@ -16,7 +15,7 @@ enum RouterHelperScript {
 
     static let text = #"""
 #!/bin/sh
-# RouterPilot helper. Installed by the Mac app on connect.
+# RouterPilot helper. Installed only after explicit confirmation in the app.
 CMD=$1
 [ -n "$CMD" ] && shift
 
@@ -28,11 +27,11 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|registered-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
 			: ;;
 		*)
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|set-wifi) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|set-wifi|set-wan) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -921,6 +920,13 @@ devices)
 				END { out() }'
 		done
 		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
+		# Modern OpenWrt images may have `bridge` but no BusyBox brctl.
+		# Read the bridge forwarding table to associate a client with its
+		# physical port; this is observational and does not touch the link.
+		bridge fdb show br br-lan 2>/dev/null | awk '
+			length($1)==17 && $1 ~ /^[[:xdigit:]:]+$/ && $2=="dev" && $3 ~ /^lan[0-9]+$/ && $0 !~ /permanent|self/ {
+				printf "D\t%s\t%s\n", tolower($1), $3
+			}'
 		[ -f $NAMES ] && awk -F'\t' 'NF>=2 {printf "A\t%s\t%s\n", tolower($1), $2}' $NAMES
 		[ -f $MDNS_CACHE ] && awk -F'\t' '$3!="" {printf "M\t%s\t%s\n", $1, $3}' $MDNS_CACHE
 	} 2>/dev/null | awk -F'\t' '
@@ -937,6 +943,7 @@ devices)
 		}
 		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; wi[$2]=$6; wr[$2]=$7; live[$2]=1; next }
 		$1=="F" { fp[$3]=$2; live[$3]=1; next }
+		$1=="D" { dp[$2]=$3; live[$2]=1; next }
 		$1=="A" { alias[$2]=$3; next }
 		$1=="M" { mdns[$2]=$3; next }
 		END {
@@ -947,6 +954,7 @@ devices)
 				used[ip]=1
 				link=""; ifc=""; rate=""
 				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2"); ifc=wi[m]; rate=wr[m] }
+				else if (m in dp) { p=dp[m]; link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] }
 				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) { link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] } }
 				kb = (m in blm) ? "mac" : ((ip in bli) ? "ip" : "")
 				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb, ifc, rate
@@ -954,6 +962,29 @@ devices)
 			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
 			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
 		}'
+	;;
+
+registered-list)
+	# Trusted labels only. They never create firewall or access-control rules.
+	[ -f /etc/vpnsplit/trusted-devices ] && cat /etc/vpnsplit/trusted-devices || :
+	;;
+
+registered-set)
+	mac=$(printf '%s' "$1" | tr 'A-F' 'a-f')
+	case "$mac" in
+		??:??:??:??:??:??) ;;
+		*) echo "invalid MAC" >&2; exit 1 ;;
+	esac
+	echo "$mac" | grep -qE '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || { echo "invalid MAC" >&2; exit 1; }
+	case "$2" in on|off) ;; *) echo "expected on or off" >&2; exit 1 ;; esac
+	umask 077
+	mkdir -p /etc/vpnsplit
+	tmp=$(mktemp /etc/vpnsplit/.trusted.XXXXXX) || exit 1
+	trap 'rm -f "$tmp"' EXIT
+	{ grep -v -F -x "$mac" /etc/vpnsplit/trusted-devices 2>/dev/null || :; [ "$2" = on ] && echo "$mac"; } |
+		sort -u > "$tmp"
+	mv "$tmp" /etc/vpnsplit/trusted-devices
+	echo ok
 	;;
 
 device-info)
@@ -1785,6 +1816,75 @@ delete-lease)
 	uci delete dhcp.@host[$found]
 	uci commit dhcp
 	/etc/init.d/dnsmasq reload >/dev/null 2>&1
+	echo ok
+	;;
+
+set-wan)
+	# Stdin: proto, static IP, mask, gateway, DNS list, peer DNS (0/1),
+	# MTU, PPPoE username, PPPoE password. Never echo the password.
+	[ "$(uci -q get network.wan)" = interface ] || { echo "WAN interface missing" >&2; exit 1; }
+	IFS= read -r proto
+	IFS= read -r ip
+	IFS= read -r mask
+	IFS= read -r gateway
+	IFS= read -r dns
+	IFS= read -r peerdns
+	IFS= read -r mtu
+	IFS= read -r username
+	IFS= read -r password
+	case "$proto" in dhcp|static|pppoe) ;; *) echo "unsupported WAN protocol" >&2; exit 1 ;; esac
+	valid_ipv4() {
+		echo "$1" | awk -F. 'NF!=4 {exit 1} {for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255) exit 1}'
+	}
+	valid_mask() {
+		echo "$1" | awk -F. '
+			NF!=4 {exit 1}
+			{ zero=0; for(i=1;i<=4;i++) {
+				if($i !~ /^[0-9]+$/ || $i+0>255) exit 1
+				v=$i+0; for(p=128;p>=1;p/=2) {
+					bit=int(v/p)%2
+					if(bit && zero) exit 1
+					if(!bit) zero=1
+				}
+			} if(!zero) exit 1 }'
+	}
+	if [ "$proto" = static ]; then
+		valid_ipv4 "$ip" && valid_mask "$mask" && valid_ipv4 "$gateway" || { echo "invalid static IPv4 settings" >&2; exit 1; }
+	fi
+	for server in $dns; do valid_ipv4 "$server" || { echo "invalid DNS address" >&2; exit 1; }; done
+	case "$peerdns" in 0|1) ;; *) echo "invalid peer DNS setting" >&2; exit 1 ;; esac
+	if [ -n "$mtu" ]; then
+		case "$mtu" in *[!0-9]*) echo "invalid MTU" >&2; exit 1 ;; esac
+		[ "$mtu" -ge 576 ] && [ "$mtu" -le 9000 ] || { echo "MTU must be 576..9000" >&2; exit 1; }
+	fi
+	if [ "$proto" = pppoe ]; then
+		[ -n "$username" ] && [ "${#username}" -le 128 ] && [ "${#password}" -le 256 ] || { echo "invalid PPPoE credentials" >&2; exit 1; }
+		[ -n "$password" ] || [ -n "$(uci -q get network.wan.password)" ] || { echo "PPPoE password required" >&2; exit 1; }
+	fi
+	set -e
+	uci set network.wan.proto="$proto"
+	if [ "$proto" = static ]; then
+		uci set network.wan.ipaddr="$ip"
+		uci set network.wan.netmask="$mask"
+		uci set network.wan.gateway="$gateway"
+	else
+		uci -q delete network.wan.ipaddr || :
+		uci -q delete network.wan.netmask || :
+		uci -q delete network.wan.gateway || :
+	fi
+	if [ -n "$dns" ]; then uci set network.wan.dns="$dns"; else uci -q delete network.wan.dns || :; fi
+	uci set network.wan.peerdns="$peerdns"
+	if [ -n "$mtu" ]; then uci set network.wan.mtu="$mtu"; else uci -q delete network.wan.mtu || :; fi
+	if [ "$proto" = pppoe ]; then
+		uci set network.wan.username="$username"
+		[ -n "$password" ] && uci set network.wan.password="$password"
+	else
+		uci -q delete network.wan.username || :
+		uci -q delete network.wan.password || :
+	fi
+	uci commit network
+	ifdown wan >/dev/null 2>&1 || :
+	ifup wan >/dev/null 2>&1
 	echo ok
 	;;
 

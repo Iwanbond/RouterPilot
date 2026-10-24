@@ -129,6 +129,29 @@ struct DeviceListScreen: View {
                         Text(listLegend)
                     }
                 }
+            } else if group == .wired {
+                let lanPorts = service.ports.filter { $0.role == .lan }
+                if !lanPorts.isEmpty {
+                    ForEach(lanPorts) { port in
+                        let clients = shown.filter { $0.link == port.name || $0.iface == port.name }
+                        Section {
+                            NetworkPortRow(port: port, clients: clients.count)
+                            ForEach(clients) { DeviceLink(device: $0) }
+                        }
+                    }
+                }
+                let other = shown.filter { device in
+                    !lanPorts.contains { $0.name == device.link || $0.name == device.iface }
+                }
+                if !other.isEmpty {
+                    Section("Порт не определён") { ForEach(other) { DeviceLink(device: $0) } }
+                }
+                if lanPorts.isEmpty, other.isEmpty {
+                    Section {
+                        Text(service.connection == .connected ? "Роутер не сообщил список физических портов" : "Нет связи с роутером")
+                            .foregroundStyle(.secondary)
+                    }
+                }
             } else if !shown.isEmpty {
                 Section {
                     ForEach(shown) { DeviceLink(device: $0) }
@@ -140,9 +163,9 @@ struct DeviceListScreen: View {
         .listStyle(.insetGrouped)
         .modifier(SearchIfAll(enabled: group == .all, text: $filter))
         .overlay {
-            if service.devices.isEmpty {
+            if group != .wired, service.devices.isEmpty {
                 PagePlaceholder(icon: group.icon)
-            } else if shown.isEmpty {
+            } else if group != .wired, shown.isEmpty {
                 if filter.isEmpty {
                     ContentUnavailableView(emptyTitle, systemImage: group.icon)
                 } else {
@@ -150,7 +173,10 @@ struct DeviceListScreen: View {
                 }
             }
         }
-        .loadWhenConnected { if service.devices.isEmpty { await service.loadSplit() } }
+        .loadWhenConnected {
+            if group == .wired, service.ports.isEmpty { await service.loadPorts() }
+            if service.helperReady, service.devices.isEmpty { await service.loadSplit() }
+        }
     }
 
     private var shown: [LANDevice] {
@@ -280,6 +306,7 @@ struct DeviceScreen: View {
                 nameSection(d)
                 connectionSection(d)
                 internetSection(d)
+                if !d.mac.isEmpty { Section("Трафик устройства") { DeviceTrafficContent(mac: d.mac) } }
                 if !d.mac.isEmpty { limitsSection(d) }
                 if !d.online { forgetSection(d) }
             }
@@ -463,12 +490,14 @@ struct DeviceScreen: View {
 
     private func internetSection(_ d: LANDevice) -> some View {
         Section {
-            Toggle("VPN", isOn: Binding(
-                get: { !d.bypass },
-                set: { on in Task { await service.setBypass(d, on: !on) } }
-            ))
-            .tint(.orange)
-            .accessibilityIdentifier("device.bypass")
+            if service.capabilities?.routing == .available {
+                Toggle("VPN", isOn: Binding(
+                    get: { !d.bypass },
+                    set: { on in Task { await service.setBypass(d, on: !on) } }
+                ))
+                .tint(.orange)
+                .accessibilityIdentifier("device.bypass")
+            }
             Toggle("Доступ в интернет", isOn: Binding(
                 get: { !d.blocked },
                 set: { on in Task { await service.setBlocked(d, on: !on) } }
@@ -479,7 +508,11 @@ struct DeviceScreen: View {
             Text("Интернет")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("VPN — трафик устройства через туннель; выкл — напрямую через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                if service.capabilities?.routing == .available {
+                    Text("VPN — трафик устройства через туннель; выкл — напрямую через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                } else {
+                    Text("Без доступа в интернет остаётся только домашняя сеть. Изменение действует сразу: открытые соединения сбрасываются.")
+                }
                 if d.blocked, d.blockedBy == "ip" {
                     Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно в списке «Все устройства».")
                         .foregroundStyle(.orange)

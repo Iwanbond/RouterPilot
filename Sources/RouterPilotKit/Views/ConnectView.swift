@@ -5,6 +5,7 @@ struct ConnectView: View {
     @State private var hostField = ""
     @State private var passwordField = ""
     @State private var showPassword = false
+    @State private var confirmHelperInstall = false
 
     #if os(iOS)
     private let passwordPlace = "Роутер → Пароль"
@@ -108,6 +109,31 @@ struct ConnectView: View {
                     }
                 }
 
+                if let capabilities = service.capabilities {
+                    Card(title: "Возможности роутера") {
+                        if !capabilities.model.isEmpty {
+                            LabeledContent("Модель", value: capabilities.model)
+                        }
+                        if !capabilities.firmware.isEmpty {
+                            LabeledContent("Прошивка", value: capabilities.firmware)
+                        }
+                        ForEach(RouterFeature.allCases) { feature in
+                            LabeledContent(feature.title, value: availabilityText(capabilities.availability(of: feature)))
+                        }
+                        Text("Проверено: \(capabilities.checkedAt.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Button("Проверить возможности снова") {
+                            Task { await service.recheckCapabilities() }
+                        }
+                        .disabled(service.connection != .connected)
+                        if service.connection == .connected, !capabilities.canUseHelper {
+                            Button(capabilities.helperInstalled == .available ? "Обновить помощник RouterPilot…" : "Установить помощник RouterPilot…") {
+                                confirmHelperInstall = true
+                            }
+                        }
+                    }
+                }
+
                 Card(title: "Если роутер не находится") {
                     Text(Self.notFoundHint)
                         .font(.callout).foregroundStyle(.secondary)
@@ -120,6 +146,13 @@ struct ConnectView: View {
             passwordField = service.password ?? ""
         }
         .onChange(of: service.password) { _, new in passwordField = new ?? "" }
+        .confirmationDialog("Установить помощник RouterPilot на роутер?", isPresented: $confirmHelperInstall,
+                            titleVisibility: .visible) {
+            Button("Установить") { Task { await service.installHelper() } }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Это запишет pilot.sh на роутер. Обычное подключение и проверка возможностей не меняют его настройки.")
+        }
         #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -166,5 +199,13 @@ struct ConnectView: View {
         service.host = h
         let pw = passwordField
         Task { await service.connect(with: pw) }
+    }
+
+    private func availabilityText(_ availability: FeatureAvailability) -> String {
+        switch availability {
+        case .available: "Доступно"
+        case .unavailable: "Нет"
+        case .unknown: "Не проверено"
+        }
     }
 }

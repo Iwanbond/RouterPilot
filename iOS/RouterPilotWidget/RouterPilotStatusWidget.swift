@@ -9,7 +9,7 @@ struct RouterPilotStatusWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Статус роутера")
-        .description("VPN, скорость трафика и защита.")
+        .description("Роутер, VPN, устройства и скорость трафика.")
         .supportedFamilies([.systemMedium])
     }
 }
@@ -44,35 +44,45 @@ struct StatusWidgetView: View {
 
     var body: some View {
         let s = entry.snapshot
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: vpnIcon)
-                    .foregroundStyle(vpnTint)
-                Text(s.vpnHeadline)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if !s.hostname.isEmpty {
-                    Text(s.hostname)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                Image(systemName: "wifi.router.fill")
+                    .font(.system(size: 28))
+                    .foregroundStyle(.tint)
+                    .frame(width: 36)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(s.routerModel?.isEmpty == false ? s.routerModel! : (s.hostname.isEmpty ? "Роутер" : s.hostname))
+                        .font(.headline).lineLimit(1)
+                    Text(s.firmware?.isEmpty == false ? s.firmware! : s.hostname)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
+                Spacer(minLength: 0)
             }
+            HStack(spacing: 5) {
+                Image(systemName: vpnIcon).foregroundStyle(vpnTint)
+                Text(s.vpnHeadline).fontWeight(.medium)
+                if let country = s.exitCountry { Text("· \(country)") }
+            }
+            .font(.subheadline)
+            .lineLimit(1)
             Text(s.vpnPath)
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Label(s.downText, systemImage: "arrow.down")
                 Label(s.upText, systemImage: "arrow.up")
+                if let count = s.connectedDevices {
+                    Label("\(count)", systemImage: "laptopcomputer.and.iphone")
+                }
             }
-            .font(.subheadline.monospacedDigit().weight(.medium))
+            .font(.caption.monospacedDigit().weight(.medium))
             .labelStyle(.titleAndIcon)
 
             Text(s.protectionLine)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
 
@@ -105,7 +115,8 @@ struct StatusWidgetView: View {
 
     private var accessibilityText: String {
         let s = entry.snapshot
-        return "\(s.vpnHeadline). \(s.vpnPath). Приём \(s.downText), отдача \(s.upText). \(s.protectionLine)"
+        let devices = s.connectedDevices.map { " Устройств в сети: \($0)." } ?? ""
+        return "\(s.vpnHeadline). \(s.vpnPath). Приём \(s.downText), отдача \(s.upText).\(devices) \(s.protectionLine)"
     }
 }
 

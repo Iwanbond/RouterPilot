@@ -133,8 +133,8 @@ struct StatusView: View {
     }
 
     private func guardsCard(_ s: RouterStatus) -> some View {
-        Card(title: "Сторож и защита") {
-            HStack(spacing: 8) {
+        Card(title: service.capabilities?.watchdog == .available ? "Сторож и защита" : "Защита") {
+            if service.capabilities?.watchdog == .available { HStack(spacing: 8) {
                 StatusDot(ok: s.watchdogRunning)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Сторож туннелей")
@@ -142,7 +142,7 @@ struct StatusView: View {
                 }
                 Spacer()
                 Text(s.watchdogRunning ? "работает" : "остановлен").foregroundStyle(.secondary)
-            }
+            } }
             HStack(spacing: 8) {
                 StatusDot(ok: !s.zapretRunning, neutral: !s.zapretRunning)
                 Text("zapret")
@@ -174,7 +174,7 @@ struct StatusView: View {
             let last = service.rates.last
             row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
             row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
-            row("Устройств в сети", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+            row("Устройств в сети", service.onlineDeviceCount.map { "\($0), по Wi‑Fi \(service.onlineWiFiCount ?? 0)" } ?? "—")
             #if os(macOS)
             Button("Графики и потребление…") { page = .traffic }
                 .buttonStyle(.link).font(.callout)

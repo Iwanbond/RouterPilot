@@ -62,12 +62,16 @@ struct DesktopOverview: View {
     }
 
     private func protectionCard(_ s: RouterStatus) -> some View {
-        Card(title: "Сторож и защита") {
-            flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
+        Card(title: service.capabilities?.watchdog == .available ? "Сторож и защита" : "Защита") {
+            if service.capabilities?.watchdog == .available {
+                flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
+            }
             flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
             flag("Российский интернет", s.ruReachable ? "доступен" : "недоступен", ok: s.ruReachable)
-            Button("Журнал сторожа…") { page = .journal }
-                .buttonStyle(.link).font(.callout)
+            if service.capabilities?.watchdog == .available {
+                Button("Журнал сторожа…") { page = .journal }
+                    .buttonStyle(.link).font(.callout)
+            }
         }
     }
 
@@ -251,8 +255,9 @@ private struct RouterVPNHeroCard: View {
     }
 
     private var stats: some View {
-        let clients = service.latestStats.map { s in
-            s.wifiClients > 0 ? "\(s.clients), по Wi‑Fi \(s.wifiClients)" : "\(s.clients)"
+        let clients = service.onlineDeviceCount.map { total in
+            let wifi = service.onlineWiFiCount ?? 0
+            return wifi > 0 ? "\(total), по Wi‑Fi \(wifi)" : "\(total)"
         } ?? "—"
         return HStack(spacing: 22) {
             Stat(title: "Температура", value: status.tempC.map { "\($0) °C" } ?? "—")

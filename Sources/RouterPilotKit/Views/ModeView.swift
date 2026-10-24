@@ -9,17 +9,19 @@ struct ModeView: View {
 
     var body: some View {
         ScrollView {
-            if let s = service.settings {
+            if service.capabilities?.routing == .available, let s = service.settings {
                 VStack(alignment: .leading, spacing: 16) {
                     modeCard(s)
-                    watchdogBlock(s)
+                    if service.capabilities?.watchdog == .available { watchdogBlock(s) }
                 }
                 .padding(compact ? 16 : 20)
+            } else if service.capabilities?.routing == .unavailable {
+                ContentUnavailableView("Режимы RouterPilot не установлены", systemImage: "point.3.connected.trianglepath.dotted")
             } else {
                 PagePlaceholder(icon: "point.3.connected.trianglepath.dotted")
             }
         }
-        .loadWhenConnected { await service.loadSettings() }
+        .loadWhenConnected { if service.helperReady { await service.loadSettings() } }
         .confirmationDialog(
             confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",
             isPresented: Binding(get: { confirmMode != nil }, set: { if !$0 { confirmMode = nil } }),
@@ -31,7 +33,7 @@ struct ModeView: View {
             }
             Button("Отмена", role: .cancel) { confirmMode = nil }
         } message: {
-            Text(confirmMode?.switchWarning(service.status) ?? "")
+            Text(confirmMode?.switchWarning(service.status, watchdogInstalled: service.capabilities?.watchdog == .available) ?? "")
         }
     }
 
@@ -39,14 +41,16 @@ struct ModeView: View {
 
     private func modeCard(_ s: RouterSettings) -> some View {
         Card(title: "Куда пускать трафик") {
-            Text("Режим задаёт, куда идёт трафик: раздельно (РФ напрямую, остальное через VPN), всё через VPN или ручное закрепление пути. Сторож — отдельный блок ниже: он только подменяет туннель, если основной упал, и только в режимах «Автоматически» и «Всё через VPN».")
+            Text(service.capabilities?.watchdog == .available
+                 ? "Режим задаёт путь трафика. Сторож ниже — отдельная программа: она меняет туннель при сбое в режимах «Автоматически» и «Всё через VPN»."
+                 : "Режим задаёт путь трафика: раздельно, всё через VPN или ручное закрепление.")
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(PathMode.allCases + (s.mode == .awg1 ? [.awg1] : [])) { m in
                     modeRow(m, selected: s.mode == m)
                 }
             }
-            if s.mode.isManual {
+            if s.mode.isManual, service.capabilities?.watchdog == .available {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                     Text("Путь закреплён вручную. Сторож при этом не переключает туннель — снимите закрепление («Автоматически» или «Всё через VPN»), если снова нужно его переключение.")
@@ -188,7 +192,7 @@ extension PathMode {
     }
 
     /// What the confirmation before switching to this mode warns about.
-    func switchWarning(_ status: RouterStatus?) -> String {
+    func switchWarning(_ status: RouterStatus?, watchdogInstalled: Bool = false) -> String {
         let dead = tunnelHint(status)?.contains("не отвечает") == true
         switch self {
         case .wan:
@@ -196,13 +200,13 @@ extension PathMode {
         case .direct:
             return "VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим."
         case .full:
-            return "Российские сайты пойдут через зарубежный туннель. Банки, госуслуги и магазины могут не пустить с зарубежного адреса — такие сайты добавьте в «Напрямую» в разделе «Маршруты». Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути. (Сторож — отдельная программа: если включён, может сменить живой туннель.)"
+            return "Российские сайты пойдут через зарубежный туннель. Банки, госуслуги и магазины могут не пустить с зарубежного адреса — такие сайты добавьте в «Напрямую» в разделе «Маршруты». Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути." + (watchdogInstalled ? " Сторож может сменить живой туннель." : "")
         case .awg1 where dead:
             return "Запасной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
         case .awg0 where dead:
             return "Основной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
         case .awg0, .awg1:
-            return "Путь будет закреплён вручную. Это не выключение сторожа: программа может остаться включённой, но путь не переключит. Если этот туннель упадёт, зарубежный интернет пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь."
+            return "Путь будет закреплён вручную. Если этот туннель упадёт, зарубежный интернет пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь." + (watchdogInstalled ? " Сторож может остаться включённым, но закреплённый путь не переключит." : "")
         default:
             return ""
         }

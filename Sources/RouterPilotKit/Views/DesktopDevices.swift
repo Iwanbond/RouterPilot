@@ -78,9 +78,12 @@ struct DesktopDevices: View {
             }
         }
         .loadWhenConnected {
-            if service.settings == nil { await service.loadSettings() }
-            await service.loadSplit()
-            await service.loadLimits()
+            if service.helperReady {
+                if service.settings == nil { await service.loadSettings() }
+                await service.loadSplit()
+                await service.loadLimits()
+            }
+            if service.ports.isEmpty { await service.loadPorts() }
         }
         .onChange(of: sourceRaw) { _, _ in filter = "" }
     }
@@ -178,6 +181,26 @@ struct DesktopDevices: View {
                         groupTitle("Не в сети · \(offline.count)")
                         ForEach(offline) { row($0) }
                     }
+                } else if source == .wired {
+                    let lanPorts = service.ports.filter { $0.role == .lan }
+                    ForEach(lanPorts) { port in
+                        let clients = shown.filter { $0.link == port.name || $0.iface == port.name }
+                        NetworkPortRow(port: port, clients: clients.count)
+                            .selectionDisabled()
+                        ForEach(clients) { row($0) }
+                    }
+                    let other = shown.filter { device in
+                        !lanPorts.contains { $0.name == device.link || $0.name == device.iface }
+                    }
+                    if !other.isEmpty {
+                        groupTitle("Порт не определён")
+                        ForEach(other) { row($0) }
+                    }
+                    if lanPorts.isEmpty, other.isEmpty {
+                        Text(service.connection == .connected ? "Роутер не сообщил список физических портов" : "Нет связи с роутером")
+                            .foregroundStyle(.secondary)
+                            .selectionDisabled()
+                    }
                 } else {
                     ForEach(shown) { row($0) }
                 }
@@ -185,9 +208,9 @@ struct DesktopDevices: View {
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
             .overlay {
-                if service.devices.isEmpty {
+                if source != .wired, service.devices.isEmpty {
                     PagePlaceholder(icon: Page.devices.icon)
-                } else if shown.isEmpty {
+                } else if source != .wired, shown.isEmpty {
                     if filter.isEmpty {
                         ContentUnavailableView(emptyTitle, systemImage: "tray")
                     } else {
@@ -367,6 +390,7 @@ struct DesktopDeviceDetail: View {
                 nameCard
                 connectionCard
                 internetCard
+                if !d.mac.isEmpty { Card(title: "Трафик устройства") { DeviceTrafficContent(mac: d.mac) } }
                 if !d.mac.isEmpty { limitsCard }
                 if !d.online { forgetCard }
             }
@@ -562,11 +586,13 @@ struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: "Интернет") {
-            switchRow("VPN", "Вкл — через туннель; выкл — напрямую через провайдера.", tint: .orange, id: "device.bypass",
-                      isOn: Binding(get: { !d.bypass }, set: { on in Task { await service.setBypass(d, on: !on) } }))
+            if service.capabilities?.routing == .available {
+                switchRow("VPN", "Вкл — через туннель; выкл — напрямую через провайдера.", tint: .orange, id: "device.bypass",
+                          isOn: Binding(get: { !d.bypass }, set: { on in Task { await service.setBypass(d, on: !on) } }))
+            }
             switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
                       isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
-            Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
+            Text("Изменение действует сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
                 .font(.caption).foregroundStyle(.secondary)
             if d.blocked, d.blockedBy == "ip" {
                 Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств.")

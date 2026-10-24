@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "RouterPilot",
-    platforms: [.macOS(.v14), .iOS(.v27)],
+    platforms: [.macOS(.v26), .iOS(.v26)],
     products: [
         .library(name: "RouterPilotKit", targets: ["RouterPilotKit"]),
     ],

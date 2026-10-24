@@ -65,4 +65,51 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(SavedKey(file: "my-vpn-\(suffix).conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
         XCTAssertEqual(SavedKey(file: "my-vpn.conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
     }
+
+    func testWANEditorRejectsMalformedAddressesAndMultilineCredentials() {
+        let wan = WANConnection.parse("[wan]\nproto=dhcp\nup=true\ncurrent_ip=192.0.2.5\n[wan6]\nproto=dhcpv6\nup=false\n")
+        XCTAssertEqual(wan.count, 2)
+        XCTAssertEqual(wan[0].currentAddress, "192.0.2.5")
+        XCTAssertFalse(wan[1].editable)
+        var change = WANChange(wan[0])
+        change.proto = "static"
+        change.ip = "192.0.2.10"
+        change.mask = "255.255.255.0"
+        change.gateway = "192.0.2.1"
+        XCTAssertTrue(change.isValid)
+        change.gateway = "999.0.0.1"
+        XCTAssertFalse(change.isValid)
+        change.gateway = "192.0.2.1"
+        change.mask = "255.0.255.0"
+        XCTAssertFalse(change.isValid)
+        change.mask = "255.255.255.0"
+        change.username = "name\nuci commit network"
+        XCTAssertFalse(change.isValid)
+        change.username = ""
+        change.proto = "pppoe"
+        XCTAssertFalse(change.isValid)
+        change.username = "subscriber"
+        change.password = "secret"
+        XCTAssertTrue(change.isValid)
+    }
+
+    func testPortInventoryIncludesEmptyPortsAndRejectsVirtualInterfaces() {
+        let ports = NetworkPort.parse("lan3|1|1000\nlan1|0|\nbr-lan|1|1000\nwan|1|2500\nlan3|0|\n")
+        XCTAssertEqual(ports.map(\.name), ["lan1", "lan3", "wan"])
+        XCTAssertEqual(ports[0].link, .down)
+        XCTAssertEqual(ports[1].speedMbps, 1000)
+    }
+
+    func testDeviceTrafficDoesNotMistakeMonthlyCountersForDailyHistory() {
+        let csv = "mac conns rx_bytes rx_pkts tx_bytes tx_pkts\naa:bb:cc:dd:ee:ff 2 120 1 30 1\n"
+        let monthly = DeviceTraffic.parse("available=1\ninterval=1\n[current]\n" + csv)!
+        XCTAssertFalse(monthly.hasDailyPeriods)
+        XCTAssertEqual(monthly.volume(for: "AA:BB:CC:DD:EE:FF")?.total, 150)
+        XCTAssertTrue(monthly.days(for: "aa:bb:cc:dd:ee:ff").isEmpty)
+
+        let daily = DeviceTraffic.parse("available=1\ninterval=2026-10-01/1\n[current]\n" + csv + "[2026-10-23]\n" + csv)!
+        XCTAssertTrue(daily.hasDailyPeriods)
+        XCTAssertEqual(daily.days(for: "aa:bb:cc:dd:ee:ff").map(\.date), ["2026-10-23"])
+        XCTAssertNil(DeviceTraffic.parse("available=0\n"))
+    }
 }

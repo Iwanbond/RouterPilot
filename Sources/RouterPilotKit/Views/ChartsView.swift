@@ -183,7 +183,7 @@ struct LoadChart: View {
                 let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
                 let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
                 let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—")
-                let clients = stat("Устройств", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+                let clients = stat("Устройств", service.onlineDeviceCount.map { "\($0), по Wi‑Fi \(service.onlineWiFiCount ?? 0)" } ?? "—")
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { load; temp; conns; clients; Spacer() }
                     Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
@@ -207,6 +207,7 @@ struct LoadChart: View {
 struct UsageChart: View {
     @Environment(RouterService.self) private var service
     @State private var range = 0   // 0 = 7 days, 1 = 30 days, 2 = months
+    @State private var selectedPeriod: String?
 
     var body: some View {
         Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
@@ -250,7 +251,18 @@ struct UsageChart: View {
                     }
                     .chartLegend(position: .top, alignment: .leading)
                     .chartPlotStyle { $0.background(.clear) }
+                    .chartXSelection(value: $selectedPeriod)
                     .frame(height: 170)
+                    if let selectedPeriod, rows.contains(where: { $0.label == selectedPeriod }) {
+                        let vpn = rows.first { $0.label == selectedPeriod && $0.kind == "VPN" }?.bytes ?? 0
+                        let direct = rows.first { $0.label == selectedPeriod && $0.kind == "Напрямую" }?.bytes ?? 0
+                        Text("\(selectedPeriod): VPN \(Format.bytes(vpn)), напрямую \(Format.bytes(direct)), всего \(Format.bytes(vpn + direct))")
+                            .font(.callout.monospacedDigit())
+                            .accessibilityIdentifier("usage.selectedPeriod")
+                    } else {
+                        Text("Нажмите на столбец, чтобы увидеть расход за период")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 totals(u)
             } else {
@@ -267,6 +279,7 @@ struct UsageChart: View {
         .onChange(of: service.connection) { _, new in
             if new == .connected, service.usage == nil { Task { await service.loadUsage() } }
         }
+        .onChange(of: range) { _, _ in selectedPeriod = nil }
     }
 
     private struct Row { let id: String; let label: String; let kind: String; let bytes: Int }
