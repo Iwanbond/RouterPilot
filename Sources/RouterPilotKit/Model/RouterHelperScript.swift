@@ -654,31 +654,40 @@ tcp dport { 143, 465, 587, 993, 995 } return
 ip daddr @ru4 counter meta mark set 0x0'
 
 full_on() {
+	# Stage persistent config; never advertise a mode whose transaction failed.
+	P="$FULL_NFT.$$.tmp"
+	T=/tmp/pilot-full.$$.nft
 	{
-		echo '# Managed by RouterPilot: mode "everything through VPN". Delete this'
-		echo '# file (or pick another mode in the app) to send Russian sites direct again.'
+		echo '# Managed by RouterPilot: everything through VPN (IPv4).'
 		echo 'chain pilot_fullvpn {'
 		echo '	type filter hook prerouting priority -148; policy accept;'
 		echo "$FULL_RULES" | sed 's/^/	/'
 		echo '}'
-	} > $FULL_NFT.tmp && mv $FULL_NFT.tmp $FULL_NFT
-	T=/tmp/pilot-full.$$.nft
+	} > "$P" || return 1
 	{
 		echo 'table inet fw4 {'
 		echo '	chain pilot_fullvpn { type filter hook prerouting priority -148; policy accept; }'
 		echo '}'
 		echo 'flush chain inet fw4 pilot_fullvpn'
 		echo "$FULL_RULES" | sed 's/^/add rule inet fw4 pilot_fullvpn /'
-	} > $T
-	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
-	rm -f $T
+	} > "$T" || { rm -f "$P" "$T"; return 1; }
+	# nft applies the whole batch atomically. Preserve stderr and status;
+	# a broad firewall reload must not mask a rejected transaction.
+	if ! nft -f "$T"; then
+		rm -f "$P" "$T"
+		echo "Не удалось применить правила режима «Всё через VPN»." >&2
+		return 1
+	fi
+	rm -f "$T"
+	nft list chain inet fw4 pilot_fullvpn >/dev/null || { rm -f "$P"; return 1; }
+	mv "$P" "$FULL_NFT" || return 1
 }
 
 full_off() {
-	rm -f $FULL_NFT
 	if nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1; then
-		printf 'flush chain inet fw4 pilot_fullvpn\ndelete chain inet fw4 pilot_fullvpn\n' | nft -f - 2>/dev/null || fw4 reload >/dev/null 2>&1
+		printf 'flush chain inet fw4 pilot_fullvpn\ndelete chain inet fw4 pilot_fullvpn\n' | nft -f - || return 1
 	fi
+	rm -f "$FULL_NFT" || return 1
 }
 
 # True while the device is associated to Wi‑Fi or talks on the LAN.
@@ -1863,19 +1872,23 @@ set-mode)
 	# is still honoured until another mode is picked.)
 	# Failover between tunnels is the separate custom watchdog (failover.sh).
 	m=$1
-	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	case "$m" in
-		auto|full) rm -f /etc/vpnsplit/force ;;
-		awg0|wan|direct) echo "$m" > /etc/vpnsplit/force ;;
+		auto|full|awg0|wan|direct) ;;
 		*) echo "mode must be auto, full, awg0, wan or direct" >&2; exit 1 ;;
 	esac
-	if [ "$m" = full ]; then full_on; else full_off; fi
+	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	if [ "$m" = full ]; then full_on || exit 1; else full_off || exit 1; fi
+	case "$m" in
+		auto|full) rm -f /etc/vpnsplit/force || exit 1 ;;
+		*) echo "$m" > /etc/vpnsplit/force || exit 1 ;;
+	esac
 	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	# Restart so the loop picks a new pin up right away instead of in 20 s.
 	if [ "$before" != "$after" ]; then
-		/etc/init.d/vpnfailover restart
+		/etc/init.d/vpnfailover restart || exit 1
 		sleep 3
 	fi
+	# Confirm policy separately from watchdog convergence / actual site traffic.
+	echo "mode=$m"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	;;
 

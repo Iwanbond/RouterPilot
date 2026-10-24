@@ -821,7 +821,16 @@ public final class RouterService {
 
     func setMode(_ mode: PathMode) async {
         _ = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…") {
-            _ = try await ssh.helper("set-mode", mode.rawValue)
+            let reply = try await ssh.helper("set-mode", mode.rawValue)
+            guard Self.value("mode", in: reply) == mode.rawValue else {
+                throw SSHError.failed("Роутер не подтвердил применение режима. Обновите подключение и повторите попытку.")
+            }
+            if mode == .full {
+                let state = Self.value("state", in: reply)
+                guard state == "awg0" || state == "awg1" else {
+                    throw SSHError.failed("Правила «Всё через VPN» применены, но VPN-туннель пока не активен. Проверьте состояние туннелей.")
+                }
+            }
             settings?.mode = mode
             try? await Task.sleep(for: .seconds(2))
             await refresh()
