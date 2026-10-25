@@ -284,8 +284,16 @@ struct UsageChart: View {
         return out
     }
 
-    @ViewBuilder
-    private func dayLine(_ u: UsageReport) -> some View {
+    private struct DayPick {
+        let label: String
+        let tunnelCounted: Bool
+        let vpn: Int
+        let direct: Int
+        let sum: Int
+    }
+
+    /// Date formatting stays outside `@ViewBuilder`: assigning `locale` is `Void`, not a view.
+    private func dayPick(_ u: UsageReport) -> DayPick? {
         let monthly = range == 2
         let wanName = service.providerInterface
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
@@ -296,19 +304,24 @@ struct UsageChart: View {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = monthly ? "LLL yy" : "d.MM"
-        if let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) {
-            let a0row = a0.first { $0.date == p.date }
-            let a1row = a1.first { $0.date == p.date }
-            let tunnelCounted = a0row != nil || a1row != nil
+        guard let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) else { return nil }
+        let a0row = a0.first { $0.date == p.date }
+        let a1row = a1.first { $0.date == p.date }
+        let tunnelCounted = a0row != nil || a1row != nil
+        let vpn = (a0row?.total ?? 0) + (a1row?.total ?? 0)
+        return DayPick(label: sel, tunnelCounted: tunnelCounted, vpn: vpn, direct: max(0, p.total - vpn), sum: p.total)
+    }
+
+    @ViewBuilder
+    private func dayLine(_ u: UsageReport) -> some View {
+        if let day = dayPick(u) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(sel).font(.caption.weight(.semibold))
-                if tunnelCounted {
-                    let vpn = (a0row?.total ?? 0) + (a1row?.total ?? 0)
-                    let direct = max(0, p.total - vpn)
-                    Text("VPN \(Format.bytes(vpn)) · напрямую \(Format.bytes(direct)) · сумма \(Format.bytes(p.total))")
+                Text(day.label).font(.caption.weight(.semibold))
+                if day.tunnelCounted {
+                    Text("VPN \(Format.bytes(day.vpn)) · напрямую \(Format.bytes(day.direct)) · сумма \(Format.bytes(day.sum))")
                         .font(.caption.monospacedDigit())
                 } else {
-                    Text("туннель за этот день не посчитан · сумма \(Format.bytes(p.total))")
+                    Text("туннель за этот день не посчитан · сумма \(Format.bytes(day.sum))")
                         .font(.caption)
                 }
             }
