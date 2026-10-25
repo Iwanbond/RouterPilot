@@ -888,8 +888,10 @@ health)
 		fi
 	done
 	if [ -f /tmp/pilot-probe ]; then
-		age=$((now - $(date -r /tmp/pilot-probe +%s 2>/dev/null || echo 0)))
+		mtime=$(date -r /tmp/pilot-probe +%s 2>/dev/null || echo 0)
+		age=$((now - mtime))
 		echo "probe_age=$age"
+		echo "probe_mtime=$mtime"
 		cat /tmp/pilot-probe
 	else
 		echo "probe_age=-1"
@@ -1461,11 +1463,24 @@ set-bypass)
 	esac
 	if [ "$mode" = on ] && [ "$in_file" != 1 ]; then echo "bypass file does not contain $ip" >&2; exit 1; fi
 	if [ "$mode" = off ] && [ "$in_file" != 0 ]; then echo "bypass file still contains $ip" >&2; exit 1; fi
+	# iproute2 prints a host route as "from 192.0.2.8" and omits /32.
+	# BusyBox often keeps the suffix. Both are the same rule.
 	ip rule del from $ip/32 table 200 2>/dev/null
+	ip rule del from $ip table 200 2>/dev/null
 	if [ "$mode" = on ]; then
-		ip rule add from $ip/32 table 200 priority 100 || { echo "ip rule add failed" >&2; exit 1; }
+		# "File exists" is fine: the following read is what decides success.
+		ip rule add from $ip/32 table 200 priority 100 2>/dev/null || true
 	fi
-	if ip rule show 2>/dev/null | grep -q "from $ip/32 "; then has_rule=1; else has_rule=0; fi
+	if ip rule show 2>/dev/null | awk -v ip="$ip" '
+		{
+			for (i = 1; i <= NF; i++) if ($i == "from") {
+				a = $(i + 1)
+				sub("/32$", "", a)
+				if (a == ip) found = 1
+			}
+		}
+		END { exit !found }
+	'; then has_rule=1; else has_rule=0; fi
 	if [ "$mode" = on ] && [ "$has_rule" != 1 ]; then echo "ip rule missing for $ip" >&2; exit 1; fi
 	if [ "$mode" = off ] && [ "$has_rule" != 0 ]; then echo "ip rule still present for $ip" >&2; exit 1; fi
 	ip route flush cache 2>/dev/null

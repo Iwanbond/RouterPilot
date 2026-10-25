@@ -32,10 +32,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             }
             let work = Task { @MainActor in
                 let reached = await AppRuntime.service?.runBackgroundHealth() ?? false
+                // The system consumes this request. The next one has to be submitted here,
+                // or background health runs only once until the app is opened again.
+                LocalAlerts.schedule()
                 refresh.setTaskCompleted(success: reached)
             }
             refresh.expirationHandler = {
                 work.cancel()
+                Task { @MainActor in LocalAlerts.schedule() }
             }
         }
         return true

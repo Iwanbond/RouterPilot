@@ -89,6 +89,10 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(DevicePath.sentence(device: device, status: dead, modeApply: .none), "туннель не отвечает")
         let pending = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\n")
         XCTAssertEqual(DevicePath.sentence(device: device, status: pending, modeApply: .none), "туннель выбран, зонд ещё не обновлён")
+        let staleAnswer = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\nprobe_mtime=10\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertFalse(staleAnswer.tunnels[0].alive)
+        XCTAssertFalse(staleAnswer.tunnelAlive("awg0"))
+        XCTAssertTrue(staleAnswer.tunnelProbePending("awg0"))
         let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: split, modeApply: .none),

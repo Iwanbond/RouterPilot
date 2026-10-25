@@ -66,6 +66,8 @@ elif name=='ip':
     if args[:2]==['rule','add']:
         if os.environ.get('IP_RULE_FAIL'):
             sys.stderr.write('ip rule refused\\n'); sys.exit(1)
+        if os.environ.get('IP_RULE_EXISTS'):
+            sys.stderr.write('RTNETLINK answers: File exists\\n'); sys.exit(1)
         rules=root/'ip-rules'
         rules.write_text((rules.read_text() if rules.exists() else '')+' '.join(args)+'\\n')
         sys.exit(0)
@@ -74,7 +76,9 @@ elif name=='ip':
         for line in text.splitlines():
             parts=line.split()
             if 'from' in parts:
-                print('from %s lookup 200'%parts[parts.index('from')+1])
+                addr=parts[parts.index('from')+1]
+                if os.environ.get('RULE_BARE') and addr.endswith('/32'): addr=addr[:-3]
+                print('from %s lookup 200'%addr)
         sys.exit(0)
     if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
         sys.exit(0)
@@ -261,13 +265,30 @@ class HelperTests(unittest.TestCase):
         self.assert_no_success(result)
         self.assertIn('bypass file missing', result.stderr)
 
-    def test_ip_rule_refusal_is_not_success(self):
+    def bypass_file(self):
         path=self.root/'hotplug'/'iface'
-        path.mkdir(parents=True)
-        (path/'30-pc-bypass').write_text('BYPASS_IPS=""\n')
+        path.mkdir(parents=True, exist_ok=True)
+        f=path/'30-pc-bypass'
+        if not f.exists(): f.write_text('BYPASS_IPS=""\n')
+        return f
+
+    def test_ip_rule_refusal_is_not_success(self):
+        self.bypass_file()
         self.env['IP_RULE_FAIL']='1'
         result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
         self.assert_no_success(result)
+
+    def test_host_route_without_prefix_counts_as_the_rule(self):
+        self.bypass_file()
+        self.env['RULE_BARE']='1'
+        result=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', result.stdout)
+        self.env['IP_RULE_EXISTS']='1'
+        again=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', again.stdout)
+        kept=self.run_helper('set-bypass','192.0.2.50','off', ok=False)
+        self.assert_no_success(kept)
+        self.assertIn('ip rule still present', kept.stderr)
 
     def test_watchdog_init_refusal_is_not_success(self):
         (self.root/'services'/'vpnfailover').write_text('#!/bin/sh\nexit 1\n')

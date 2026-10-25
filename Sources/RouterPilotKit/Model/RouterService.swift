@@ -116,6 +116,8 @@ public final class RouterService {
     private var healthFailures = 0
     private var badInternet = 0
     private var badVPN = 0
+    /// mtime of the probe file already folded into the streaks above.
+    private var countedProbeMtime: Int?
     private var pendingMode: PathMode?
     private var chartSegment = 0
     private var didStart = false
@@ -178,7 +180,7 @@ public final class RouterService {
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
         exitCountryName = "страна неизвестна"; pendingMode = nil; countryIP = ""
-        healthFailures = 0; badInternet = 0; badVPN = 0; chartSegment = 0
+        healthFailures = 0; badInternet = 0; badVPN = 0; countedProbeMtime = nil; chartSegment = 0
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         WidgetSnapshotStore.clear()
     }
@@ -477,10 +479,15 @@ public final class RouterService {
             Double(a - b) * 8 / dt / 1_000_000
         }
         let speedKnown = s.rx[wan] != nil && p.rx[wan] != nil
-        let vpnDown = mbps(s.rx["awg0"] ?? 0, p.rx["awg0"] ?? 0) + mbps(s.rx["awg1"] ?? 0, p.rx["awg1"] ?? 0)
-        let vpnUp = mbps(s.tx["awg0"] ?? 0, p.tx["awg0"] ?? 0) + mbps(s.tx["awg1"] ?? 0, p.tx["awg1"] ?? 0)
-        let wanDown = speedKnown ? mbps(s.rx[wan] ?? 0, p.rx[wan] ?? 0) : 0
-        let wanUp = speedKnown ? mbps(s.tx[wan] ?? 0, p.tx[wan] ?? 0) : 0
+        // A restarted interface zeroes its counter. That negative delta is not traffic.
+        func ifaceMbps(_ now: Int?, _ then: Int?) -> Double {
+            guard let now, let then, now >= then else { return 0 }
+            return mbps(now, then)
+        }
+        let vpnDown = ifaceMbps(s.rx["awg0"], p.rx["awg0"]) + ifaceMbps(s.rx["awg1"], p.rx["awg1"])
+        let vpnUp = ifaceMbps(s.tx["awg0"], p.tx["awg0"]) + ifaceMbps(s.tx["awg1"], p.tx["awg1"])
+        let wanDown = ifaceMbps(s.rx[wan], p.rx[wan])
+        let wanUp = ifaceMbps(s.tx[wan], p.tx[wan])
         let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
         let mem = s.memTotalKB > 0 ? Double(s.memTotalKB - s.memAvailKB) / Double(s.memTotalKB) * 100 : 0
         rates.append(RatePoint(
@@ -658,6 +665,7 @@ public final class RouterService {
             status?.defaultDevice = h.defaultDevice
             status?.watchdogRunning = h.watchdogRunning
             status?.probeAge = h.probeAge
+            status?.probeMtime = h.probeMtime
             status?.probeRUOK = h.probeRUOK
             status?.probeRUAddress = h.probeRUAddress
             status?.probeTunnel = h.probeTunnel
@@ -667,12 +675,14 @@ public final class RouterService {
             for t in h.tunnels {
                 if let i = tunnels.firstIndex(where: { $0.id == t.id }) {
                     let old = tunnels[i]
+                    // A stale probe file must not keep the previous green answer.
+                    let staleProbe = h.probeAge.map { $0 < 0 || $0 > 120 } ?? false
                     tunnels[i] = TunnelStatus(
                         id: t.id, role: old.role, present: t.present,
                         endpoint: old.endpoint, address: old.address,
                         handshakeAge: t.handshakeAge,
-                        probeOK: t.probeAnswered ? t.probeOK : old.probeOK,
-                        probeAnswered: t.probeAnswered || old.probeAnswered,
+                        probeOK: staleProbe ? false : (t.probeAnswered ? t.probeOK : old.probeOK),
+                        probeAnswered: staleProbe ? false : (t.probeAnswered || old.probeAnswered),
                         pingMs: old.pingMs, rx: old.rx, tx: old.tx
                     )
                 } else {
@@ -690,6 +700,12 @@ public final class RouterService {
 
     private func noteProbeStreaks() {
         guard let s = status, let age = s.probeAge, age >= 0, age <= 120 else { return }
+        // Health runs about every 10 s. Cron rewrites the probe about every 20 s.
+        // The same file must move the streak only once. No stamp (old helper) still counts.
+        if let stamp = s.probeMtime, stamp > 0 {
+            guard stamp != countedProbeMtime else { return }
+            countedProbeMtime = stamp
+        }
         if s.probeRUOK == false { badInternet += 1 }
         else if s.probeRUOK == true { badInternet = 0 }
         switch s.reading.shown {

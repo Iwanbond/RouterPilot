@@ -76,6 +76,8 @@ struct RouterStatus {
     var tunnels: [TunnelStatus] = []
     /// Age of `/tmp/pilot-probe` in seconds. Nil when this reading had no probe file.
     var probeAge: Int?
+    /// mtime of that file. The same stamp must not be counted as a new probe.
+    var probeMtime: Int?
     var probeRUOK: Bool?
     var probeRUAddress = "77.88.8.8"
     var probeTunnel = ""
@@ -228,6 +230,7 @@ struct RouterStatus {
         s.exitIP = kv["exit_ip"] ?? ""
         s.ruReachable = kv["ru_probe"] == "1" || kv["probe_ru"] == "1"
         if let age = Int(kv["probe_age"] ?? "") { s.probeAge = age }
+        if let stamp = Int(kv["probe_mtime"] ?? "") { s.probeMtime = stamp }
         if let ru = kv["probe_ru"], !ru.isEmpty { s.probeRUOK = ru == "1" }
         if let addr = kv["probe_ru_addr"], !addr.isEmpty { s.probeRUAddress = addr }
         s.probeTunnel = kv["probe_tunnel"] ?? ""
@@ -237,7 +240,10 @@ struct RouterStatus {
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
             let pingKey = kv["\(dev)_probe"]
-            let fileForThis = s.probeTunnel == dev && s.probeTunnelOK != nil
+            // A probe file older than the freshness window is not a live answer.
+            // A ping in this same status command (`awg0_probe`) still is.
+            let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= 120 } ?? true
+            let fileForThis = fileFresh && s.probeTunnel == dev && s.probeTunnelOK != nil
             let answered = pingKey != nil || fileForThis
             let ok = fileForThis ? (s.probeTunnelOK == true) : (pingKey == "1")
             s.tunnels.append(TunnelStatus(
