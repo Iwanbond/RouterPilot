@@ -60,6 +60,7 @@ extension Array where Element == LANDevice {
 
 /// One line of a device list: the name and, at most, a small status mark.
 struct DeviceNameRow: View {
+    @Environment(RouterService.self) private var service
     let device: LANDevice
 
     var body: some View {
@@ -67,14 +68,20 @@ struct DeviceNameRow: View {
             Circle()
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
-            Text(device.displayName)
-                .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(device.displayName)
+                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                if !device.staticName.isEmpty {
+                    Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 8)
             if device.blocked {
                 Image(systemName: "nosign").foregroundStyle(.red)
             } else if device.bypass {
                 Image(systemName: "arrow.up.right").foregroundStyle(.orange)
+                    .accessibilityLabel("исключение")
             }
         }
         .font(.body)
@@ -85,7 +92,8 @@ struct DeviceNameRow: View {
 
     private var accessibilityState: String {
         var s = [device.online ? "в сети" : "не в сети"]
-        if device.blocked { s.append("интернет выключен") } else if device.bypass { s.append("VPN выкл") }
+        s.append(DevicePath.sentence(device: device, status: service.status, modeApply: service.modeApply))
+        if !device.staticName.isEmpty { s.append("адрес закреплён") }
         return s.joined(separator: ", ")
     }
 }
@@ -101,7 +109,7 @@ private struct DeviceLink: View {
     }
 }
 
-private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — VPN выключен; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им."
+private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — исключение «Всегда напрямую»; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им. Карточка открывается, только если адрес известен."
 
 /// Wired, offline, undetermined or all devices.
 struct DeviceListScreen: View {
@@ -129,9 +137,37 @@ struct DeviceListScreen: View {
                         Text(listLegend)
                     }
                 }
+            } else if group == .wired {
+                let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
+                ForEach(sections) { section in
+                    Section {
+                        if section.devices.isEmpty {
+                            Text("На порту никого нет").foregroundStyle(.secondary)
+                        }
+                        ForEach(section.devices) { device in
+                            if device.ip.isEmpty {
+                                DeviceNameRow(device: device)
+                            } else {
+                                DeviceLink(device: device)
+                            }
+                        }
+                    } header: {
+                        Text("\(section.port.title) · \(section.port.speedLabel)")
+                    } footer: {
+                        if section.id == sections.last?.id {
+                            Text("роутер не видит порты свитча за этим кабелем. " + listLegend)
+                        }
+                    }
+                }
             } else if !shown.isEmpty {
                 Section {
-                    ForEach(shown) { DeviceLink(device: $0) }
+                    ForEach(shown) { device in
+                        if device.ip.isEmpty {
+                            DeviceNameRow(device: device)
+                        } else {
+                            DeviceLink(device: device)
+                        }
+                    }
                 } footer: {
                     Text(footer)
                 }
@@ -173,7 +209,7 @@ struct DeviceListScreen: View {
     private var footer: String {
         switch group {
         case .wired: return "Устройства, подключённые к портам роутера. Время подключения для кабеля роутер не записывает. " + listLegend
-        case .unknown: return "Роутер видит эти устройства в сети, но не знает, через какой порт или диапазон они подключены — например, они за другим коммутатором или точкой доступа. " + listLegend
+        case .unknown: return "Живое устройство, которому мост не назвал порт, отличный от Wi‑Fi. " + listLegend
         case .offline: return "Устройства, которые роутер помнит, но которых сейчас нет в сети. Отключённое устройство можно забыть на его экране. " + listLegend
         case .all: return listLegend
         }
@@ -379,9 +415,9 @@ struct DeviceScreen: View {
 
     private func statusLine(_ d: LANDevice) -> String {
         guard d.online else { return "Не в сети" }
-        var s = ["В сети"]
+        var s = [DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply)]
         if let l = d.linkTitle { s.append(l) }
-        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("VPN выкл") }
+        if !d.staticName.isEmpty { s.append("адрес закреплён") }
         return s.joined(separator: " · ")
     }
 
@@ -427,7 +463,7 @@ struct DeviceScreen: View {
                 LabeledContent("Сигнал", value: "\(sig) дБм · \(signalWord(sig))")
             }
             if d.online, let rate = d.rateMbps, rate > 0 {
-                LabeledContent(d.isWired ? "Скорость порта" : "Скорость связи", value: rateText(rate))
+                LabeledContent(d.isWired ? "скорость соединения порта" : "Скорость связи", value: rateText(rate))
             }
             LabeledContent("IP-адрес") {
                 Text(d.ip).monospacedDigit().textSelection(.enabled)
@@ -463,9 +499,9 @@ struct DeviceScreen: View {
 
     private func internetSection(_ d: LANDevice) -> some View {
         Section {
-            Toggle("VPN", isOn: Binding(
-                get: { !d.bypass },
-                set: { on in Task { await service.setBypass(d, on: !on) } }
+            Toggle("Всегда напрямую", isOn: Binding(
+                get: { d.bypass },
+                set: { on in Task { await service.setBypass(d, on: on) } }
             ))
             .tint(.orange)
             .accessibilityIdentifier("device.bypass")
@@ -479,7 +515,10 @@ struct DeviceScreen: View {
             Text("Интернет")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
-                Text("VPN — трафик устройства через туннель; выкл — напрямую через провайдера. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                Text("«Всегда напрямую» — исключение устройства: оно идёт мимо VPN, даже если дом в режиме «Всё через VPN». Оранжевая стрелка в списке — это исключение, не выключенный VPN. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.")
+                if !d.blocked {
+                    Text("Расход этого устройства роутер по дням не ведёт. График на странице трафика — весь дом.")
+                }
                 if d.blocked, d.blockedBy == "ip" {
                     Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно в списке «Все устройства».")
                         .foregroundStyle(.orange)

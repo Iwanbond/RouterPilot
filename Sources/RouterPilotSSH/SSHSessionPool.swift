@@ -35,6 +35,8 @@ public final class SSHSessionPool: @unchecked Sendable {
     private struct Key: Hashable {
         let host: String
         let password: String?
+        /// Separate connections so a hung health read does not queue a short stats read.
+        let lane: String
     }
 
     private let lock = NSLock()
@@ -48,9 +50,10 @@ public final class SSHSessionPool: @unchecked Sendable {
         command: String,
         stdin: Data? = nil,
         connectTimeout: Int = 6,
-        timeout: Int = 90
+        timeout: Int = 90,
+        lane: String = "main"
     ) async throws -> SSHExecResult {
-        let key = Key(host: host, password: password?.isEmpty == false ? password : nil)
+        let key = Key(host: host, password: password?.isEmpty == false ? password : nil, lane: lane)
         let conn = try await connection(for: key, connectTimeout: connectTimeout)
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)

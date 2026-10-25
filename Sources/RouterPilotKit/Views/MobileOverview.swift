@@ -21,6 +21,7 @@ struct MobileOverview: View {
                     tunnelsCard(s)
                     protectionCard(s)
                     dnsCard(s)
+                    freshness
                     if let d = service.lastRefresh {
                         Text("Обновлено в " + d.formatted(date: .omitted, time: .standard))
                             .font(.footnote)
@@ -47,6 +48,17 @@ struct MobileOverview: View {
         }
     }
 
+    @ViewBuilder private var freshness: some View {
+        if service.statusFromCache {
+            Text("из кэша, роутер ещё не подтвердил")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+        }
+        if let note = service.linkNote {
+            Text(note).font(.footnote).foregroundStyle(.orange)
+        }
+    }
+
     private var loadSummary: String {
         guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
         return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
@@ -62,7 +74,7 @@ struct MobileOverview: View {
                         Text(tunnelDetail(t)).font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
-                    if s.activePath == t.id { Pill(text: "активен", tint: .green) }
+                    if s.shownTunnel?.id == t.id { Pill(text: "активен", tint: .green) }
                 }
             }
             Button("Туннели и ключи…") { open(.tunnels) }
@@ -73,6 +85,9 @@ struct MobileOverview: View {
 
     private func tunnelDetail(_ t: TunnelStatus) -> String {
         guard t.present else { return "интерфейс не поднят" }
+        if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered {
+            return "\(t.handshakeText), зонд ещё не обновлён"
+        }
         let state = t.alive ? "живой" : "не отвечает"
         if let ping = t.pingText {
             return "\(state), \(t.handshakeText), пинг \(ping)"
@@ -218,24 +233,30 @@ private struct RouterVPNCard: View {
     private var stats: some View {
         let temp = status.tempC.map { "\($0) °C" } ?? "—"
         let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
-        let clients = service.latestStats.map { "\($0.clients)" } ?? "—"
+        let online = service.onlineCountText
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 StatTile(title: "Температура", value: temp)
                 StatTile(title: "Свободно памяти", value: mem)
-                StatTile(title: "Устройств", value: clients)
+                StatTile(title: "в сети", value: online)
             }
             VStack(spacing: 6) {
                 InfoRow("Температура", temp)
                 InfoRow("Свободно памяти", mem)
-                InfoRow("Устройств в сети", clients)
+                InfoRow("в сети", online)
             }
         }
     }
 
     @ViewBuilder private var pingLine: some View {
-        if status.isDirect {
+        if service.modeApply != .none {
+            EmptyView()
+        } else if case .unknown = status.reading.shown {
+            Text("путь неизвестен").font(.footnote).foregroundStyle(.secondary)
+        } else if status.isDirect {
             Text("Пинг VPN: не через туннель").font(.footnote).foregroundStyle(.secondary)
+        } else if let id = status.shownTunnel?.id, status.tunnelProbePending(id) {
+            Text("зонд ещё не обновлён").font(.footnote).foregroundStyle(.secondary)
         } else if let ms = activeTunnel?.pingText {
             Text("Пинг \(ms)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
         } else if activeTunnel?.probeOK == true {
@@ -261,17 +282,12 @@ private struct RouterVPNCard: View {
         }
     }
 
-    private var activeTunnel: TunnelStatus? { status.tunnels.first { $0.id == status.activePath } }
-    private var tunnelDown: Bool { !status.isDirect && activeTunnel?.alive == false }
+    private var activeTunnel: TunnelStatus? { status.shownTunnel }
+    private var tunnelDown: Bool { service.modeApply == .none && status.glanceHeadline == "VPN не отвечает" }
 
-    private var headline: String {
-        if status.isDirect { return "VPN выключен" }
-        return tunnelDown ? "VPN не отвечает" : "VPN включён"
-    }
+    private var headline: String { status.cardHeadline(modeApply: service.modeApply) }
 
-    private var pathLine: String {
-        status.pathTitle + (status.forcedMode.isEmpty ? "" : " · вручную")
-    }
+    private var pathLine: String { status.cardPathLine(modeApply: service.modeApply) }
 
     private var icon: String {
         if status.isDirect || tunnelDown { return "exclamationmark.shield.fill" }

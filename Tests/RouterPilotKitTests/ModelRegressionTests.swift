@@ -60,6 +60,66 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.limits[rule.mac]?.usedMinutes, 5)
     }
 
+    func testEmptyWatchdogPathIsUnknown() {
+        let status = RouterStatus.parse("state=\ndefault_dev=\n")
+        XCTAssertEqual(status.activePath, "")
+        XCTAssertEqual(status.pathTitle, "путь неизвестен")
+        XCTAssertEqual(status.glanceHeadline, "путь неизвестен")
+        if case .unknown = status.reading.shown {} else { XCTFail("empty watchdog became \(status.reading.shown)") }
+        let device = LANDevice(ip: "192.0.2.8", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: false, online: true)
+        XCTAssertEqual(DevicePath.sentence(device: device, status: status, modeApply: .none), "путь неизвестен")
+    }
+
+    func testDevicePathRules() {
+        var device = LANDevice(ip: "192.0.2.8", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: true, online: true)
+        let full = RouterStatus.parse("state=awg0\nfull=1\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "интернета нет")
+        device = LANDevice(ip: device.ip, mac: device.mac, bypass: true, blocked: false, online: true)
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "напрямую, исключение устройства")
+        device = LANDevice(ip: device.ip, mac: device.mac, bypass: false, blocked: false, online: true)
+        XCTAssertEqual(
+            DevicePath.sentence(device: device, status: full, modeApply: .none),
+            "почти всё через VPN; напрямую почта, список „Напрямую“ и чужие исключения"
+        )
+        let direct = RouterStatus.parse("state=wan\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .applying), "применяю режим")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedTunnelIdle), "режим записан, туннель не активен")
+        let dead = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=400\nawg0_probe=0\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: dead, modeApply: .none), "туннель не отвечает")
+        let pending = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: pending, modeApply: .none), "туннель выбран, зонд ещё не обновлён")
+        let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertEqual(
+            DevicePath.sentence(device: device, status: split, modeApply: .none),
+            "через VPN, кроме сайтов РФ, почты и списка „Напрямую“"
+        )
+        let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
+        XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
+    }
+
+    func testWidgetSnapshotKeepsTheStatusTime() {
+        let then = Date(timeIntervalSince1970: 1_700_000_000)
+        let status = RouterStatus.parse("hostname=home\nstate=awg0\n")
+        let snap = WidgetSnapshot.make(
+            status: status,
+            connected: true,
+            updatedAt: then,
+            model: "Router AX6000",
+            firmware: "OpenWrt 24.10",
+            country: "страна неизвестна",
+            onlineText: "—",
+            busyWiFi: nil,
+            fromCache: true
+        )
+        XCTAssertEqual(snap.updatedAt, then)
+        XCTAssertNotEqual(snap.updatedAt, Date())
+        XCTAssertEqual(snap.vpnHeadline, status.glanceHeadline)
+        XCTAssertNil(snap.busyWiFi)
+        XCTAssertEqual(snap.onlineText, "—")
+    }
+
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {
         let suffix = UUID().uuidString
         XCTAssertEqual(SavedKey(file: "my-vpn-\(suffix).conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")

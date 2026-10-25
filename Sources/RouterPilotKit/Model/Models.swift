@@ -8,16 +8,18 @@ struct TunnelStatus: Identifiable {
     let address: String
     let handshakeAge: Int?
     let probeOK: Bool
+    /// The helper reported a probe result. Missing is not the same as a failed probe.
+    let probeAnswered: Bool
     /// Round-trip ms from the last status probe, if the helper reported it.
     let pingMs: Int?
     let rx: String
     let tx: String
 
     /// Alive means a fresh handshake and an answering probe — the same test
-    /// the watchdog on the router uses.
+    /// the watchdog on the router uses. A stale or missing probe is not alive.
     var alive: Bool {
         guard let age = handshakeAge else { return false }
-        return age < 180 && probeOK
+        return age < 180 && probeOK && probeAnswered
     }
 
     var handshakeText: String {
@@ -31,12 +33,36 @@ struct TunnelStatus: Identifiable {
     }
 }
 
+/// Where the house is sending traffic right now. An empty watchdog file is
+/// `.unknown`, never the main tunnel.
+enum HousePath: Equatable {
+    case tunnel(String)
+    case direct(String)
+    case unknown
+
+    var name: String {
+        switch self {
+        case .tunnel(let n), .direct(let n): return n
+        case .unknown: return ""
+        }
+    }
+}
+
+/// Card text while a mode change has been written but the watchdog file has
+/// not caught up. A dead tunnel is not reported as a failed command.
+enum ModeApply: Equatable {
+    case none
+    case applying
+    case recordedTunnelIdle
+}
+
 struct RouterStatus {
     var hostname = ""
     var uptimeSeconds = 0
     var memAvailKB = 0
     var tempC: Int?
-    var activePath = "awg0"
+    /// Watchdog file. Empty means the file was empty — not `awg0`.
+    var activePath = ""
     /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan | direct).
     var forcedMode = ""
     /// Mode «Всё через VPN»: Russian sites take the tunnel too.
@@ -48,18 +74,137 @@ struct RouterStatus {
     var exitIP = ""
     var ruReachable = false
     var tunnels: [TunnelStatus] = []
+    /// Age of `/tmp/pilot-probe` in seconds. Nil when this reading had no probe file.
+    var probeAge: Int?
+    var probeRUOK: Bool?
+    var probeRUAddress = "77.88.8.8"
+    var probeTunnel = ""
+    var probeTunnelOK: Bool?
+
+    /// Route the screens should show. When the watchdog file and the default
+    /// route both name a path and disagree, the route wins.
+    var reading: (shown: HousePath, mismatchNote: String?) {
+        let watch = Self.named(activePath)
+        let route = Self.named(defaultDevice)
+        if let watch, let route, watch != route {
+            return (Self.house(route), "сторож и маршрут не совпали")
+        }
+        if let watch { return (Self.house(watch), nil) }
+        if let route { return (Self.house(route), nil) }
+        return (.unknown, nil)
+    }
 
     var pathTitle: String {
-        switch activePath {
-        case "awg0": return fullTunnel ? "Всё через VPN · основной" : "Раздельно · основной туннель"
-        case "awg1": return fullTunnel ? "Всё через VPN · запасной" : "Раздельно · запасной туннель"
-        case "wan": return "Напрямую + zapret"
-        case "direct": return "Напрямую, без VPN"
-        default: return activePath
+        switch reading.shown {
+        case .tunnel("awg0"): return fullTunnel ? "Всё через VPN · основной" : "Раздельно · основной туннель"
+        case .tunnel("awg1"): return fullTunnel ? "Всё через VPN · запасной" : "Раздельно · запасной туннель"
+        case .tunnel(let name): return name
+        case .direct("wan"): return "Напрямую + zapret"
+        case .direct("direct"): return "Напрямую, без VPN"
+        case .direct(let name): return name
+        case .unknown: return "путь неизвестен"
         }
     }
 
-    var isDirect: Bool { activePath == "wan" || activePath == "direct" }
+    /// Big line on the router card. A mode that is still catching up replaces the old path.
+    func cardHeadline(modeApply: ModeApply) -> String {
+        switch modeApply {
+        case .applying: return "применяю режим"
+        case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .none: return glanceHeadline
+        }
+    }
+
+    /// Path line under the headline. The route wins when it disagrees with the watchdog file.
+    func cardPathLine(modeApply: ModeApply) -> String {
+        switch modeApply {
+        case .applying: return "применяю режим"
+        case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .none:
+            var line = pathTitle
+            if !forcedMode.isEmpty { line += " · вручную" }
+            if let note = reading.mismatchNote { line += " · \(note)" }
+            return line
+        }
+    }
+
+    /// Tunnel the screens should talk about: the path actually shown, not a stale watchdog name.
+    var shownTunnel: TunnelStatus? {
+        guard case .tunnel(let id) = reading.shown else { return nil }
+        return tunnels.first { $0.id == id }
+    }
+
+    /// Short VPN line shared by the router card and the widget.
+    var glanceHeadline: String {
+        switch reading.shown {
+        case .unknown: return "путь неизвестен"
+        case .direct: return "VPN выключен"
+        case .tunnel(let id):
+            if tunnelAlive(id) { return "VPN включён" }
+            if tunnelProbePending(id) { return "зонд ещё не обновлён" }
+            return "VPN не отвечает"
+        }
+    }
+
+    var isDirect: Bool {
+        if case .direct = reading.shown { return true }
+        return false
+    }
+
+    func tunnelAlive(_ id: String) -> Bool {
+        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < 180 else { return false }
+        if let probeAge {
+            guard probeAge >= 0, probeAge <= 120 else { return false }
+            if !probeTunnel.isEmpty { return probeTunnel == id && probeTunnelOK == true }
+        }
+        return t.probeAnswered && t.probeOK
+    }
+
+    /// Handshake is young, but the probe is missing or older than a couple of minutes.
+    func tunnelProbePending(_ id: String) -> Bool {
+        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < 180 else { return false }
+        if tunnelAlive(id) { return false }
+        if let probeAge, probeAge < 0 || probeAge > 120 { return true }
+        return !t.probeAnswered
+    }
+
+    var anyTunnelAlive: Bool { tunnels.contains { tunnelAlive($0.id) } }
+
+    /// The watchdog file matches the mode the user asked for.
+    func settled(for mode: PathMode) -> Bool {
+        switch mode {
+        case .full:
+            return fullTunnel && (activePath == "awg0" || activePath == "awg1")
+        case .auto:
+            let onTunnel = activePath == "awg0" || activePath == "awg1"
+            let fellBack = (activePath == "wan" || activePath == "direct") && !anyTunnelAlive
+            return !fullTunnel && forcedMode.isEmpty && (onTunnel || fellBack)
+        case .awg0: return activePath == "awg0"
+        case .awg1: return activePath == "awg1"
+        case .wan: return activePath == "wan"
+        case .direct: return activePath == "direct"
+        }
+    }
+
+    func modeApply(for mode: PathMode) -> ModeApply {
+        if settled(for: mode) { return .none }
+        let wantsTunnel = mode == .auto || mode == .full || mode == .awg0 || mode == .awg1
+        if wantsTunnel && !anyTunnelAlive && tunnels.contains(where: { ($0.handshakeAge ?? 0) >= 180 || ($0.probeAnswered && !$0.probeOK) }) {
+            return .recordedTunnelIdle
+        }
+        return .applying
+    }
+
+    private static func named(_ raw: String) -> String? {
+        switch raw {
+        case "awg0", "awg1", "wan", "direct": return raw
+        default: return nil
+        }
+    }
+
+    private static func house(_ name: String) -> HousePath {
+        name == "wan" || name == "direct" ? .direct(name) : .tunnel(name)
+    }
 
     static func parse(_ text: String) -> RouterStatus {
         var kv: [String: String] = [:]
@@ -72,7 +217,8 @@ struct RouterStatus {
         s.uptimeSeconds = Int(kv["uptime_s"] ?? "") ?? 0
         s.memAvailKB = Int(kv["mem_avail_kb"] ?? "") ?? 0
         if let mc = Int(kv["temp_mc"] ?? "") { s.tempC = mc / 1000 }
-        s.activePath = kv["state"].flatMap { $0.isEmpty ? nil : $0 } ?? "awg0"
+        // An empty watchdog file stays empty. It is not the main tunnel.
+        s.activePath = kv["state"] ?? ""
         s.forcedMode = kv["force"] ?? ""
         s.fullTunnel = kv["full"] == "1"
         s.defaultDevice = kv["default_dev"] ?? ""
@@ -80,11 +226,20 @@ struct RouterStatus {
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
         s.dnsServers = (kv["dns"] ?? "").split(separator: " ").map(String.init)
         s.exitIP = kv["exit_ip"] ?? ""
-        s.ruReachable = kv["ru_probe"] == "1"
+        s.ruReachable = kv["ru_probe"] == "1" || kv["probe_ru"] == "1"
+        if let age = Int(kv["probe_age"] ?? "") { s.probeAge = age }
+        if let ru = kv["probe_ru"], !ru.isEmpty { s.probeRUOK = ru == "1" }
+        if let addr = kv["probe_ru_addr"], !addr.isEmpty { s.probeRUAddress = addr }
+        s.probeTunnel = kv["probe_tunnel"] ?? ""
+        if let ok = kv["probe_tunnel_ok"], !ok.isEmpty { s.probeTunnelOK = ok == "1" }
         for (dev, role) in [("awg0", "Основной"), ("awg1", "Запасной")] {
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
+            let pingKey = kv["\(dev)_probe"]
+            let fileForThis = s.probeTunnel == dev && s.probeTunnelOK != nil
+            let answered = pingKey != nil || fileForThis
+            let ok = fileForThis ? (s.probeTunnelOK == true) : (pingKey == "1")
             s.tunnels.append(TunnelStatus(
                 id: dev,
                 role: role,
@@ -92,7 +247,8 @@ struct RouterStatus {
                 endpoint: kv["\(dev)_endpoint"] ?? "",
                 address: kv["\(dev)_addr"] ?? "",
                 handshakeAge: ageRaw >= 0 ? ageRaw : nil,
-                probeOK: kv["\(dev)_probe"] == "1",
+                probeOK: ok,
+                probeAnswered: answered,
                 pingMs: pingRaw >= 0 ? pingRaw : nil,
                 rx: kv["\(dev)_rx"] ?? "",
                 tx: kv["\(dev)_tx"] ?? ""
@@ -102,8 +258,37 @@ struct RouterStatus {
     }
 }
 
+/// What one device is actually doing. A device exception wins over full-VPN mode.
+enum DevicePath {
+    static func sentence(device: LANDevice, status: RouterStatus?, modeApply: ModeApply) -> String {
+        if device.blocked { return "интернета нет" }
+        if device.bypass { return "напрямую, исключение устройства" }
+        guard let status else { return "путь неизвестен" }
+        switch modeApply {
+        case .applying: return "применяю режим"
+        case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .none: break
+        }
+        switch status.reading.shown {
+        case .unknown:
+            return "путь неизвестен"
+        case .direct:
+            return "напрямую, так настроен роутер"
+        case .tunnel(let id):
+            if status.tunnelAlive(id) {
+                return status.fullTunnel
+                    ? "почти всё через VPN; напрямую почта, список „Напрямую“ и чужие исключения"
+                    : "через VPN, кроме сайтов РФ, почты и списка „Напрямую“"
+            }
+            if status.tunnelProbePending(id) { return "туннель выбран, зонд ещё не обновлён" }
+            return "туннель не отвечает"
+        }
+    }
+}
+
 struct LANDevice: Identifiable, Hashable {
-    var id: String { ip }
+    /// Address when the router knows one. A bridge entry with no address uses the MAC.
+    var id: String { ip.isEmpty ? "mac:\(mac.lowercased())" : ip }
     let ip: String
     var mac: String
     /// Name the device sent with its DHCP request.
@@ -149,7 +334,10 @@ struct LANDevice: Identifiable, Hashable {
         return nil
     }
 
-    var displayName: String { name.isEmpty ? "Без имени" : name }
+    var displayName: String {
+        if ip.isEmpty { return name.isEmpty ? "без адреса" : "\(name) · без адреса" }
+        return name.isEmpty ? "Без имени" : name
+    }
 
     /// Where the shown name comes from, for anything but the app's own name.
     var nameOrigin: String? {
@@ -188,12 +376,15 @@ struct LANDevice: Identifiable, Hashable {
     }
 
     static func parse(_ text: String, at now: Date = Date()) -> [LANDevice] {
-        var byIP: [String: LANDevice] = [:]
+        var byID: [String: LANDevice] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
+            if line.hasPrefix("port|") { continue }
             var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard f.count >= 6, !f[0].isEmpty, byIP[f[0]] == nil else { continue }
+            guard f.count >= 6, !f[0].isEmpty || !f[1].isEmpty else { continue }
+            let key = f[0].isEmpty ? "mac:\(f[1].lowercased())" : f[0]
+            guard byID[key] == nil else { continue }
             if f.count < 15 { f += Array(repeating: "", count: 15 - f.count) }
-            byIP[f[0]] = LANDevice(
+            byID[key] = LANDevice(
                 ip: f[0], mac: f[1], hostname: f[2],
                 alias: f[6], staticName: f[7], mdnsName: f[8],
                 bypass: f[3] == "1",
@@ -208,14 +399,69 @@ struct LANDevice: Identifiable, Hashable {
                 seenAt: now
             )
         }
-        return byIP.values.sorted { lhs, rhs in
-            lastOctet(lhs.ip) < lastOctet(rhs.ip)
+        return byID.values.sorted { lhs, rhs in
+            if lhs.ip.isEmpty != rhs.ip.isEmpty { return !lhs.ip.isEmpty }
+            return lastOctet(lhs.ip) < lastOctet(rhs.ip)
         }
     }
 
     private static func lastOctet(_ ip: String) -> Int {
         Int(ip.split(separator: ".").last ?? "") ?? 0
     }
+}
+
+/// One bridge port that is not a Wi‑Fi radio. The speed is the link speed, not throughput.
+struct LANPort: Identifiable, Hashable {
+    let name: String
+    let linkMbps: Int?
+    var id: String { name }
+
+    var title: String {
+        name.uppercased().replacingOccurrences(of: "LAN", with: "LAN ")
+    }
+
+    static func parse(_ text: String) -> [LANPort] {
+        text.split(whereSeparator: \.isNewline).compactMap { line in
+            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 2, f[0] == "port", !f[1].isEmpty else { return nil }
+            let raw = f.count > 2 ? Int(f[2]) : nil
+            let speed = (raw ?? 0) > 0 ? raw : nil
+            return LANPort(name: f[1], linkMbps: speed)
+        }
+    }
+
+    var speedLabel: String {
+        guard let linkMbps, linkMbps > 0 else { return "скорость соединения порта неизвестна" }
+        if linkMbps >= 1000 {
+            let g = Double(linkMbps) / 1000
+            let text = g.rounded() == g ? String(Int(g)) : String(format: "%.1f", g).replacingOccurrences(of: ".", with: ",")
+            return "скорость соединения порта \(text) Гбит/с"
+        }
+        return "скорость соединения порта \(linkMbps) Мбит/с"
+    }
+
+    /// One section per bridge port. Cable devices the bridge did not name stay out of these sections.
+    static func sections(devices: [LANDevice], ports: [LANPort]) -> [PortSection] {
+        let wired = devices.filter { $0.online && $0.isWired }
+        var names = ports.map(\.name)
+        for device in wired {
+            let name = device.link.isEmpty ? device.iface : device.link
+            if !name.isEmpty, !name.hasPrefix("wifi"), !names.contains(name) { names.append(name) }
+        }
+        return names.map { name in
+            let port = ports.first { $0.name == name } ?? LANPort(name: name, linkMbps: nil)
+            let list = wired
+                .filter { $0.link == name || $0.iface == name }
+                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            return PortSection(port: port, devices: list)
+        }
+    }
+}
+
+struct PortSection: Identifiable, Hashable {
+    let port: LANPort
+    let devices: [LANDevice]
+    var id: String { port.id }
 }
 
 /// Routing policy (split / full / pinned path). Independent of the watchdog
@@ -306,8 +552,12 @@ struct StatsSample {
     let rx: [String: Int]   // interface -> bytes
     let tx: [String: Int]
     let state: String
-    let clients: Int
-    let wifiClients: Int
+    /// Provider interface from the default route. Empty when the route did not name one.
+    let wanDevice: String
+    /// Wi‑Fi station with a strictly larger byte increase than the next one, if any.
+    let wifiBusyMAC: String
+    let wifiBusyRX: Int
+    let wifiBusyTX: Int
 
     static func parse(_ text: String) -> StatsSample? {
         var kv: [String: String] = [:]
@@ -315,7 +565,7 @@ struct StatsSample {
             guard let eq = line.firstIndex(of: "=") else { continue }
             kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
         }
-        guard kv["ts"] != nil else { return nil }
+        guard let ts = TimeInterval(kv["ts"] ?? "") else { return nil }
         var rx: [String: Int] = [:], tx: [String: Int] = [:]
         for (k, v) in kv where k.hasPrefix("if_") {
             let name = String(k.dropFirst(3).dropLast(3))
@@ -323,7 +573,7 @@ struct StatsSample {
         }
         let load = (kv["load"] ?? "").split(separator: " ").first.flatMap { Double($0) } ?? 0
         return StatsSample(
-            time: Date(),
+            time: Date(timeIntervalSince1970: ts),
             load1: load,
             cpuBusy: Int(kv["cpu_busy"] ?? "") ?? 0,
             cpuIdle: Int(kv["cpu_idle"] ?? "") ?? 0,
@@ -333,8 +583,10 @@ struct StatsSample {
             conns: Int(kv["conns"] ?? "") ?? 0,
             rx: rx, tx: tx,
             state: kv["state"] ?? "",
-            clients: Int(kv["clients"] ?? "") ?? 0,
-            wifiClients: Int(kv["wifi_clients"] ?? "") ?? 0
+            wanDevice: kv["wan_dev"] ?? "",
+            wifiBusyMAC: (kv["wifi_busy_mac"] ?? "").lowercased(),
+            wifiBusyRX: Int(kv["wifi_busy_rx"] ?? "") ?? 0,
+            wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0
         )
     }
 }
@@ -343,9 +595,13 @@ struct StatsSample {
 struct RatePoint: Identifiable {
     let id = UUID()
     let time: Date
+    /// Changes when a sample was skipped, so the line does not invent a curve across the gap.
+    let segment: Int
+    /// False when the provider interface had no byte counters. Those points are not a speed.
+    let speedKnown: Bool
     let vpnDown: Double      // Mbit/s through tunnels (awg0 + awg1)
     let vpnUp: Double
-    let directDown: Double   // Mbit/s on WAN that was not tunnel traffic
+    let directDown: Double   // Mbit/s on the provider interface that was not tunnel traffic
     let directUp: Double
     let cpuPercent: Double
     let memUsedPercent: Double

@@ -9,7 +9,7 @@ struct RouterPilotStatusWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Статус роутера")
-        .description("VPN, скорость трафика и защита.")
+        .description("Модель, VPN и страна, устройства в сети.")
         .supportedFamilies([.systemMedium])
     }
 }
@@ -32,8 +32,6 @@ struct StatusTimelineProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<StatusEntry>) -> Void) {
         let snap = WidgetSnapshotStore.load()
         let entry = StatusEntry(date: Date(), snapshot: snap)
-        // App reloads timelines on every stats/status write; this is a backstop
-        // so a stale glance refreshes even if the app stayed suspended.
         let next = Date().addingTimeInterval(15 * 60)
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -44,68 +42,76 @@ struct StatusWidgetView: View {
 
     var body: some View {
         let s = entry.snapshot
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline) {
-                Image(systemName: vpnIcon)
-                    .foregroundStyle(vpnTint)
-                Text(s.vpnHeadline)
+        HStack(alignment: .center, spacing: 12) {
+            art
+                .frame(width: 84, height: 72)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.model.isEmpty ? "Роутер" : s.model)
                     .font(.headline)
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                if !s.hostname.isEmpty {
-                    Text(s.hostname)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                Text("\(s.vpnHeadline) · \(s.country)")
+                    .font(.subheadline)
+                    .lineLimit(2)
+                Text(onlineLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let busy = s.busyWiFi, !busy.isEmpty {
+                    Text(busy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
-            Text(s.vpnPath)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            HStack(spacing: 16) {
-                Label(s.downText, systemImage: "arrow.down")
-                Label(s.upText, systemImage: "arrow.up")
-            }
-            .font(.subheadline.monospacedDigit().weight(.medium))
-            .labelStyle(.titleAndIcon)
-
-            Text(s.protectionLine)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-            if !s.connected, s.hostname.isEmpty == false || s.vpnHeadline != "Нет данных" {
-                Text("Нет связи с роутером")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            }
+            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
     }
 
-    private var vpnIcon: String {
-        let s = entry.snapshot
-        if s.vpnHeadline.contains("выключен") { return "lock.open" }
-        if s.vpnHeadline.contains("не отвечает") { return "exclamationmark.shield" }
-        if s.connected || s.vpnHeadline != "Нет данных" { return "lock.shield.fill" }
-        return "wifi.router"
+    @ViewBuilder private var art: some View {
+        if showsRouterPhoto {
+            Image("RouterAX6000")
+                .resizable()
+                .scaledToFit()
+        } else {
+            Image(systemName: "wifi.router")
+                .font(.system(size: 36, weight: .light))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
-    private var vpnTint: Color {
+    private var showsRouterPhoto: Bool {
+        let model = entry.snapshot.model.lowercased()
+        return model.contains("ax6000") && !model.contains("redmi")
+    }
+
+    private var subtitle: String {
         let s = entry.snapshot
-        if s.vpnHeadline.contains("не отвечает") { return .orange }
-        if s.vpnHeadline.contains("выключен") { return .secondary }
-        if s.connected { return .green }
-        return .secondary
+        let host = s.firmware.hasPrefix(s.hostname) || s.hostname.isEmpty ? "" : s.hostname
+        return [host, s.firmware].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var onlineLine: String {
+        var line = "в сети \(entry.snapshot.onlineText)"
+        if entry.snapshot.fromCache { line += " · из кэша" }
+        return line
     }
 
     private var accessibilityText: String {
         let s = entry.snapshot
-        return "\(s.vpnHeadline). \(s.vpnPath). Приём \(s.downText), отдача \(s.upText). \(s.protectionLine)"
+        var parts = [s.model, subtitle, s.vpnHeadline, s.country, onlineLine]
+        if let busy = s.busyWiFi, !busy.isEmpty { parts.append(busy) }
+        return parts.filter { !$0.isEmpty }.joined(separator: ". ")
     }
 }
 

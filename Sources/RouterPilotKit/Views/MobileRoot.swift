@@ -400,7 +400,16 @@ private struct VPNHome: View {
                     .foregroundStyle(s.isDirect ? .orange : .green)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.pathTitle).font(.headline)
+                    Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                    Text(s.cardPathLine(modeApply: service.modeApply))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if service.statusFromCache {
+                        Text("из кэша, роутер ещё не подтвердил")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    if let note = service.linkNote {
+                        Text(note).font(.footnote).foregroundStyle(.orange)
+                    }
                     Text(exitText(s))
                         .font(.footnote).foregroundStyle(.secondary)
                 }

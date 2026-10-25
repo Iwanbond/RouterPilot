@@ -1,15 +1,43 @@
 import SwiftUI
+import BackgroundTasks
 import RouterPilotKit
+
+enum AppRuntime {
+    @MainActor static weak var service: RouterService?
+}
 
 @main
 struct RouterPilotApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var service = RouterService()
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(service)
-                .task { await service.start() }
+                .task {
+                    AppRuntime.service = service
+                    await service.start()
+                }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: HealthRefresh.taskID, using: nil) { task in
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let work = Task { @MainActor in
+                let reached = await AppRuntime.service?.runBackgroundHealth() ?? false
+                refresh.setTaskCompleted(success: reached)
+            }
+            refresh.expirationHandler = {
+                work.cancel()
+            }
+        }
+        return true
     }
 }

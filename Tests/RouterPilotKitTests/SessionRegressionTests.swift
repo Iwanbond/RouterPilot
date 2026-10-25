@@ -11,13 +11,25 @@ private actor HeldReply {
 final class SessionRegressionTests: XCTestCase {
     @MainActor
     func testFullModeRequiresPolicyConfirmationAndActiveTunnel() async {
-        for reply in ["state=awg0\n", "mode=auto\nstate=awg0\n", "mode=full\nstate=wan\n"] {
+        for reply in ["state=awg0\n", "mode=auto\nstate=awg0\n"] {
             let service = RouterService()
             service.commandRunner = { _, _, _ in SSHResult(code: 0, out: reply, err: "") }
             await service.setMode(.full)
-            XCTAssertNotNil(service.lastError)
+            XCTAssertNotNil(service.lastError, reply)
             XCTAssertNil(service.lastSuccess)
         }
+    }
+
+    /// A written full-VPN policy is not a failure while the watchdog file still says wan.
+    /// The card says the mode is still applying. It is not a green success either.
+    @MainActor
+    func testFullModeLaggingStateIsNotAnError() async {
+        let service = RouterService()
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nstate=wan\n", err: "") }
+        await service.setMode(.full)
+        XCTAssertNil(service.lastError)
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertEqual(service.modeApply, .applying)
     }
 
     @MainActor

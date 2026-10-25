@@ -58,6 +58,22 @@ public final class RouterService {
     var lastRefresh: Date?
     var devices: [LANDevice] = []
     var devicesRefreshedAt: Date?
+    /// False until this session has read the device list from the router.
+    var devicesConfirmed = false
+    var lanPorts: [LANPort] = []
+    /// True while status was restored from disk and the router has not confirmed it.
+    var statusFromCache = false
+    /// Set while a mode change is written and the watchdog file has not caught up.
+    var modeApply: ModeApply = .none
+    /// Separate from a lost SSH session: the router answered, but internet or VPN did not.
+    var linkNote: String?
+    /// Provider interface that has no byte counter, so the speed chart must not draw zero.
+    var missingInterfaceCounter: String?
+    var providerInterface = "wan"
+    /// Busiest Wi‑Fi station, only when stats showed a real leader.
+    var busyWiFiLine: String?
+    /// Country of the current exit address. A previous address does not keep its country.
+    var exitCountryName = "страна неизвестна"
     var domains: [String] = []          // user list: bypass the tunnel
     var vpnDomains: [String] = []       // user list: force through the tunnel
     var builtinDomains: [String] = []   // read-only rules shipped with the router
@@ -97,6 +113,19 @@ public final class RouterService {
     private var statsTask: Task<Void, Never>?
     private var successTask: Task<Void, Never>?
     private var pollFailures = 0
+    private var healthFailures = 0
+    private var badInternet = 0
+    private var badVPN = 0
+    private var pendingMode: PathMode?
+    private var chartSegment = 0
+    private var didStart = false
+    private var countryIP = ""
+    private var countryTask: Task<Void, Never>?
+    private var devicePollTask: Task<Void, Never>?
+    private var statusTask: Task<Void, Never>?
+    #if os(iOS)
+    private var sceneInBackground = false
+    #endif
     private var previousStats: StatsSample?
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
@@ -146,11 +175,18 @@ public final class RouterService {
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; latestStats = nil; previousStats = nil
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
+        devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
+        linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
+        exitCountryName = "страна неизвестна"; pendingMode = nil; countryIP = ""
+        healthFailures = 0; badInternet = 0; badVPN = 0; chartSegment = 0
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         WidgetSnapshotStore.clear()
     }
 
     public func start() async {
+        guard !didStart else { return }
+        didStart = true
+        LocalAlerts.shared.requestOnce()
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         restoreCache()
         await connect()
@@ -165,7 +201,11 @@ public final class RouterService {
         capsUpdatedAt = cache.times["caps"]
         settingsLoadedAt = nil
         if let t = cache["settings"] { settings = RouterSettings.parse(t + "\n" + capsText) }
-        if let t = cache["status"] { status = RouterStatus.parse(t); lastRefresh = cache.times["status"] }
+        if let t = cache["status"] {
+            status = RouterStatus.parse(t)
+            lastRefresh = cache.times["status"]
+            statusFromCache = true
+        }
         if let t = cache["devices"] {
             let at = cache.times["devices"] ?? Date()
             devices = LANDevice.parse(t, at: at)
@@ -193,9 +233,12 @@ public final class RouterService {
     /// waiting for the stale one to time out.
     public func didEnterBackground() {
         backgroundedAt = Date()
+        sceneInBackground = true
+        LocalAlerts.schedule()
     }
 
     public func didBecomeActive() async {
+        sceneInBackground = false
         guard let since = backgroundedAt else { return }
         backgroundedAt = nil
         guard Date().timeIntervalSince(since) > 5 else { return }
@@ -350,13 +393,25 @@ public final class RouterService {
         note(.info, "Отключено", "")
     }
 
-    /// Pushes VPN / speed / protection into the App Group for Home Screen widgets.
+    /// The widget's time is the last live status or health reading, not the moment the file was written.
     private func publishWidgetSnapshot() {
+        let firmware = settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
         WidgetSnapshotStore.publish(
             status: status,
-            rate: rates.last,
-            connected: connection == .connected
+            connected: connection == .connected,
+            updatedAt: lastRefresh ?? .distantPast,
+            model: settings?.model ?? "",
+            firmware: firmware,
+            country: exitCountryName,
+            onlineText: onlineCountText,
+            busyWiFi: busyWiFiLine,
+            fromCache: statusFromCache
         )
+    }
+
+    var onlineCountText: String {
+        guard devicesConfirmed else { return "—" }
+        return "\(devices.filter(\.online).count)"
     }
 
     // MARK: Live stats (every 3 s, cheap)
@@ -367,7 +422,7 @@ public final class RouterService {
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.connection == .connected, !self.isBusy {
+                if self.connection == .connected {
                     await self.sampleStats()
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -376,31 +431,71 @@ public final class RouterService {
     }
 
     private func sampleStats() async {
-        guard let out = try? await ssh.helper("stats"), let s = StatsSample.parse(out) else { return }
-        defer { previousStats = s; latestStats = s }
-        guard let p = previousStats else { return }
-        let dt = s.time.timeIntervalSince(p.time)
-        guard dt > 0.5 else { return }
-        func mbps(_ a: Int, _ b: Int) -> Double {
-            let d = Double(max(0, a - b))
-            return d * 8 / dt / 1_000_000
+        let out: String
+        do {
+            out = try await ssh.helper("stats", timeout: 4, lane: "stats")
+        } catch {
+            chartSegment += 1
+            return
         }
+        guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
+        latestStats = s
+        if s.state.isEmpty {
+            status?.activePath = ""
+        } else if !s.state.isEmpty {
+            status?.activePath = s.state
+        }
+        if !s.wanDevice.isEmpty { providerInterface = s.wanDevice }
+        let wan = s.wanDevice.isEmpty ? "wan" : s.wanDevice
+        if s.rx[wan] == nil {
+            missingInterfaceCounter = wan
+        } else {
+            missingInterfaceCounter = nil
+        }
+        noteBusyWiFi(s)
+        defer { publishWidgetSnapshot() }
+        guard let p = previousStats else { previousStats = s; return }
+        let dt = s.time.timeIntervalSince(p.time)
+        // Shorter than half a second or longer than a couple of minutes is not a point.
+        guard dt >= 0.5, dt <= 120 else {
+            chartSegment += 1
+            previousStats = s
+            return
+        }
+        let busy = s.cpuBusy - p.cpuBusy
+        let idle = s.cpuIdle - p.cpuIdle
+        guard busy >= 0, idle >= 0 else {
+            chartSegment += 1
+            previousStats = s
+            return
+        }
+        func mbps(_ a: Int, _ b: Int) -> Double {
+            Double(a - b) * 8 / dt / 1_000_000
+        }
+        let speedKnown = s.rx[wan] != nil && p.rx[wan] != nil
         let vpnDown = mbps(s.rx["awg0"] ?? 0, p.rx["awg0"] ?? 0) + mbps(s.rx["awg1"] ?? 0, p.rx["awg1"] ?? 0)
         let vpnUp = mbps(s.tx["awg0"] ?? 0, p.tx["awg0"] ?? 0) + mbps(s.tx["awg1"] ?? 0, p.tx["awg1"] ?? 0)
-        let wanDown = mbps(s.rx["wan"] ?? 0, p.rx["wan"] ?? 0)
-        let wanUp = mbps(s.tx["wan"] ?? 0, p.tx["wan"] ?? 0)
-        let busy = Double(s.cpuBusy - p.cpuBusy)
-        let idle = Double(s.cpuIdle - p.cpuIdle)
-        let cpu = busy + idle > 0 ? busy / (busy + idle) * 100 : 0
+        let wanDown = speedKnown ? mbps(s.rx[wan] ?? 0, p.rx[wan] ?? 0) : 0
+        let wanUp = speedKnown ? mbps(s.tx[wan] ?? 0, p.tx[wan] ?? 0) : 0
+        let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
         let mem = s.memTotalKB > 0 ? Double(s.memTotalKB - s.memAvailKB) / Double(s.memTotalKB) * 100 : 0
         rates.append(RatePoint(
-            time: s.time,
-            vpnDown: vpnDown, vpnUp: vpnUp,
+            time: s.time, segment: chartSegment, speedKnown: speedKnown,
+            vpnDown: max(0, vpnDown), vpnUp: max(0, vpnUp),
             directDown: max(0, wanDown - vpnDown), directUp: max(0, wanUp - vpnUp),
             cpuPercent: cpu, memUsedPercent: mem, load1: s.load1, tempC: s.tempC, conns: s.conns
         ))
+        previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
-        publishWidgetSnapshot()
+    }
+
+    private func noteBusyWiFi(_ s: StatsSample) {
+        guard !s.wifiBusyMAC.isEmpty, s.wifiBusyRX + s.wifiBusyTX > 0 else {
+            busyWiFiLine = nil
+            return
+        }
+        let name = devices.first { $0.mac.lowercased() == s.wifiBusyMAC }?.displayName ?? s.wifiBusyMAC
+        busyWiFiLine = "\(name) · приём \(Format.bytes(s.wifiBusyRX)) / отдача \(Format.bytes(s.wifiBusyTX))"
     }
 
     func loadUsage() async {
@@ -417,13 +512,33 @@ public final class RouterService {
 
     private func startPolling() {
         stopPolling()
+        LocalAlerts.shared.requestOnce()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(20))
-                guard !Task.isCancelled, let self else { return }
-                if !self.isBusy { await self.refresh() }
+                guard let self else { return }
+                await self.pollHealth()
+                try? await Task.sleep(for: .seconds(10))
             }
         }
+        // Full status, with its pings and exit address, stays off the hot loop.
+        statusTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self, !self.isBusy else { continue }
+                await self.refresh()
+            }
+        }
+        #if os(iOS)
+        devicePollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.connection == .connected, !self.sceneInBackground {
+                    await self.loadSplit()
+                }
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        #endif
     }
 
     private func stopPolling() {
@@ -431,6 +546,10 @@ public final class RouterService {
         pollTask = nil
         statsTask?.cancel()
         statsTask = nil
+        statusTask?.cancel()
+        statusTask = nil
+        devicePollTask?.cancel()
+        devicePollTask = nil
     }
 
     // MARK: Discovery
@@ -450,15 +569,22 @@ public final class RouterService {
     func refresh() async {
         guard connection != .disconnected else { return }
         do {
-            let out = try await ssh.helper("status")
+            let out = try await ssh.helper("status", timeout: 25, lane: "health")
             status = RouterStatus.parse(out)
             lastRefresh = Date()
+            statusFromCache = false
             remember("status", out)
+            if let mode = pendingMode, let status {
+                modeApply = status.modeApply(for: mode)
+                if modeApply == .none { pendingMode = nil }
+            }
+            refreshCountry(status?.exitIP ?? "")
             if connection != .connected {
-                note(.info, "Связь с роутером восстановлена", "")
+                note(.info, "Связь с роутером есть", "")
             }
             connection = .connected
             pollFailures = 0
+            healthFailures = 0
             publishWidgetSnapshot()
         } catch {
             guard !(error is CancellationError) else { return }
@@ -472,6 +598,153 @@ public final class RouterService {
                 publishWidgetSnapshot()
             }
         }
+    }
+
+    /// Short reading: watchdog file, default route, handshake age, probe file. No ping.
+    func pollHealth() async {
+        guard connection != .disconnected else { return }
+        let generation = sessionID
+        do {
+            let out = try await ssh.helper("health", timeout: 8, lane: "health")
+            guard generation == sessionID else { return }
+            mergeHealth(out)
+            lastRefresh = Date()
+            statusFromCache = false
+            healthFailures = 0
+            if connection != .connected {
+                note(.info, "Связь с роутером есть", "")
+            }
+            connection = .connected
+            updateLinkNote()
+            publishWidgetSnapshot()
+            deliverAlerts()
+        } catch {
+            guard !(error is CancellationError), generation == sessionID else { return }
+            healthFailures += 1
+            if healthFailures >= 2 || status == nil {
+                let msg = friendly(error.localizedDescription)
+                if connection == .connected {
+                    note(.fail, "Не достучались до роутера", msg)
+                }
+                connection = .failed(msg)
+                linkNote = Self.unreachableNote
+                publishWidgetSnapshot()
+                deliverAlerts()
+            }
+        }
+    }
+
+    /// One health for a background refresh. A failed SSH stays silent: the caller checks the result.
+    public func runBackgroundHealth() async -> Bool {
+        if connection == .disconnected { await connect() }
+        guard connection == .connected else { return false }
+        let before = healthFailures
+        await pollHealth()
+        return connection == .connected && healthFailures <= before
+    }
+
+    private func mergeHealth(_ text: String) {
+        let h = RouterStatus.parse(text)
+        if status == nil {
+            status = h
+        } else {
+            status?.activePath = h.activePath
+            status?.forcedMode = h.forcedMode
+            status?.fullTunnel = h.fullTunnel
+            status?.defaultDevice = h.defaultDevice
+            status?.watchdogRunning = h.watchdogRunning
+            status?.probeAge = h.probeAge
+            status?.probeRUOK = h.probeRUOK
+            status?.probeRUAddress = h.probeRUAddress
+            status?.probeTunnel = h.probeTunnel
+            status?.probeTunnelOK = h.probeTunnelOK
+            if !h.hostname.isEmpty { status?.hostname = h.hostname }
+            var tunnels = status?.tunnels ?? []
+            for t in h.tunnels {
+                if let i = tunnels.firstIndex(where: { $0.id == t.id }) {
+                    let old = tunnels[i]
+                    tunnels[i] = TunnelStatus(
+                        id: t.id, role: old.role, present: t.present,
+                        endpoint: old.endpoint, address: old.address,
+                        handshakeAge: t.handshakeAge,
+                        probeOK: t.probeAnswered ? t.probeOK : old.probeOK,
+                        probeAnswered: t.probeAnswered || old.probeAnswered,
+                        pingMs: old.pingMs, rx: old.rx, tx: old.tx
+                    )
+                } else {
+                    tunnels.append(t)
+                }
+            }
+            status?.tunnels = tunnels
+        }
+        if let mode = pendingMode, let status {
+            modeApply = status.modeApply(for: mode)
+            if modeApply == .none { pendingMode = nil }
+        }
+        noteProbeStreaks()
+    }
+
+    private func noteProbeStreaks() {
+        guard let s = status, let age = s.probeAge, age >= 0, age <= 120 else { return }
+        if s.probeRUOK == false { badInternet += 1 }
+        else if s.probeRUOK == true { badInternet = 0 }
+        switch s.reading.shown {
+        case .tunnel(let id):
+            if s.tunnelProbePending(id) { break }
+            else if s.tunnelAlive(id) { badVPN = 0 }
+            else { badVPN += 1 }
+        case .direct:
+            badVPN = 0
+        case .unknown:
+            break
+        }
+    }
+
+    private func updateLinkNote() {
+        if badInternet >= 2, let s = status {
+            linkNote = "Роутер на связи, интернет нет (молчит \(s.probeRUAddress))"
+        } else if badVPN >= 2 {
+            linkNote = "Роутер на связи, VPN не отвечает"
+        } else {
+            linkNote = nil
+        }
+    }
+
+    private func deliverAlerts() {
+        let unknown = status?.reading.shown == HousePath.unknown
+        LocalAlerts.shared.consider(
+            internetDown: badInternet >= 2,
+            vpnDown: badVPN >= 2,
+            unreachable: healthFailures >= 2,
+            fromCache: statusFromCache,
+            pathUnknown: unknown && healthFailures < 2
+        )
+    }
+
+    private func refreshCountry(_ ip: String) {
+        guard ip != countryIP else { return }
+        countryIP = ip
+        exitCountryName = "страна неизвестна"
+        guard !ip.isEmpty else { publishWidgetSnapshot(); return }
+        if let cached = ExitCountry.cached(ip) {
+            exitCountryName = cached.name
+            return
+        }
+        countryTask?.cancel()
+        countryTask = Task { [weak self] in
+            guard let info = await ExitCountry.lookup(ip) else { return }
+            guard let self, self.countryIP == ip else { return }
+            self.exitCountryName = info.name
+            self.publishWidgetSnapshot()
+        }
+    }
+
+    private static var unreachableNote: String {
+        #if os(iOS)
+        "iPhone не достучался до роутера"
+        #else
+        "Мак не достучался до роутера"
+        #endif
     }
 
     // MARK: Split tunnel
@@ -504,7 +777,9 @@ public final class RouterService {
             await info
             guard generation == sessionID else { return }
             devices = LANDevice.parse(devText)
+            lanPorts = LANPort.parse(devText)
             devicesRefreshedAt = Date()
+            devicesConfirmed = true
             applyDomains(domText)
             remember("devices", devText)
             remember("domains", domText)
@@ -643,6 +918,10 @@ public final class RouterService {
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "они переоткроются уже по новому пути")
             }
+            await loadSplit(force: true)
+            guard let current = index(of: device), devices[current].bypass == on else {
+                throw SSHError.failed("Роутер не подтвердил исключение для \(device.ip).")
+            }
         }
         guard generation == sessionID else { return }
         if let current = index(of: device) { devices[current].bypass = ok ? on : device.bypass }
@@ -658,18 +937,21 @@ public final class RouterService {
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
-        _ = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится") {
+        var handshake = false
+        let ok = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится", celebrate: false) {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+                _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
             }
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
+            handshake = r.out.contains("handshake=1") || keyResult?.ok == true
             await loadKeys()
-            await refresh()
+            if connection != .disconnected { await pollHealth() }
         }
+        if ok { noteTunnelResult(iface, handshake: handshake, title: "Новая конфигурация для \(iface) из \(originalName)") }
     }
 
     /// Stores a config on the router without applying it to any tunnel.
@@ -698,16 +980,18 @@ public final class RouterService {
     /// Switches a tunnel to a config already stored on the router.
     func useKey(_ key: SavedKey, on iface: String) async {
         keyResult = nil
-        _ = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится") {
-            // Keep the current config retrievable before replacing it.
+        var handshake = false
+        let ok = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится", celebrate: false) {
             if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try? await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
+                _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
             }
             let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
+            handshake = out.contains("handshake=1") || keyResult?.ok == true
             await loadKeys()
-            await refresh()
+            if connection != .disconnected { await pollHealth() }
         }
+        if ok { noteTunnelResult(iface, handshake: handshake, title: "\(iface) ← «\(key.title)»") }
     }
 
     func deleteKey(_ key: SavedKey) async {
@@ -718,11 +1002,25 @@ public final class RouterService {
     }
 
     func restartTunnel(_ iface: String) async {
-        _ = await busy("Перезапуск \(iface)", "Перезапускаю туннель \(iface)…") {
+        var handshake = false
+        let ok = await busy("Перезапуск \(iface)", "Перезапускаю туннель \(iface)…", celebrate: false) {
             let out = try await ssh.helper("restart-tunnel", iface)
-            let age = Int(out.split(separator: "=").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? -1
-            note(.info, "\(iface) после перезапуска", age >= 0 && age < 180 ? "рукопожатие есть" : "рукопожатия пока нет")
-            await refresh()
+            handshake = out.contains("handshake=1")
+            if connection != .disconnected { await pollHealth() }
+        }
+        if ok { noteTunnelResult(iface, handshake: handshake, title: "Перезапуск \(iface)") }
+    }
+
+    private func noteTunnelResult(_ iface: String, handshake: Bool, title: String) {
+        if handshake {
+            note(.ok, title, "рукопожатие есть")
+            flashSuccess(title)
+        } else {
+            note(.info, "туннель поднят, рукопожатия ещё нет", iface)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                await self?.pollHealth()
+            }
         }
     }
 
@@ -735,6 +1033,10 @@ public final class RouterService {
             let out = try await ssh.helper("set-block", device.ip, device.mac.isEmpty ? "-" : device.mac, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {
                 note(.info, "Сброшено соединений устройства: \(n)", "")
+            }
+            await loadSplit(force: true)
+            guard let current = index(of: device), devices[current].blocked == on else {
+                throw SSHError.failed("Роутер не подтвердил блокировку для \(device.ip).")
             }
         }
         guard generation == sessionID, let current = index(of: device) else { return }
@@ -889,20 +1191,31 @@ public final class RouterService {
     }
 
     func setMode(_ mode: PathMode) async {
-        _ = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…") {
+        var settled = false
+        let ok = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…", celebrate: false) {
             let reply = try await ssh.helper("set-mode", mode.rawValue)
             guard Self.value("mode", in: reply) == mode.rawValue else {
                 throw SSHError.failed("Роутер не подтвердил применение режима. Обновите подключение и повторите попытку.")
             }
-            if mode == .full {
-                let state = Self.value("state", in: reply)
-                guard state == "awg0" || state == "awg1" else {
-                    throw SSHError.failed("Правила «Всё через VPN» применены, но VPN-туннель пока не активен. Проверьте состояние туннелей.")
-                }
-            }
             settings?.mode = mode
-            try? await Task.sleep(for: .seconds(2))
-            await refresh()
+            if status == nil { status = RouterStatus.parse(reply) }
+            if let state = Self.value("state", in: reply) { status?.activePath = state }
+            pendingMode = mode
+            if connection != .disconnected { await pollHealth() }
+            if let status {
+                modeApply = status.modeApply(for: mode)
+                settled = modeApply == .none
+                if settled { pendingMode = nil }
+            }
+        }
+        guard ok else { return }
+        if settled {
+            note(.ok, "Режим: \(mode.title)", "")
+            flashSuccess("Режим: \(mode.title)")
+        } else if modeApply == .recordedTunnelIdle {
+            note(.info, "режим записан, туннель не активен", mode.title)
+        } else {
+            note(.info, "применяю режим", mode.title)
         }
     }
 
@@ -1002,11 +1315,21 @@ public final class RouterService {
     }
 
     func setWatchdogEnabled(_ on: Bool) async {
-        _ = await busy(on ? "Сторож включён" : "Сторож выключен", on ? "Включаю сторож…" : "Выключаю сторож…") {
-            _ = try await ssh.helper("set-watchdog", on ? "on" : "off")
-            try? await Task.sleep(for: .seconds(1))
+        let title = on ? "Сторож включён" : "Сторож выключен"
+        let ok = await busy(title, on ? "Включаю сторож…" : "Выключаю сторож…", celebrate: false) {
+            let out = try await ssh.helper("set-watchdog", on ? "on" : "off")
+            guard Self.value("watchdog", in: out) == (on ? "1" : "0") else {
+                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
+            }
+            if connection != .disconnected { await pollHealth() }
             await loadSettings(force: true)
-            await refresh()
+            if let running = status?.watchdogRunning, running != on {
+                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
+            }
+        }
+        if ok {
+            note(.ok, title, "")
+            flashSuccess(title)
         }
     }
 
@@ -1273,10 +1596,15 @@ public final class RouterService {
     /// Wraps a router action: shows the busy banner, records the outcome in the
     /// activity log, flashes a success toast. Returns whether it succeeded.
     @discardableResult
-    private func busy(_ title: String, _ text: String, _ work: () async throws -> Void) async -> Bool {
+    private func busy(_ title: String, _ text: String, celebrate: Bool = true, _ work: () async throws -> Void) async -> Bool {
         let generation = sessionID
         guard RouterOperation.session == nil || RouterOperation.session == generation else { return false }
-        guard !isBusy else { return false }
+        guard !isBusy else {
+            let msg = "уже выполняется другая команда"
+            lastError = msg
+            note(.fail, title, msg)
+            return false
+        }
         isBusy = true
         busyText = text
         lastError = nil
@@ -1285,9 +1613,11 @@ public final class RouterService {
         do {
             try await RouterOperation.$session.withValue(generation) { try await work() }
             guard generation == sessionID else { return false }
-            let ms = Int(Date().timeIntervalSince(started) * 1000)
-            note(.ok, title, "выполнено за \(ms < 1000 ? "\(ms) мс" : String(format: "%.1f с", Double(ms) / 1000))")
-            flashSuccess(title)
+            if celebrate {
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                note(.ok, title, "выполнено за \(ms < 1000 ? "\(ms) мс" : String(format: "%.1f с", Double(ms) / 1000))")
+                flashSuccess(title)
+            }
             return true
         } catch {
             fail(title, error)

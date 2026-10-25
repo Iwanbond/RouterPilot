@@ -20,6 +20,7 @@ struct SystemView: View {
                         RouterIdentityCard(settings: s)
                         DeviceInfoCard(settings: s)
                     }
+                    LocalAlertsCard()
                     #if os(macOS)
                     HStack(alignment: .top, spacing: 16) {
                         AdminCard(settings: s)
@@ -43,6 +44,32 @@ struct SystemView: View {
             }
         }
         .loadWhenConnected { await service.loadSettings() }
+    }
+}
+
+/// Local internet and VPN alerts. The iPhone line does not promise background delivery.
+struct LocalAlertsCard: View {
+    @State private var on = LocalAlerts.shared.enabled
+
+    var body: some View {
+        Card(title: "Уведомления") {
+            Toggle("Сообщать об интернете и VPN", isOn: Binding(
+                get: { on },
+                set: { value in
+                    on = value
+                    LocalAlerts.shared.enabled = value
+                    if value { LocalAlerts.shared.requestOnce() }
+                }
+            ))
+            .accessibilityIdentifier("alerts.enabled")
+            #if os(iOS)
+            Text("iPhone сообщает, только пока приложение открыто или если система сама дала короткий фон. В кармане вне дома уведомления не обещаны.")
+                .font(.caption).foregroundStyle(.secondary)
+            #else
+            Text("Мак сообщает, пока приложение запущено, в том числе из строки меню. Если Мак не видит роутер, текст будет «Мак не видит роутер», а не пропадание интернета.")
+                .font(.caption).foregroundStyle(.secondary)
+            #endif
+        }
     }
 }
 

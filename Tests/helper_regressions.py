@@ -54,7 +54,30 @@ elif name=='nft':
     if args[:5]==['list','chain','netdev','pilot_ctl','up']:
         print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
     if args==['-f','-']: sys.stdin.read()
-elif name=='ip' and args[:2]==['route','show']: print('default via 192.0.2.254 dev wan')
+elif name=='ifup':
+    if os.environ.get('IFUP_FAIL'):
+        sys.stderr.write('ifup failed\\n'); sys.exit(1)
+    iface=args[0] if args else ''
+    if iface: (root/'sys-net'/iface).mkdir(parents=True, exist_ok=True)
+    sys.exit(0)
+elif name=='ip':
+    if args[:2]==['route','show']:
+        print('default via 192.0.2.254 dev wan'); sys.exit(0)
+    if args[:2]==['rule','add']:
+        if os.environ.get('IP_RULE_FAIL'):
+            sys.stderr.write('ip rule refused\\n'); sys.exit(1)
+        rules=root/'ip-rules'
+        rules.write_text((rules.read_text() if rules.exists() else '')+' '.join(args)+'\\n')
+        sys.exit(0)
+    if args[:2]==['rule','show']:
+        text=(root/'ip-rules').read_text() if (root/'ip-rules').exists() else ''
+        for line in text.splitlines():
+            parts=line.split()
+            if 'from' in parts:
+                print('from %s lookup 200'%parts[parts.index('from')+1])
+        sys.exit(0)
+    if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
+        sys.exit(0)
 '''
 
 
@@ -81,7 +104,8 @@ class HelperTests(unittest.TestCase):
                       '/opt/zapret2':str(self.root/'zapret'),'/etc/nftables.d':str(self.root/'nftables'),
                       '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
                       '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
-                      '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active')}
+                      '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active'),
+                      '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -218,6 +242,38 @@ class HelperTests(unittest.TestCase):
         self.assertIn('\tMSK-3\t-',(self.router/'device-rules').read_text())
         self.env['TEST_NOW']='2026-10-23T19:30:00+00:00'
         self.assertIn('|cutoff|-|MSK-3',self.run_helper('ctl-list').stdout)
+
+    def assert_no_success(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        text=result.stdout
+        self.assertNotIn('ok', text)
+        self.assertNotIn('bypass=', text)
+        self.assertNotIn('watchdog=1', text)
+        self.assertNotIn('handshake=1', text)
+
+    def test_missing_bypass_file_is_not_success(self):
+        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
+        self.assert_no_success(result)
+        self.assertIn('bypass file missing', result.stderr)
+
+    def test_ip_rule_refusal_is_not_success(self):
+        path=self.root/'hotplug'/'iface'
+        path.mkdir(parents=True)
+        (path/'30-pc-bypass').write_text('BYPASS_IPS=""\n')
+        self.env['IP_RULE_FAIL']='1'
+        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
+        self.assert_no_success(result)
+
+    def test_watchdog_init_refusal_is_not_success(self):
+        (self.root/'services'/'vpnfailover').write_text('#!/bin/sh\nexit 1\n')
+        result=self.run_helper('set-watchdog','on',ok=False)
+        self.assert_no_success(result)
+
+    def test_ifup_nonzero_is_not_success(self):
+        self.env['IFUP_FAIL']='1'
+        result=self.run_helper('restart-tunnel','awg0',ok=False)
+        self.assert_no_success(result)
+        self.assertIn('ifup', result.stderr)
 
 
 if __name__=='__main__':

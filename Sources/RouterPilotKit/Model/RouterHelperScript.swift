@@ -28,7 +28,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
 			: ;;
 		*)
 			case "$CMD" in
@@ -690,8 +690,13 @@ write_block_nft() {
 		echo "add rule inet fw4 pilot_block $R1"
 		echo "add rule inet fw4 pilot_block $R2"
 	} > $T
-	nft -f $T 2>/dev/null || fw4 reload >/dev/null 2>&1
+	if ! nft -f $T; then
+		rm -f $T
+		echo "nft rejected the block rules" >&2
+		return 1
+	fi
 	rm -f $T
+	return 0
 }
 
 # Mode "everything through VPN": runs after the RU / direct / mail marking
@@ -788,6 +793,20 @@ root_has_password() {
 	return 0
 }
 
+# Cron cannot run faster than a minute, so three staggered lines cover ~20 s.
+ensure_probe_cron() {
+	touch $CRON
+	grep -q '# pilot-probe' $CRON 2>/dev/null && return 0
+	echo '* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+	echo '* * * * * sleep 20; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+	echo '* * * * * sleep 40; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+	/etc/init.d/cron restart >/dev/null 2>&1
+}
+
+watchdog_count() {
+	ps w 2>/dev/null | grep -c '[f]ailover.sh' || true
+}
+
 case "$CMD" in
 
 stats)
@@ -799,14 +818,94 @@ stats)
 	awk '/MemTotal/{print "mem_total_kb=" $2} /MemAvailable/{print "mem_avail_kb=" $2}' /proc/meminfo
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "conns=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"
-	for i in wan awg0 awg1 br-lan; do
+	wan_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+	echo "wan_dev=$wan_dev"
+	for i in wan awg0 awg1 br-lan $wan_dev; do
+		[ -n "$i" ] || continue
 		[ -d /sys/class/net/$i ] || continue
 		echo "if_${i}_rx=$(cat /sys/class/net/$i/statistics/rx_bytes)"
 		echo "if_${i}_tx=$(cat /sys/class/net/$i/statistics/tx_bytes)"
 	done
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
-	echo "clients=$(awk 'NF>=3' /tmp/dhcp.leases 2>/dev/null | wc -l)"
-	echo "wifi_clients=$(for p in phy0-ap0 phy1-ap0; do iwinfo $p assoclist 2>/dev/null | grep -c dBm; done | awk '{s+=$1} END{print s+0}')"
+	# Wi‑Fi station whose byte increase since the previous stats is strictly
+	# ahead of the next station. Cable has no per-device counter here.
+	prev=/tmp/pilot-wifi-prev
+	cur=/tmp/pilot-wifi-cur
+	: > $cur
+	for d in /sys/class/net/phy*-ap* /sys/class/net/wlan*; do
+		[ -d "$d" ] || continue
+		iw dev "${d##*/}" station dump 2>/dev/null | awk '
+			/^Station/ { mac=tolower($2); rx=""; tx="" }
+			/rx bytes:/ { rx=$3 }
+			/tx bytes:/ { tx=$3; if (mac != "") printf "%s %s %s\n", mac, rx+0, tx+0 }
+		' >> $cur
+	done
+	if [ -s "$prev" ] && [ -s "$cur" ]; then
+		awk '
+			NR==FNR { prx[$1]=$2+0; ptx[$1]=$3+0; next }
+			{
+				drx=$2+0-prx[$1]; dtx=$3+0-ptx[$1]
+				if (drx<0) drx=0
+				if (dtx<0) dtx=0
+				sum=drx+dtx
+				if (sum > best) { second=best; best=sum; bmac=$1; brx=drx; btx=dtx }
+				else if (sum > second) second=sum
+			}
+			END { if (best > 0 && best > second) printf "wifi_busy_mac=%s\nwifi_busy_rx=%d\nwifi_busy_tx=%d\n", bmac, brx, btx }
+		' "$prev" "$cur"
+	fi
+	mv -f "$cur" "$prev" 2>/dev/null
+	;;
+
+health)
+	# Local files and counters only. No ping and no curl: this has to finish in about a second.
+	ensure_probe_cron
+	echo "hostname=$(uci -q get system.@system[0].hostname)"
+	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
+	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
+	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
+	echo "watchdog=$(watchdog_count)"
+	now=$(date +%s)
+	for d in awg0 awg1; do
+		if [ -d /sys/class/net/$d ]; then
+			echo "${d}_present=1"
+			hs=$(awg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then echo "${d}_hs_age=$((now - hs))"; else echo "${d}_hs_age=-1"; fi
+		else
+			echo "${d}_present=0"
+			echo "${d}_hs_age=-1"
+		fi
+	done
+	if [ -f /tmp/pilot-probe ]; then
+		age=$((now - $(date -r /tmp/pilot-probe +%s 2>/dev/null || echo 0)))
+		echo "probe_age=$age"
+		cat /tmp/pilot-probe
+	else
+		echo "probe_age=-1"
+	fi
+	;;
+
+probe)
+	# One tunnel probe when the active path is a tunnel, and one to 77.88.8.8.
+	# SSH does not wait for this; cron runs it every 20 seconds.
+	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	ru=0
+	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && ru=1
+	tun=""; tok=""
+	case "$dev" in
+		awg0|awg1)
+			tun=$dev
+			ping -c 1 -W 2 -I "$dev" 9.9.9.9 >/dev/null 2>&1 && tok=1 || tok=0
+			;;
+	esac
+	tmp=/tmp/pilot-probe.$$
+	{
+		echo "probe_ru=$ru"
+		echo "probe_ru_addr=77.88.8.8"
+		echo "probe_tunnel=$tun"
+		echo "probe_tunnel_ok=$tok"
+	} > "$tmp" && mv "$tmp" /tmp/pilot-probe
 	;;
 
 status)
@@ -857,7 +956,10 @@ status)
 	fi
 	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && echo ru_probe=1 || echo ru_probe=0
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
-	[ -z "$dev" ] && dev=awg0
+	# An empty watchdog file is an unknown path. Do not pretend it is awg0.
+	if [ -z "$dev" ]; then
+		echo "exit_ip="
+	else
 	# The exit address only changes with the path or the tunnel's server;
 	# polling ifconfig.me every 20 s would cost a second on each status.
 	key="$dev|$(uci -q get network.${dev}_peer.endpoint_host)"
@@ -874,9 +976,19 @@ status)
 		case "$eip" in *[!0-9a-f.:]*|"") eip="" ;; *) echo "$key $now $eip" > /tmp/pilot-exitip ;; esac
 	fi
 	echo "exit_ip=$eip"
+	fi
 	;;
 
 devices)
+	# port|<name>|<link mbit> for each bridge port that is not Wi‑Fi.
+	for p in /sys/class/net/br-lan/brif/*; do
+		[ -e "$p" ] || continue
+		name=${p##*/}
+		case "$name" in phy*|wlan*) continue ;; esac
+		spd=$(cat /sys/class/net/$name/speed 2>/dev/null)
+		case "$spd" in ""|-*|*[!0-9]*) spd=0 ;; esac
+		echo "port|$name|$spd"
+	done
 	# One line per device:
 	# ip|mac|host|bypass|blocked|online|alias|static|mdns|link|connected_s|signal|blockby|iface|rate
 	#   host    name the device sent with its DHCP request
@@ -936,15 +1048,19 @@ devices)
 			next
 		}
 		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; wi[$2]=$6; wr[$2]=$7; live[$2]=1; next }
-		$1=="F" { fp[$3]=$2; live[$3]=1; next }
+		$1=="F" { fp[$3]=$2; live[$3]=1; add($3); next }
 		$1=="A" { alias[$2]=$3; next }
 		$1=="M" { mdns[$2]=$3; next }
 		END {
 			for (i=1; i<=n; i++) {
 				m=order[i]
 				ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : sip[m])
-				if (ip == "" || (ip in used)) continue
-				used[ip]=1
+				if (ip != "" && (ip in used)) continue
+				if (ip == "") {
+					if (!(m in fp)) continue
+					p0=port[fp[m]]
+					if (p0 ~ /^(phy|wlan)/ || p0 == "") continue
+				} else used[ip]=1
 				link=""; ifc=""; rate=""
 				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2"); ifc=wi[m]; rate=wr[m] }
 				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) { link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] } }
@@ -1172,8 +1288,21 @@ set-block)
 		mv $BLOCK_MACS.tmp $BLOCK_MACS
 	fi
 	mv $BLOCK_LIST.tmp $BLOCK_LIST
-	write_block_nft
-	echo "ok dropped=$(drop_flows $ip)"
+	write_block_nft || exit 1
+	if [ "$mode" = on ]; then
+		if [ -n "$mac" ]; then
+			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 || { echo "block set does not contain $mac" >&2; exit 1; }
+		else
+			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 || { echo "block set does not contain $ip" >&2; exit 1; }
+		fi
+	else
+		if [ -n "$mac" ]; then
+			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 && { echo "block set still contains $mac" >&2; exit 1; }
+		else
+			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 && { echo "block set still contains $ip" >&2; exit 1; }
+		fi
+	fi
+	echo "blocked=$mode dropped=$(drop_flows $ip)"
 	;;
 
 migrate-block)
@@ -1307,15 +1436,30 @@ set-bypass)
 	case "$ip" in
 		*[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;;
 	esac
+	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
+	[ -f "$F" ] || { echo "bypass file missing" >&2; exit 1; }
+	grep -q '^BYPASS_IPS="' "$F" || { echo "BYPASS_IPS line missing" >&2; exit 1; }
 	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
 	NEW=""
 	for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
 	[ "$mode" = on ] && NEW="$NEW$ip "
-	sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F
+	sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F || { echo "could not write bypass file" >&2; exit 1; }
+	BY2=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
+	case " $BY2 " in
+		*" $ip "*) in_file=1 ;;
+		*) in_file=0 ;;
+	esac
+	if [ "$mode" = on ] && [ "$in_file" != 1 ]; then echo "bypass file does not contain $ip" >&2; exit 1; fi
+	if [ "$mode" = off ] && [ "$in_file" != 0 ]; then echo "bypass file still contains $ip" >&2; exit 1; fi
 	ip rule del from $ip/32 table 200 2>/dev/null
-	[ "$mode" = on ] && ip rule add from $ip/32 table 200 priority 100
+	if [ "$mode" = on ]; then
+		ip rule add from $ip/32 table 200 priority 100 || { echo "ip rule add failed" >&2; exit 1; }
+	fi
+	if ip rule show 2>/dev/null | grep -q "from $ip/32 "; then has_rule=1; else has_rule=0; fi
+	if [ "$mode" = on ] && [ "$has_rule" != 1 ]; then echo "ip rule missing for $ip" >&2; exit 1; fi
+	if [ "$mode" = off ] && [ "$has_rule" != 0 ]; then echo "ip rule still present for $ip" >&2; exit 1; fi
 	ip route flush cache 2>/dev/null
-	echo "ok dropped=$(drop_flows $ip)"
+	echo "bypass=$mode dropped=$(drop_flows $ip)"
 	;;
 
 domains)
@@ -1503,12 +1647,14 @@ apply-key)
 	GW=$(ip route show table main | awk '/via/ && /wan/ {print $3; exit}')
 	[ -n "$GW" ] && ip route replace "$EP_HOST/32" via "$GW" dev wan
 	ifdown $IF
-	ifup $IF
-	sleep 8
+	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	[ -d /sys/class/net/$IF ] || { echo "interface $IF did not come up" >&2; exit 1; }
 	/etc/vpnsplit/tunnel-routes.sh
 	now=$(date +%s)
 	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then echo "hs_age=$((now - hs))"; else echo "hs_age=-1"; fi
+	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
+	echo "hs_age=$age"
+	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
 	echo "endpoint=$EP_HOST:$EP_PORT"
 	echo "address=$ADDR"
 	;;
@@ -1584,11 +1730,16 @@ delete-key)
 restart-tunnel)
 	IF=$1
 	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
-	ifdown $IF; sleep 1; ifup $IF; sleep 6
+	ifdown $IF
+	sleep 1
+	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	[ -d /sys/class/net/$IF ] || { echo "interface $IF did not come up" >&2; exit 1; }
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
 	now=$(date +%s)
 	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then echo "hs_age=$((now - hs))"; else echo "hs_age=-1"; fi
+	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
+	echo "hs_age=$age"
+	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
 	;;
 
 usage)
@@ -1605,8 +1756,10 @@ journal)
 	;;
 
 restart-watchdog)
-	/etc/init.d/vpnfailover restart
-	echo ok
+	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
+	n=$(watchdog_count)
+	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
+	echo "watchdog=$n"
 	;;
 
 # ---- settings -------------------------------------------------------------
@@ -1857,8 +2010,10 @@ set-watchdog-params)
 	mkdir -p /root/pilot-backups
 	cp $F /root/pilot-backups/failover.sh.$(date +%Y%m%d-%H%M%S)
 	sed -i "s/^INTERVAL=[0-9]*/INTERVAL=$iv/; s/^FAILS_NEEDED=[0-9]*/FAILS_NEEDED=$fl/; s/^OK_NEEDED=[0-9]*/OK_NEEDED=$ok/" $F
-	/etc/init.d/vpnfailover restart
-	echo ok
+	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
+	n=$(watchdog_count)
+	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
+	echo "watchdog=$n"
 	;;
 
 set-reboot-schedule)
@@ -1974,12 +2129,19 @@ set-mode)
 	esac
 	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	if [ "$before" != "$after" ]; then
-		/etc/init.d/vpnfailover restart || exit 1
-		sleep 3
+		/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
+		n=$(watchdog_count)
+		[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
 	fi
-	# Confirm policy separately from watchdog convergence / actual site traffic.
+	if [ "$m" = full ]; then
+		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 || { echo "full vpn chain missing" >&2; exit 1; }
+		[ -f "$FULL_NFT" ] || { echo "full vpn config missing" >&2; exit 1; }
+	fi
+	# mode= is the policy. state= may still be the previous path: the watchdog
+	# writes the file on its own cycle, and that is not a failed command.
 	echo "mode=$m"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
+	echo "watchdog=$(watchdog_count)"
 	;;
 
 set-wifi)
@@ -2066,11 +2228,22 @@ set-timezone)
 
 set-watchdog)
 	case "$1" in
-		on) /etc/init.d/vpnfailover enable; /etc/init.d/vpnfailover start ;;
-		off) /etc/init.d/vpnfailover stop; /etc/init.d/vpnfailover disable ;;
+		on)
+			/etc/init.d/vpnfailover enable || { echo "watchdog enable failed" >&2; exit 1; }
+			/etc/init.d/vpnfailover start || { echo "watchdog start failed" >&2; exit 1; }
+			n=$(watchdog_count)
+			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
+			echo "watchdog=1"
+			;;
+		off)
+			/etc/init.d/vpnfailover stop || { echo "watchdog stop failed" >&2; exit 1; }
+			/etc/init.d/vpnfailover disable || { echo "watchdog disable failed" >&2; exit 1; }
+			n=$(watchdog_count)
+			[ "${n:-0}" -eq 0 ] || { echo "watchdog still running" >&2; exit 1; }
+			echo "watchdog=0"
+			;;
 		*) echo "on or off" >&2; exit 1 ;;
 	esac
-	echo ok
 	;;
 
 restart-wifi)

@@ -1,0 +1,56 @@
+#if os(macOS)
+import SwiftUI
+import AppKit
+
+/// Menu-bar glance. The process keeps polling after the window closes.
+public struct MenuBarStatus: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.openWindow) private var openWindow
+    public let loginNote: String?
+
+    public init(loginNote: String?) {
+        self.loginNote = loginNote
+    }
+
+    private var applicationsNote: String? {
+        guard !Bundle.main.bundleURL.path.hasPrefix("/Applications/") else { return nil }
+        return "Автозапуск доступен, когда приложение лежит в /Applications."
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let status = service.status {
+                Text(status.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                Text(status.cardPathLine(modeApply: service.modeApply))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text("в сети \(service.onlineCountText)")
+                    .font(.callout)
+                if service.statusFromCache {
+                    Text("из кэша, роутер ещё не подтвердил")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if let note = service.linkNote {
+                    Text(note).font(.caption).foregroundStyle(.orange)
+                }
+            } else {
+                Text("Нет данных").foregroundStyle(.secondary)
+            }
+            if let note = loginNote ?? applicationsNote {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("Открыть окно") {
+                    openWindow(id: "main")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                Spacer()
+                Button("Выйти") { NSApp.terminate(nil) }
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+}
+#endif

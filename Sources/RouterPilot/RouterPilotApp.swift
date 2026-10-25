@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 import RouterPilotKit
 
 @main
@@ -8,7 +9,7 @@ struct RouterPilotApp: App {
     @State private var service = RouterService()
 
     var body: some Scene {
-        WindowGroup("RouterPilot") {
+        WindowGroup(id: "main") {
             ContentView()
                 .environment(service)
                 .frame(minWidth: 980, minHeight: 560)
@@ -32,18 +33,41 @@ struct RouterPilotApp: App {
                 }
             }
         }
+
+        MenuBarExtra("RouterPilot", systemImage: "wifi.router") {
+            MenuBarStatus(loginNote: LoginItem.note)
+                .environment(service)
+                .task { await service.start() }
+        }
+        .menuBarExtraStyle(.window)
     }
 
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
+}
+
+enum LoginItem {
+    static var note: String?
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        let path = Bundle.main.bundleURL.path
+        guard path.hasPrefix("/Applications/") else {
+            LoginItem.note = "Автозапуск доступен, когда приложение лежит в /Applications."
+            return
+        }
+        do {
+            if SMAppService.mainApp.status == .notRegistered {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            LoginItem.note = "Автозапуск не включился. Положите приложение в /Applications."
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
 }

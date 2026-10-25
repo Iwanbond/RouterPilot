@@ -12,75 +12,24 @@ struct SpeedChart: View {
         let last = service.rates.last
         Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(last))") {
             SpeedFilterPicker(filter: $filter)
-            if service.rates.count < 2 {
+            if let missing = service.missingInterfaceCounter {
+                Text("нет счётчика интерфейса \(missing)")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80)
+            } else if service.rates.filter(\.speedKnown).count < 2 {
                 waiting
             } else {
-                Chart {
-                    ForEach(service.rates) { p in
-                        switch filter {
-                        case .all:
-                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnDown), series: .value("Поток", "VPN ↓"))
-                                .foregroundStyle(by: .value("Поток", "VPN ↓"))
-                                .interpolationMethod(.monotone)
-                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.directDown), series: .value("Поток", "Напрямую ↓"))
-                                .foregroundStyle(by: .value("Поток", "Напрямую ↓"))
-                                .interpolationMethod(.monotone)
-                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -(p.vpnUp + p.directUp)), series: .value("Поток", "Отдача ↑"))
-                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
-                                .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.2))
-                        case .vpn:
-                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnDown), series: .value("Поток", "VPN ↓"))
-                                .foregroundStyle(by: .value("Поток", "VPN ↓"))
-                                .interpolationMethod(.monotone)
-                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -p.vpnUp), series: .value("Поток", "Отдача ↑"))
-                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
-                                .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.2))
-                        case .direct:
-                            AreaMark(x: .value("Время", p.time), y: .value("Мбит/с", p.directDown), series: .value("Поток", "Напрямую ↓"))
-                                .foregroundStyle(by: .value("Поток", "Напрямую ↓"))
-                                .interpolationMethod(.monotone)
-                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", -p.directUp), series: .value("Поток", "Отдача ↑"))
-                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
-                                .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.2))
-                        case .upload:
-                            LineMark(x: .value("Время", p.time), y: .value("Мбит/с", p.vpnUp + p.directUp), series: .value("Поток", "Отдача ↑"))
-                                .foregroundStyle(by: .value("Поток", "Отдача ↑"))
-                                .interpolationMethod(.monotone)
-                                .lineStyle(StrokeStyle(lineWidth: 1.5))
-                        }
-                    }
+                VStack(spacing: 8) {
+                    speedRow("Приём", points: service.rates, up: false)
+                    speedRow("Отдача", points: service.rates, up: true)
                 }
-                .chartForegroundStyleScale([
-                    "VPN ↓": Color.green.opacity(0.75),
-                    "Напрямую ↓": Color.orange.opacity(0.7),
-                    "Отдача ↑": Color.blue,
-                ])
-                .chartYAxis {
-                    AxisMarks(position: .leading) { v in
-                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel {
-                            if let d = v.as(Double.self) { Text(Format.mbit(abs(d))).font(.caption2) }
-                        }
-                    }
-                }
-                .chartXAxis {
-                    AxisMarks(values: .stride(by: .minute, count: 2)) { _ in
-                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel(format: .dateTime.hour().minute(), centered: false)
-                    }
-                }
-                .chartLegend(compact ? .hidden : .automatic)
-                .chartLegend(position: .top, alignment: .leading)
-                .chartPlotStyle { $0.background(.clear) }
-                .frame(height: compact ? 150 : 170)
                 let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
                 let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
-                let note = Text(compact ? "Приём — вверх, отдача — вниз. Раз в 3 с." : "Приём — вверх, отдача — вниз. Обновляется каждые 3 с.")
+                let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
                     .font(.caption).foregroundStyle(.secondary)
-                if filter == .all || filter == .vpn || filter == .direct {
+                if filter == .upload {
+                    note
+                } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 16) {
                             if filter != .direct { vpn }
@@ -93,10 +42,46 @@ struct SpeedChart: View {
                             note
                         }
                     }
-                } else {
-                    note
                 }
             }
+        }
+    }
+
+    private func speedRow(_ title: String, points: [RatePoint], up: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Chart {
+                ForEach(points.filter(\.speedKnown)) { p in
+                    let value = up ? filter.up(p) : filter.down(p)
+                    LineMark(
+                        x: .value("Время", p.time),
+                        y: .value("Мбит/с", value),
+                        series: .value("Отрезок", p.segment)
+                    )
+                    .foregroundStyle(up ? Color.blue : Color.green)
+                    .interpolationMethod(.monotone)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading) { v in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) { Text(Format.mbit(d)).font(.caption2) }
+                    }
+                }
+            }
+            .chartXAxis { timeAxis(points) }
+            .chartPlotStyle { $0.background(.clear) }
+            .frame(height: compact ? 70 : 80)
+        }
+    }
+
+    private func timeAxis(_ points: [RatePoint]) -> some AxisContent {
+        let span = points.last.map { $0.time.timeIntervalSince(points.first?.time ?? $0.time) } ?? 0
+        let short = span < 120
+        return AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+            AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute(), centered: false)
         }
     }
 
@@ -153,10 +138,10 @@ struct LoadChart: View {
             } else {
                 Chart {
                     ForEach(service.rates) { p in
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent), series: .value("Что", "Процессор"))
+                        LineMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent), series: .value("Что", "Процессор \(p.segment)"))
                             .foregroundStyle(by: .value("Что", "Процессор"))
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent), series: .value("Что", "Память"))
+                        LineMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent), series: .value("Что", "Память \(p.segment)"))
                             .foregroundStyle(by: .value("Что", "Память"))
                             .interpolationMethod(.monotone)
                     }
@@ -172,9 +157,11 @@ struct LoadChart: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: .minute, count: 2)) { _ in
+                    let span = service.rates.last.map { $0.time.timeIntervalSince(service.rates.first?.time ?? $0.time) } ?? 0
+                    let short = span < 120
+                    AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
                         AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel(format: .dateTime.hour().minute())
+                        AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute())
                     }
                 }
                 .chartLegend(position: .top, alignment: .leading)
@@ -183,7 +170,7 @@ struct LoadChart: View {
                 let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
                 let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
                 let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—")
-                let clients = stat("Устройств", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+                let clients = stat("В сети", service.onlineCountText)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { load; temp; conns; clients; Spacer() }
                     Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
@@ -207,6 +194,7 @@ struct LoadChart: View {
 struct UsageChart: View {
     @Environment(RouterService.self) private var service
     @State private var range = 0   // 0 = 7 days, 1 = 30 days, 2 = months
+    @State private var selected: String?
 
     var body: some View {
         Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
@@ -238,7 +226,9 @@ struct UsageChart: View {
                             y: .value("Байт", r.bytes)
                         )
                         .foregroundStyle(by: .value("Путь", r.kind))
+                        .opacity(selected == nil || selected == r.label ? 1 : 0.35)
                     }
+                    .chartXSelection(value: $selected)
                     .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
                     .chartYAxis {
                         AxisMarks(position: .leading) { v in
@@ -251,6 +241,7 @@ struct UsageChart: View {
                     .chartLegend(position: .top, alignment: .leading)
                     .chartPlotStyle { $0.background(.clear) }
                     .frame(height: 170)
+                    dayLine(u)
                 }
                 totals(u)
             } else {
@@ -273,7 +264,8 @@ struct UsageChart: View {
 
     private func series(_ u: UsageReport) -> [Row] {
         let monthly = range == 2
-        let wan = (monthly ? u.monthly["wan"] : u.daily["wan"]) ?? []
+        let wanName = service.providerInterface
+        let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
         let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
         let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
         let keep = range == 0 ? 7 : (range == 1 ? 30 : 12)
@@ -292,8 +284,41 @@ struct UsageChart: View {
         return out
     }
 
+    @ViewBuilder
+    private func dayLine(_ u: UsageReport) -> some View {
+        let monthly = range == 2
+        let wanName = service.providerInterface
+        let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
+        let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
+        let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
+        let keep = range == 0 ? 7 : (range == 1 ? 30 : 12)
+        let periods = Array(wan.suffix(keep))
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = monthly ? "LLL yy" : "d.MM"
+        if let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) {
+            let a0row = a0.first { $0.date == p.date }
+            let a1row = a1.first { $0.date == p.date }
+            let tunnelCounted = a0row != nil || a1row != nil
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sel).font(.caption.weight(.semibold))
+                if tunnelCounted {
+                    let vpn = (a0row?.total ?? 0) + (a1row?.total ?? 0)
+                    let direct = max(0, p.total - vpn)
+                    Text("VPN \(Format.bytes(vpn)) · напрямую \(Format.bytes(direct)) · сумма \(Format.bytes(p.total))")
+                        .font(.caption.monospacedDigit())
+                } else {
+                    Text("туннель за этот день не посчитан · сумма \(Format.bytes(p.total))")
+                        .font(.caption)
+                }
+            }
+            .foregroundStyle(.secondary)
+        }
+    }
+
     private func totals(_ u: UsageReport) -> some View {
-        let wan = u.totals["wan"] ?? (0, 0)
+        let wanName = service.providerInterface
+        let wan = u.totals[wanName] ?? (0, 0)
         let a0 = u.totals["awg0"] ?? (0, 0)
         let a1 = u.totals["awg1"] ?? (0, 0)
         let vpn = (rx: a0.rx + a1.rx, tx: a0.tx + a1.tx)
