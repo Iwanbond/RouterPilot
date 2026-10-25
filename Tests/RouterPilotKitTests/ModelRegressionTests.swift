@@ -79,7 +79,7 @@ final class ModelRegressionTests: XCTestCase {
         device = LANDevice(ip: device.ip, mac: device.mac, bypass: false, blocked: false, online: true)
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: full, modeApply: .none),
-            "почти всё через VPN; напрямую почта, список „Напрямую“ и чужие исключения"
+            "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств"
         )
         let direct = RouterStatus.parse("state=wan\n")
         XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")

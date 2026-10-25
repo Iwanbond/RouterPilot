@@ -272,7 +272,7 @@ struct KeysView: View {
 
     private var placeholderTunnels: [TunnelStatus] {
         [("awg0", "Основной"), ("awg1", "Запасной")].map {
-            TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, pingMs: nil, rx: "", tx: "")
+            TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
         }
     }
 }

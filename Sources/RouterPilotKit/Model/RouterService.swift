@@ -445,8 +445,12 @@ public final class RouterService {
         } else if !s.state.isEmpty {
             status?.activePath = s.state
         }
-        if !s.wanDevice.isEmpty { providerInterface = s.wanDevice }
-        let wan = s.wanDevice.isEmpty ? "wan" : s.wanDevice
+        // A tunnel as the default route is not the ISP. vnstat accounts the
+        // provider under "wan" (or another physical name from table main).
+        if !s.wanDevice.isEmpty, s.wanDevice != "awg0", s.wanDevice != "awg1" {
+            providerInterface = s.wanDevice
+        }
+        let wan = (s.wanDevice.isEmpty || s.wanDevice == "awg0" || s.wanDevice == "awg1") ? "wan" : s.wanDevice
         if s.rx[wan] == nil {
             missingInterfaceCounter = wan
         } else {

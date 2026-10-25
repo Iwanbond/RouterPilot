@@ -699,17 +699,18 @@ write_block_nft() {
 	return 0
 }
 
-# Mode "everything through VPN": runs after the RU / direct / mail marking
-# chains and takes the direct mark (0x200) off Russian addresses, so they
-# follow the tunnel default route like everything else. Still direct: mail
-# ports (the tunnel drops them), @direct4 (user "direct" names and PSN) and
-# devices switched to "direct" (routed by source address, not by mark). The
-# watchdog, failover and DNS rules are not touched.
+# Mode "everything through VPN" turns split tunneling off. It runs after the
+# RU / direct / mail marking chains and clears the direct mark (0x200) on
+# every address, so Russian networks and the saved "direct" list (user names
+# and the built-in PSN set in @direct4) follow the tunnel. The list files are
+# not deleted; deleting this chain (auto, or any pin) turns the same list
+# back on. Still direct: mail ports (the tunnel drops them) and devices
+# switched to "direct" (routed by source address, not by mark). The watchdog,
+# failover and DNS rules are not touched.
 FULL_RULES='iifname != "br-lan" return
 meta mark != 0x200 return
-ip daddr @direct4 return
 tcp dport { 143, 465, 587, 993, 995 } return
-ip daddr @ru4 counter meta mark set 0x0'
+counter meta mark set 0x0'
 
 full_on() {
 	# Stage persistent config; never advertise a mode whose transaction failed.
@@ -818,7 +819,16 @@ stats)
 	awk '/MemTotal/{print "mem_total_kb=" $2} /MemAvailable/{print "mem_avail_kb=" $2}' /proc/meminfo
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "conns=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"
-	wan_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+	# The default route is the tunnel while the house is on VPN. "Direct"
+	# speed is the ISP interface in table main, never awg0/awg1. vnstat
+	# keeps that traffic under the name "wan".
+	wan_dev=$(ip route show table main 2>/dev/null | awk '
+		$1=="default" {
+			dev=""
+			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
+			if (dev != "" && dev != "awg0" && dev != "awg1") { print dev; exit }
+		}')
+	[ -n "$wan_dev" ] || wan_dev=wan
 	echo "wan_dev=$wan_dev"
 	for i in wan awg0 awg1 br-lan $wan_dev; do
 		[ -n "$i" ] || continue
@@ -2110,8 +2120,8 @@ backup)
 
 set-mode)
 	# Routing policy (not the watchdog program itself):
-	# auto  split tunneling: Russian sites direct, rest via VPN; clears force pin
-	# full  full tunnel (RU via VPN too); clears force pin
+	# auto  split tunneling: VPN plus the saved direct list; clears force pin
+	# full  split tunneling off (RU and the saved list via VPN); list files stay; clears force pin
 	# awg0 | wan | direct  path pinned by hand; watchdog will not switch while pinned
 	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
 	# is still honoured until another mode is picked.)

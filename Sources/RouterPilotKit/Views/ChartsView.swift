@@ -193,7 +193,7 @@ struct LoadChart: View {
 /// Traffic accounting from vnstat: VPN vs. direct per day, plus totals.
 struct UsageChart: View {
     @Environment(RouterService.self) private var service
-    @State private var range = 0   // 0 = 7 days, 1 = 30 days, 2 = months
+    @State private var range = 0   // 0 = 7-day window over 30 days, 2 = months
     @State private var selected: String?
 
     var body: some View {
@@ -201,10 +201,9 @@ struct UsageChart: View {
             HStack {
                 Picker("", selection: $range) {
                     Text("7 дней").tag(0)
-                    Text("30 дней").tag(1)
                     Text("По месяцам").tag(2)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 220)
                 Spacer(minLength: 8)
                 Button {
                     Task { await service.loadUsage() }
@@ -220,27 +219,11 @@ struct UsageChart: View {
                     Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 60)
                 } else {
-                    Chart(rows, id: \.id) { r in
-                        BarMark(
-                            x: .value("Период", r.label),
-                            y: .value("Байт", r.bytes)
-                        )
-                        .foregroundStyle(by: .value("Путь", r.kind))
-                        .opacity(selected == nil || selected == r.label ? 1 : 0.35)
+                    usageBars(rows)
+                    if range != 2 {
+                        Text("Окно — 7 дней, листать можно по дням за последний месяц.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    .chartXSelection(value: $selected)
-                    .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
-                    .chartYAxis {
-                        AxisMarks(position: .leading) { v in
-                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                            AxisValueLabel {
-                                if let d = v.as(Int.self) { Text(Format.bytes(d)).font(.caption2) }
-                            }
-                        }
-                    }
-                    .chartLegend(position: .top, alignment: .leading)
-                    .chartPlotStyle { $0.background(.clear) }
-                    .frame(height: 170)
                     dayLine(u)
                 }
                 totals(u)
@@ -262,13 +245,59 @@ struct UsageChart: View {
 
     private struct Row { let id: String; let label: String; let kind: String; let bytes: Int }
 
+    /// vnstat name of the ISP interface. The live default route is a tunnel
+    /// while the house is on VPN, and that name has no "direct" remainder.
+    private func accountedProvider(_ u: UsageReport) -> String {
+        let name = service.providerInterface
+        let tunnel = name == "awg0" || name == "awg1"
+        if !tunnel, u.daily[name] != nil || u.monthly[name] != nil || u.totals[name] != nil {
+            return name
+        }
+        return "wan"
+    }
+
+    @ViewBuilder
+    private func usageBars(_ rows: [Row]) -> some View {
+        let chart = Chart(rows, id: \.id) { r in
+            BarMark(
+                x: .value("Период", r.label),
+                y: .value("Байт", r.bytes)
+            )
+            .foregroundStyle(by: .value("Путь", r.kind))
+            .opacity(selected == nil || selected == r.label ? 1 : 0.35)
+        }
+        .chartXSelection(value: $selected)
+        .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
+        .chartYAxis {
+            AxisMarks(position: .leading) { v in
+                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                AxisValueLabel {
+                    if let d = v.as(Int.self) { Text(Format.bytes(d)).font(.caption2) }
+                }
+            }
+        }
+        .chartLegend(position: .top, alignment: .leading)
+        .chartPlotStyle { $0.background(.clear) }
+        .frame(height: 170)
+        if range == 2 {
+            chart
+        } else if let anchor = rows.last?.label {
+            chart
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: 7)
+                .chartScrollPosition(initialX: anchor)
+        } else {
+            chart
+        }
+    }
+
     private func series(_ u: UsageReport) -> [Row] {
         let monthly = range == 2
-        let wanName = service.providerInterface
+        let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
         let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
         let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
-        let keep = range == 0 ? 7 : (range == 1 ? 30 : 12)
+        let keep = monthly ? 12 : 30
         let periods = wan.suffix(keep)
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
@@ -295,11 +324,11 @@ struct UsageChart: View {
     /// Date formatting stays outside `@ViewBuilder`: assigning `locale` is `Void`, not a view.
     private func dayPick(_ u: UsageReport) -> DayPick? {
         let monthly = range == 2
-        let wanName = service.providerInterface
+        let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
         let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
         let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
-        let keep = range == 0 ? 7 : (range == 1 ? 30 : 12)
+        let keep = monthly ? 12 : 30
         let periods = Array(wan.suffix(keep))
         let f = DateFormatter()
         f.locale = Locale(identifier: "ru_RU")
@@ -330,7 +359,7 @@ struct UsageChart: View {
     }
 
     private func totals(_ u: UsageReport) -> some View {
-        let wanName = service.providerInterface
+        let wanName = accountedProvider(u)
         let wan = u.totals[wanName] ?? (0, 0)
         let a0 = u.totals["awg0"] ?? (0, 0)
         let a1 = u.totals["awg1"] ?? (0, 0)
