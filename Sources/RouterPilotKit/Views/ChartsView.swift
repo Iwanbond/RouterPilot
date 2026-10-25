@@ -227,6 +227,7 @@ struct UsageChart: View {
                     dayLine(u)
                 }
                 totals(u)
+                    .onChange(of: range) { _, _ in selected = nil }
             } else {
                 HStack {
                     ProgressView().controlSize(.small)
@@ -359,18 +360,18 @@ struct UsageChart: View {
     }
 
     private func totals(_ u: UsageReport) -> some View {
-        let wanName = accountedProvider(u)
-        let wan = u.totals[wanName] ?? (0, 0)
-        let a0 = u.totals["awg0"] ?? (0, 0)
-        let a1 = u.totals["awg1"] ?? (0, 0)
-        let vpn = (rx: a0.rx + a1.rx, tx: a0.tx + a1.tx)
-        let direct = (rx: max(0, wan.rx - vpn.rx), tx: max(0, wan.tx - vpn.tx))
+        let monthly = range == 2
+        let slice = u.window(provider: accountedProvider(u), byMonth: monthly)
         let columns = HStack(alignment: .top, spacing: 24) {
-            total("Через VPN", vpn.rx, vpn.tx, .green)
-            total("Напрямую", direct.rx, direct.tx, .orange)
-            total("Всего", wan.rx, wan.tx, .secondary)
+            total("Через VPN", slice.vpnRx, slice.vpnTx, .green)
+            total("Напрямую", slice.directRx, slice.directTx, .orange)
+            total("Всего", slice.wanRx, slice.wanTx, .secondary)
         }
-        let note = Text("С начала учёта. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
+        let scope = monthly ? "За месяцы на графике." : "За дни на графике: окно 7 суток, в сумме до 30."
+        let upload = slice.directTx == 0 && slice.vpnTx > slice.wanTx
+            ? " Отдача туннеля за эти периоды больше отдачи провайдера, поэтому остаток «напрямую» по отдаче пуст."
+            : ""
+        let note = Text("\(scope) «Напрямую» — провайдер минус туннели за каждый период.\(upload)")
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 24) { columns; Spacer(); note.frame(maxWidth: 260) }

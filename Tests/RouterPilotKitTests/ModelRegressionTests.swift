@@ -103,6 +103,33 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
     }
 
+    func testUsageWindowKeepsDirectUploadThatLifetimeClampDrops() {
+        var report = UsageReport()
+        let first = Date(timeIntervalSince1970: 1_700_000_000)
+        let second = Date(timeIntervalSince1970: 1_700_086_400)
+        report.daily["wan"] = [
+            UsagePeriod(date: first, rx: 100, tx: 80),
+            UsagePeriod(date: second, rx: 10, tx: 5)
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: first, rx: 40, tx: 20),
+            UsagePeriod(date: second, rx: 10, tx: 90)
+        ]
+        report.totals["wan"] = (rx: 110, tx: 85)
+        report.totals["awg0"] = (rx: 50, tx: 110)
+        let days = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(days.directTx, 60)
+        XCTAssertEqual(days.directRx, 60)
+        XCTAssertEqual(days.vpnTx, 110)
+        XCTAssertEqual(days.wanTx, 85)
+        report.monthly["wan"] = [UsagePeriod(date: first, rx: 1_000, tx: 400)]
+        report.monthly["awg0"] = [UsagePeriod(date: first, rx: 700, tx: 100)]
+        let months = report.window(provider: "wan", byMonth: true)
+        XCTAssertEqual(months.directTx, 300)
+        XCTAssertEqual(months.vpnRx, 700)
+        XCTAssertNotEqual(days.wanRx, months.wanRx)
+    }
+
     func testWidgetSnapshotKeepsTheStatusTime() {
         let then = Date(timeIntervalSince1970: 1_700_000_000)
         let status = RouterStatus.parse("hostname=home\nstate=awg0\n")

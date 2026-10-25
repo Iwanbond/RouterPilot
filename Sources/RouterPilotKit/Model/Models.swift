@@ -661,6 +661,41 @@ struct UsageReport {
         }
         return out
     }
+
+    /// VPN, direct, and provider sums for the periods drawn on the usage chart.
+    /// Direct is the per-period remainder. A lifetime subtraction hides upload
+    /// when the tunnel's all-time total exceeds the provider on that direction.
+    func window(provider: String, byMonth: Bool) -> UsageWindow {
+        let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
+        let a0 = (byMonth ? monthly["awg0"] : daily["awg0"]) ?? []
+        let a1 = (byMonth ? monthly["awg1"] : daily["awg1"]) ?? []
+        let keep = byMonth ? 12 : 30
+        var window = UsageWindow()
+        for period in wan.suffix(keep) {
+            let t0 = a0.first { $0.date == period.date }
+            let t1 = a1.first { $0.date == period.date }
+            let counted = t0 != nil || t1 != nil
+            let vpnRx = (t0?.rx ?? 0) + (t1?.rx ?? 0)
+            let vpnTx = (t0?.tx ?? 0) + (t1?.tx ?? 0)
+            window.wanRx += period.rx
+            window.wanTx += period.tx
+            guard counted else { continue }
+            window.vpnRx += vpnRx
+            window.vpnTx += vpnTx
+            window.directRx += max(0, period.rx - vpnRx)
+            window.directTx += max(0, period.tx - vpnTx)
+        }
+        return window
+    }
+}
+
+struct UsageWindow {
+    var vpnRx = 0
+    var vpnTx = 0
+    var directRx = 0
+    var directTx = 0
+    var wanRx = 0
+    var wanTx = 0
 }
 
 struct WiFiRadio: Identifiable, Equatable {
