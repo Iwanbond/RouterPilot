@@ -20,27 +20,25 @@ struct SpeedChart: View {
                 waiting
             } else {
                 VStack(spacing: 8) {
-                    speedRow("Приём", points: service.rates, up: false)
+                    if filter != .upload {
+                        speedRow("Приём", points: service.rates, up: false)
+                    }
                     speedRow("Отдача", points: service.rates, up: true)
                 }
                 let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
                 let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
                 let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
                     .font(.caption).foregroundStyle(.secondary)
-                if filter == .upload {
-                    note
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 16) {
-                            if filter != .direct { vpn }
-                            if filter != .vpn { direct }
-                            Spacer(); note
-                        }
-                        VStack(alignment: .leading, spacing: 6) {
-                            if filter != .direct { vpn }
-                            if filter != .vpn { direct }
-                            note
-                        }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        if filter != .direct { vpn }
+                        if filter != .vpn { direct }
+                        Spacer(); note
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        if filter != .direct { vpn }
+                        if filter != .vpn { direct }
+                        note
                     }
                 }
             }
@@ -52,14 +50,24 @@ struct SpeedChart: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
                 ForEach(points.filter(\.speedKnown)) { p in
-                    let value = up ? filter.up(p) : filter.down(p)
-                    LineMark(
-                        x: .value("Время", p.time),
-                        y: .value("Мбит/с", value),
-                        series: .value("Отрезок", p.segment)
-                    )
-                    .foregroundStyle(up ? Color.blue : Color.green)
-                    .interpolationMethod(.monotone)
+                    if filter != .direct {
+                        LineMark(
+                            x: .value("Время", p.time),
+                            y: .value("Мбит/с", up ? p.vpnUp : p.vpnDown),
+                            series: .value("Путь", "vpn-\(p.segment)")
+                        )
+                        .foregroundStyle(Color.green)
+                        .interpolationMethod(.monotone)
+                    }
+                    if filter != .vpn {
+                        LineMark(
+                            x: .value("Время", p.time),
+                            y: .value("Мбит/с", up ? p.directUp : p.directDown),
+                            series: .value("Путь", "direct-\(p.segment)")
+                        )
+                        .foregroundStyle(Color.orange)
+                        .interpolationMethod(.monotone)
+                    }
                 }
             }
             .chartYAxis {
@@ -305,10 +313,11 @@ struct UsageChart: View {
         f.dateFormat = monthly ? "LLL yy" : "d.MM"
         var out: [Row] = []
         for p in periods {
+            let counted = a0.contains { $0.date == p.date } || a1.contains { $0.date == p.date }
             let vpn = (a0.first { $0.date == p.date }?.total ?? 0) + (a1.first { $0.date == p.date }?.total ?? 0)
-            let direct = max(0, p.total - vpn)
+            let direct = counted ? max(0, p.total - vpn) : 0
             let label = f.string(from: p.date)
-            out.append(Row(id: label + "v", label: label, kind: "VPN", bytes: vpn))
+            out.append(Row(id: label + "v", label: label, kind: "VPN", bytes: counted ? vpn : 0))
             out.append(Row(id: label + "d", label: label, kind: "Напрямую", bytes: direct))
         }
         return out

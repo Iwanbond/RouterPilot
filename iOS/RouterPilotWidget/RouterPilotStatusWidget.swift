@@ -104,6 +104,9 @@ struct StatusWidgetView: View {
     private var onlineLine: String {
         var line = "в сети \(entry.snapshot.onlineText)"
         if entry.snapshot.fromCache { line += " · из кэша" }
+        if entry.snapshot.updatedAt > .distantPast {
+            line += " · " + entry.snapshot.updatedAt.formatted(date: .omitted, time: .shortened)
+        }
         return line
     }
 

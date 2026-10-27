@@ -135,7 +135,6 @@ final class ModelRegressionTests: XCTestCase {
         let status = RouterStatus.parse("hostname=home\nstate=awg0\n")
         let snap = WidgetSnapshot.make(
             status: status,
-            connected: true,
             updatedAt: then,
             model: "Router AX6000",
             firmware: "OpenWrt 24.10",
@@ -149,6 +148,34 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(snap.vpnHeadline, status.glanceHeadline)
         XCTAssertNil(snap.busyWiFi)
         XCTAssertEqual(snap.onlineText, "—")
+    }
+
+    func testDeviceArtAndIdentityForNonAppleAndSmartHomeServices() {
+        var androidPhone = DeviceIdentity()
+        androidPhone.manufacturer = "Samsung"
+        androidPhone.kind = .phone
+        XCTAssertNil(DeviceArt.image(for: androidPhone))
+
+        var unknownPhone = DeviceIdentity()
+        unknownPhone.kind = .phone
+        XCTAssertNil(DeviceArt.image(for: unknownPhone))
+
+        var applePhone = DeviceIdentity()
+        applePhone.manufacturer = "Apple"
+        applePhone.kind = .phone
+        XCTAssertNotNil(DeviceArt.image(for: applePhone))
+
+        let dev = LANDevice(ip: "192.0.2.15", mac: "02:00:00:00:00:01", bypass: false, blocked: false, online: true)
+        let miioLight = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, model: "yeelink-light-color4", services: ["miio"]))
+        XCTAssertEqual(miioLight.kind, .light)
+        XCTAssertEqual(miioLight.manufacturer, "Xiaomi")
+
+        let esphome = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, model: "esp32", services: ["esphomelib"]))
+        XCTAssertEqual(esphome.kind, .smartHome)
+        XCTAssertEqual(esphome.manufacturer, "ESPHome")
+
+        let matter = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, services: ["matter"]))
+        XCTAssertEqual(matter.kind, .smartHome)
     }
 
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {

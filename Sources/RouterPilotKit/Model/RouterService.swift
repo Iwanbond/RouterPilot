@@ -88,7 +88,6 @@ public final class RouterService {
     var activity: [ActivityEntry] = []
     var savedKeys: [SavedKey] = []
     var rates: [RatePoint] = []
-    var latestStats: StatsSample?
     var usage: UsageReport?
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
@@ -175,7 +174,7 @@ public final class RouterService {
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
-        rates = []; usage = nil; usageLoadedAt = nil; latestStats = nil; previousStats = nil
+        rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
@@ -185,12 +184,26 @@ public final class RouterService {
         WidgetSnapshotStore.clear()
     }
 
+    private var canAutoConnect: Bool {
+        if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        guard let pw = password, !pw.isEmpty else { return false }
+        return commandRunner != nil || SSHClient.hasKnownHostKey(host)
+    }
+
     public func start() async {
         guard !didStart else { return }
         didStart = true
         LocalAlerts.shared.requestOnce()
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         restoreCache()
+        guard let pw = password, !pw.isEmpty else {
+            needsPassword = true
+            connection = .failed("Роутер требует пароль.")
+            return
+        }
+        guard commandRunner != nil || SSHClient.hasKnownHostKey(host) else {
+            return
+        }
         await connect()
     }
 
@@ -274,23 +287,32 @@ public final class RouterService {
             await syncPending(attempts: attempts)
             guard generation == sessionID else { return }
             await refresh()
-        case .failed where !needsPassword: await connect()
+        case .failed where !needsPassword && !hostKeyChanged && canAutoConnect:
+            await connect()
         default: break
         }
     }
 
     /// The router was reflashed or replaced: trust the key it presents now.
-    func trustNewHostKey() async {
+    /// Never reuse a password stored for the previous host key without explicit input.
+    func trustNewHostKey(with typed: String? = nil) async {
         SSHClient.forgetHostKey(host)
+        Keychain.delete(for: host)
+        password = nil
+        needsPassword = true
         hostKeyChanged = false
         note(.info, "Ключ роутера \(host) сброшен", "новый ключ будет запомнен при подключении")
-        await connect()
+        guard let typed, !typed.isEmpty else {
+            connection = .failed("Роутер требует пароль.")
+            return
+        }
+        await connect(with: typed)
     }
 
     // MARK: Connection
 
-    /// Tries the stored password (or none). If the router wants a password we
-    /// do not have, stops with `needsPassword` so the user can type one.
+    /// Connects with the stored or typed password. If we have no password,
+    /// stops with `needsPassword` without touching the network.
     func connect(with typed: String? = nil) async {
         invalidateSession()
         let generation = sessionID
@@ -313,21 +335,20 @@ public final class RouterService {
         pollFailures = 0
         if let typed { password = typed.isEmpty ? nil : typed }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        guard let pw = password, !pw.isEmpty else {
+            needsPassword = true
+            password = nil
+            connection = .failed("Роутер требует пароль.")
+            note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
+            stopPolling()
+            return
+        }
         do {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
-            var r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
-            if r.authFailed, password != nil {
-                // Stored password is stale or the router currently has none.
-                // Blank login is only a session fallback — keep the Keychain
-                // copy so the user can type the same password again.
-                var blank = ssh
-                blank.password = nil
-                let r2 = try await blank.run(install, stdin: Data(RouterHelperScript.text.utf8))
-                if r2.ok { password = nil; r = r2 }
-            }
+            let r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
             if r.authFailed {
                 needsPassword = true
-                if password != nil { Keychain.delete(for: host) }
+                Keychain.delete(for: host)
                 password = nil
                 connection = .failed("Роутер требует пароль.")
                 note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
@@ -336,16 +357,16 @@ public final class RouterService {
             }
             if r.hostKeyChanged {
                 hostKeyChanged = true
+                Keychain.delete(for: host)
+                password = nil
                 throw SSHError.failed("Роутер \(host) предъявил другой ключ SSH, чем раньше. Так бывает после перепрошивки или замены роутера — или если в сети кто-то выдаёт себя за него.")
             }
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
             }
-            if let pw = password {
-                if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
-            }
+            if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
             connection = .connected
-            note(.info, "Подключено к \(host)", password == nil ? "вход без пароля, помощник pilot.sh обновлён" : "вход по паролю, помощник pilot.sh обновлён")
+            note(.info, "Подключено к \(host)", "вход по паролю, помощник pilot.sh обновлён")
             // iPhone/iPad never put their product id into mDNS; tell the
             // router ours so device-info / DeviceArt can show the right picture.
             await reportSelfModel()
@@ -365,25 +386,30 @@ public final class RouterService {
         }
     }
 
-    /// Sets (or clears, when empty) the router's root password. If a password
-    /// is already set, `old` must match it. The app then re-authenticates
-    /// with the new one so the session is never lost.
+    /// Sets the router's root password. If a password is already set, `old`
+    /// must match it. The app then re-authenticates with the new one so the
+    /// session is never lost.
     @discardableResult
     func setRouterPassword(_ new: String, old: String = "") async -> Bool {
-        if settings?.passwordSet == true, old.isEmpty {
-            lastError = "Введите текущий пароль."
-            note(.fail, new.isEmpty ? "Пароль роутера снят" : "Пароль роутера установлен", lastError ?? "")
+        guard new.count >= 6, !new.contains(where: \.isWhitespace) else {
+            lastError = "Пароль короче 6 символов."
+            note(.fail, "Пароль роутера", lastError ?? "")
             return false
         }
-        let title = new.isEmpty ? "Пароль роутера снят" : (settings?.passwordSet == true ? "Пароль роутера изменён" : "Пароль роутера установлен")
-        let ok = await busy(title, new.isEmpty ? "Снимаю пароль…" : "Ставлю пароль…") {
+        if settings?.passwordSet == true, old.isEmpty {
+            lastError = "Введите текущий пароль."
+            note(.fail, "Пароль роутера", lastError ?? "")
+            return false
+        }
+        let title = settings?.passwordSet == true ? "Пароль роутера изменён" : "Пароль роутера установлен"
+        let ok = await busy(title, "Ставлю пароль…") {
             let payload = old + "\n" + new + "\n"
             _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
         }
         guard ok else { return false }
         ssh.dropMaster()
-        password = new.isEmpty ? nil : new
-        if let pw = password, rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+        password = new
+        if rememberPassword { Keychain.save(new, for: host) } else { Keychain.delete(for: host) }
         await loadSettings(force: true)
         return true
     }
@@ -400,7 +426,6 @@ public final class RouterService {
         let firmware = settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
         WidgetSnapshotStore.publish(
             status: status,
-            connected: connection == .connected,
             updatedAt: lastRefresh ?? .distantPast,
             model: settings?.model ?? "",
             firmware: firmware,
@@ -441,7 +466,6 @@ public final class RouterService {
             return
         }
         guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
-        latestStats = s
         if s.state.isEmpty {
             status?.activePath = ""
         } else if !s.state.isEmpty {
@@ -539,17 +563,20 @@ public final class RouterService {
                 await self.refresh()
             }
         }
-        #if os(iOS)
         devicePollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.connection == .connected, !self.sceneInBackground {
+                #if os(iOS)
+                let active = self.connection == .connected && !self.sceneInBackground
+                #else
+                let active = self.connection == .connected
+                #endif
+                if active {
                     await self.loadSplit()
                 }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
-        #endif
     }
 
     private func stopPolling() {
@@ -647,7 +674,10 @@ public final class RouterService {
 
     /// One health for a background refresh. A failed SSH stays silent: the caller checks the result.
     public func runBackgroundHealth() async -> Bool {
-        if connection == .disconnected { await connect() }
+        if connection == .disconnected {
+            guard canAutoConnect else { return false }
+            await connect()
+        }
         guard connection == .connected else { return false }
         let before = healthFailures
         await pollHealth()
@@ -803,6 +833,7 @@ public final class RouterService {
             applyDomains(domText)
             remember("devices", devText)
             remember("domains", domText)
+            if status != nil { publishWidgetSnapshot() }
             note(.info, "Список устройств обновлён", "\(devices.count) устройств, \(devices.filter(\.online).count) в сети")
         } catch {
             fail("Список устройств и доменов", error)
@@ -1683,7 +1714,7 @@ public final class RouterService {
             return "Введите текущий пароль."
         }
         if e.contains("Permission denied") {
-            return "Роутер требует пароль. Приложение рассчитано на вход root без пароля или по ключу."
+            return "Неверный пароль администратора."
         }
         if e.contains("Connection timed out") || e.contains("Operation timed out") {
             return "Роутер \(host) не ответил вовремя."

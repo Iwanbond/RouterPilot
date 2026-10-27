@@ -85,14 +85,17 @@ public final class SSHSessionPool: @unchecked Sendable {
         }
     }
 
-    /// Forgets the pinned host key, e.g. after the router was reflashed.
+    /// Forgets the pinned host key, e.g. after the router was reflashed,
+    /// and permits the next key presented by `host` to be pinned.
     public static func forgetHostKey(host: String) {
         UserDefaults.standard.removeObject(forKey: HostKeyPinning.defaultsKey(host))
-        #if os(macOS)
-        // macOS previously used OpenSSH known_hosts. Require the user to
-        // approve the next key instead of silently trusting a fresh pin.
         UserDefaults.standard.set(true, forKey: HostKeyPinning.approvalKey(host))
-        #endif
+    }
+
+    /// True when `host` already has a user-approved pinned SSH host key.
+    public static func hasKnownHostKey(host: String) -> Bool {
+        guard let key = UserDefaults.standard.string(forKey: HostKeyPinning.defaultsKey(host)) else { return false }
+        return !key.isEmpty
     }
 
     private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
@@ -344,10 +347,9 @@ private final class ExecHandler: ChannelInboundHandler {
 
 // MARK: - Delegates
 
-/// Offers exactly one method: the password if there is one, otherwise "none"
-/// (Dropbear lets root in that way when the router has no password). Any
-/// rejection ends the handshake with "Permission denied" instead of leaving
-/// the connection hanging, which is what NIOSSH does on a nil offer.
+/// Offers password authentication once. Passwordless ("none") login is never
+/// offered. Any rejection or missing password ends the handshake with
+/// "Permission denied" instead of leaving the connection hanging.
 private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
     private let password: String?
     private var offered = false
@@ -360,24 +362,16 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
-        guard !offered else {
+        guard !offered, let password, !password.isEmpty, availableMethods.contains(.password) else {
             nextChallengePromise.fail(SSHTransportError.auth)
             return
         }
         offered = true
-        if let password {
-            guard availableMethods.contains(.password) else {
-                nextChallengePromise.fail(SSHTransportError.auth)
-                return
-            }
-            nextChallengePromise.succeed(.init(username: "root", serviceName: "", offer: .password(.init(password: password))))
-        } else {
-            nextChallengePromise.succeed(.init(username: "root", serviceName: "", offer: .none))
-        }
+        nextChallengePromise.succeed(.init(username: "root", serviceName: "", offer: .password(.init(password: password))))
     }
 }
 
-/// iOS trusts on first use; macOS requires explicit approval for a new key.
+/// Requires explicit approval for a new or changed SSH host key on both iOS and macOS.
 private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     private let host: String
 
@@ -398,7 +392,6 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
             ))
             return
         }
-        #if os(macOS)
         if UserDefaults.standard.string(forKey: key) == nil {
             guard UserDefaults.standard.bool(forKey: Self.approvalKey(host)) else {
                 validationCompletePromise.fail(SSHTransportError(
@@ -409,7 +402,6 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
             }
             UserDefaults.standard.removeObject(forKey: Self.approvalKey(host))
         }
-        #endif
         UserDefaults.standard.set(presented, forKey: key)
         validationCompletePromise.succeed(())
     }

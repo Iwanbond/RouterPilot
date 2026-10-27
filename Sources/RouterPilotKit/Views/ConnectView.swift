@@ -7,12 +7,14 @@ struct ConnectView: View {
     @State private var showPassword = false
 
     #if os(iOS)
-    private let passwordPlace = "Роутер → Пароль"
     private let fieldWidth: CGFloat = .infinity
     #else
-    private let passwordPlace = "Система"
     private let fieldWidth: CGFloat = 260
     #endif
+
+    private var hasPassword: Bool {
+        !passwordField.isEmpty || !(service.password ?? "").isEmpty
+    }
 
     var body: some View {
         @Bindable var service = service
@@ -30,7 +32,7 @@ struct ConnectView: View {
                         }
                         GridRow {
                             Text("Пароль").foregroundStyle(.secondary)
-                            SecretField(prompt: "нет пароля", text: $passwordField, revealed: $showPassword, id: "connect.password")
+                            SecretField(prompt: "пароль администратора", text: $passwordField, revealed: $showPassword, id: "connect.password")
                                 .frame(maxWidth: fieldWidth)
                                 .onSubmit { connect() }
                         }
@@ -44,7 +46,7 @@ struct ConnectView: View {
                     HStack(spacing: 12) {
                         Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
                             .buttonStyle(.borderedProminent)
-                            .disabled(hostField.isEmpty || service.connection == .connecting)
+                            .disabled(hostField.trimmingCharacters(in: .whitespaces).isEmpty || !hasPassword || service.connection == .connecting)
                         if service.connection == .connected {
                             Button("Отключиться") { service.disconnect() }
                         }
@@ -58,7 +60,8 @@ struct ConnectView: View {
                             Label("Ключ SSH роутера не подтверждён или изменился. Убедитесь, что подключаетесь к своему роутеру, прежде чем доверять ключу.", systemImage: "exclamationmark.shield")
                                 .foregroundStyle(.orange).font(.callout)
                             Button("Доверять ключу роутера") {
-                                Task { await service.trustNewHostKey() }
+                                let pw = passwordField.isEmpty ? nil : passwordField
+                                Task { await service.trustNewHostKey(with: pw) }
                             }
                         }
                     } else if service.needsPassword {
@@ -69,8 +72,8 @@ struct ConnectView: View {
                             .foregroundStyle(.orange).font(.callout)
                     } else {
                         Text(service.connection == .connected
-                             ? (service.password == nil ? "Подключено без пароля: на роутере он не установлен. Поставить его можно в разделе «\(passwordPlace)»." : "Подключено по паролю.")
-                             : "Если на роутере нет пароля, поле можно оставить пустым — вход будет свободным. Если пароль есть, приложение спросит его само.")
+                             ? "Подключено по паролю."
+                             : "Введите пароль root (тот же, что для веб‑интерфейса роутера).")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -163,8 +166,12 @@ struct ConnectView: View {
         let h = hostField.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
         if h != service.host { service.password = nil }
+        let pw = passwordField.isEmpty ? (service.password ?? "") : passwordField
+        guard !pw.isEmpty else {
+            service.needsPassword = true
+            return
+        }
         service.host = h
-        let pw = passwordField
         Task { await service.connect(with: pw) }
     }
 }

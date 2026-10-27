@@ -186,7 +186,7 @@ struct DeviceListScreen: View {
                 }
             }
         }
-        .loadWhenConnected { if service.devices.isEmpty { await service.loadSplit() } }
+        .loadWhenConnected { await service.loadSplit() }
     }
 
     private var shown: [LANDevice] {
@@ -281,7 +281,7 @@ struct WiFiNetworkScreen: View {
         .listStyle(.insetGrouped)
         .loadWhenConnected {
             if service.settings == nil { await service.loadSettings() }
-            if service.devices.isEmpty { await service.loadSplit() }
+            await service.loadSplit()
         }
     }
 }
@@ -323,6 +323,7 @@ struct DeviceScreen: View {
             .contentMargins(.top, 0, for: .scrollContent)
             .listSectionSpacing(12)
             .disabled(service.isBusy)
+            .loadWhenConnected { await service.loadLimits() }
             .onAppear { syncDraft(from: d) }
             .onChange(of: saved) { _, new in
                 let phoneSaved = DeviceLimitsEditor.phoneDraft(from: new, service: service)

@@ -11,7 +11,7 @@ public enum HealthRefresh {
 /// Local notifications for internet and VPN loss and recovery.
 /// No push. The same trouble is not repeated more than once in 15 minutes.
 @MainActor
-public final class LocalAlerts {
+public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     public static let shared = LocalAlerts()
 
     private let center = UNUserNotificationCenter.current()
@@ -24,7 +24,18 @@ public final class LocalAlerts {
         case ok, internet, vpn, unreachable
     }
 
-    private init() {}
+    private override init() {
+        super.init()
+        center.delegate = self
+    }
+
+    nonisolated public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
 
     var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "localAlerts") as? Bool ?? true }

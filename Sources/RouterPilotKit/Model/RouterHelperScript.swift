@@ -235,7 +235,8 @@ local function now() local s, us = nixio.gettimeofday(); return s + us / 1e6 end
 -- device-info. Query the phone services so kind detection still works.
 local SVC = { "_services._dns-sd._udp.local", "_device-info._tcp.local", "_companion-link._tcp.local",
               "_airplay._tcp.local", "_raop._tcp.local", "_googlecast._tcp.local", "_hap._tcp.local",
-              "_ipp._tcp.local", "_apple-mobdev2._tcp.local", "_remotepairing._tcp.local" }
+              "_ipp._tcp.local", "_apple-mobdev2._tcp.local", "_remotepairing._tcp.local",
+              "_miio._udp.local", "_matter._tcp.local", "_esphomelib._tcp.local" }
 local query = string.char(0, 0, 0, 0, 0, #SVC, 0, 0, 0, 0, 0, 0)
 for _, q in ipairs(SVC) do query = query .. enc(q) .. "\0\12\0\1" end
 local ssdp = arg[1] == "ssdp"
@@ -290,19 +291,36 @@ local function parse(r, from)
     local typ, len = u16(r, i), u16(r, i + 8)
     local rd = i + 10
     name = name or ""
-    if typ == 12 and name == "_services._dns-sd._udp.local" then
-      local s = (readname(r, rd, 0) or ""):match("^_([%w%-]+)%._")
-      if s then d.svc[s] = true end
+    if typ == 12 then
+      local ptr = readname(r, rd, 0) or ""
+      if name == "_services._dns-sd._udp.local" then
+        local s = ptr:match("^_([%w%-]+)%._")
+        if s then d.svc[s] = true end
+      else
+        local s = name:match("^_([%w%-]+)%._[tu][cd]p%.local$")
+        if s then d.svc[s] = true end
+        local inst = ptr:match("^(.-)%._[%w%-]+%._[tu][cd]p%.local$")
+        if s == "raop" and inst then inst = inst:match("^[^@]+@(.+)$") or inst end
+        if s == "miio" and inst then
+          local m = inst:match("^([%w%-]+)_miio%d*$") or inst
+          take(d, "md", m, nil)
+        elseif inst and inst ~= "" and not d.name then
+          d.name = inst
+        end
+      end
     elseif typ == 16 then
       local inst, svc = name:match("^(.-)%.(_[%w%-]+)%._[tu][cd]p%.local$")
+      if svc then d.svc[svc:sub(2)] = true end
       local t = txt(r, rd, len)
-      if svc == "_companion-link" then take(d, "rpmd", t.rpmd, inst)
-      elseif svc == "_raop" then take(d, "am", t.am)
-      elseif svc == "_airplay" then take(d, "model", t.model, inst)
+      if svc == "_companion-link" then take(d, "rpmd", t.rpmd or t.model, inst)
+      elseif svc == "_raop" then take(d, "am", t.am or t.model, inst and (inst:match("^[^@]+@(.+)$") or inst))
+      elseif svc == "_airplay" then take(d, "model", t.model or t.am, inst)
       elseif svc == "_device-info" then take(d, "model", t.model, inst)
-      elseif svc == "_googlecast" then take(d, "md", t.md, t.fn)
+      elseif svc == "_googlecast" then take(d, "md", t.md, t.fn or inst)
       elseif svc == "_hap" then take(d, "md", t.md, inst); d.ci = d.ci or t.ci
       elseif svc == "_ipp" then take(d, "ty", t.ty, inst)
+      elseif svc == "_miio" or svc == "_matter" or svc == "_esphomelib" then
+        take(d, "md", t.md or t.model or t.board, inst)
       end
     end
     i = rd + len
@@ -1430,7 +1448,7 @@ forget-device)
 		if [ -z "$other" ] || [ "$other" = "$mac" ]; then
 			NEW=""
 			for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
-			sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F
+			sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"
 			ip rule del from $ip/32 table 200 2>/dev/null
 			removed="$removed direct"
 		else
@@ -1455,7 +1473,7 @@ set-bypass)
 	NEW=""
 	for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
 	[ "$mode" = on ] && NEW="$NEW$ip "
-	sed -i "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" $F || { echo "could not write bypass file" >&2; exit 1; }
+	{ sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; } || { echo "could not write bypass file" >&2; exit 1; }
 	BY2=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
 	case " $BY2 " in
 		*" $ip "*) in_file=1 ;;
@@ -1582,7 +1600,7 @@ set-dns)
 
 set-password)
 	# stdin: line 1 = current password (empty if none is set),
-	#        line 2 = new password (empty = remove).
+	#        line 2 = new password (at least 6 characters).
 	IFS= read -r old
 	IFS= read -r new
 	old=$(printf '%s' "$old" | tr -d '\r')
@@ -1591,11 +1609,6 @@ set-password)
 	if root_has_password; then
 		[ -n "$old" ] || { echo "current password required" >&2; exit 1; }
 		check_root_pw "$old" "$hash" || { echo "current password is wrong" >&2; exit 1; }
-	fi
-	if [ -z "$new" ]; then
-		passwd -d root >/dev/null 2>&1 || { echo "could not clear password" >&2; exit 1; }
-		echo "password=0"
-		exit 0
 	fi
 	[ ${#new} -ge 6 ] || { echo "password shorter than 6 characters" >&2; exit 1; }
 	printf '%s\n%s\n' "$new" "$new" | passwd root >/dev/null 2>&1 || { echo "passwd failed" >&2; exit 1; }

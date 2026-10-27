@@ -161,4 +161,26 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(uploads.allSatisfy { $0.contains("set -C") })
         XCTAssertEqual(uploadsData, [Data(original.utf8), Data(original.utf8)])
     }
+
+    @MainActor
+    func testPasswordlessConnectAndBlankPasswordChangeAreRefused() async {
+        let service = RouterService()
+        var ranCommands = 0
+        service.commandRunner = { _, _, _ in
+            ranCommands += 1
+            return SSHResult(code: 0, out: "state=awg0\n", err: "")
+        }
+        service.host = "audit-nopw-\(UUID().uuidString).invalid"
+        service.password = nil
+        await service.connect(with: "")
+        XCTAssertEqual(ranCommands, 0)
+        XCTAssertTrue(service.needsPassword)
+        if case .failed = service.connection {} else {
+            XCTFail("Expected failed connection when password is empty")
+        }
+
+        let changed = await service.setRouterPassword("", old: "currentpw")
+        XCTAssertFalse(changed)
+        XCTAssertEqual(ranCommands, 0)
+    }
 }

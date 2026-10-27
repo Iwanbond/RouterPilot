@@ -174,6 +174,22 @@ struct DeviceIdentity: Equatable {
             }
             if !services.isDisjoint(with: ["ipp", "ipps", "printer", "pdl-datastream"]) { set(.printer, .mdns) }
             if services.contains("aqara") { set(.hub, .mdns); id.manufacturer = id.manufacturer ?? "Aqara" }
+            if services.contains("miio") {
+                id.manufacturer = id.manufacturer ?? "Xiaomi"
+                if let k = Self.fromHostname(info.model) ?? Self.fromHostname(info.name) {
+                    set(k.kind, .mdns, symbol: k.symbol)
+                    if let maker = k.maker { id.manufacturer = maker }
+                } else {
+                    set(.smartHome, .mdns)
+                }
+            }
+            if services.contains("esphomelib") {
+                set(.smartHome, .mdns)
+                id.manufacturer = id.manufacturer ?? "ESPHome"
+            }
+            if services.contains("matter") {
+                set(.smartHome, .mdns)
+            }
             if !services.isDisjoint(with: ["spotify-connect", "sonos"]) { set(.speaker, .mdns) }
             if services.contains("raop"), !services.contains("companion-link") { set(.speaker, .mdns) }
             if services.contains("adisk") { set(.storage, .mdns) }

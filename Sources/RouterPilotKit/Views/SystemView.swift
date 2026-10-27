@@ -507,7 +507,6 @@ struct AdminCard: View {
     @State private var pw1 = ""
     @State private var pw2 = ""
     @State private var show = false
-    @State private var confirmClear = false
 
     var body: some View {
         Card(title: "Администратор") {
@@ -522,7 +521,7 @@ struct AdminCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 if settings.passwordSet {
                     FieldLabel("Текущий пароль")
-                    secretField("чтобы сменить или снять", text: $old, kind: .password, showsToggle: true)
+                    secretField("чтобы сменить пароль", text: $old, kind: .password, showsToggle: true)
                     FieldLabel("Новый пароль")
                 } else {
                     FieldLabel("Пароль")
@@ -538,18 +537,6 @@ struct AdminCard: View {
                 HStack { actions; Spacer() }
                 VStack(alignment: .leading, spacing: 10) { actions }
             }
-            .confirmationDialog("Снять пароль с роутера?", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Снять", role: .destructive) {
-                    let o = old
-                    Task {
-                        if await service.setRouterPassword("", old: o) {
-                            old = ""; pw1 = ""; pw2 = ""; show = false
-                        }
-                    }
-                }
-            } message: {
-                Text("Вход по SSH и в веб‑интерфейс станет свободным для всех в локальной сети. Нужен текущий пароль — он уже введён в поле выше.")
-            }
         }
     }
 
@@ -564,10 +551,6 @@ struct AdminCard: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(!canChange || service.isBusy)
-        if settings.passwordSet {
-            Button("Снять пароль", role: .destructive) { confirmClear = true }
-                .disabled(old.isEmpty || service.isBusy)
-        }
     }
 
     private func secretField(_ prompt: String, text: Binding<String>, kind: FieldKind, showsToggle: Bool = false) -> some View {

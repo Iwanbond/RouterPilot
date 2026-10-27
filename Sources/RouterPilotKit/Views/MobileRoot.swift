@@ -529,7 +529,7 @@ private struct NetworkHome: View {
         .listStyle(.insetGrouped)
         .loadWhenConnected {
             await service.loadSettings()
-            if service.devices.isEmpty { await service.loadSplit() }
+            await service.loadSplit()
         }
     }
 

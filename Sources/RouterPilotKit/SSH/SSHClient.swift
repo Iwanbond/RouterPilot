@@ -23,9 +23,7 @@ enum SSHError: LocalizedError {
 
 /// Runs commands on the router as root. The router runs Dropbear.
 ///
-/// Authentication: with no password the router must let root in with a blank
-/// password; with one, password authentication is used. The same code path
-/// works whether or not the router has a password set.
+/// Authentication requires a non-empty administrator password.
 ///
 /// The connection is kept open and reused: the first call opens the TCP/SSH
 /// session, every following call rides on it and completes in tens of
@@ -120,6 +118,10 @@ extension SSHClient {
 
     static func forgetHostKey(_ host: String) {
         SSHSessionPool.forgetHostKey(host: host)
+    }
+
+    static func hasKnownHostKey(_ host: String) -> Bool {
+        SSHSessionPool.hasKnownHostKey(host: host)
     }
 
     /// Transport failures come back as exit code 255 with an OpenSSH-style

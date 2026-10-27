@@ -11,8 +11,6 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var hostname: String
     /// Short VPN line, the same phrase as the router card.
     public var vpnHeadline: String
-    /// Path detail from `RouterStatus.pathTitle`.
-    public var vpnPath: String
     public var model: String
     /// First two words of the firmware, as on the router card.
     public var firmware: String
@@ -24,8 +22,6 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var busyWiFi: String?
     /// True while the numbers were restored from disk and the router has not confirmed them.
     public var fromCache: Bool
-    /// True when the app currently holds an SSH session.
-    public var connected: Bool
 
     public static let kind = "RouterPilotStatus"
     public static let appGroupID = "group.local.vanya.routerpilot"
@@ -35,26 +31,22 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         updatedAt: Date,
         hostname: String,
         vpnHeadline: String,
-        vpnPath: String,
         model: String,
         firmware: String,
         country: String,
         onlineText: String,
         busyWiFi: String?,
-        fromCache: Bool,
-        connected: Bool
+        fromCache: Bool
     ) {
         self.updatedAt = updatedAt
         self.hostname = hostname
         self.vpnHeadline = vpnHeadline
-        self.vpnPath = vpnPath
         self.model = model
         self.firmware = firmware
         self.country = country
         self.onlineText = onlineText
         self.busyWiFi = busyWiFi
         self.fromCache = fromCache
-        self.connected = connected
     }
 
     public static var empty: WidgetSnapshot {
@@ -62,14 +54,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             updatedAt: .distantPast,
             hostname: "",
             vpnHeadline: "Нет данных",
-            vpnPath: "Откройте RouterPilot",
             model: "",
             firmware: "",
             country: "страна неизвестна",
             onlineText: "—",
             busyWiFi: nil,
-            fromCache: false,
-            connected: false
+            fromCache: false
         )
     }
 
@@ -78,14 +68,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             updatedAt: Date(),
             hostname: "home-router",
             vpnHeadline: "VPN включён",
-            vpnPath: "Раздельно · основной туннель",
             model: "Router AX6000",
             firmware: "OpenWrt 24.10",
             country: "Нидерланды",
             onlineText: "12",
             busyWiFi: "Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с",
-            fromCache: false,
-            connected: true
+            fromCache: false
         )
     }
 
@@ -93,7 +81,6 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     /// Writing the file must not pretend the router answered just now.
     static func make(
         status: RouterStatus?,
-        connected: Bool,
         updatedAt: Date,
         model: String,
         firmware: String,
@@ -107,14 +94,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             updatedAt: updatedAt,
             hostname: status.hostname,
             vpnHeadline: status.glanceHeadline,
-            vpnPath: status.pathTitle,
             model: model,
             firmware: firmware,
             country: country,
             onlineText: onlineText,
             busyWiFi: busyWiFi,
-            fromCache: fromCache,
-            connected: connected
+            fromCache: fromCache
         )
     }
 }
@@ -145,7 +130,6 @@ public enum WidgetSnapshotStore {
 
     static func publish(
         status: RouterStatus?,
-        connected: Bool,
         updatedAt: Date,
         model: String,
         firmware: String,
@@ -156,7 +140,6 @@ public enum WidgetSnapshotStore {
     ) {
         save(.make(
             status: status,
-            connected: connected,
             updatedAt: updatedAt,
             model: model,
             firmware: firmware,

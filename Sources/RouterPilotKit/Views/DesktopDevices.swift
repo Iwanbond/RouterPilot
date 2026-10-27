@@ -82,13 +82,6 @@ struct DesktopDevices: View {
             await service.loadSplit()
             await service.loadLimits()
         }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(60))
-                if Task.isCancelled { break }
-                if service.connection == .connected { await service.loadSplit() }
-            }
-        }
         .onChange(of: sourceRaw) { _, _ in filter = "" }
     }
 
