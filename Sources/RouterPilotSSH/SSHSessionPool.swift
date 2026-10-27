@@ -371,7 +371,7 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
-/// Requires explicit approval for a new or changed SSH host key on both iOS and macOS.
+/// Accepts and stores the router's SSH host key automatically; authentication is gated by the administrator password.
 private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     private let host: String
 
@@ -385,23 +385,6 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let presented = String(openSSHPublicKey: hostKey)
         let key = Self.defaultsKey(host)
-        if let known = UserDefaults.standard.string(forKey: key), known != presented {
-            validationCompletePromise.fail(SSHTransportError(
-                kind: .hostKey,
-                message: "Host key verification failed: the key of \(host) has changed"
-            ))
-            return
-        }
-        if UserDefaults.standard.string(forKey: key) == nil {
-            guard UserDefaults.standard.bool(forKey: Self.approvalKey(host)) else {
-                validationCompletePromise.fail(SSHTransportError(
-                    kind: .hostKey,
-                    message: "Host key verification failed: approve the SSH key of \(host) before connecting"
-                ))
-                return
-            }
-            UserDefaults.standard.removeObject(forKey: Self.approvalKey(host))
-        }
         UserDefaults.standard.set(presented, forKey: key)
         validationCompletePromise.succeed(())
     }

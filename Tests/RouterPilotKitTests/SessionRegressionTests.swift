@@ -182,5 +182,15 @@ final class SessionRegressionTests: XCTestCase {
         let changed = await service.setRouterPassword("", old: "currentpw")
         XCTAssertFalse(changed)
         XCTAssertEqual(ranCommands, 0)
+
+        service.password = "oldpass123"
+        service.connection = .connected
+        let okChange = await service.setRouterPassword("newpass456", old: "oldpass123")
+        XCTAssertTrue(okChange)
+        XCTAssertTrue(service.needsPassword)
+        XCTAssertNil(service.password)
+        if case .failed = service.connection {} else {
+            XCTFail("Expected session to end after password change")
+        }
     }
 }

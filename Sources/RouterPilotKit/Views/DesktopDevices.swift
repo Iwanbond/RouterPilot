@@ -298,13 +298,24 @@ struct DesktopDevices: View {
     }
 
     private func row(_ d: LANDevice) -> some View {
-        HStack(spacing: 8) {
+        let id = service.identity(for: d)
+        let title: String = {
+            if !d.name.isEmpty || d.ip.isEmpty { return d.displayName }
+            if let announced = id.announcedName, !announced.isEmpty { return announced }
+            return "Без имени · \(d.ip)"
+        }()
+        return HStack(spacing: 8) {
             Circle()
                 .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 7, height: 7)
-            Text(d.displayName)
-                .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                if id.kind != .unknown || id.manufacturer != nil {
+                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Spacer(minLength: 6)
             if !d.staticName.isEmpty {
                 Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
@@ -331,7 +342,7 @@ struct DesktopDevices: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(d.displayName)
+        .accessibilityLabel(title)
         .accessibilityValue(DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply))
         .accessibilityIdentifier("device.\(d.ip.isEmpty ? d.id : d.ip)")
     }

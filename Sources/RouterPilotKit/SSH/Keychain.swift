@@ -14,13 +14,19 @@ enum Keychain {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess,
            let data = item as? Data, !data.isEmpty {
             #if os(macOS)
             removeLegacyFile(for: host)
             #endif
             return String(data: data, encoding: .utf8)
         }
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement {
+            return UserDefaults.standard.string(forKey: "simKeychain.\(host)")
+        }
+        #endif
         #if os(macOS)
         let legacy = legacyURL(for: host)
         guard let data = try? Data(contentsOf: legacy), !data.isEmpty,
@@ -37,11 +43,26 @@ enum Keychain {
     static func save(_ password: String, for host: String) {
         let data = Data(password.utf8)
         let update = [kSecValueData as String: data] as CFDictionary
-        if SecItemUpdate(baseQuery(host) as CFDictionary, update) == errSecItemNotFound {
+        let status = SecItemUpdate(baseQuery(host) as CFDictionary, update)
+        if status != errSecSuccess {
+            SecItemDelete(baseQuery(host) as CFDictionary)
             var add = baseQuery(host)
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(add as CFDictionary, nil)
+            let addStatus = SecItemAdd(add as CFDictionary, nil)
+            #if targetEnvironment(simulator)
+            if addStatus == errSecMissingEntitlement {
+                UserDefaults.standard.set(password, forKey: "simKeychain.\(host)")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "simKeychain.\(host)")
+            }
+            #else
+            _ = addStatus
+            #endif
+        } else {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: "simKeychain.\(host)")
+            #endif
         }
         #if os(macOS)
         removeLegacyFile(for: host)
@@ -50,6 +71,9 @@ enum Keychain {
 
     static func delete(for host: String) {
         SecItemDelete(baseQuery(host) as CFDictionary)
+        #if targetEnvironment(simulator)
+        UserDefaults.standard.removeObject(forKey: "simKeychain.\(host)")
+        #endif
         #if os(macOS)
         removeLegacyFile(for: host)
         #endif

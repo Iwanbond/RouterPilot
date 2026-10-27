@@ -466,7 +466,17 @@ private struct VPNHome: View {
     private var tunnelsSummary: String {
         guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации awg0 и awg1" }
         return s.tunnels.map { t in
-            "\(t.id): " + (!t.present ? "не поднят" : (t.alive ? "живой" : "не отвечает"))
+            let state: String
+            if !t.present {
+                state = "не поднят"
+            } else if s.tunnelAlive(t.id) {
+                state = "живой"
+            } else if s.tunnelProbePending(t.id) {
+                state = "проверяется"
+            } else {
+                state = "не отвечает"
+            }
+            return "\(t.id): \(state)"
         }.joined(separator: " · ")
     }
 }

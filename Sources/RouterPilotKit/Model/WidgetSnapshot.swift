@@ -105,6 +105,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
 }
 
 public enum WidgetSnapshotStore {
+    private static let defaultsKey = "widgetSnapshot.v1"
+
     private static var fileURL: URL? {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: WidgetSnapshot.appGroupID)?
@@ -112,19 +114,25 @@ public enum WidgetSnapshotStore {
     }
 
     public static func load() -> WidgetSnapshot {
-        guard let url = fileURL,
-              let data = try? Data(contentsOf: url),
-              let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
-            return .empty
+        if let url = fileURL,
+           let data = try? Data(contentsOf: url),
+           let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
+            return snap
         }
-        return snap
+        if let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
+           let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
+            return snap
+        }
+        return .empty
     }
 
     static func save(_ snapshot: WidgetSnapshot) {
-        guard let url = fileURL,
-              let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: [.atomic])
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        if let url = fileURL {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: [.atomic])
+        }
+        UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         reloadTimelines()
     }
 

@@ -187,7 +187,7 @@ public final class RouterService {
     private var canAutoConnect: Bool {
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         guard let pw = password, !pw.isEmpty else { return false }
-        return commandRunner != nil || SSHClient.hasKnownHostKey(host)
+        return true
     }
 
     public func start() async {
@@ -199,9 +199,6 @@ public final class RouterService {
         guard let pw = password, !pw.isEmpty else {
             needsPassword = true
             connection = .failed("Роутер требует пароль.")
-            return
-        }
-        guard commandRunner != nil || SSHClient.hasKnownHostKey(host) else {
             return
         }
         await connect()
@@ -355,12 +352,6 @@ public final class RouterService {
                 stopPolling()
                 return
             }
-            if r.hostKeyChanged {
-                hostKeyChanged = true
-                Keychain.delete(for: host)
-                password = nil
-                throw SSHError.failed("Роутер \(host) предъявил другой ключ SSH, чем раньше. Так бывает после перепрошивки или замены роутера — или если в сети кто-то выдаёт себя за него.")
-            }
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
             }
@@ -387,8 +378,8 @@ public final class RouterService {
     }
 
     /// Sets the router's root password. If a password is already set, `old`
-    /// must match it. The app then re-authenticates with the new one so the
-    /// session is never lost.
+    /// must match it. After changing the password, the current session is
+    /// terminated so the user must sign in again with the new password.
     @discardableResult
     func setRouterPassword(_ new: String, old: String = "") async -> Bool {
         guard new.count >= 6, !new.contains(where: \.isWhitespace) else {
@@ -407,10 +398,17 @@ public final class RouterService {
             _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
         }
         guard ok else { return false }
-        ssh.dropMaster()
-        password = new
-        if rememberPassword { Keychain.save(new, for: host) } else { Keychain.delete(for: host) }
-        await loadSettings(force: true)
+        if commandRunner == nil {
+            ssh.dropMaster()
+            SSHClient.dropAllConnections()
+        }
+        Keychain.delete(for: host)
+        password = nil
+        invalidateSession()
+        clearRouterData()
+        needsPassword = true
+        connection = .failed("Пароль изменён. Войдите с новым паролем.")
+        note(.info, title, "сессия завершена, войдите с новым паролем")
         return true
     }
 
@@ -466,6 +464,9 @@ public final class RouterService {
             return
         }
         guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
+        healthFailures = 0
+        if linkNote == Self.unreachableNote { linkNote = nil }
+        if connection != .connected { connection = .connected }
         if s.state.isEmpty {
             status?.activePath = ""
         } else if !s.state.isEmpty {
@@ -508,8 +509,13 @@ public final class RouterService {
             guard let now, let then, now >= then else { return 0 }
             return mbps(now, then)
         }
-        let vpnDown = ifaceMbps(s.rx["awg0"], p.rx["awg0"]) + ifaceMbps(s.rx["awg1"], p.rx["awg1"])
-        let vpnUp = ifaceMbps(s.tx["awg0"], p.tx["awg0"]) + ifaceMbps(s.tx["awg1"], p.tx["awg1"])
+        let directMode = s.state == "wan" || s.state == "direct"
+        let awg0Up = !directMode && ((status?.tunnels.first { $0.id == "awg0" }?.handshakeAge ?? 0) < 180)
+        let awg1Up = !directMode && ((status?.tunnels.first { $0.id == "awg1" }?.handshakeAge ?? 0) < 180)
+        let vpnDown = (awg0Up ? ifaceMbps(s.rx["awg0"], p.rx["awg0"]) : 0)
+            + (awg1Up ? ifaceMbps(s.rx["awg1"], p.rx["awg1"]) : 0)
+        let vpnUp = (awg0Up ? ifaceMbps(s.tx["awg0"], p.tx["awg0"]) : 0)
+            + (awg1Up ? ifaceMbps(s.tx["awg1"], p.tx["awg1"]) : 0)
         let wanDown = ifaceMbps(s.rx[wan], p.rx[wan])
         let wanUp = ifaceMbps(s.tx[wan], p.tx[wan])
         let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
@@ -606,8 +612,10 @@ public final class RouterService {
     /// A later success always brings the state back without user action.
     func refresh() async {
         guard connection != .disconnected else { return }
+        let generation = sessionID
         do {
-            let out = try await ssh.helper("status", timeout: 25, lane: "health")
+            let out = try await ssh.helper("status", timeout: 25, lane: "status")
+            guard generation == sessionID, connection != .disconnected else { return }
             status = RouterStatus.parse(out)
             lastRefresh = Date()
             statusFromCache = false
@@ -623,6 +631,7 @@ public final class RouterService {
             connection = .connected
             pollFailures = 0
             healthFailures = 0
+            if linkNote == Self.unreachableNote { linkNote = nil }
             publishWidgetSnapshot()
         } catch {
             guard !(error is CancellationError) else { return }
@@ -694,19 +703,25 @@ public final class RouterService {
             status?.fullTunnel = h.fullTunnel
             status?.defaultDevice = h.defaultDevice
             status?.watchdogRunning = h.watchdogRunning
+            status?.zapretRunning = h.zapretRunning
             status?.probeAge = h.probeAge
             status?.probeMtime = h.probeMtime
             status?.probeRUOK = h.probeRUOK
             status?.probeRUAddress = h.probeRUAddress
             status?.probeTunnel = h.probeTunnel
             status?.probeTunnelOK = h.probeTunnelOK
+            status?.probeAwg0OK = h.probeAwg0OK
+            status?.probeAwg1OK = h.probeAwg1OK
             if !h.hostname.isEmpty { status?.hostname = h.hostname }
             var tunnels = status?.tunnels ?? []
             for t in h.tunnels {
                 if let i = tunnels.firstIndex(where: { $0.id == t.id }) {
                     let old = tunnels[i]
-                    // A stale probe file must not keep the previous green answer.
-                    let staleProbe = h.probeAge.map { $0 < 0 || $0 > 120 } ?? false
+                    // A stale probe file (or one older than the current handshake)
+                    // must not keep the previous answer.
+                    let staleProbe = h.probeAge.map { age in
+                        age < 0 || age > 120 || (t.handshakeAge != nil && age > t.handshakeAge! + 5)
+                    } ?? false
                     tunnels[i] = TunnelStatus(
                         id: t.id, role: old.role, present: t.present,
                         endpoint: old.endpoint, address: old.address,
@@ -844,7 +859,10 @@ public final class RouterService {
 
     /// Maker, model, kind and SF Symbol of a device (see DeviceIdentity).
     func identity(for device: LANDevice) -> DeviceIdentity {
-        DeviceIdentity.resolve(device, info: deviceInfo[device.mac.lowercased()])
+        let info = deviceInfo[device.mac.lowercased()]
+            ?? deviceInfo["ip:" + device.ip.lowercased()]
+            ?? deviceInfo[device.ip.lowercased()]
+        return DeviceIdentity.resolve(device, info: info)
     }
 
     /// Writes this client's `utsname.machine` onto the router, keyed by the

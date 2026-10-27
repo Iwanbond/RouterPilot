@@ -168,32 +168,76 @@ LUA
 }
 
 # Ask unnamed devices for their mDNS name and remember the answers in
-# /tmp (cache: mac<TAB>checked_at<TAB>name). Each device is asked at most once
-# per 15 minutes; a name it gave earlier is kept while it is asleep.
+# /tmp (cache: key<TAB>checked_at<TAB>name, where key is mac or ip:<ip>). Each
+# device is asked at most once per 15 minutes; a name it gave earlier is kept
+# while it is asleep.
 mdns_refresh() {
 	now=$(date +%s)
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	lan=$(uci -q get network.lan.ipaddr); lan=${lan%%/*}
 	want=$({
 		awk '{print "L", $3, tolower($2), $4}' /tmp/dhcp.leases
-		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {print "N", $1, tolower($3), $NF}'
+		uci -q show dhcp | awk '
+			/^dhcp\.[^.=]+=host$/ { split($0, a, /[.=]/); h[a[2]]=1; next }
+			/^dhcp\.[^.=]+\.(name|mac|ip)=/ {
+				split($0, a, /[.=]/); v=substr($0, index($0, "=") + 1)
+				gsub(/^'\''/, "", v); sub(/'\''.*$/, "", v); val[a[2] "." a[3]]=v
+			}
+			END { for (s in h) if (val[s ".ip"] != "") print "S", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"] }'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" && $NF=="REACHABLE" {print "N", $1, tolower($3), $NF; next} $NF=="REACHABLE" {print "NI", $1, $NF}'
 		[ -f $MDNS_CACHE ] && awk -F'\t' '{print "C", $1, $2}' $MDNS_CACHE
-	} 2>/dev/null | awk -v now=$now '
+	} 2>/dev/null | awk -v now=$now -v lan="${lan:-192.168.1.1}" '
 		$1=="C" { if (now - $3 < 900) fresh[$2]=1; next }
-		$1=="L" { inl[$2]=1; if ($4=="*" || $4=="") want[$3]=$2; next }
-		$1=="N" && !($2 in inl) && $4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ { want[$3]=$2 }
-		END { for (m in want) if (!(m in fresh)) print m, want[m] }')
+		$1=="L" {
+			if ($2 != "" && $2 != lan) { ip2mac[$2]=$3; hasname[$2]=($4 != "*" && $4 != ""); if (!hasname[$2]) want[$3]=$2 }
+			next
+		}
+		$1=="S" {
+			if ($2 != "" && $2 != lan) {
+				if ($3 != "") ip2mac[$2]=$3
+				if ($4 != "") hasname[$2]=1
+				else { k = ($3 != "") ? $3 : ("ip:" $2); want[k]=$2 }
+			}
+			next
+		}
+		$1=="N" {
+			if ($2 != "" && $2 != lan) {
+				ip2mac[$2]=$3
+				if (!hasname[$2]) want[$3]=$2
+			}
+			next
+		}
+		$1=="NI" { if ($2 != "" && $2 != lan) extra[$2]=1; next }
+		$1=="BY" || $1=="BL" { for (i=2; i<=NF; i++) if ($i != "" && $i != lan) extra[$i]=1; next }
+		END {
+			for (ip in extra) {
+				if (hasname[ip]) continue
+				k = (ip in ip2mac) ? ip2mac[ip] : ("ip:" ip)
+				if (!(k in want)) want[k]=ip
+			}
+			for (m in want) if (!(m in fresh)) print m, want[m]
+		}')
 	[ -n "$want" ] || return 0
 	got=$(mdns_names $(echo "$want" | awk '{print $2}'))
 	{
 		echo "$want" | awk '{print "Q", $1, $2}'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {print "N", $1, tolower($3)}'
 		echo "$got" | awk 'NF>=2 {print "R", $0}'
 		[ -f $MDNS_CACHE ] && awk -F'\t' '{print "C", $1, $2, $3}' $MDNS_CACHE
 	} | awk -v now=$now '
 		$1=="Q" { q[$2]=$3; next }
+		$1=="N" { mac[$2]=$3; next }
 		$1=="R" { ans[$2]=substr($0, length($1) + length($2) + 3); next }
 		$1=="C" { old[$2]=substr($0, length($1) + length($2) + length($3) + 4); ts[$2]=$3 }
 		END {
-			for (m in q) { n = (q[m] in ans) ? ans[q[m]] : old[m]; printf "%s\t%s\t%s\n", m, now, n }
-			for (m in old) if (!(m in q) && now - ts[m] < 604800) printf "%s\t%s\t%s\n", m, ts[m], old[m]
+			for (m in q) {
+				ip = q[m]
+				k = (substr(m, 1, 3) == "ip:" && (ip in mac)) ? mac[ip] : m
+				n = (ip in ans) ? ans[ip] : ((k in old) ? old[k] : old[m])
+				out[k] = n; out_ts[k] = now
+			}
+			for (k in out) printf "%s\t%s\t%s\n", k, out_ts[k], out[k]
+			for (m in old) if (!(m in out) && !(m in q) && now - ts[m] < 604800) printf "%s\t%s\t%s\n", m, ts[m], old[m]
 		}' > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
 }
 
@@ -359,25 +403,30 @@ LUA
 }
 
 # Model and kind of each device, cached in /tmp like the mDNS names:
-#   mac <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
+#   key <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
 #   homekit category <TAB> upnp manufacturer <TAB> upnp model <TAB> upnp type
+# (key is mac when known, or ip:<ip> for IP-only devices).
 # A device is asked again after a day, a silent one after an hour; the UPnP
 # search runs at most every 6 hours.
 devinfo_refresh() {
 	now=$(date +%s)
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	lan=$(uci -q get network.lan.ipaddr)
+	lan=${lan%%/*}
 	due=$({
-		ip -4 neigh show dev br-lan | awk '$2=="lladdr" && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE)$/ {print "N", $1, tolower($3)}'
+		awk '{print "L", $3, tolower($2)}' /tmp/dhcp.leases
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" && $4=="REACHABLE" {print "N", $1, tolower($3)}'
 		[ -f $DEVINFO ] && awk -F'\t' '{print "C", $1, $2, ($3 $5 $7 != "") ? 1 : 0}' $DEVINFO
-	} 2>/dev/null | awk -v now=$now '
-		$1=="C" { if (now - $3 < ($4 ? 86400 : 3600)) fresh[$2]=1; next }
-		$1=="N" { ip[$3]=$2 }
-		END { for (m in ip) if (!(m in fresh)) print m, ip[m] }')
+	} 2>/dev/null | awk -v now=$now -v lan="${lan:-192.168.1.1}" '
+		$1=="C" { if (now - $3 < ($4 ? 86400 : 900)) fresh[$2]=1; next }
+		$1=="L" || $1=="N" { if ($2 != "" && $2 != lan && $3 != "") { ip2mac[$2]=$3; ip[$3]=$2 }; next }
+		END {
+			for (m in ip) if (!(m in fresh)) print m, ip[m]
+		}')
 	ssdp=""
 	at=$(cat /tmp/pilot-ssdp-at 2>/dev/null)
 	if [ $((now - ${at:-0})) -ge 21600 ]; then ssdp=1; echo $now > /tmp/pilot-ssdp-at; fi
 	[ -n "$due" ] || [ -n "$ssdp" ] || return 0
-	lan=$(uci -q get network.lan.ipaddr)
-	lan=${lan%%/*}
 	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
 	# UPnP descriptions: only from the device that answered, only on the LAN.
 	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
@@ -399,14 +448,23 @@ devinfo_refresh() {
 		$1=="U" { u[$2]=$3 OFS $4 OFS $5; next }
 		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10; ts[$2]=$3; next }
 		END {
-			for (ip in u) if ((ip in mac) && !(mac[ip] in q)) q[mac[ip]]=ip
+			for (ip in u) {
+				k = (ip in mac) ? mac[ip] : ("ip:" ip)
+				if (!(k in q)) q[k]=ip
+			}
+			for (ip in d) {
+				k = (ip in mac) ? mac[ip] : ("ip:" ip)
+				if (!(k in q)) q[k]=ip
+			}
 			for (m in q) {
 				ip=q[m]
-				a = (ip in d) ? d[ip] : ((m in old) ? old[m] : OFS OFS OFS)
-				b = (ip in u) ? u[ip] : ((m in oldu) ? oldu[m] : OFS OFS)
-				print m, now, a, b
+				k = (substr(m, 1, 3) == "ip:" && (ip in mac)) ? mac[ip] : m
+				a = (ip in d) ? d[ip] : ((k in old) ? old[k] : ((m in old) ? old[m] : OFS OFS OFS))
+				b = (ip in u) ? u[ip] : ((k in oldu) ? oldu[k] : ((m in oldu) ? oldu[m] : OFS OFS))
+				out_a[k]=a; out_b[k]=b; out_ts[k]=now
 			}
-			for (m in old) if (!(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
+			for (k in out_a) print k, out_ts[k], out_a[k], out_b[k]
+			for (m in old) if (!(m in out_a) && !(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
 		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
 }
 
@@ -671,6 +729,70 @@ drop_flows() {
 	echo $dropped
 }
 
+# Drop external conntrack flows for all non-bypassed LAN clients when switching
+# routing mode (e.g. "everything through VPN" vs split tunneling), so offloaded
+# connections to Russian / direct-list sites switch immediately.
+drop_lan_flows() {
+	command -v conntrack >/dev/null 2>&1 || return 0
+	F=/etc/hotplug.d/iface/30-pc-bypass
+	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F 2>/dev/null)
+	for s in $(conntrack -L 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^src=192\.168\./){sub("src=","",$i); print $i; break}}' | sort -u); do
+		case " $BY " in *" $s "*) continue ;; esac
+		drop_flows "$s" >/dev/null 2>&1
+	done
+	ip route flush cache 2>/dev/null || true
+}
+
+# Start/enable or stop/disable zapret2 to match the active path.
+sync_zapret() {
+	z_mode=$1
+	Z_INIT=/etc/init.d/zapret2
+	[ -x "$Z_INIT" ] || return 0
+	if [ "$z_mode" = "wan" ]; then
+		modprobe nfnetlink_queue 2>/dev/null || true
+		modprobe nft_queue 2>/dev/null || true
+		"$Z_INIT" enable >/dev/null 2>&1 || true
+		if ! ps w | grep -q '[n]fqws2'; then
+			"$Z_INIT" start >/dev/null 2>&1 || "$Z_INIT" restart >/dev/null 2>&1 || true
+		fi
+	else
+		if ps w | grep -q '[n]fqws2'; then
+			"$Z_INIT" stop >/dev/null 2>&1 || true
+		fi
+		"$Z_INIT" disable >/dev/null 2>&1 || true
+	fi
+}
+
+# Wait for netifd to bring up a tunnel interface and complete a handshake.
+wait_tunnel_up() {
+	t_if=$1
+	t_i=0
+	while [ $t_i -lt 10 ]; do
+		[ -d /sys/class/net/"$t_if" ] && break
+		sleep 1
+		t_i=$((t_i + 1))
+	done
+	[ -d /sys/class/net/"$t_if" ] || return 1
+	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	if [ "$t_if" = "awg0" ]; then
+		ping -c 1 -W 1 -I awg0 9.9.9.9 >/dev/null 2>&1 &
+	else
+		ping -c 1 -W 1 -I awg1 9.9.9.10 >/dev/null 2>&1 &
+	fi
+	t_i=0
+	while [ $t_i -lt 8 ]; do
+		t_now=$(date +%s)
+		t_hs=$(awg show "$t_if" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		if [ -n "$t_hs" ] && [ "$t_hs" -gt 0 ] && [ $((t_now - t_hs)) -lt 180 ]; then
+			break
+		fi
+		sleep 1
+		t_i=$((t_i + 1))
+	done
+	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	return 0
+}
+
 # Rewrite the nftables include for blocked devices and load the same state
 # live as one nft transaction: a device moved from its IP to its MAC is never
 # unblocked in between, and the rest of the firewall is not reloaded.
@@ -758,6 +880,26 @@ full_on() {
 	rm -f "$T"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null || { rm -f "$P"; return 1; }
 	mv "$P" "$FULL_NFT" || return 1
+	for df in /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf /etc/dnsmasq.d/direct-psn.conf; do
+		[ -f "$df" ] || continue
+		sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$df" > "$df.tmp" && mv "$df.tmp" "$df"
+	done
+	if [ -f /etc/vpnsplit/dns-mode.sh ] && ! grep -q '36-pilot-fullvpn.nft' /etc/vpnsplit/dns-mode.sh 2>/dev/null; then
+		awk '
+			/^case "\$MODE" in/ {
+				print "[ \"$MODE\" = \"tunnel\" ] && [ -f /etc/nftables.d/36-pilot-fullvpn.nft ] && MODE=\"full\""
+				print $0
+				print "    full)"
+				print "        for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server=\"$ns\"; done"
+				print "        uci set dhcp.@dnsmasq[0].noresolv='\''1'\''"
+				print "        uci set dhcp.@dnsmasq[0].strictorder='\''0'\''"
+				print "        ;;"
+				next
+			}
+			{ print }
+		' /etc/vpnsplit/dns-mode.sh > /etc/vpnsplit/dns-mode.sh.tmp && chmod +x /etc/vpnsplit/dns-mode.sh.tmp && mv /etc/vpnsplit/dns-mode.sh.tmp /etc/vpnsplit/dns-mode.sh
+	fi
+	nft flush set inet fw4 direct4 2>/dev/null || true
 }
 
 full_off() {
@@ -765,6 +907,10 @@ full_off() {
 		printf 'flush chain inet fw4 pilot_fullvpn\ndelete chain inet fw4 pilot_fullvpn\n' | nft -f - || return 1
 	fi
 	rm -f "$FULL_NFT" || return 1
+	for df in /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf /etc/dnsmasq.d/direct-psn.conf; do
+		[ -f "$df" ] || continue
+		sed 's/^#fullvpn#//' "$df" > "$df.tmp" && mv "$df.tmp" "$df"
+	done
 }
 
 # True while the device is associated to Wi‑Fi or talks on the LAN.
@@ -848,7 +994,9 @@ stats)
 		}')
 	[ -n "$wan_dev" ] || wan_dev=wan
 	echo "wan_dev=$wan_dev"
-	for i in wan awg0 awg1 br-lan $wan_dev; do
+	extra_wan=""
+	[ "$wan_dev" != "wan" ] && extra_wan="$wan_dev"
+	for i in wan awg0 awg1 br-lan $extra_wan; do
 		[ -n "$i" ] || continue
 		[ -d /sys/class/net/$i ] || continue
 		echo "if_${i}_rx=$(cat /sys/class/net/$i/statistics/rx_bytes)"
@@ -894,6 +1042,7 @@ health)
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(watchdog_count)"
+	echo "zapret=$(ps w 2>/dev/null | grep -c '[n]fqws2' || true)"
 	now=$(date +%s)
 	for d in awg0 awg1; do
 		if [ -d /sys/class/net/$d ]; then
@@ -917,16 +1066,33 @@ health)
 	;;
 
 probe)
-	# One tunnel probe when the active path is a tunnel, and one to 77.88.8.8.
+	# Tunnel probes and one probe to 77.88.8.8.
 	# SSH does not wait for this; cron runs it every 20 seconds.
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	now=$(date +%s)
 	ru=0
 	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && ru=1
+	p_awg0=""; p_awg1=""
+	if [ -d /sys/class/net/awg0 ]; then
+		hs0=$(awg show awg0 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		if [ "$dev" = "awg0" ] || { [ -n "$hs0" ] && [ "$hs0" -gt 0 ] && [ $((now - hs0)) -lt 180 ]; }; then
+			ping -c 1 -W 2 -I awg0 9.9.9.9 >/dev/null 2>&1 && p_awg0=1 || p_awg0=0
+		fi
+	fi
+	if [ -d /sys/class/net/awg1 ]; then
+		hs1=$(awg show awg1 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		if [ "$dev" = "awg1" ] || { [ -n "$hs1" ] && [ "$hs1" -gt 0 ] && [ $((now - hs1)) -lt 180 ]; }; then
+			ping -c 1 -W 2 -I awg1 9.9.9.10 >/dev/null 2>&1 && p_awg1=1 || p_awg1=0
+		fi
+	fi
 	tun=""; tok=""
 	case "$dev" in
-		awg0|awg1)
-			tun=$dev
-			ping -c 1 -W 2 -I "$dev" 9.9.9.9 >/dev/null 2>&1 && tok=1 || tok=0
+		awg0) tun="awg0"; tok="$p_awg0" ;;
+		awg1) tun="awg1"; tok="$p_awg1" ;;
+		*)
+			if [ -n "$p_awg0" ]; then tun="awg0"; tok="$p_awg0"
+			elif [ -n "$p_awg1" ]; then tun="awg1"; tok="$p_awg1"
+			fi
 			;;
 	esac
 	tmp=/tmp/pilot-probe.$$
@@ -935,6 +1101,8 @@ probe)
 		echo "probe_ru_addr=77.88.8.8"
 		echo "probe_tunnel=$tun"
 		echo "probe_tunnel_ok=$tok"
+		[ -n "$p_awg0" ] && echo "probe_awg0_ok=$p_awg0"
+		[ -n "$p_awg1" ] && echo "probe_awg1_ok=$p_awg1"
 	} > "$tmp" && mv "$tmp" /tmp/pilot-probe
 	;;
 
@@ -972,20 +1140,52 @@ status)
 	# Probe + RTT (ms). BusyBox prints "time=12.345 ms"; empty ping_ms when unreachable.
 	awg0_out=$(ping -c 1 -W 2 -I awg0 9.9.9.9 2>/dev/null)
 	if echo "$awg0_out" | grep -q 'time='; then
+		p_awg0=1
 		echo awg0_probe=1
 		echo "awg0_ping_ms=$(echo "$awg0_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
 	else
+		p_awg0=0
 		echo awg0_probe=0
 	fi
 	awg1_out=$(ping -c 1 -W 2 -I awg1 9.9.9.10 2>/dev/null)
 	if echo "$awg1_out" | grep -q 'time='; then
+		p_awg1=1
 		echo awg1_probe=1
 		echo "awg1_ping_ms=$(echo "$awg1_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
 	else
+		p_awg1=0
 		echo awg1_probe=0
 	fi
-	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && echo ru_probe=1 || echo ru_probe=0
+	if ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1; then
+		p_ru=1
+		echo ru_probe=1
+	else
+		p_ru=0
+		echo ru_probe=0
+	fi
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	p_tun=""; p_tok=""
+	case "$dev" in
+		awg0) p_tun="awg0"; p_tok="$p_awg0" ;;
+		awg1) p_tun="awg1"; p_tok="$p_awg1" ;;
+		*) p_tun="awg0"; p_tok="$p_awg0" ;;
+	esac
+	{
+		echo "probe_ru=$p_ru"
+		echo "probe_ru_addr=77.88.8.8"
+		echo "probe_tunnel=$p_tun"
+		echo "probe_tunnel_ok=$p_tok"
+		echo "probe_awg0_ok=$p_awg0"
+		echo "probe_awg1_ok=$p_awg1"
+	} > /tmp/pilot-probe.$$ && mv /tmp/pilot-probe.$$ /tmp/pilot-probe
+	echo "probe_age=0"
+	echo "probe_mtime=$now"
+	echo "probe_ru=$p_ru"
+	echo "probe_ru_addr=77.88.8.8"
+	echo "probe_tunnel=$p_tun"
+	echo "probe_tunnel_ok=$p_tok"
+	echo "probe_awg0_ok=$p_awg0"
+	echo "probe_awg1_ok=$p_awg1"
 	# An empty watchdog file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
@@ -1035,6 +1235,9 @@ devices)
 	# neighbour table and the bridge see everything that talked recently.
 	mdns_refresh
 	F=/etc/hotplug.d/iface/30-pc-bypass
+	lan_ip=$(uci -q get network.lan.ipaddr); lan_ip=${lan_ip%%/*}
+	[ -n "$lan_ip" ] || lan_ip="192.168.1.1"
+	lan_pfx="${lan_ip%.*}."
 	{
 		printf 'BY\t%s\n' "$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)"
 		printf 'BLI\t%s\n' "$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')"
@@ -1046,8 +1249,14 @@ devices)
 				split($0, a, /[.=]/); v=substr($0, index($0, "=") + 1)
 				gsub(/^'\''/, "", v); sub(/'\''.*$/, "", v); val[a[2] "." a[3]]=v
 			}
-			END { for (s in h) if (val[s ".mac"] != "") printf "S\t%s\t%s\t%s\n", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"] }'
-		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\t%s\n", $1, tolower($3), $NF}'
+			END {
+				for (s in h) {
+					if (val[s ".mac"] != "") printf "S\t%s\t%s\t%s\n", val[s ".ip"], tolower(val[s ".mac"]), val[s ".name"]
+					else if (val[s ".ip"] != "") printf "SI\t%s\t%s\n", val[s ".ip"], val[s ".name"]
+				}
+			}'
+		ip -4 neigh show dev br-lan | awk '$2=="lladdr" {printf "N\t%s\t%s\t%s\n", $1, tolower($3), $NF; next} {printf "NI\t%s\t%s\n", $1, $NF}'
+		awk 'NR>1 && $6=="br-lan" && $4!="00:00:00:00:00:00" {printf "N\t%s\t%s\tSTALE\n", $1, tolower($4)}' /proc/net/arp
 		for p in /sys/class/net/br-lan/brif/*; do
 			[ -f $p/port_no ] && printf 'P\t%s\t%s\t%s\n' "$(($(cat $p/port_no)))" "${p##*/}" "$(cat /sys/class/net/${p##*/}/speed 2>/dev/null)"
 		done
@@ -1065,18 +1274,27 @@ devices)
 		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
 		[ -f $NAMES ] && awk -F'\t' 'NF>=2 {printf "A\t%s\t%s\n", tolower($1), $2}' $NAMES
 		[ -f $MDNS_CACHE ] && awk -F'\t' '$3!="" {printf "M\t%s\t%s\n", $1, $3}' $MDNS_CACHE
-	} 2>/dev/null | awk -F'\t' '
+	} 2>/dev/null | awk -F'\t' -v lan="$lan_ip" -v pfx="$lan_pfx" '
+		function valid_lan_ip(x) {
+			return x != "" && x != lan && index(x, pfx) == 1 && x != (pfx "255") && x != (pfx "0")
+		}
 		function add(m) { if (m != "" && !(m in seen)) { seen[m]=1; order[++n]=m } }
-		$1=="BY" { k=split($2, a, " "); for (i=1; i<=k; i++) by[a[i]]=1; next }
-		$1=="BLI" { k=split($2, a, " "); for (i=1; i<=k; i++) bli[a[i]]=1; next }
+		function add_ip(x) { if (valid_lan_ip(x) && !(x in seen_ip)) { seen_ip[x]=1; ip_order[++nip_only]=x } }
+		$1=="BY" { k=split($2, a, " "); for (i=1; i<=k; i++) { by[a[i]]=1; add_ip(a[i]) }; next }
+		$1=="BLI" { k=split($2, a, " "); for (i=1; i<=k; i++) { bli[a[i]]=1; add_ip(a[i]) }; next }
 		$1=="BLM" { k=split($2, a, " "); for (i=1; i<=k; i++) blm[a[i]]=1; next }
 		$1=="P" { port[$2]=$3; speed[$3]=$4; next }
 		$1=="L" { add($3); lip[$3]=$2; if ($4 != "*") host[$3]=$4; next }
 		$1=="S" { add($3); if ($2 != "" && !($3 in sip)) sip[$3]=$2; sname[$3]=$4; next }
+		$1=="SI" { add_ip($2); siname[$2]=$3; next }
 		$1=="N" {
-			if ($4 ~ /^(REACHABLE|STALE|DELAY|PROBE)$/) { add($3); if (!($3 in nip)) nip[$3]=$2; if ($4 != "STALE") live[$3]=1 }
+			if (!valid_lan_ip($2)) next
+			add($3)
+			if (!($3 in nip)) nip[$3]=$2
+			if ($4 == "REACHABLE") live[$3]=1
 			next
 		}
+		$1=="NI" { if ($3 == "REACHABLE") { add_ip($2); live_ip[$2]=1 }; next }
 		$1=="W" { wf[$2]=$3; wc[$2]=$4; ws[$2]=$5; wi[$2]=$6; wr[$2]=$7; live[$2]=1; next }
 		$1=="F" { fp[$3]=$2; live[$3]=1; add($3); next }
 		$1=="A" { alias[$2]=$3; next }
@@ -1085,6 +1303,7 @@ devices)
 			for (i=1; i<=n; i++) {
 				m=order[i]
 				ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : sip[m])
+				if (ip == lan) continue
 				if (ip != "" && (ip in used)) continue
 				if (ip == "") {
 					if (!(m in fp)) continue
@@ -1095,10 +1314,19 @@ devices)
 				if (m in wf) { f=wf[m]+0; link = f > 5925 ? "wifi6" : (f >= 4900 ? "wifi5" : "wifi2"); ifc=wi[m]; rate=wr[m] }
 				else if (m in fp) { p=port[fp[m]]; if (p !~ /^(phy|wlan)/) { link=p; ifc=p; if (speed[p]+0 > 0) rate=speed[p] } }
 				kb = (m in blm) ? "mac" : ((ip in bli) ? "ip" : "")
-				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), (m in live), alias[m], sname[m], mdns[m], link, wc[m], ws[m], kb, ifc, rate
+				on = (m in live) || (ip != "" && (ip in live_ip))
+				md = (m in mdns) ? mdns[m] : ((ip != "" && ("ip:" ip) in mdns) ? mdns["ip:" ip] : "")
+				printf "%s|%s|%s|%d|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s\n", ip, m, host[m], (ip in by), (kb != ""), on, alias[m], sname[m], md, link, wc[m], ws[m], kb, ifc, rate
 			}
-			for (x in by) if (!(x in used)) { used[x]=1; printf "%s|||1|%d|0|||||||%s||\n", x, (x in bli), ((x in bli) ? "ip" : "") }
-			for (x in bli) if (!(x in used)) { used[x]=1; printf "%s|||0|1|0|||||||ip||\n", x }
+			for (i=1; i<=nip_only; i++) {
+				x=ip_order[i]
+				if (x in used) continue
+				used[x]=1
+				kb = (x in bli) ? "ip" : ""
+				md = (("ip:" x) in mdns) ? mdns["ip:" x] : ""
+				al = (("ip:" x) in alias) ? alias["ip:" x] : ""
+				printf "%s|||%d|%d|%d|%s|%s|%s||||%s||\n", x, (x in by), (x in bli), (x in live_ip), al, siname[x], md, kb
+			}
 		}'
 	;;
 
@@ -1510,9 +1738,9 @@ domains)
 	#                  older hand-made bypass-vpn-domains.conf is shown too)
 	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf)
 	# builtin:<name> — read-only rules that ship with the router (PSN etc.)
-	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null | awk '!seen[$0]++ {print "direct:" $0}'
-	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null | awk '!seen[$0]++ {print "vpn:" $0}'
-	sed -n 's|^server=/\([^/]*\)/.*|\1|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null | awk '!seen[$0]++ {print "builtin:" $0}'
+	sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null | awk '!seen[$0]++ {print "direct:" $0}'
+	sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null | awk '!seen[$0]++ {print "vpn:" $0}'
+	sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null | awk '!seen[$0]++ {print "builtin:" $0}'
 	;;
 
 set-domains)
@@ -1534,13 +1762,15 @@ set-domains)
 			vpn) VL="$VL $d" ;;
 		esac
 	done
+	pfx=""
+	[ -f "$FULL_NFT" ] && pfx="#fullvpn#"
 	F=/etc/dnsmasq.d/user-direct.conf
 	{
 		echo "# Managed by RouterPilot. These names bypass the tunnel."
 		echo "# Resolved through the RU resolver so the answer comes from a Russian vantage point."
 		list=""
-		for d in $DL; do echo "server=/$d/$ru1"; list="$list/$d"; done
-		[ -n "$list" ] && echo "nftset=$list/inet#fw4#direct4"
+		for d in $DL; do echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
+		[ -n "$list" ] && echo "${pfx}nftset=$list/inet#fw4#direct4"
 	} > $F.tmp && mv $F.tmp $F
 	F=/etc/dnsmasq.d/user-vpn.conf
 	{
@@ -1686,8 +1916,8 @@ apply-key)
 	[ -n "$GW" ] && ip route replace "$EP_HOST/32" via "$GW" dev wan
 	ifdown $IF
 	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
-	[ -d /sys/class/net/$IF ] || { echo "interface $IF did not come up" >&2; exit 1; }
-	/etc/vpnsplit/tunnel-routes.sh
+	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
+	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
@@ -1771,8 +2001,8 @@ restart-tunnel)
 	ifdown $IF
 	sleep 1
 	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
-	[ -d /sys/class/net/$IF ] || { echo "interface $IF did not come up" >&2; exit 1; }
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
+	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
@@ -2166,7 +2396,54 @@ set-mode)
 		*) echo "$m" > /etc/vpnsplit/force || exit 1 ;;
 	esac
 	after=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
-	if [ "$before" != "$after" ]; then
+	# Apply the chosen path immediately instead of waiting up to 60s for failover.sh.
+	cur_state=$(cat /tmp/vpnsplit.active 2>/dev/null | tr -d ' \n')
+	now=$(date +%s)
+	target_state="$cur_state"
+	case "$m" in
+		wan|direct|awg0) target_state="$m" ;;
+		auto|full)
+			case "$cur_state" in
+				awg0|awg1) target_state="$cur_state" ;;
+				*)
+					hs0=$(awg show awg0 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+					hs1=$(awg show awg1 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+					if [ -n "$hs0" ] && [ "$hs0" -gt 0 ] && [ $((now - hs0)) -lt 180 ]; then
+						target_state="awg0"
+					elif [ -n "$hs1" ] && [ "$hs1" -gt 0 ] && [ $((now - hs1)) -lt 180 ]; then
+						target_state="awg1"
+					elif [ -d /sys/class/net/awg0 ]; then
+						target_state="awg0"
+					fi
+					;;
+			esac
+			;;
+	esac
+	[ -n "$target_state" ] && echo "$target_state" > /tmp/vpnsplit.active
+	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+	if [ "$m" = "full" ] && command -v uci >/dev/null 2>&1; then
+		GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 149.112.112.112 94.140.14.14"
+		[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+		for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server="$ns" 2>/dev/null || true; done
+		uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || true
+		uci set dhcp.@dnsmasq[0].strictorder='0' 2>/dev/null || true
+		uci commit dhcp 2>/dev/null || true
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		[ -d /etc/dnsmasq.d ] && echo "full" > /tmp/vpnsplit.dns-mode
+	elif [ -x /etc/vpnsplit/dns-mode.sh ]; then
+		case "$target_state" in
+			wan|direct) /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true ;;
+			*) /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true ;;
+		esac
+	fi
+	if [ -x /etc/vpnsplit/zapret-lastresort.sh ]; then
+		/etc/vpnsplit/zapret-lastresort.sh "$target_state" >/dev/null 2>&1 || true
+	fi
+	sync_zapret "$target_state"
+	drop_lan_flows
+	if [ "$before" != "$after" ] || [ "$cur_state" != "$target_state" ]; then
 		/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
 		n=$(watchdog_count)
 		[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
@@ -2175,11 +2452,10 @@ set-mode)
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 || { echo "full vpn chain missing" >&2; exit 1; }
 		[ -f "$FULL_NFT" ] || { echo "full vpn config missing" >&2; exit 1; }
 	fi
-	# mode= is the policy. state= may still be the previous path: the watchdog
-	# writes the file on its own cycle, and that is not a failed command.
 	echo "mode=$m"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	echo "watchdog=$(watchdog_count)"
+	echo "zapret=$(ps w 2>/dev/null | grep -c '[n]fqws2' || true)"
 	;;
 
 set-wifi)

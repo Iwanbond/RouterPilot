@@ -63,17 +63,37 @@ struct DeviceNameRow: View {
     @Environment(RouterService.self) private var service
     let device: LANDevice
 
+    private var rowTitle: String {
+        if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
+        if let announced = service.identity(for: device).announcedName, !announced.isEmpty {
+            return announced
+        }
+        return "Без имени · \(device.ip)"
+    }
+
+    private var rowSubtitle: String? {
+        let id = service.identity(for: device)
+        var parts: [String] = []
+        if id.kind != .unknown || id.manufacturer != nil {
+            parts.append(id.summary)
+        }
+        if !device.staticName.isEmpty {
+            parts.append("адрес закреплён")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Circle()
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(device.displayName)
+                Text(rowTitle)
                     .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
                     .lineLimit(1)
-                if !device.staticName.isEmpty {
-                    Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
+                if let sub = rowSubtitle {
+                    Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -86,7 +106,7 @@ struct DeviceNameRow: View {
         }
         .font(.body)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(device.displayName)
+        .accessibilityLabel(rowTitle)
         .accessibilityValue(accessibilityState)
     }
 

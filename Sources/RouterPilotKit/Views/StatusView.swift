@@ -119,13 +119,15 @@ struct StatusView: View {
     }
 
     private func tunnelCard(_ t: TunnelStatus, active: Bool) -> some View {
-        Card(title: "\(t.role) · \(t.id)", trailing: active ? "активен" : nil) {
+        let alive = service.status?.tunnelAlive(t.id) ?? t.alive
+        let pending = service.status?.tunnelProbePending(t.id) == true
+        return Card(title: "\(t.role) · \(t.id)", trailing: active ? "активен" : nil) {
             if !t.present {
                 Text("Интерфейс не поднят").foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    StatusDot(ok: t.alive)
-                    Text(t.alive ? "Живой" : "Не отвечает").fontWeight(.medium)
+                    StatusDot(ok: alive, neutral: pending)
+                    Text(alive ? "Живой" : (pending ? "Проверяется" : "Не отвечает")).fontWeight(.medium)
                     Spacer()
                 }
                 row("Сервер", t.endpoint)

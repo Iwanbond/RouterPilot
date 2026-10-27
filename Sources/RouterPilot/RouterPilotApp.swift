@@ -6,7 +6,7 @@ import RouterPilotKit
 @main
 struct RouterPilotApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var service = RouterService()
+    @State private var service = RouterService.shared
 
     var body: some Scene {
         WindowGroup(id: "main") {
@@ -45,6 +45,10 @@ struct RouterPilotApp: App {
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
+extension RouterService {
+    @MainActor static let shared = RouterService()
+}
+
 enum LoginItem {
     static var note: String?
 }
@@ -53,6 +57,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        Task { @MainActor in
+            await RouterService.shared.start()
+        }
         let path = Bundle.main.bundleURL.path
         guard path.hasPrefix("/Applications/") else {
             LoginItem.note = "Автозапуск доступен, когда приложение лежит в /Applications."

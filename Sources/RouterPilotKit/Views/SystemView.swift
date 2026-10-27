@@ -516,7 +516,7 @@ struct AdminCard: View {
                     .fontWeight(.medium)
                 Spacer()
             }
-            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. Приложение после смены само перелогинится" + (service.rememberPassword ? " и запомнит пароль." : "."))
+            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. После смены пароля текущая сессия завершится — нужно будет войти с новым паролем.")
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 if settings.passwordSet {

@@ -82,6 +82,8 @@ struct RouterStatus {
     var probeRUAddress = "77.88.8.8"
     var probeTunnel = ""
     var probeTunnelOK: Bool?
+    var probeAwg0OK: Bool?
+    var probeAwg1OK: Bool?
 
     /// Route the screens should show. When the watchdog file and the default
     /// route both name a path and disagree, the route wins.
@@ -101,7 +103,7 @@ struct RouterStatus {
         case .tunnel("awg0"): return fullTunnel ? "Всё через VPN · основной" : "Раздельно · основной туннель"
         case .tunnel("awg1"): return fullTunnel ? "Всё через VPN · запасной" : "Раздельно · запасной туннель"
         case .tunnel(let name): return name
-        case .direct("wan"): return "Напрямую + zapret"
+        case .direct("wan"): return zapretRunning ? "Напрямую + zapret" : "Напрямую (zapret выключен)"
         case .direct("direct"): return "Напрямую, без VPN"
         case .direct(let name): return name
         case .unknown: return "путь неизвестен"
@@ -154,19 +156,14 @@ struct RouterStatus {
     }
 
     func tunnelAlive(_ id: String) -> Bool {
-        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < 180 else { return false }
-        if let probeAge {
-            guard probeAge >= 0, probeAge <= 120 else { return false }
-            if !probeTunnel.isEmpty { return probeTunnel == id && probeTunnelOK == true }
-        }
-        return t.probeAnswered && t.probeOK
+        guard let t = tunnels.first(where: { $0.id == id }) else { return false }
+        return t.alive
     }
 
     /// Handshake is young, but the probe is missing or older than a couple of minutes.
     func tunnelProbePending(_ id: String) -> Bool {
         guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < 180 else { return false }
-        if tunnelAlive(id) { return false }
-        if let probeAge, probeAge < 0 || probeAge > 120 { return true }
+        if t.alive { return false }
         return !t.probeAnswered
     }
 
@@ -235,17 +232,23 @@ struct RouterStatus {
         if let addr = kv["probe_ru_addr"], !addr.isEmpty { s.probeRUAddress = addr }
         s.probeTunnel = kv["probe_tunnel"] ?? ""
         if let ok = kv["probe_tunnel_ok"], !ok.isEmpty { s.probeTunnelOK = ok == "1" }
+        if let ok0 = kv["probe_awg0_ok"], !ok0.isEmpty { s.probeAwg0OK = ok0 == "1" }
+        if let ok1 = kv["probe_awg1_ok"], !ok1.isEmpty { s.probeAwg1OK = ok1 == "1" }
         for (dev, role) in [("awg0", "Основной"), ("awg1", "Запасной")] {
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
             let pingKey = kv["\(dev)_probe"]
-            // A probe file older than the freshness window is not a live answer.
-            // A ping in this same status command (`awg0_probe`) still is.
+            // A probe file older than the freshness window (or older than the
+            // current handshake) is not a live answer. A ping in this same
+            // status command (`awg0_probe`) still is.
             let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= 120 } ?? true
-            let fileForThis = fileFresh && s.probeTunnel == dev && s.probeTunnelOK != nil
-            let answered = pingKey != nil || fileForThis
-            let ok = fileForThis ? (s.probeTunnelOK == true) : (pingKey == "1")
+            let handshakeNotNewer = (ageRaw >= 0 && s.probeAge != nil) ? (s.probeAge! <= ageRaw + 5) : true
+            let perTunnelOK = (dev == "awg0" ? s.probeAwg0OK : s.probeAwg1OK)
+                ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil)
+            let fileForThis = fileFresh && handshakeNotNewer && perTunnelOK != nil
+            let answered = (pingKey != nil && fileFresh) || fileForThis
+            let ok = fileForThis ? (perTunnelOK == true) : (pingKey == "1")
             s.tunnels.append(TunnelStatus(
                 id: dev,
                 role: role,

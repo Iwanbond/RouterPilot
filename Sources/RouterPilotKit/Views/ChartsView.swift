@@ -46,30 +46,47 @@ struct SpeedChart: View {
     }
 
     private func speedRow(_ title: String, points: [RatePoint], up: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let known = points.filter(\.speedKnown)
+        let peak = known.reduce(0.0) { acc, p in
+            var v = acc
+            if filter != .direct {
+                let raw = up ? p.vpnUp : p.vpnDown
+                v = max(v, raw < 0.0005 ? 0 : raw)
+            }
+            if filter != .vpn {
+                let raw = up ? p.directUp : p.directDown
+                v = max(v, raw < 0.0005 ? 0 : raw)
+            }
+            return v
+        }
+        let yMax = max(0.05, peak * 1.15)
+        return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
-                ForEach(points.filter(\.speedKnown)) { p in
+                ForEach(known) { p in
                     if filter != .direct {
+                        let raw = up ? p.vpnUp : p.vpnDown
                         LineMark(
                             x: .value("Время", p.time),
-                            y: .value("Мбит/с", up ? p.vpnUp : p.vpnDown),
+                            y: .value("Мбит/с", raw < 0.0005 ? 0 : raw),
                             series: .value("Путь", "vpn-\(p.segment)")
                         )
                         .foregroundStyle(Color.green)
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.linear)
                     }
                     if filter != .vpn {
+                        let raw = up ? p.directUp : p.directDown
                         LineMark(
                             x: .value("Время", p.time),
-                            y: .value("Мбит/с", up ? p.directUp : p.directDown),
+                            y: .value("Мбит/с", raw < 0.0005 ? 0 : raw),
                             series: .value("Путь", "direct-\(p.segment)")
                         )
                         .foregroundStyle(Color.orange)
-                        .interpolationMethod(.monotone)
+                        .interpolationMethod(.linear)
                     }
                 }
             }
+            .chartYScale(domain: 0...yMax)
             .chartYAxis {
                 AxisMarks(position: .leading) { v in
                     AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))

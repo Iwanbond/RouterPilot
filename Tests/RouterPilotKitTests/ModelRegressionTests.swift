@@ -101,6 +101,16 @@ final class ModelRegressionTests: XCTestCase {
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
         XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
+
+        let freshHandshakeOldFailedProbe = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=5\nprobe_age=18\nprobe_tunnel=awg0\nprobe_tunnel_ok=0\n")
+        XCTAssertFalse(freshHandshakeOldFailedProbe.tunnelAlive("awg0"))
+        XCTAssertTrue(freshHandshakeOldFailedProbe.tunnelProbePending("awg0"))
+        XCTAssertEqual(freshHandshakeOldFailedProbe.glanceHeadline, "зонд ещё не обновлён")
+
+        let wanNoZapret = RouterStatus.parse("state=wan\nzapret=0\n")
+        XCTAssertEqual(wanNoZapret.pathTitle, "Напрямую (zapret выключен)")
+        let wanWithZapret = RouterStatus.parse("state=wan\nzapret=1\n")
+        XCTAssertEqual(wanWithZapret.pathTitle, "Напрямую + zapret")
     }
 
     func testUsageWindowKeepsDirectUploadThatLifetimeClampDrops() {
@@ -176,6 +186,18 @@ final class ModelRegressionTests: XCTestCase {
 
         let matter = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, services: ["matter"]))
         XCTAssertEqual(matter.kind, .smartHome)
+
+        let staticIPhone = LANDevice(ip: "192.168.1.199", mac: "c8:1f:e8:55:55:d5", hostname: "", staticName: "iPhone", bypass: true, blocked: false, online: true)
+        let resolvedStaticIPhone = DeviceIdentity.resolve(staticIPhone, info: DeviceInfo(mac: staticIPhone.mac, model: "Mac16,10"))
+        XCTAssertEqual(resolvedStaticIPhone.kind, .phone)
+        XCTAssertEqual(resolvedStaticIPhone.manufacturer, "Apple")
+        XCTAssertEqual(resolvedStaticIPhone.model, "iPhone")
+        XCTAssertNotNil(DeviceArt.image(for: resolvedStaticIPhone))
+
+        let parsedInfo = DeviceInfo.parse("ae:a5:4b:84:54:94|iPhone17,1|||||||\nip:192.168.1.219||Samsung TV|||Samsung|QN90|MediaRenderer|\nvendor_hook=1\n")
+        XCTAssertEqual(parsedInfo.devices["ae:a5:4b:84:54:94"]?.model, "iPhone17,1")
+        XCTAssertEqual(parsedInfo.devices["ip:192.168.1.219"]?.upnpVendor, "Samsung")
+        XCTAssertNotNil(DeviceArt.image(named: "iPhone17,1"))
     }
 
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {

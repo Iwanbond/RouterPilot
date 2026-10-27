@@ -55,16 +55,7 @@ struct ConnectView: View {
                         Spacer()
                     }
                     #endif
-                    if service.hostKeyChanged {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("Ключ SSH роутера не подтверждён или изменился. Убедитесь, что подключаетесь к своему роутеру, прежде чем доверять ключу.", systemImage: "exclamationmark.shield")
-                                .foregroundStyle(.orange).font(.callout)
-                            Button("Доверять ключу роутера") {
-                                let pw = passwordField.isEmpty ? nil : passwordField
-                                Task { await service.trustNewHostKey(with: pw) }
-                            }
-                        }
-                    } else if service.needsPassword {
+                    if service.needsPassword {
                         Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «\(Self.submitTitle)».", systemImage: "lock")
                             .foregroundStyle(.orange).font(.callout)
                     } else if case .failed(let why) = service.connection {
