@@ -743,23 +743,82 @@ drop_lan_flows() {
 	ip route flush cache 2>/dev/null || true
 }
 
+# Template for /etc/vpnsplit/zapret-lastresort.sh:
+# Start zapret2 when in last-resort mode (state=wan).
+# Keep zapret2 alive if user explicitly started it or mode is wan.
+ensure_zapret_lastresort() {
+	mkdir -p /etc/vpnsplit 2>/dev/null || return 0
+	[ -w /etc/vpnsplit ] || return 0
+	if [ ! -f /etc/vpnsplit/zapret-lastresort.sh ] || ! grep -q 'LASTRESORT_FLAG' /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null; then
+		cat > /etc/vpnsplit/zapret-lastresort.sh << 'EOF'
+#!/bin/sh
+# Start zapret2 when in last-resort mode (state=wan).
+# Keep zapret2 alive if user explicitly started it or mode is wan.
+
+STATE="${1:-$(cat /tmp/vpnsplit.active 2>/dev/null)}"
+FORCED="$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \t\r\n')"
+ZAPRET_INIT=/etc/init.d/zapret2
+LASTRESORT_FLAG=/tmp/zapret.lastresort
+USER_FLAG=/etc/vpnsplit/zapret.user
+
+[ -x "$ZAPRET_INIT" ] || exit 0
+
+running() {
+	pgrep -f '/opt/zapret2/nfq2/nfqws2' >/dev/null 2>&1 || ps w 2>/dev/null | grep -q '[n]fqws2'
+}
+
+case "$STATE" in
+	wan)
+		modprobe nfnetlink_queue 2>/dev/null || true
+		modprobe nft_queue 2>/dev/null || true
+		"$ZAPRET_INIT" enabled >/dev/null 2>&1 || "$ZAPRET_INIT" enable >/dev/null 2>&1 || true
+		if ! running; then
+			logger -t vpnsplit "zapret-lastresort: state=wan -> enabling and starting zapret2"
+			"$ZAPRET_INIT" start >/dev/null 2>&1 || "$ZAPRET_INIT" restart >/dev/null 2>&1 || true
+			if [ "$FORCED" != "wan" ] && [ ! -f "$USER_FLAG" ]; then
+				touch "$LASTRESORT_FLAG"
+			fi
+		fi
+		;;
+	awg0|awg1|direct|*)
+		if [ "$FORCED" = "wan" ]; then
+			exit 0
+		fi
+		if running; then
+			if [ -f "$USER_FLAG" ] || [ ! -f "$LASTRESORT_FLAG" ]; then
+				exit 0
+			fi
+			logger -t vpnsplit "zapret-lastresort: state=$STATE -> stopping automatic last-resort zapret2"
+			"$ZAPRET_INIT" stop >/dev/null 2>&1 || true
+		fi
+		rm -f "$LASTRESORT_FLAG"
+		if [ ! -f "$USER_FLAG" ]; then
+			"$ZAPRET_INIT" enabled >/dev/null 2>&1 && "$ZAPRET_INIT" disable >/dev/null 2>&1 || true
+		fi
+		;;
+esac
+EOF
+		chmod 755 /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || true
+	fi
+}
+
 # Start/enable or stop/disable zapret2 to match the active path.
 sync_zapret() {
 	z_mode=$1
+	ensure_zapret_lastresort
+	if [ -x /etc/vpnsplit/zapret-lastresort.sh ]; then
+		/etc/vpnsplit/zapret-lastresort.sh "$z_mode" >/dev/null 2>&1 || true
+		return 0
+	fi
 	Z_INIT=/etc/init.d/zapret2
 	[ -x "$Z_INIT" ] || return 0
 	if [ "$z_mode" = "wan" ]; then
 		modprobe nfnetlink_queue 2>/dev/null || true
 		modprobe nft_queue 2>/dev/null || true
 		"$Z_INIT" enable >/dev/null 2>&1 || true
-		if ! ps w | grep -q '[n]fqws2'; then
+		if ! ps w 2>/dev/null | grep -q '[n]fqws2'; then
 			"$Z_INIT" start >/dev/null 2>&1 || "$Z_INIT" restart >/dev/null 2>&1 || true
 		fi
-	else
-		if ps w | grep -q '[n]fqws2'; then
-			"$Z_INIT" stop >/dev/null 2>&1 || true
-		fi
-		"$Z_INIT" disable >/dev/null 2>&1 || true
 	fi
 }
 
@@ -2376,6 +2435,100 @@ backup)
 	rm -f $f
 	;;
 
+update-zapret)
+	# Safely download and update zapret2 to specified version (default v1.0.6)
+	VER="${1:-v1.0.6}"
+	ARCH="linux-arm64"
+	TAR="/tmp/zapret2-${VER}-openwrt-embedded.tar.gz"
+	URL="https://github.com/bol-van/zapret2/releases/download/${VER}/zapret2-${VER}-openwrt-embedded.tar.gz"
+	WORK="/tmp/zapret-update-$$"
+
+	echo "downloading=$VER"
+	if [ ! -f "$TAR" ] || [ $(wc -c < "$TAR" 2>/dev/null || echo 0) -lt 1000000 ]; then
+		curl -sSL -o "$TAR" "$URL" || { echo "download_failed=1" >&2; exit 1; }
+	fi
+
+	mkdir -p "$WORK" || { echo "mkdir_failed=1" >&2; exit 1; }
+	tar -xzf "$TAR" -C "$WORK" || { rm -rf "$WORK"; echo "extract_failed=1" >&2; exit 1; }
+
+	SRC="$WORK/zapret2-${VER}"
+	[ -d "$SRC" ] || SRC="$WORK/zapret2"
+	if [ ! -d "$SRC" ] || [ ! -f "$SRC/binaries/$ARCH/nfqws2" ]; then
+		rm -rf "$WORK"
+		echo "binaries_missing=1" >&2
+		exit 1
+	fi
+
+	chmod 755 "$SRC/binaries/$ARCH/"* 2>/dev/null || true
+	test_ver=$("$SRC/binaries/$ARCH/nfqws2" --version 2>/dev/null | head -n1)
+	if [ -z "$test_ver" ]; then
+		rm -rf "$WORK"
+		echo "test_execution_failed=1" >&2
+		exit 1
+	fi
+
+	was_running=0
+	pgrep -f '/opt/zapret2/nfq2/nfqws2' >/dev/null 2>&1 && was_running=1
+	[ -x /etc/init.d/zapret2 ] && /etc/init.d/zapret2 stop >/dev/null 2>&1 || true
+
+	BACKUP="/tmp/zapret-backup-$$"
+	mkdir -p "$BACKUP/ipset" "$BACKUP/custom.d"
+	[ -f /opt/zapret2/config ] && cp /opt/zapret2/config "$BACKUP/config"
+	for f in /opt/zapret2/ipset/*.txt; do
+		[ -f "$f" ] && cp "$f" "$BACKUP/ipset/"
+	done
+	if [ -d /opt/zapret2/init.d/openwrt/custom.d ]; then
+		cp -r /opt/zapret2/init.d/openwrt/custom.d/* "$BACKUP/custom.d/" 2>/dev/null || true
+	fi
+
+	mkdir -p /opt/zapret2/binaries/$ARCH
+	mkdir -p /opt/zapret2/nfq2 /opt/zapret2/ip2net /opt/zapret2/mdig
+	mkdir -p /opt/zapret2/init.d/openwrt/custom.d
+
+	for d in common files lua blockcheck2.d ipset init.d; do
+		[ -d "$SRC/$d" ] && cp -r "$SRC/$d" /opt/zapret2/
+	done
+	for f in blockcheck2.sh config.default install_bin.sh install_easy.sh install_prereq.sh uninstall_easy.sh; do
+		[ -f "$SRC/$f" ] && cp "$SRC/$f" /opt/zapret2/
+	done
+
+	cp -f "$SRC/binaries/$ARCH/nfqws2" /opt/zapret2/binaries/$ARCH/
+	cp -f "$SRC/binaries/$ARCH/ip2net" /opt/zapret2/binaries/$ARCH/
+	cp -f "$SRC/binaries/$ARCH/mdig" /opt/zapret2/binaries/$ARCH/
+	[ -f "$SRC/binaries/readme.txt" ] && cp -f "$SRC/binaries/readme.txt" /opt/zapret2/binaries/
+
+	[ -f "$BACKUP/config" ] && cp -f "$BACKUP/config" /opt/zapret2/config
+	for f in "$BACKUP"/ipset/*.txt; do
+		[ -f "$f" ] && cp -f "$f" /opt/zapret2/ipset/
+	done
+	if [ -d "$BACKUP/custom.d" ]; then
+		cp -r "$BACKUP/custom.d/"* /opt/zapret2/init.d/openwrt/custom.d/ 2>/dev/null || true
+	fi
+	rm -rf "$BACKUP" "$WORK"
+
+	ln -sf "../binaries/$ARCH/nfqws2" /opt/zapret2/nfq2/nfqws2
+	ln -sf "../binaries/$ARCH/ip2net" /opt/zapret2/ip2net/ip2net
+	ln -sf "../binaries/$ARCH/mdig" /opt/zapret2/mdig/mdig
+	ln -sf /opt/zapret2/init.d/openwrt/zapret2 /etc/init.d/zapret2
+
+	chmod 755 /opt/zapret2/binaries/$ARCH/* 2>/dev/null || true
+	chmod 755 /opt/zapret2/init.d/openwrt/zapret2 2>/dev/null || true
+	chmod 755 /opt/zapret2/common/*.sh /opt/zapret2/ipset/*.sh /opt/zapret2/*.sh 2>/dev/null || true
+
+	ensure_zapret_lastresort
+
+	active_state=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	forced_state=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	if [ "$was_running" = 1 ] || [ "$active_state" = "wan" ] || [ "$forced_state" = "wan" ]; then
+		/etc/init.d/zapret2 start >/dev/null 2>&1 || /etc/init.d/zapret2 restart >/dev/null 2>&1 || true
+	fi
+
+	res_ver=$(/opt/zapret2/nfq2/nfqws2 --version 2>/dev/null | head -n1)
+	echo "updated=1"
+	echo "version=$res_ver"
+	echo "running=$(pgrep -f '/opt/zapret2/nfq2/nfqws2' >/dev/null 2>&1 && echo 1 || echo 0)"
+	;;
+
 set-mode)
 	# Routing policy (not the watchdog program itself):
 	# auto  split tunneling: VPN plus the saved direct list; clears force pin
@@ -2437,9 +2590,6 @@ set-mode)
 			wan|direct) /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true ;;
 			*) /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true ;;
 		esac
-	fi
-	if [ -x /etc/vpnsplit/zapret-lastresort.sh ]; then
-		/etc/vpnsplit/zapret-lastresort.sh "$target_state" >/dev/null 2>&1 || true
 	fi
 	sync_zapret "$target_state"
 	drop_lan_flows

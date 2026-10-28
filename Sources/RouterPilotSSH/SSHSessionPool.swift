@@ -58,9 +58,13 @@ public final class SSHSessionPool: @unchecked Sendable {
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
-            if !conn.channel.isActive { forget(key) }
+            let mapped = Self.map(error)
+            if !conn.channel.isActive || mapped.kind == .closed {
+                forget(key)
+                conn.channel.close(promise: nil)
+            }
             if let e = error as? SSHTransportError { throw e }
-            throw conn.channel.isActive ? SSHTransportError(kind: .rejected, message: "\(error)") : SSHTransportError.closed
+            throw conn.channel.isActive ? mapped : SSHTransportError.closed
         }
     }
 
@@ -108,7 +112,12 @@ public final class SSHSessionPool: @unchecked Sendable {
             }
             do {
                 let c = try await task.value
-                if c.channel.isActive { return c }
+                if c.channel.isActive {
+                    c.channel.closeFuture.whenComplete { [weak self] _ in
+                        self?.forget(key, ifStill: task)
+                    }
+                    return c
+                }
                 forget(key, ifStill: task)
             } catch {
                 forget(key, ifStill: task)
@@ -126,7 +135,13 @@ public final class SSHSessionPool: @unchecked Sendable {
 
     static func map(_ error: Error) -> SSHTransportError {
         if let e = error as? SSHTransportError { return e }
-        if let e = error as? ChannelError, case .connectTimeout = e { return .timeout }
+        if let e = error as? ChannelError {
+            switch e {
+            case .connectTimeout: return .timeout
+            case .ioOnClosedChannel, .alreadyClosed: return .closed
+            default: break
+            }
+        }
         var errno: Int32?
         if let e = error as? IOError { errno = e.errnoCode }
         if let e = error as? NIOConnectionError {
@@ -139,7 +154,7 @@ public final class SSHSessionPool: @unchecked Sendable {
         case ECONNREFUSED: return SSHTransportError(kind: .network, message: "Connection refused")
         case EHOSTUNREACH, ENETUNREACH, EHOSTDOWN: return SSHTransportError(kind: .network, message: "No route to host")
         case ETIMEDOUT: return .timeout
-        case ECONNRESET: return SSHTransportError(kind: .closed, message: "Connection reset by peer")
+        case ECONNRESET, EPIPE: return SSHTransportError(kind: .closed, message: "Connection reset by peer")
         default: return SSHTransportError(kind: .network, message: "\(error)")
         }
     }
@@ -206,19 +221,34 @@ final class Connection: @unchecked Sendable {
     }
 
     func exec(_ command: String, stdin: Data?, timeout: Int) async throws -> SSHExecResult {
+        guard channel.isActive else {
+            throw SSHTransportError.closed
+        }
+
         let loop = channel.eventLoop
         let done = loop.makePromise(of: SSHExecResult.self)
         let handler = self.handler
 
-        let child: Channel = try await loop.flatSubmit {
-            let created = loop.makePromise(of: Channel.self)
-            handler.createChannel(created, channelType: .session) { child, _ in
-                child.eventLoop.makeCompletedFuture {
-                    try child.pipeline.syncOperations.addHandler(ExecHandler(done: done))
+        let child: Channel
+        do {
+            child = try await loop.flatSubmit {
+                guard self.channel.isActive else {
+                    let created = loop.makePromise(of: Channel.self)
+                    created.fail(SSHTransportError.closed)
+                    return created.futureResult
                 }
-            }
-            return created.futureResult
-        }.get()
+                let created = loop.makePromise(of: Channel.self)
+                handler.createChannel(created, channelType: .session) { child, _ in
+                    child.eventLoop.makeCompletedFuture {
+                        try child.pipeline.syncOperations.addHandler(ExecHandler(done: done))
+                    }
+                }
+                return created.futureResult
+            }.get()
+        } catch {
+            done.fail(error)
+            throw error
+        }
 
         let timer = loop.scheduleTask(in: .seconds(Int64(timeout))) {
             done.fail(SSHTransportError.timeout)
@@ -255,6 +285,10 @@ private final class HandshakeWatcher: ChannelInboundHandler {
         self.authenticated = authenticated
     }
 
+    deinit {
+        settle(SSHTransportError.closed)
+    }
+
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
         if event is UserAuthSuccessEvent { settle(nil) }
         context.fireUserInboundEventTriggered(event)
@@ -289,6 +323,10 @@ private final class ExecHandler: ChannelInboundHandler {
 
     init(done: EventLoopPromise<SSHExecResult>) {
         self.done = done
+    }
+
+    deinit {
+        settle(.failure(SSHTransportError.closed))
     }
 
     func handlerAdded(context: ChannelHandlerContext) {

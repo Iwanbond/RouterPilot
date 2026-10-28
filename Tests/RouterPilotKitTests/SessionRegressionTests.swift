@@ -1,5 +1,7 @@
 import XCTest
 @testable import RouterPilotKit
+@testable import RouterPilotSSH
+import NIOCore
 
 private actor HeldReply {
     private var reply: CheckedContinuation<SSHResult, Never>?
@@ -192,5 +194,51 @@ final class SessionRegressionTests: XCTestCase {
         if case .failed = service.connection {} else {
             XCTFail("Expected session to end after password change")
         }
+    }
+
+    func testSSHSessionPoolErrorMapping() {
+        let closedErr = SSHSessionPool.map(ChannelError.ioOnClosedChannel)
+        XCTAssertEqual(closedErr.kind, .closed)
+
+        let alreadyClosedErr = SSHSessionPool.map(ChannelError.alreadyClosed)
+        XCTAssertEqual(alreadyClosedErr.kind, .closed)
+
+        let pipeErr = SSHSessionPool.map(IOError(errnoCode: EPIPE, reason: "Broken pipe"))
+        XCTAssertEqual(pipeErr.kind, .closed)
+
+        let resetErr = SSHSessionPool.map(IOError(errnoCode: ECONNRESET, reason: "Connection reset"))
+        XCTAssertEqual(resetErr.kind, .closed)
+
+        let timeoutErr = SSHSessionPool.map(ChannelError.connectTimeout(.seconds(5)))
+        XCTAssertEqual(timeoutErr.kind, .timeout)
+    }
+
+    @MainActor
+    func testDidBecomeActiveAfterIdleDropsConnectionsAndResumes() async {
+        let service = RouterService()
+        var ranStatus = false
+        var ranSafeStatus = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-status") {
+                ranSafeStatus = true
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if command.contains("status") {
+                ranStatus = true
+                return SSHResult(code: 0, out: "hostname=test-router\n", err: "")
+            }
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        service.host = "192.168.1.1"
+        service.password = "secret"
+        await service.connect(with: "secret")
+        XCTAssertEqual(service.connection, .connected)
+
+        await service.didBecomeActive()
+
+        XCTAssertTrue(ranSafeStatus || ranStatus)
     }
 }

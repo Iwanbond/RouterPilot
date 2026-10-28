@@ -143,6 +143,7 @@ public final class RouterService {
         } })
     }
     private var backgroundedAt: Date?
+    private var lastActiveAt: Date = Date()
 
     /// Last answers on disk, so pages show data before the router replies.
     private var cache = RouterCache()
@@ -193,6 +194,7 @@ public final class RouterService {
     public func start() async {
         guard !didStart else { return }
         didStart = true
+        lastActiveAt = Date()
         LocalAlerts.shared.requestOnce()
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         restoreCache()
@@ -251,11 +253,17 @@ public final class RouterService {
 
     public func didBecomeActive() async {
         sceneInBackground = false
-        guard let since = backgroundedAt else { return }
-        backgroundedAt = nil
-        guard Date().timeIntervalSince(since) > 5 else { return }
+        let idleDuration: TimeInterval
+        if let since = backgroundedAt {
+            idleDuration = Date().timeIntervalSince(since)
+            backgroundedAt = nil
+        } else {
+            idleDuration = Date().timeIntervalSince(lastActiveAt)
+        }
+        lastActiveAt = Date()
+        guard didStart, idleDuration > 5 else { return }
         SSHClient.dropAllConnections()
-        await resumeAfterPause(attempts: 1)
+        await resumeAfterPause(attempts: 2)
     }
     #endif
 
@@ -263,15 +271,24 @@ public final class RouterService {
     /// After sleep the router may have dropped the idle SSH session. Open a
     /// fresh one, giving Wi-Fi a few seconds to come back.
     public func didWake() async {
-        ssh.dropMaster()
+        lastActiveAt = Date()
+        SSHClient.dropAllConnections()
         await resumeAfterPause(attempts: 4)
     }
 
     /// The rollback timer keeps running on the router while the app is in
     /// the background, and another device may have kept or undone the change.
     public func didBecomeActive() async {
-        guard connection == .connected else { return }
-        await syncPending(attempts: 1)
+        let idleDuration = Date().timeIntervalSince(lastActiveAt)
+        lastActiveAt = Date()
+        guard didStart, idleDuration > 15 else {
+            if connection == .connected {
+                await syncPending(attempts: 1)
+            }
+            return
+        }
+        SSHClient.dropAllConnections()
+        await resumeAfterPause(attempts: 2)
     }
     #endif
 
@@ -285,6 +302,8 @@ public final class RouterService {
             guard generation == sessionID else { return }
             await refresh()
         case .failed where !needsPassword && !hostKeyChanged && canAutoConnect:
+            await connect()
+        case .connecting where !needsPassword && !hostKeyChanged && canAutoConnect:
             await connect()
         default: break
         }
@@ -357,6 +376,7 @@ public final class RouterService {
             }
             if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
             connection = .connected
+            lastActiveAt = Date()
             note(.info, "Подключено к \(host)", "вход по паролю, помощник pilot.sh обновлён")
             // iPhone/iPad never put their product id into mDNS; tell the
             // router ours so device-info / DeviceArt can show the right picture.
@@ -447,7 +467,12 @@ public final class RouterService {
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                if self.connection == .connected {
+                #if os(iOS)
+                let active = self.connection == .connected && !self.sceneInBackground
+                #else
+                let active = self.connection == .connected
+                #endif
+                if active {
                     await self.sampleStats()
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -464,6 +489,7 @@ public final class RouterService {
             return
         }
         guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
+        lastActiveAt = Date()
         healthFailures = 0
         if linkNote == Self.unreachableNote { linkNote = nil }
         if connection != .connected { connection = .connected }
@@ -557,7 +583,14 @@ public final class RouterService {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                await self.pollHealth()
+                #if os(iOS)
+                let active = !self.sceneInBackground
+                #else
+                let active = true
+                #endif
+                if active {
+                    await self.pollHealth()
+                }
                 try? await Task.sleep(for: .seconds(10))
             }
         }
@@ -566,6 +599,9 @@ public final class RouterService {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
                 guard !Task.isCancelled, let self, !self.isBusy else { continue }
+                #if os(iOS)
+                guard !self.sceneInBackground else { continue }
+                #endif
                 await self.refresh()
             }
         }
@@ -617,6 +653,7 @@ public final class RouterService {
             let out = try await ssh.helper("status", timeout: 25, lane: "status")
             guard generation == sessionID, connection != .disconnected else { return }
             status = RouterStatus.parse(out)
+            lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
             remember("status", out)
@@ -655,6 +692,7 @@ public final class RouterService {
             let out = try await ssh.helper("health", timeout: 8, lane: "health")
             guard generation == sessionID else { return }
             mergeHealth(out)
+            lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
             healthFailures = 0

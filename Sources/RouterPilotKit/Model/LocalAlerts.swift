@@ -14,7 +14,11 @@ public enum HealthRefresh {
 public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     public static let shared = LocalAlerts()
 
-    private let center = UNUserNotificationCenter.current()
+    private let center: UNUserNotificationCenter? = {
+        let ext = Bundle.main.bundleURL.pathExtension
+        guard ext == "app" || ext == "appex" else { return nil }
+        return UNUserNotificationCenter.current()
+    }()
     private let repeatWindow: TimeInterval = 15 * 60
     private let kindKey = "localAlertKind"
     private let troubleKey = "localAlertTroubleAt"
@@ -26,7 +30,7 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     private override init() {
         super.init()
-        center.delegate = self
+        center?.delegate = self
     }
 
     nonisolated public func userNotificationCenter(
@@ -43,6 +47,7 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func requestOnce() {
+        guard let center else { return }
         guard !UserDefaults.standard.bool(forKey: askedKey) else { return }
         UserDefaults.standard.set(true, forKey: askedKey)
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -101,6 +106,7 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(_ body: String) {
+        guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = "RouterPilot"
         content.body = body
