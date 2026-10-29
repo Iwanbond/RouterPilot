@@ -330,4 +330,75 @@ final class SessionRegressionTests: XCTestCase {
             XCTFail("trust must not start a session")
         }
     }
+
+    func testSilentlyStoredHostKeyIsNotTrusted() {
+        let host = "audit-hk-silent-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+        }
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISilentPinMaterialForTestOnlyAAAAAA"
+        UserDefaults.standard.set(key, forKey: "sshHostKey.\(host)")
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(key, host: host), .unknown)
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), key)
+        XCTAssertTrue(SSHSessionPool.pinPresentedHostKey(host: host))
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .matches)
+    }
+
+    @MainActor
+    func testSilentHostKeyShowsCheckpointWithoutContactingTheRouter() async {
+        let service = RouterService()
+        let host = "audit-hk-ui-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+        }
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISilentPinMaterialForTestOnlyAAAAAA"
+        UserDefaults.standard.set(key, forKey: "sshHostKey.\(host)")
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(key, host: host), .unknown)
+        var runs = 0
+        service.commandRunner = { _, _, _ in
+            runs += 1
+            return SSHResult(code: 0, out: "installed", err: "")
+        }
+        service.host = host
+        service.rememberPassword = false
+        service.password = "secret"
+        await service.connect(with: "secret")
+        XCTAssertEqual(runs, 0)
+        XCTAssertTrue(service.hostKeyChanged)
+        XCTAssertFalse(service.hostKeyDiffers)
+        XCTAssertNil(service.password)
+        if case .connected = service.connection {
+            XCTFail("an unapproved key must not start a session")
+        }
+    }
+
+    @MainActor
+    func testExplicitDisconnectStaysDisconnected() async {
+        let service = RouterService()
+        service.commandRunner = { _, command, _ in
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=test\n", err: "")
+        }
+        service.host = "audit-disc-\(UUID().uuidString).invalid"
+        service.rememberPassword = false
+        service.password = "secret"
+        await service.connect(with: "secret")
+        XCTAssertEqual(service.connection, .connected)
+        service.disconnect()
+        XCTAssertEqual(service.connection, .disconnected)
+        let reached = await service.runBackgroundHealth()
+        XCTAssertFalse(reached)
+        XCTAssertEqual(service.connection, .disconnected)
+    }
 }

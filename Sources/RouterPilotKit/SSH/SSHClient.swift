@@ -143,7 +143,18 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
-            return SSHResult(code: 255, out: "", err: error.localizedDescription)
+            return SSHResult(code: 255, out: "", err: Self.transportMessage(error))
         }
+    }
+
+    /// Keeps "Host key verification failed" visible when NIO wraps the transport error.
+    private static func transportMessage(_ error: Error) -> String {
+        if let transport = error as? SSHTransportError { return transport.message }
+        let ns = error as NSError
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            let inner = transportMessage(underlying)
+            if inner.contains("Host key verification failed") { return inner }
+        }
+        return error.localizedDescription
     }
 }

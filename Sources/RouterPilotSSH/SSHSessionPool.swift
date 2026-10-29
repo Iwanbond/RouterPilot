@@ -96,6 +96,7 @@ public final class SSHSessionPool: @unchecked Sendable {
         UserDefaults.standard.removeObject(forKey: HostKeyPin.defaultsKey(host))
         UserDefaults.standard.removeObject(forKey: HostKeyPin.presentedKey(host))
         UserDefaults.standard.removeObject(forKey: HostKeyPin.approvalKey(host))
+        UserDefaults.standard.removeObject(forKey: HostKeyPin.approvedKey(host))
     }
 
     /// True when `host` already has a user-approved pinned SSH host key.
@@ -113,6 +114,12 @@ public final class SSHSessionPool: @unchecked Sendable {
 
     public static func hostKeyVerdict(host: String) -> SSHHostKeyVerdict {
         HostKeyPin.verdict(host: host)
+    }
+
+    /// True only after the user trusts the key on the connection screen.
+    /// A pin written by an older build does not count.
+    public static func isHostKeyApproved(host: String) -> Bool {
+        HostKeyPin.isApproved(host)
     }
 
     /// Remembers the key the router just presented. The pin is not changed.
@@ -147,6 +154,12 @@ public final class SSHSessionPool: @unchecked Sendable {
             }
             do {
                 let c = try await task.value
+                let stillPooled = lock.withLock { entries[key] == task }
+                // An explicit drop removed this slot. Close it and do not open another.
+                guard stillPooled else {
+                    c.channel.close(promise: nil)
+                    throw SSHTransportError.closed
+                }
                 if c.channel.isActive {
                     c.channel.closeFuture.whenComplete { [weak self] _ in
                         self?.forget(key, ifStill: task)
@@ -490,6 +503,11 @@ enum HostKeyPin {
     static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
     static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
     static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
+    static func approvedKey(_ host: String) -> String { "sshHostKeyApproved.\(host)" }
+
+    static func isApproved(_ host: String) -> Bool {
+        UserDefaults.standard.bool(forKey: approvedKey(host))
+    }
 
     static func stored(_ key: String) -> String? {
         guard let value = UserDefaults.standard.string(forKey: key), !value.isEmpty else { return nil }
@@ -500,7 +518,9 @@ enum HostKeyPin {
         guard let presented = stored(presentedKey(host)), let pinned = stored(defaultsKey(host)) else {
             return .unknown
         }
-        return pinned == presented ? .matches : .differs
+        if pinned != presented { return .differs }
+        // The same bytes are not enough: the user has to trust this key.
+        return isApproved(host) ? .matches : .unknown
     }
 
     /// Saves `presented` for the connection screen. Does not replace the pin.
@@ -508,14 +528,14 @@ enum HostKeyPin {
         let trimmed = presented.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return verdict(host: host) }
         UserDefaults.standard.set(trimmed, forKey: presentedKey(host))
-        guard let pinned = stored(defaultsKey(host)) else { return .unknown }
-        return pinned == trimmed ? .matches : .differs
+        return verdict(host: host)
     }
 
-    /// Copies the presented key onto the pin. A different key is not accepted later.
+    /// Copies the presented key onto the pin and marks that choice as the user's.
     static func pinPresented(host: String) -> Bool {
         guard let presented = stored(presentedKey(host)) else { return false }
         UserDefaults.standard.set(presented, forKey: defaultsKey(host))
+        UserDefaults.standard.set(true, forKey: approvedKey(host))
         UserDefaults.standard.removeObject(forKey: approvalKey(host))
         return true
     }

@@ -135,9 +135,16 @@ struct MobileRoot: View {
                     .navigationBarTitleDisplayMode(.inline)
             }
         }
+        .onAppear {
+            if service.hostKeyChanged { showConnection = true }
+        }
+        .onChange(of: service.hostKeyChanged) { _, changed in
+            if changed { showConnection = true }
+        }
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) opens the
             // connection sheet. A hiccup mid-session stays where it is.
+            // A host-key warning still opens it when launch failed before this view existed.
             if case .failed = new, service.hostKeyChanged || service.status == nil { showConnection = true }
             if new == .connected, showConnection, !service.needsPassword { showConnection = false }
         }

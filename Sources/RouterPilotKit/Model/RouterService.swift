@@ -136,6 +136,8 @@ public final class RouterService {
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
     private var sessionID = UUID()
+    /// Set by the disconnect control. Background refresh must not open SSH again.
+    private var explicitlyDisconnected = false
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
@@ -191,7 +193,7 @@ public final class RouterService {
     }
 
     private var canAutoConnect: Bool {
-        if hostKeyChanged { return false }
+        if explicitlyDisconnected || hostKeyChanged { return false }
         switch SSHSessionPool.hostKeyVerdict(host: host) {
         case .differs:
             return false
@@ -214,13 +216,7 @@ public final class RouterService {
         restoreCache()
         if SSHSessionPool.presentedHostKey(host: host) != nil,
            SSHSessionPool.hostKeyVerdict(host: host) != .matches {
-            password = nil
-            hostKeyChanged = true
-            hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
-            needsPassword = false
-            connection = .failed(hostKeyDiffers
-                ? "Ключ другой. Это может быть не ваш роутер."
-                : "Ключ не подтверждён.")
+            showUntrustedHostKey()
             return
         }
         guard let pw = password, !pw.isEmpty else {
@@ -267,9 +263,8 @@ public final class RouterService {
     }
 
     #if os(iOS)
-    /// iOS freezes the app in the background and the router drops the idle
-    /// TCP session meanwhile. Start over with a fresh connection instead of
-    /// waiting for the stale one to time out.
+    /// iOS freezes the app, but the SSH session stays up for the widget.
+    /// Only an explicit disconnect, a password change, or a rejected host key closes it.
     public func didEnterBackground() {
         backgroundedAt = Date()
         sceneInBackground = true
@@ -287,17 +282,15 @@ public final class RouterService {
         }
         lastActiveAt = Date()
         guard didStart, idleDuration > 5 else { return }
-        SSHClient.dropAllConnections()
         await resumeAfterPause(attempts: 2)
     }
     #endif
 
     #if os(macOS)
-    /// After sleep the router may have dropped the idle SSH session. Open a
-    /// fresh one, giving Wi-Fi a few seconds to come back.
+    /// After sleep, refresh on the session that is still open. Closing the
+    /// window does not come through here and must not drop that session.
     public func didWake() async {
         lastActiveAt = Date()
-        SSHClient.dropAllConnections()
         await resumeAfterPause(attempts: 4)
     }
 
@@ -312,7 +305,6 @@ public final class RouterService {
             }
             return
         }
-        SSHClient.dropAllConnections()
         await resumeAfterPause(attempts: 2)
     }
     #endif
@@ -332,6 +324,21 @@ public final class RouterService {
             await connect()
         default: break
         }
+    }
+
+    /// Puts the untrusted key on the connection screen and drops any SSH session.
+    private func showUntrustedHostKey() {
+        if commandRunner == nil { ssh.dropMaster() }
+        let verdict = SSHSessionPool.hostKeyVerdict(host: host)
+        password = nil
+        needsPassword = false
+        hostKeyChanged = true
+        hostKeyDiffers = verdict == .differs
+        connection = .failed(hostKeyDiffers
+            ? "Ключ другой. Это может быть не ваш роутер."
+            : "Ключ не подтверждён.")
+        note(.info, "Ключ роутера \(host) не подтверждён", hostKeyDiffers ? "ключ другой" : "")
+        stopPolling()
     }
 
     /// The user compared the fingerprint and trusts this exact key.
@@ -356,6 +363,7 @@ public final class RouterService {
     /// Connects with the stored or typed password. If we have no password,
     /// stops with `needsPassword` without touching the network.
     func connect(with typed: String? = nil) async {
+        explicitlyDisconnected = false
         invalidateSession()
         let generation = sessionID
         await RouterOperation.$session.withValue(generation) {
@@ -383,14 +391,7 @@ public final class RouterService {
         // Do not pull the saved password back once a different key is on screen.
         let mayUseSaved = keyTrusted || SSHSessionPool.presentedHostKey(host: host) == nil
         if !mayUseSaved {
-            password = nil
-            hostKeyChanged = true
-            hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
-            needsPassword = false
-            connection = .failed(hostKeyDiffers
-                ? "Ключ другой. Это может быть не ваш роутер."
-                : "Ключ не подтверждён.")
-            stopPolling()
+            showUntrustedHostKey()
             return
         }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
@@ -402,23 +403,18 @@ public final class RouterService {
             stopPolling()
             return
         }
-        // No pin yet: open SSH only to learn the key. The password stays out of the handshake.
-        if commandRunner == nil, SSHSessionPool.pinnedHostKey(host: host) == nil {
+        // No user-approved pin yet: learn the key, but do not hand the password to SSH.
+        // A pin saved by an older build is not approval.
+        if commandRunner == nil, !SSHSessionPool.isHostKeyApproved(host: host) {
             password = nil
         }
         do {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
             let r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
-            if r.hostKeyChanged {
-                hostKeyChanged = true
-                hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
-                password = nil
-                needsPassword = false
-                connection = .failed(hostKeyDiffers
-                    ? "Ключ другой. Это может быть не ваш роутер."
-                    : "Ключ не подтверждён.")
-                note(.info, "Ключ роутера \(host) не подтверждён", hostKeyDiffers ? "ключ другой" : "")
-                stopPolling()
+            let sawUntrustedKey = SSHSessionPool.presentedHostKey(host: host) != nil
+                && SSHSessionPool.hostKeyVerdict(host: host) != .matches
+            if r.hostKeyChanged || sawUntrustedKey {
+                showUntrustedHostKey()
                 return
             }
             if r.authFailed {
@@ -494,8 +490,9 @@ public final class RouterService {
     }
 
     func disconnect() {
-        if commandRunner == nil { ssh.dropMaster() }
+        explicitlyDisconnected = true
         invalidateSession()
+        if commandRunner == nil { ssh.dropMaster() }
         clearRouterData()
         note(.info, "Отключено", "")
     }
@@ -782,6 +779,7 @@ public final class RouterService {
 
     /// One health for a background refresh. A failed SSH stays silent: the caller checks the result.
     public func runBackgroundHealth() async -> Bool {
+        if explicitlyDisconnected { return false }
         if connection == .disconnected {
             guard canAutoConnect else { return false }
             await connect()

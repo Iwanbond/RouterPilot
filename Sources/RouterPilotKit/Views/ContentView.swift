@@ -135,9 +135,17 @@ private struct DesktopRoot: View {
         }
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
+        .onAppear {
+            if service.hostKeyChanged { page = .connection }
+        }
+        .onChange(of: service.hostKeyChanged) { _, changed in
+            if changed { page = .connection }
+        }
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) sends the user
             // to the connection page. A hiccup mid-session stays where it is.
+            // A host-key warning is not a hiccup: the checkpoint has to be on screen
+            // even when launch connected before this view was listening.
             if case .failed = new, service.hostKeyChanged {
                 page = .connection
             } else if case .failed = new, page != .connection, service.status == nil {
