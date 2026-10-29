@@ -244,7 +244,7 @@ struct UsageChart: View {
                     Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 60)
                 } else {
-                    usageBars(rows)
+                    usageBars(rows, u)
                     if range != 2 {
                         Text("Окно — 7 дней, листать можно по дням за последний месяц.")
                             .font(.caption).foregroundStyle(.secondary)
@@ -283,7 +283,9 @@ struct UsageChart: View {
     }
 
     @ViewBuilder
-    private func usageBars(_ rows: [Row]) -> some View {
+    private func usageBars(_ rows: [Row], _ u: UsageReport) -> some View {
+        let pick = dayPick(u)
+        let peak = rows.reduce(into: [String: Int]()) { $0[$1.label, default: 0] += $1.bytes }.values.max() ?? 1
         let chart = Chart(rows, id: \.id) { r in
             BarMark(
                 x: .value("Период", r.label),
@@ -291,8 +293,14 @@ struct UsageChart: View {
             )
             .foregroundStyle(by: .value("Путь", r.kind))
             .opacity(selected == nil || selected == r.label ? 1 : 0.35)
+            .annotation(position: .top, alignment: .center, spacing: 4) {
+                if r.kind == "Напрямую" && selected == r.label, let p = pick {
+                    columnBadge(p)
+                }
+            }
         }
         .chartXSelection(value: $selected)
+        .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
         .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
         .chartYAxis {
             AxisMarks(position: .leading) { v in
@@ -304,7 +312,7 @@ struct UsageChart: View {
         }
         .chartLegend(position: .top, alignment: .leading)
         .chartPlotStyle { $0.background(.clear) }
-        .frame(height: 170)
+        .frame(height: 180)
         if range == 2 {
             chart
         } else if let anchor = rows.last?.label {
@@ -315,6 +323,48 @@ struct UsageChart: View {
         } else {
             chart
         }
+    }
+
+    @ViewBuilder
+    private func columnBadge(_ p: DayPick) -> some View {
+        VStack(spacing: 2) {
+            Text(Format.bytes(p.sum))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.primary)
+            if p.tunnelCounted && (p.vpn > 0 || p.direct > 0) {
+                HStack(spacing: 4) {
+                    if p.vpn > 0 {
+                        Text(Format.bytes(p.vpn))
+                            .foregroundStyle(Color.green)
+                    }
+                    if p.vpn > 0 && p.direct > 0 {
+                        Text("+")
+                            .foregroundStyle(Color.secondary)
+                    }
+                    if p.direct > 0 {
+                        Text(Format.bytes(p.direct))
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+                .font(.system(size: 9, weight: .semibold))
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                #if os(iOS)
+                .fill(Color(UIColor.secondarySystemBackground))
+                #else
+                .fill(Color(NSColor.controlBackgroundColor))
+                #endif
+                .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
+                }
+        }
+        .fixedSize()
     }
 
     private func series(_ u: UsageReport) -> [Row] {
@@ -371,17 +421,31 @@ struct UsageChart: View {
     @ViewBuilder
     private func dayLine(_ u: UsageReport) -> some View {
         if let day = dayPick(u) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(day.label).font(.caption.weight(.semibold))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(day.label).font(.caption.weight(.bold)).foregroundStyle(Color.primary)
                 if day.tunnelCounted {
-                    Text("VPN \(Format.bytes(day.vpn)) · напрямую \(Format.bytes(day.direct)) · сумма \(Format.bytes(day.sum))")
-                        .font(.caption.monospacedDigit())
+                    HStack(spacing: 6) {
+                        Text("VPN: \(Format.bytes(day.vpn))")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(Color.green)
+                        Text("·")
+                            .foregroundStyle(Color.secondary)
+                        Text("Напрямую: \(Format.bytes(day.direct))")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                        Text("·")
+                            .foregroundStyle(Color.secondary)
+                        Text("Сумма: \(Format.bytes(day.sum))")
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(Color.primary)
+                    }
                 } else {
                     Text("туннель за этот день не посчитан · сумма \(Format.bytes(day.sum))")
-                        .font(.caption)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(Color.primary)
                 }
             }
-            .foregroundStyle(.secondary)
+            .padding(.top, 2)
         }
     }
 
