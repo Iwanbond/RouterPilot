@@ -1307,6 +1307,8 @@ public final class RouterService {
             settings?.mode = mode
             if status == nil { status = RouterStatus.parse(reply) }
             if let state = Self.value("state", in: reply) { status?.activePath = state }
+            if let zapretVal = Self.value("zapret", in: reply) { status?.zapretRunning = (Int(zapretVal) ?? 0) > 0 }
+            if let fullVal = Self.value("full", in: reply) { status?.fullTunnel = fullVal == "1" }
             pendingMode = mode
             if connection != .disconnected { await pollHealth() }
             if let status {

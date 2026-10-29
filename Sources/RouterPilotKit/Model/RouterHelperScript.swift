@@ -744,62 +744,40 @@ drop_lan_flows() {
 }
 
 # Template for /etc/vpnsplit/zapret-lastresort.sh:
-# Start zapret2 when in last-resort mode (state=wan).
-# Keep zapret2 alive if user explicitly started it or mode is wan.
+# Start zapret2 when mode is wan (or failover state=wan).
+# In any other mode (awg0, awg1, auto, full, direct), keep zapret2 stopped and disabled.
 ensure_zapret_lastresort() {
 	mkdir -p /etc/vpnsplit 2>/dev/null || return 0
 	[ -w /etc/vpnsplit ] || return 0
-	if [ ! -f /etc/vpnsplit/zapret-lastresort.sh ] || ! grep -q 'LASTRESORT_FLAG' /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null; then
-		cat > /etc/vpnsplit/zapret-lastresort.sh << 'EOF'
+	cat > /etc/vpnsplit/zapret-lastresort.sh << 'EOF'
 #!/bin/sh
-# Start zapret2 when in last-resort mode (state=wan).
-# Keep zapret2 alive if user explicitly started it or mode is wan.
-
 STATE="${1:-$(cat /tmp/vpnsplit.active 2>/dev/null)}"
 FORCED="$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \t\r\n')"
 ZAPRET_INIT=/etc/init.d/zapret2
-LASTRESORT_FLAG=/tmp/zapret.lastresort
-USER_FLAG=/etc/vpnsplit/zapret.user
 
 [ -x "$ZAPRET_INIT" ] || exit 0
 
 running() {
-	pgrep -f '/opt/zapret2/nfq2/nfqws2' >/dev/null 2>&1 || ps w 2>/dev/null | grep -q '[n]fqws2'
+	pidof nfqws2 >/dev/null 2>&1
 }
 
-case "$STATE" in
-	wan)
-		modprobe nfnetlink_queue 2>/dev/null || true
-		modprobe nft_queue 2>/dev/null || true
-		"$ZAPRET_INIT" enabled >/dev/null 2>&1 || "$ZAPRET_INIT" enable >/dev/null 2>&1 || true
-		if ! running; then
-			logger -t vpnsplit "zapret-lastresort: state=wan -> enabling and starting zapret2"
-			"$ZAPRET_INIT" start >/dev/null 2>&1 || "$ZAPRET_INIT" restart >/dev/null 2>&1 || true
-			if [ "$FORCED" != "wan" ] && [ ! -f "$USER_FLAG" ]; then
-				touch "$LASTRESORT_FLAG"
-			fi
-		fi
-		;;
-	awg0|awg1|direct|*)
-		if [ "$FORCED" = "wan" ]; then
-			exit 0
-		fi
-		if running; then
-			if [ -f "$USER_FLAG" ] || [ ! -f "$LASTRESORT_FLAG" ]; then
-				exit 0
-			fi
-			logger -t vpnsplit "zapret-lastresort: state=$STATE -> stopping automatic last-resort zapret2"
-			"$ZAPRET_INIT" stop >/dev/null 2>&1 || true
-		fi
-		rm -f "$LASTRESORT_FLAG"
-		if [ ! -f "$USER_FLAG" ]; then
-			"$ZAPRET_INIT" enabled >/dev/null 2>&1 && "$ZAPRET_INIT" disable >/dev/null 2>&1 || true
-		fi
-		;;
-esac
-EOF
-		chmod 755 /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || true
+if [ "$FORCED" = "wan" ] || [ "$STATE" = "wan" ]; then
+	modprobe nfnetlink_queue 2>/dev/null || true
+	modprobe nft_queue 2>/dev/null || true
+	"$ZAPRET_INIT" enabled >/dev/null 2>&1 || "$ZAPRET_INIT" enable >/dev/null 2>&1 || true
+	if ! running; then
+		logger -t vpnsplit "zapret-lastresort: state=$STATE, force=$FORCED -> starting zapret2"
+		"$ZAPRET_INIT" start >/dev/null 2>&1 || "$ZAPRET_INIT" restart >/dev/null 2>&1 || true
 	fi
+else
+	if running; then
+		logger -t vpnsplit "zapret-lastresort: state=$STATE, force=$FORCED -> stopping zapret2"
+		"$ZAPRET_INIT" stop >/dev/null 2>&1 || true
+	fi
+	"$ZAPRET_INIT" enabled >/dev/null 2>&1 && "$ZAPRET_INIT" disable >/dev/null 2>&1 || true
+fi
+EOF
+	chmod 755 /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || true
 }
 
 # Start/enable or stop/disable zapret2 to match the active path.
@@ -816,9 +794,14 @@ sync_zapret() {
 		modprobe nfnetlink_queue 2>/dev/null || true
 		modprobe nft_queue 2>/dev/null || true
 		"$Z_INIT" enable >/dev/null 2>&1 || true
-		if ! ps w 2>/dev/null | grep -q '[n]fqws2'; then
+		if ! pidof nfqws2 >/dev/null 2>&1; then
 			"$Z_INIT" start >/dev/null 2>&1 || "$Z_INIT" restart >/dev/null 2>&1 || true
 		fi
+	else
+		if pidof nfqws2 >/dev/null 2>&1; then
+			"$Z_INIT" stop >/dev/null 2>&1 || true
+		fi
+		"$Z_INIT" disable >/dev/null 2>&1 || true
 	fi
 }
 
@@ -1101,7 +1084,7 @@ health)
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(watchdog_count)"
-	echo "zapret=$(ps w 2>/dev/null | grep -c '[n]fqws2' || true)"
+	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
 	for d in awg0 awg1; do
 		if [ -d /sys/class/net/$d ]; then
@@ -1174,8 +1157,8 @@ status)
 	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
-	echo "watchdog=$(ps w | grep -c '[f]ailover.sh')"
-	echo "zapret=$(ps w | grep -c '[n]fqws2')"
+	echo "watchdog=$(watchdog_count)"
+	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
 	for d in awg0 awg1; do
@@ -2605,7 +2588,7 @@ set-mode)
 	echo "mode=$m"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	echo "watchdog=$(watchdog_count)"
-	echo "zapret=$(ps w 2>/dev/null | grep -c '[n]fqws2' || true)"
+	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	;;
 
 set-wifi)
