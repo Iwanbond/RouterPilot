@@ -401,4 +401,60 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(reached)
         XCTAssertEqual(service.connection, .disconnected)
     }
+
+    func testHostKeyAndApprovalStoredInKeychain() {
+        let host = "audit-kc-\(UUID().uuidString).invalid"
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeychainStorageTestMaterialAAAAAA"
+        defer {
+            Keychain.forgetHostKey(for: host)
+        }
+
+        XCTAssertNil(Keychain.pinnedHostKey(for: host))
+        XCTAssertFalse(Keychain.isHostKeyApproved(for: host))
+        XCTAssertFalse(SSHSessionPool.hasKnownHostKey(host: host))
+
+        Keychain.savePinnedHostKey(key, for: host)
+        XCTAssertEqual(Keychain.pinnedHostKey(for: host), key)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), key)
+        XCTAssertTrue(SSHSessionPool.hasKnownHostKey(host: host))
+        XCTAssertFalse(Keychain.isHostKeyApproved(for: host))
+
+        Keychain.setHostKeyApproved(true, for: host)
+        XCTAssertTrue(Keychain.isHostKeyApproved(for: host))
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+
+        SSHSessionPool.forgetHostKey(host: host)
+        XCTAssertNil(Keychain.pinnedHostKey(for: host))
+        XCTAssertFalse(Keychain.isHostKeyApproved(for: host))
+        XCTAssertFalse(SSHSessionPool.hasKnownHostKey(host: host))
+    }
+
+    @MainActor
+    func testDisconnectClearsRouterDataAndDropsConnections() async {
+        let service = RouterService()
+        service.commandRunner = { _, command, _ in
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "state=awg0\nmode=auto\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=openwrt\nmodel=OpenWrt-Test\n", err: "")
+        }
+        service.host = "audit-disc-data-\(UUID().uuidString).invalid"
+        service.rememberPassword = false
+        service.password = "secret"
+        await service.connect(with: "secret")
+
+        XCTAssertEqual(service.connection, .connected)
+
+        service.disconnect()
+
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertNil(service.status)
+        XCTAssertNil(service.settings)
+        XCTAssertTrue(service.devices.isEmpty)
+        XCTAssertTrue(service.lanPorts.isEmpty)
+        XCTAssertFalse(service.devicesConfirmed)
+    }
 }

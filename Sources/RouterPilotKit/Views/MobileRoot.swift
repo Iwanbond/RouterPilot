@@ -74,85 +74,107 @@ struct MobileRoot: View {
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var showConnection = false
 
+    private var isDisconnected: Bool {
+        service.connection == .disconnected || service.status == nil
+    }
+
     var body: some View {
-        // System TabView only — Liquid Glass bar + selection pill come from
-        // iOS. Custom MobileTabBar was introduced in bc70db8 (Cursor) to get
-        // per-tab accessibility ids; that replaced the native bar and is gone.
-        TabView(selection: $tab) {
-            Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
-                stack(.overview) {
-                    MobileOverview(open: open, select: { tab = $0 })
-                        .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
-                            await service.refresh()
-                            await service.loadSettings()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.overview")
-            Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
-                stack(.vpn) {
-                    VPNHome()
-                        .mobileScreen("VPN", root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.refresh()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.vpn")
-            Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
-                stack(.network) {
-                    NetworkHome()
-                        .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.loadSplit()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.network")
-            Tab(value: .router) {
-                stack(.router) {
-                    RouterHome(showConnection: $showConnection)
-                        .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.refresh()
-                        }
-                }
-            } label: {
-                // Outline `gear.circle` (TabView would otherwise prefer .fill).
-                Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
-                    .environment(\.symbolVariants, .none)
-            }
-            .accessibilityIdentifier("tab.router")
-        }
-        .tabViewStyle(.sidebarAdaptable)
-        // System API: bar recedes so more content stays under Liquid Glass.
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .sheet(isPresented: $showConnection) {
+        if isDisconnected {
             NavigationStack {
                 ConnectView()
                     .pageBackground()
                     .navigationTitle("Подключение")
                     .navigationBarTitleDisplayMode(.inline)
             }
-        }
-        .onAppear {
-            if service.hostKeyChanged { showConnection = true }
-        }
-        .onChange(of: service.hostKeyChanged) { _, changed in
-            if changed { showConnection = true }
-        }
-        .onChange(of: service.connection) { _, new in
-            // Only the very first failure (nothing loaded yet) opens the
-            // connection sheet. A hiccup mid-session stays where it is.
-            // A host-key warning still opens it when launch failed before this view existed.
-            if case .failed = new, service.hostKeyChanged || service.status == nil { showConnection = true }
-            if new == .connected, showConnection, !service.needsPassword { showConnection = false }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background: service.didEnterBackground()
-            case .active: Task { await service.didBecomeActive() }
-            default: break
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: service.didEnterBackground()
+                case .active: Task { await service.didBecomeActive() }
+                default: break
+                }
+            }
+        } else {
+            // System TabView only — Liquid Glass bar + selection pill come from
+            // iOS. Custom MobileTabBar was introduced in bc70db8 (Cursor) to get
+            // per-tab accessibility ids; that replaced the native bar and is gone.
+            TabView(selection: $tab) {
+                Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
+                    stack(.overview) {
+                        MobileOverview(open: open, select: { tab = $0 })
+                            .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
+                                await service.refresh()
+                                await service.loadSettings()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.overview")
+                Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
+                    stack(.vpn) {
+                        VPNHome()
+                            .mobileScreen("VPN", root: true, showConnection: $showConnection) {
+                                await service.loadSettings()
+                                await service.refresh()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.vpn")
+                Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
+                    stack(.network) {
+                        NetworkHome()
+                            .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
+                                await service.loadSettings()
+                                await service.loadSplit()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.network")
+                Tab(value: .router) {
+                    stack(.router) {
+                        RouterHome(showConnection: $showConnection)
+                            .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
+                                await service.loadSettings()
+                                await service.refresh()
+                            }
+                    }
+                } label: {
+                    // Outline `gear.circle` (TabView would otherwise prefer .fill).
+                    Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
+                        .environment(\.symbolVariants, .none)
+                }
+                .accessibilityIdentifier("tab.router")
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            // System API: bar recedes so more content stays under Liquid Glass.
+            .tabBarMinimizeBehavior(.onScrollDown)
+            .sheet(isPresented: $showConnection) {
+                NavigationStack {
+                    ConnectView()
+                        .pageBackground()
+                        .navigationTitle("Подключение")
+                        .navigationBarTitleDisplayMode(.inline)
+                }
+            }
+            .onAppear {
+                if service.hostKeyChanged { showConnection = true }
+            }
+            .onChange(of: service.hostKeyChanged) { _, changed in
+                if changed { showConnection = true }
+            }
+            .onChange(of: service.connection) { _, new in
+                if new == .disconnected {
+                    showConnection = false
+                } else if case .failed = new, service.hostKeyChanged || service.status == nil {
+                    showConnection = true
+                } else if new == .connected, showConnection, !service.needsPassword {
+                    showConnection = false
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: service.didEnterBackground()
+                case .active: Task { await service.didBecomeActive() }
+                default: break
+                }
             }
         }
     }

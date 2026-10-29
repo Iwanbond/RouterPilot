@@ -93,6 +93,7 @@ public final class SSHSessionPool: @unchecked Sendable {
     /// Forgets the pinned host key, e.g. after the router was reflashed.
     /// The next key is not accepted until the user trusts that exact key.
     public static func forgetHostKey(host: String) {
+        Keychain.forgetHostKey(for: host)
         UserDefaults.standard.removeObject(forKey: HostKeyPin.defaultsKey(host))
         UserDefaults.standard.removeObject(forKey: HostKeyPin.presentedKey(host))
         UserDefaults.standard.removeObject(forKey: HostKeyPin.approvalKey(host))
@@ -105,7 +106,7 @@ public final class SSHSessionPool: @unchecked Sendable {
     }
 
     public static func pinnedHostKey(host: String) -> String? {
-        HostKeyPin.stored(HostKeyPin.defaultsKey(host))
+        Keychain.pinnedHostKey(for: host)
     }
 
     public static func presentedHostKey(host: String) -> String? {
@@ -506,16 +507,20 @@ enum HostKeyPin {
     static func approvedKey(_ host: String) -> String { "sshHostKeyApproved.\(host)" }
 
     static func isApproved(_ host: String) -> Bool {
-        UserDefaults.standard.bool(forKey: approvedKey(host))
+        Keychain.isHostKeyApproved(for: host)
     }
 
     static func stored(_ key: String) -> String? {
+        if key.starts(with: "sshHostKey.") {
+            let host = String(key.dropFirst("sshHostKey.".count))
+            return Keychain.pinnedHostKey(for: host)
+        }
         guard let value = UserDefaults.standard.string(forKey: key), !value.isEmpty else { return nil }
         return value
     }
 
     static func verdict(host: String) -> SSHHostKeyVerdict {
-        guard let presented = stored(presentedKey(host)), let pinned = stored(defaultsKey(host)) else {
+        guard let presented = stored(presentedKey(host)), let pinned = Keychain.pinnedHostKey(for: host) else {
             return .unknown
         }
         if pinned != presented { return .differs }
@@ -534,8 +539,10 @@ enum HostKeyPin {
     /// Copies the presented key onto the pin and marks that choice as the user's.
     static func pinPresented(host: String) -> Bool {
         guard let presented = stored(presentedKey(host)) else { return false }
-        UserDefaults.standard.set(presented, forKey: defaultsKey(host))
-        UserDefaults.standard.set(true, forKey: approvedKey(host))
+        Keychain.savePinnedHostKey(presented, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        UserDefaults.standard.removeObject(forKey: defaultsKey(host))
+        UserDefaults.standard.removeObject(forKey: approvedKey(host))
         UserDefaults.standard.removeObject(forKey: approvalKey(host))
         return true
     }

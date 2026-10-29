@@ -358,6 +358,44 @@ public final class RouterService {
         SSHSessionPool.presentedHostKeyFingerprint(host: host)
     }
 
+    var pinnedHostKey: String? {
+        SSHSessionPool.pinnedHostKey(host: host)
+    }
+
+    var pinnedHostKeyFingerprint: String? {
+        guard let pinned = pinnedHostKey else { return nil }
+        return SSHSessionPool.dropbearFingerprint(openSSHPublicKey: pinned)
+    }
+
+    var presentedHostKey: String? {
+        SSHSessionPool.presentedHostKey(host: host)
+    }
+
+    var hostKeyVerdict: SSHHostKeyVerdict {
+        SSHSessionPool.hostKeyVerdict(host: host)
+    }
+
+    func pinnedHostKey(for h: String) -> String? {
+        SSHSessionPool.pinnedHostKey(host: h)
+    }
+
+    func pinnedHostKeyFingerprint(for h: String) -> String? {
+        guard let pinned = SSHSessionPool.pinnedHostKey(host: h) else { return nil }
+        return SSHSessionPool.dropbearFingerprint(openSSHPublicKey: pinned)
+    }
+
+    func presentedHostKey(for h: String) -> String? {
+        SSHSessionPool.presentedHostKey(host: h)
+    }
+
+    func presentedHostKeyFingerprint(for h: String) -> String? {
+        SSHSessionPool.presentedHostKeyFingerprint(host: h)
+    }
+
+    func hostKeyVerdict(for h: String) -> SSHHostKeyVerdict {
+        SSHSessionPool.hostKeyVerdict(host: h)
+    }
+
     // MARK: Connection
 
     /// Connects with the stored or typed password. If we have no password,
@@ -492,7 +530,10 @@ public final class RouterService {
     func disconnect() {
         explicitlyDisconnected = true
         invalidateSession()
-        if commandRunner == nil { ssh.dropMaster() }
+        if commandRunner == nil {
+            SSHClient.dropAllConnections()
+        }
+        connection = .disconnected
         clearRouterData()
         note(.info, "Отключено", "")
     }

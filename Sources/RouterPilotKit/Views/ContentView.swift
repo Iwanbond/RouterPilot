@@ -136,17 +136,17 @@ private struct DesktopRoot: View {
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
         .onAppear {
-            if service.hostKeyChanged { page = .connection }
+            if service.hostKeyChanged || service.connection == .disconnected || service.status == nil {
+                page = .connection
+            }
         }
         .onChange(of: service.hostKeyChanged) { _, changed in
             if changed { page = .connection }
         }
         .onChange(of: service.connection) { _, new in
-            // Only the very first failure (nothing loaded yet) sends the user
-            // to the connection page. A hiccup mid-session stays where it is.
-            // A host-key warning is not a hiccup: the checkpoint has to be on screen
-            // even when launch connected before this view was listening.
-            if case .failed = new, service.hostKeyChanged {
+            if new == .disconnected {
+                page = .connection
+            } else if case .failed = new, service.hostKeyChanged {
                 page = .connection
             } else if case .failed = new, page != .connection, service.status == nil {
                 page = .connection
@@ -186,9 +186,14 @@ private struct Sidebar: View {
         }
     }
 
+    private var isBlocked: Bool {
+        service.connection == .disconnected || service.status == nil
+    }
+
     private func item(_ p: Page) -> some View {
-        Button {
-            page = p
+        let blocked = isBlocked && p != .connection
+        return Button {
+            if !blocked { page = p }
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: p.icon)
@@ -206,12 +211,14 @@ private struct Sidebar: View {
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
+                    .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p && !blocked ? 0.05 : 0)))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 ? p : (hovering == p ? nil : hovering) }
+        .disabled(blocked)
+        .opacity(blocked ? 0.35 : 1.0)
+        .onHover { hovering = ($0 && !blocked) ? p : (hovering == p ? nil : hovering) }
         .padding(.horizontal, 8)
     }
 }
