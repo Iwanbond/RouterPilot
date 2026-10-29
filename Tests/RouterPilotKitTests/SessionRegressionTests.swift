@@ -241,4 +241,93 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertTrue(ranSafeStatus || ranStatus)
     }
+
+    func testHostKeyPinIsKeptUntilThatExactKeyIsTrusted() {
+        let host = "audit-hk-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshApproveNextHostKey.\(host)")
+        }
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedKeyMaterialForTestOnlyAAAA"
+        let presented = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPresentedKeyMaterialForTestOnlyA"
+        UserDefaults.standard.set(pinned, forKey: "sshHostKey.\(host)")
+        UserDefaults.standard.set(true, forKey: "sshApproveNextHostKey.\(host)")
+
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(presented, host: host), .differs)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), pinned)
+        XCTAssertEqual(SSHSessionPool.presentedHostKey(host: host), presented)
+
+        XCTAssertTrue(SSHSessionPool.pinPresentedHostKey(host: host))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), presented)
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .matches)
+        XCTAssertNil(UserDefaults.standard.object(forKey: "sshApproveNextHostKey.\(host)"))
+    }
+
+    func testUnknownHostKeyIsNotAcceptedWithoutTrust() {
+        let host = "audit-hk-new-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshApproveNextHostKey.\(host)")
+        }
+        UserDefaults.standard.set(true, forKey: "sshApproveNextHostKey.\(host)")
+        let presented = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIUnknownKeyMaterialForTestOnlyAAAA"
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(presented, host: host), .unknown)
+        XCTAssertNil(SSHSessionPool.pinnedHostKey(host: host))
+        XCTAssertFalse(SSHSessionPool.hasKnownHostKey(host: host))
+        XCTAssertTrue(SSHSessionPool.pinPresentedHostKey(host: host))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), presented)
+    }
+
+    func testDropbearFingerprintMatchesDropbearkey() {
+        let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+        XCTAssertEqual(
+            SSHSessionPool.dropbearFingerprint(openSSHPublicKey: line),
+            "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
+        )
+    }
+
+    @MainActor
+    func testUntrustedHostKeyDoesNotStartASessionOrKeepThePassword() async {
+        let service = RouterService()
+        let host = "audit-hk-session-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+        }
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedKeyMaterialForTestOnlyAAAA"
+        let presented = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPresentedKeyMaterialForTestOnlyA"
+        UserDefaults.standard.set(pinned, forKey: "sshHostKey.\(host)")
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(presented, host: host), .differs)
+
+        var runs = 0
+        service.commandRunner = { _, _, _ in
+            runs += 1
+            return SSHResult(code: 255, out: "", err: "Host key verification failed")
+        }
+        service.host = host
+        service.rememberPassword = false
+        service.password = "home-secret"
+        await service.connect(with: "home-secret")
+        XCTAssertEqual(runs, 0)
+        XCTAssertTrue(service.hostKeyChanged)
+        XCTAssertTrue(service.hostKeyDiffers)
+        XCTAssertNil(service.password)
+        XCTAssertFalse(service.needsPassword)
+        if case .connected = service.connection {
+            XCTFail("saved password must not start a session")
+        }
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), pinned)
+
+        service.trustPresentedHostKey()
+        XCTAssertEqual(runs, 0)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), presented)
+        XCTAssertNil(service.password)
+        XCTAssertTrue(service.needsPassword)
+        XCTAssertFalse(service.hostKeyChanged)
+        if case .connected = service.connection {
+            XCTFail("trust must not start a session")
+        }
+    }
 }

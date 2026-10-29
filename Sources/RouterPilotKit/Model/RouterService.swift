@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RouterPilotSSH
 
 private enum RouterOperation {
     @TaskLocal static var session: UUID?
@@ -38,6 +39,8 @@ public final class RouterService {
                 invalidateSession()
                 if commandRunner == nil { SSHClient(host: oldValue, password: password).dropMaster() }
                 password = nil
+                hostKeyChanged = false
+                hostKeyDiffers = false
                 clearRouterData()
             }
             UserDefaults.standard.set(host, forKey: "routerHost")
@@ -46,8 +49,10 @@ public final class RouterService {
     var connection: ConnectionState = .disconnected
     /// Set when the router refused a blank login: the Connect page asks for one.
     var needsPassword = false
-    /// Set when the router presents a different SSH host key than before.
+    /// Set when the router presents an SSH host key that is not pinned yet.
     var hostKeyChanged = false
+    /// Set when that key is different from the one already pinned.
+    var hostKeyDiffers = false
     var password: String? = nil
     var rememberPassword: Bool = UserDefaults.standard.object(forKey: "rememberPassword") as? Bool ?? true {
         didSet { UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword") }
@@ -186,6 +191,15 @@ public final class RouterService {
     }
 
     private var canAutoConnect: Bool {
+        if hostKeyChanged { return false }
+        switch SSHSessionPool.hostKeyVerdict(host: host) {
+        case .differs:
+            return false
+        case .unknown where SSHSessionPool.presentedHostKey(host: host) != nil:
+            return false
+        default:
+            break
+        }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         guard let pw = password, !pw.isEmpty else { return false }
         return true
@@ -198,6 +212,17 @@ public final class RouterService {
         LocalAlerts.shared.requestOnce()
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         restoreCache()
+        if SSHSessionPool.presentedHostKey(host: host) != nil,
+           SSHSessionPool.hostKeyVerdict(host: host) != .matches {
+            password = nil
+            hostKeyChanged = true
+            hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
+            needsPassword = false
+            connection = .failed(hostKeyDiffers
+                ? "Ключ другой. Это может быть не ваш роутер."
+                : "Ключ не подтверждён.")
+            return
+        }
         guard let pw = password, !pw.isEmpty else {
             needsPassword = true
             connection = .failed("Роутер требует пароль.")
@@ -309,20 +334,21 @@ public final class RouterService {
         }
     }
 
-    /// The router was reflashed or replaced: trust the key it presents now.
-    /// Never reuse a password stored for the previous host key without explicit input.
-    func trustNewHostKey(with typed: String? = nil) async {
-        SSHClient.forgetHostKey(host)
+    /// The user compared the fingerprint and trusts this exact key.
+    /// The saved administrator password is dropped; they type it again.
+    func trustPresentedHostKey() {
+        guard SSHSessionPool.pinPresentedHostKey(host: host) else { return }
         Keychain.delete(for: host)
         password = nil
         needsPassword = true
         hostKeyChanged = false
-        note(.info, "Ключ роутера \(host) сброшен", "новый ключ будет запомнен при подключении")
-        guard let typed, !typed.isEmpty else {
-            connection = .failed("Роутер требует пароль.")
-            return
-        }
-        await connect(with: typed)
+        hostKeyDiffers = false
+        connection = .failed("Роутер требует пароль.")
+        note(.info, "Ключ роутера \(host) подтверждён", "введите пароль администратора заново")
+    }
+
+    var presentedHostKeyFingerprint: String? {
+        SSHSessionPool.presentedHostKeyFingerprint(host: host)
     }
 
     // MARK: Connection
@@ -347,9 +373,26 @@ public final class RouterService {
         connection = .connecting
         lastError = nil
         needsPassword = false
-        hostKeyChanged = false
         pollFailures = 0
+        let keyTrusted = SSHSessionPool.hostKeyVerdict(host: host) == .matches
+        if keyTrusted {
+            hostKeyChanged = false
+            hostKeyDiffers = false
+        }
         if let typed { password = typed.isEmpty ? nil : typed }
+        // Do not pull the saved password back once a different key is on screen.
+        let mayUseSaved = keyTrusted || SSHSessionPool.presentedHostKey(host: host) == nil
+        if !mayUseSaved {
+            password = nil
+            hostKeyChanged = true
+            hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
+            needsPassword = false
+            connection = .failed(hostKeyDiffers
+                ? "Ключ другой. Это может быть не ваш роутер."
+                : "Ключ не подтверждён.")
+            stopPolling()
+            return
+        }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         guard let pw = password, !pw.isEmpty else {
             needsPassword = true
@@ -359,9 +402,25 @@ public final class RouterService {
             stopPolling()
             return
         }
+        // No pin yet: open SSH only to learn the key. The password stays out of the handshake.
+        if commandRunner == nil, SSHSessionPool.pinnedHostKey(host: host) == nil {
+            password = nil
+        }
         do {
             let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
             let r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+            if r.hostKeyChanged {
+                hostKeyChanged = true
+                hostKeyDiffers = SSHSessionPool.hostKeyVerdict(host: host) == .differs
+                password = nil
+                needsPassword = false
+                connection = .failed(hostKeyDiffers
+                    ? "Ключ другой. Это может быть не ваш роутер."
+                    : "Ключ не подтверждён.")
+                note(.info, "Ключ роутера \(host) не подтверждён", hostKeyDiffers ? "ключ другой" : "")
+                stopPolling()
+                return
+            }
             if r.authFailed {
                 needsPassword = true
                 Keychain.delete(for: host)
@@ -375,6 +434,8 @@ public final class RouterService {
                 throw SSHError.failed(friendly(r.err))
             }
             if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+            hostKeyChanged = false
+            hostKeyDiffers = false
             connection = .connected
             lastActiveAt = Date()
             note(.info, "Подключено к \(host)", "вход по паролю, помощник pilot.sh обновлён")

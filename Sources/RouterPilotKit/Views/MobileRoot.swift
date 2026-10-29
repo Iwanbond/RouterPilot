@@ -138,7 +138,7 @@ struct MobileRoot: View {
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) opens the
             // connection sheet. A hiccup mid-session stays where it is.
-            if case .failed = new, service.status == nil { showConnection = true }
+            if case .failed = new, service.hostKeyChanged || service.status == nil { showConnection = true }
             if new == .connected, showConnection, !service.needsPassword { showConnection = false }
         }
         .onChange(of: scenePhase) { _, phase in

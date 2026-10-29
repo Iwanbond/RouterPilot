@@ -138,7 +138,9 @@ private struct DesktopRoot: View {
         .onChange(of: service.connection) { _, new in
             // Only the very first failure (nothing loaded yet) sends the user
             // to the connection page. A hiccup mid-session stays where it is.
-            if case .failed = new, page != .connection, service.status == nil {
+            if case .failed = new, service.hostKeyChanged {
+                page = .connection
+            } else if case .failed = new, page != .connection, service.status == nil {
                 page = .connection
             }
         }

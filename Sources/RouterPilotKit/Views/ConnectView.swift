@@ -46,7 +46,7 @@ struct ConnectView: View {
                     HStack(spacing: 12) {
                         Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
                             .buttonStyle(.borderedProminent)
-                            .disabled(hostField.trimmingCharacters(in: .whitespaces).isEmpty || !hasPassword || service.connection == .connecting)
+                            .disabled(awaitingTrust || hostField.trimmingCharacters(in: .whitespaces).isEmpty || !hasPassword || service.connection == .connecting)
                         if service.connection == .connected {
                             Button("Отключиться") { service.disconnect() }
                         }
@@ -55,7 +55,29 @@ struct ConnectView: View {
                         Spacer()
                     }
                     #endif
-                    if service.needsPassword {
+                    if service.hostKeyChanged {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Ключ не подтверждён.", systemImage: "exclamationmark.shield")
+                                .foregroundStyle(.orange).font(.callout)
+                            if service.hostKeyDiffers {
+                                Text("Ключ другой. Это может быть не ваш роутер.")
+                                    .font(.callout)
+                            }
+                            if let fp = service.presentedHostKeyFingerprint {
+                                Text(fp)
+                                    .font(.body.monospaced())
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("connect.hostKeyFingerprint")
+                                Text("Сверьте с dropbearkey -y на роутере.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Button("Доверять ключу роутера") {
+                                passwordField = ""
+                                service.trustPresentedHostKey()
+                            }
+                            .accessibilityIdentifier("connect.trustHostKey")
+                        }
+                    } else if service.needsPassword {
                         Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «\(Self.submitTitle)».", systemImage: "lock")
                             .foregroundStyle(.orange).font(.callout)
                     } else if case .failed(let why) = service.connection {
@@ -121,6 +143,8 @@ struct ConnectView: View {
                     ProgressView()
                 } else {
                     Button("Готово") { submit() }
+                        .disabled(awaitingTrust)
+                        .accessibilityIdentifier("connect.done")
                 }
             }
         }
@@ -133,6 +157,7 @@ struct ConnectView: View {
     /// Connects when the fields differ from the live session, otherwise just
     /// closes the sheet. The sheet closes by itself once the login succeeds.
     private func submit() {
+        if awaitingTrust { return }
         let h = hostField.trimmingCharacters(in: .whitespaces)
         let unchanged = h == service.host && passwordField == (service.password ?? "")
         if h.isEmpty || (service.connection == .connected && unchanged) {
@@ -153,9 +178,16 @@ struct ConnectView: View {
     private static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
     #endif
 
+    /// True while this address still needs an explicit trust of the key on screen.
+    private var awaitingTrust: Bool {
+        let h = hostField.trimmingCharacters(in: .whitespaces)
+        return service.hostKeyChanged && h == service.host
+    }
+
     private func connect() {
         let h = hostField.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        if h == service.host, service.hostKeyChanged { return }
         if h != service.host { service.password = nil }
         let pw = passwordField.isEmpty ? (service.password ?? "") : passwordField
         guard !pw.isEmpty else {

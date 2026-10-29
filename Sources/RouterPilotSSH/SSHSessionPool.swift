@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import NIOCore
 import NIOPosix
@@ -89,17 +90,51 @@ public final class SSHSessionPool: @unchecked Sendable {
         }
     }
 
-    /// Forgets the pinned host key, e.g. after the router was reflashed,
-    /// and permits the next key presented by `host` to be pinned.
+    /// Forgets the pinned host key, e.g. after the router was reflashed.
+    /// The next key is not accepted until the user trusts that exact key.
     public static func forgetHostKey(host: String) {
-        UserDefaults.standard.removeObject(forKey: HostKeyPinning.defaultsKey(host))
-        UserDefaults.standard.set(true, forKey: HostKeyPinning.approvalKey(host))
+        UserDefaults.standard.removeObject(forKey: HostKeyPin.defaultsKey(host))
+        UserDefaults.standard.removeObject(forKey: HostKeyPin.presentedKey(host))
+        UserDefaults.standard.removeObject(forKey: HostKeyPin.approvalKey(host))
     }
 
     /// True when `host` already has a user-approved pinned SSH host key.
     public static func hasKnownHostKey(host: String) -> Bool {
-        guard let key = UserDefaults.standard.string(forKey: HostKeyPinning.defaultsKey(host)) else { return false }
-        return !key.isEmpty
+        pinnedHostKey(host: host) != nil
+    }
+
+    public static func pinnedHostKey(host: String) -> String? {
+        HostKeyPin.stored(HostKeyPin.defaultsKey(host))
+    }
+
+    public static func presentedHostKey(host: String) -> String? {
+        HostKeyPin.stored(HostKeyPin.presentedKey(host))
+    }
+
+    public static func hostKeyVerdict(host: String) -> SSHHostKeyVerdict {
+        HostKeyPin.verdict(host: host)
+    }
+
+    /// Remembers the key the router just presented. The pin is not changed.
+    @discardableResult
+    public static func recordPresentedHostKey(_ presented: String, host: String) -> SSHHostKeyVerdict {
+        HostKeyPin.record(presented, host: host)
+    }
+
+    /// Pins the presented key and no other. Returns false when there is nothing to pin.
+    @discardableResult
+    public static func pinPresentedHostKey(host: String) -> Bool {
+        HostKeyPin.pinPresented(host: host)
+    }
+
+    public static func presentedHostKeyFingerprint(host: String) -> String? {
+        guard let presented = presentedHostKey(host: host) else { return nil }
+        return dropbearFingerprint(openSSHPublicKey: presented)
+    }
+
+    /// The `Fingerprint:` value printed by `dropbearkey -y`.
+    public static func dropbearFingerprint(openSSHPublicKey: String) -> String? {
+        HostKeyPin.dropbearFingerprint(openSSHPublicKey)
     }
 
     private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
@@ -176,7 +211,7 @@ final class Connection: @unchecked Sendable {
         let authenticated = loop.makePromise(of: Void.self)
 
         var config = SSHClientConfiguration(
-            userAuthDelegate: SingleShotAuth(password: password),
+            userAuthDelegate: SingleShotAuth(host: host, password: password),
             serverAuthDelegate: HostKeyPinning(host: host)
         )
         // Dropbear on OpenWrt offers chacha20-poly1305 and aes-ctr only.
@@ -389,10 +424,12 @@ private final class ExecHandler: ChannelInboundHandler {
 /// offered. Any rejection or missing password ends the handshake with
 /// "Permission denied" instead of leaving the connection hanging.
 private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
+    private let host: String
     private let password: String?
     private var offered = false
 
-    init(password: String?) {
+    init(host: String, password: String?) {
+        self.host = host
         self.password = password
     }
 
@@ -400,6 +437,15 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
+        // Host-key check runs first. The saved password is offered only when
+        // this handshake's key is already the pinned one.
+        guard HostKeyPin.verdict(host: host) == .matches else {
+            nextChallengePromise.fail(SSHTransportError(
+                kind: .hostKey,
+                message: "Host key verification failed"
+            ))
+            return
+        }
         guard !offered, let password, !password.isEmpty, availableMethods.contains(.password) else {
             nextChallengePromise.fail(SSHTransportError.auth)
             return
@@ -409,7 +455,8 @@ private final class SingleShotAuth: NIOSSHClientUserAuthenticationDelegate {
     }
 }
 
-/// Accepts and stores the router's SSH host key automatically; authentication is gated by the administrator password.
+/// Accepts a host key only when it is the one the user already pinned.
+/// An unknown or different key is rejected and the pin is left unchanged.
 private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
     private let host: String
 
@@ -417,13 +464,72 @@ private final class HostKeyPinning: NIOSSHClientServerAuthenticationDelegate {
         self.host = host
     }
 
-    static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
-    static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
-
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
         let presented = String(openSSHPublicKey: hostKey)
-        let key = Self.defaultsKey(host)
-        UserDefaults.standard.set(presented, forKey: key)
-        validationCompletePromise.succeed(())
+        if HostKeyPin.record(presented, host: host) == .matches {
+            validationCompletePromise.succeed(())
+        } else {
+            validationCompletePromise.fail(SSHTransportError(
+                kind: .hostKey,
+                message: "Host key verification failed"
+            ))
+        }
+    }
+}
+
+public enum SSHHostKeyVerdict: Sendable, Equatable {
+    /// Nothing is pinned yet, or the router has not presented a key.
+    case unknown
+    /// The presented key is the pinned key.
+    case matches
+    /// The presented key is not the pinned key.
+    case differs
+}
+
+enum HostKeyPin {
+    static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
+    static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
+    static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
+
+    static func stored(_ key: String) -> String? {
+        guard let value = UserDefaults.standard.string(forKey: key), !value.isEmpty else { return nil }
+        return value
+    }
+
+    static func verdict(host: String) -> SSHHostKeyVerdict {
+        guard let presented = stored(presentedKey(host)), let pinned = stored(defaultsKey(host)) else {
+            return .unknown
+        }
+        return pinned == presented ? .matches : .differs
+    }
+
+    /// Saves `presented` for the connection screen. Does not replace the pin.
+    static func record(_ presented: String, host: String) -> SSHHostKeyVerdict {
+        let trimmed = presented.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return verdict(host: host) }
+        UserDefaults.standard.set(trimmed, forKey: presentedKey(host))
+        guard let pinned = stored(defaultsKey(host)) else { return .unknown }
+        return pinned == trimmed ? .matches : .differs
+    }
+
+    /// Copies the presented key onto the pin. A different key is not accepted later.
+    static func pinPresented(host: String) -> Bool {
+        guard let presented = stored(presentedKey(host)) else { return false }
+        UserDefaults.standard.set(presented, forKey: defaultsKey(host))
+        UserDefaults.standard.removeObject(forKey: approvalKey(host))
+        return true
+    }
+
+    /// SHA256 of the SSH public-key blob, unpadded, with a `SHA256:` prefix.
+    /// `dropbearkey -y` prints this after `Fingerprint: `.
+    static func dropbearFingerprint(_ openSSHPublicKey: String) -> String? {
+        let parts = openSSHPublicKey.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else { return nil }
+        var b64 = String(parts[1])
+        let remainder = b64.count % 4
+        if remainder != 0 { b64.append(String(repeating: "=", count: 4 - remainder)) }
+        guard let blob = Data(base64Encoded: b64) else { return nil }
+        let encoded = Data(SHA256.hash(data: blob)).base64EncodedString()
+        return "SHA256:" + encoded.replacingOccurrences(of: "=", with: "")
     }
 }
