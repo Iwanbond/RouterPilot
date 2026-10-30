@@ -12,6 +12,12 @@ public struct RouterSelectionView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                #if os(macOS)
+                Text("Роутеры")
+                    .font(.title2.weight(.bold))
+                    .padding(.bottom, 2)
+                #endif
+
                 Card(title: "Найденные роутеры") {
                     HStack {
                         Button {
@@ -90,8 +96,14 @@ public struct RouterSelectionView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: 580)
+            .padding(.top, 36)
+            #endif
             .pagePadding()
+            .frame(maxWidth: .infinity, alignment: .top)
         }
+        .scrollContentBackground(.hidden)
         .pageBackground()
         .navigationTitle("Роутеры")
         #if os(iOS)

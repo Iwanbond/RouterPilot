@@ -2,6 +2,9 @@ import SwiftUI
 
 public struct ConnectView: View {
     @Environment(RouterService.self) private var service
+    #if os(macOS)
+    @Environment(\.dismiss) private var dismiss
+    #endif
     let initialHost: String
     @State private var hostField = ""
     @State private var passwordField = ""
@@ -54,6 +57,23 @@ public struct ConnectView: View {
         @Bindable var service = service
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                #if os(macOS)
+                Button {
+                    dismiss()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Роутеры")
+                            .font(.subheadline)
+                    }
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.bottom, 2)
+                #endif
+
                 HostKeyVerificationCard(service: service, host: currentHost, status: hostStatus, passwordField: $passwordField)
 
                 Card(title: "Вход на роутер") {
@@ -110,8 +130,14 @@ public struct ConnectView: View {
                     }
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: 580)
+            .padding(.top, 36)
+            #endif
             .pagePadding()
+            .frame(maxWidth: .infinity, alignment: .top)
         }
+        .scrollContentBackground(.hidden)
         .pageBackground()
         .navigationTitle(currentHost.isEmpty ? "Подключение" : currentHost)
         #if os(iOS)
