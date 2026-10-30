@@ -9,9 +9,11 @@ public struct ConnectView: View {
     @State private var hostField = ""
     @State private var passwordField = ""
     @State private var showPassword = false
+    @State private var probeTask: Task<Void, Never>?
 
     public init(initialHost: String = "") {
         self.initialHost = initialHost
+        _hostField = State(initialValue: initialHost)
     }
 
     #if os(iOS)
@@ -140,8 +142,26 @@ public struct ConnectView: View {
             } else if passwordField.isEmpty, service.rememberPassword {
                 passwordField = Keychain.password(for: hostField) ?? ""
             }
-            Task {
-                await service.probeHostKey(for: hostField)
+            probeTask?.cancel()
+            probeTask = Task {
+                await service.probeHostKey(for: currentHost)
+            }
+        }
+        .onDisappear {
+            probeTask?.cancel()
+            probeTask = nil
+        }
+        .onChange(of: hostField) { oldHost, newHost in
+            let oldTrimmed = oldHost.trimmingCharacters(in: .whitespaces)
+            let newTrimmed = newHost.trimmingCharacters(in: .whitespaces)
+            guard oldTrimmed != newTrimmed else { return }
+            probeTask?.cancel()
+            let target = currentHost
+            guard !target.isEmpty else { return }
+            probeTask = Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                await service.probeHostKey(for: target)
             }
         }
         .onChange(of: service.password) { _, new in

@@ -183,10 +183,9 @@ struct RouterStatus {
             let onTunnel = reading.shown == .tunnel("awg0") || reading.shown == .tunnel("awg1")
             let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onTunnel || fellBack)
-        case .awg0: return activePath == "awg0"
-        case .awg1: return activePath == "awg1"
-        case .wan: return activePath == "wan"
-        case .direct: return activePath == "direct"
+        case .awg0: return reading.shown == .tunnel("awg0")
+        case .awg1: return reading.shown == .tunnel("awg1")
+        case .wan, .direct: return isDirect
         }
     }
 

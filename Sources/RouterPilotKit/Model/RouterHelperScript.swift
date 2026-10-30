@@ -736,7 +736,7 @@ drop_lan_flows() {
 	command -v conntrack >/dev/null 2>&1 || return 0
 	F=/etc/hotplug.d/iface/30-pc-bypass
 	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F 2>/dev/null)
-	for s in $(conntrack -L 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^src=192\.168\./){sub("src=","",$i); print $i; break}}' | sort -u); do
+	for s in $(conntrack -L 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^src=(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/){sub("src=","",$i); print $i; break}}' | sort -u); do
 		case " $BY " in *" $s "*) continue ;; esac
 		drop_flows "$s" >/dev/null 2>&1
 	done

@@ -226,6 +226,11 @@ final class ModelRegressionTests: XCTestCase {
         // .auto must be false because tunnel is alive and reading.shown is not a tunnel
         status.fullTunnel = false
         XCTAssertFalse(status.settled(for: .auto))
+        // Point modes: awg0 must be false despite activePath == "awg0", while direct/wan are true
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertTrue(status.settled(for: .direct))
 
         // All tunnels dead:
         status.tunnels = [
@@ -246,5 +251,31 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(status.settled(for: .full))
         status.fullTunnel = false
         XCTAssertTrue(status.settled(for: .auto))
+        XCTAssertTrue(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+    }
+
+    func testSettledPointModesDependOnEffectiveRoute() {
+        var status = RouterStatus()
+        // Watchdog says wan, but default route is awg1:
+        status.activePath = "wan"
+        status.defaultDevice = "awg1"
+        XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertTrue(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // Watchdog says awg0, but default route is direct:
+        status.activePath = "awg0"
+        status.defaultDevice = "direct"
+        XCTAssertEqual(status.reading.shown, .direct("direct"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertTrue(status.settled(for: .direct))
     }
 }
