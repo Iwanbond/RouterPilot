@@ -451,10 +451,39 @@ final class SessionRegressionTests: XCTestCase {
         service.disconnect()
 
         XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertNil(service.password)
+        XCTAssertTrue(service.explicitlyDisconnected)
         XCTAssertNil(service.status)
         XCTAssertNil(service.settings)
         XCTAssertTrue(service.devices.isEmpty)
         XCTAssertTrue(service.lanPorts.isEmpty)
         XCTAssertFalse(service.devicesConfirmed)
+    }
+
+    @MainActor
+    func testNewRouterHostKeyRegistrationAndApproval() {
+        let service = RouterService()
+        let host = "audit-register-\(UUID().uuidString).invalid"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+        }
+
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewHostKeyMaterialRegistrationTest12345"
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertNil(service.presentedHostKey(for: host))
+
+        _ = SSHSessionPool.recordPresentedHostKey(key, host: host)
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertEqual(service.presentedHostKey(for: host), key)
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+
+        service.trustPresentedHostKey(for: host)
+
+        XCTAssertEqual(service.pinnedHostKey(for: host), key)
+        XCTAssertEqual(service.presentedHostKey(for: host), key)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .matches)
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertFalse(service.hostKeyChanged)
     }
 }

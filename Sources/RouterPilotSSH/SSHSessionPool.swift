@@ -538,7 +538,7 @@ enum HostKeyPin {
 
     /// Copies the presented key onto the pin and marks that choice as the user's.
     static func pinPresented(host: String) -> Bool {
-        guard let presented = stored(presentedKey(host)) else { return false }
+        guard let presented = stored(presentedKey(host)) ?? Keychain.pinnedHostKey(for: host) else { return false }
         Keychain.savePinnedHostKey(presented, for: host)
         Keychain.setHostKeyApproved(true, for: host)
         UserDefaults.standard.removeObject(forKey: defaultsKey(host))

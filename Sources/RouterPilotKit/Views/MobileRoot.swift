@@ -72,19 +72,15 @@ struct MobileRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
-    @State private var showConnection = false
 
-    private var isDisconnected: Bool {
-        service.connection == .disconnected || service.status == nil
+    private var isConnected: Bool {
+        service.connection == .connected || (service.connection == .connecting && service.status != nil && !service.explicitlyDisconnected)
     }
 
     var body: some View {
-        if isDisconnected {
+        if !isConnected {
             NavigationStack {
-                ConnectView()
-                    .pageBackground()
-                    .navigationTitle("Подключение")
-                    .navigationBarTitleDisplayMode(.inline)
+                RouterSelectionView()
             }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
@@ -94,14 +90,11 @@ struct MobileRoot: View {
                 }
             }
         } else {
-            // System TabView only — Liquid Glass bar + selection pill come from
-            // iOS. Custom MobileTabBar was introduced in bc70db8 (Cursor) to get
-            // per-tab accessibility ids; that replaced the native bar and is gone.
             TabView(selection: $tab) {
                 Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
                     stack(.overview) {
                         MobileOverview(open: open, select: { tab = $0 })
-                            .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
+                            .mobileScreen(MobileTab.overview.title, root: true) {
                                 await service.refresh()
                                 await service.loadSettings()
                             }
@@ -111,7 +104,7 @@ struct MobileRoot: View {
                 Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
                     stack(.vpn) {
                         VPNHome()
-                            .mobileScreen("VPN", root: true, showConnection: $showConnection) {
+                            .mobileScreen("VPN", root: true) {
                                 await service.loadSettings()
                                 await service.refresh()
                             }
@@ -121,7 +114,7 @@ struct MobileRoot: View {
                 Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
                     stack(.network) {
                         NetworkHome()
-                            .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
+                            .mobileScreen("Сеть", root: true) {
                                 await service.loadSettings()
                                 await service.loadSplit()
                             }
@@ -130,45 +123,20 @@ struct MobileRoot: View {
                 .accessibilityIdentifier("tab.network")
                 Tab(value: .router) {
                     stack(.router) {
-                        RouterHome(showConnection: $showConnection)
-                            .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
+                        RouterHome()
+                            .mobileScreen(MobileTab.router.title, root: true) {
                                 await service.loadSettings()
                                 await service.refresh()
                             }
                     }
                 } label: {
-                    // Outline `gear.circle` (TabView would otherwise prefer .fill).
                     Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
                         .environment(\.symbolVariants, .none)
                 }
                 .accessibilityIdentifier("tab.router")
             }
             .tabViewStyle(.sidebarAdaptable)
-            // System API: bar recedes so more content stays under Liquid Glass.
             .tabBarMinimizeBehavior(.onScrollDown)
-            .sheet(isPresented: $showConnection) {
-                NavigationStack {
-                    ConnectView()
-                        .pageBackground()
-                        .navigationTitle("Подключение")
-                        .navigationBarTitleDisplayMode(.inline)
-                }
-            }
-            .onAppear {
-                if service.hostKeyChanged { showConnection = true }
-            }
-            .onChange(of: service.hostKeyChanged) { _, changed in
-                if changed { showConnection = true }
-            }
-            .onChange(of: service.connection) { _, new in
-                if new == .disconnected {
-                    showConnection = false
-                } else if case .failed = new, service.hostKeyChanged || service.status == nil {
-                    showConnection = true
-                } else if new == .connected, showConnection, !service.needsPassword {
-                    showConnection = false
-                }
-            }
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background: service.didEnterBackground()
@@ -191,7 +159,7 @@ struct MobileRoot: View {
 
     /// Jumps to a Mac-style page from a link inside a screen.
     private func open(_ page: Page) {
-        if page == .connection { showConnection = true; return }
+        if page == .connection { service.disconnect(); return }
         let t = page.mobileTab
         paths[t] = page.isMobileTabRoot ? [] : [.page(page)]
         tab = t
@@ -204,7 +172,6 @@ private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
     let title: String
     let root: Bool
-    var showConnection: Binding<Bool>?
     let reload: () async -> Void
 
     func body(content: Content) -> some View {
@@ -217,19 +184,14 @@ private struct MobileScreen: ViewModifier {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
             .toolbar {
-                if root, let showConnection {
+                if root {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showConnection.wrappedValue = true
-                        } label: {
-                            // Status dot only — palette+Color.primary made this a black disc.
-                            Image(systemName: "circle.fill")
-                                .font(.body)
-                                .foregroundStyle(service.connection.color)
-                        }
-                        .accessibilityLabel("Подключение")
-                        .accessibilityValue(service.connection.title)
-                        .accessibilityIdentifier("connectionButton")
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 8))
+                            .foregroundStyle(service.connection.color)
+                            .accessibilityLabel("Подключение")
+                            .accessibilityValue(service.connection.title)
+                            .accessibilityIdentifier("connectionIndicator")
                     }
                 }
             }
@@ -237,9 +199,9 @@ private struct MobileScreen: ViewModifier {
 }
 
 extension View {
-    fileprivate func mobileScreen(_ title: String, root: Bool = false, showConnection: Binding<Bool>? = nil,
+    fileprivate func mobileScreen(_ title: String, root: Bool = false,
                                   reload: @escaping () async -> Void) -> some View {
-        modifier(MobileScreen(title: title, root: root, showConnection: showConnection, reload: reload))
+        modifier(MobileScreen(title: title, root: root, reload: reload))
     }
 }
 
@@ -304,7 +266,7 @@ private struct MobileDestination: View {
         case .system: SystemView()
         case .diagnostics: DiagnosticsView()
         case .journal: JournalView()
-        case .connection: ConnectView()
+        case .connection: RouterSelectionView()
         }
     }
 
@@ -599,7 +561,6 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
-    @Binding var showConnection: Bool
 
     var body: some View {
         let s = service.settings
@@ -623,12 +584,25 @@ private struct RouterHome: View {
                          detail: "Сторож на роутере и команды приложения")
             }
             Section {
-                Button { showConnection = true } label: {
-                    HomeRow(title: "Подключение", icon: Page.connection.icon,
-                            detail: "\(service.connection.title) · \(service.host)")
+                Button(role: .destructive) {
+                    service.disconnect()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.body)
+                            .foregroundStyle(.red)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Отключиться")
+                                .font(.body)
+                                .foregroundStyle(.red)
+                            Text("Завершить сессию · \(service.host)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .foregroundStyle(.primary)
-                .accessibilityIdentifier("router.connection")
+                .accessibilityIdentifier("router.disconnect")
             }
             Section {
                 LabeledContent("Сборка приложения", value: AppBuildInfo.label)

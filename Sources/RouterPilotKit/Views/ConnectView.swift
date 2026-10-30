@@ -1,10 +1,15 @@
 import SwiftUI
 
-struct ConnectView: View {
+public struct ConnectView: View {
     @Environment(RouterService.self) private var service
+    let initialHost: String
     @State private var hostField = ""
     @State private var passwordField = ""
     @State private var showPassword = false
+
+    public init(initialHost: String = "") {
+        self.initialHost = initialHost
+    }
 
     #if os(iOS)
     private let fieldWidth: CGFloat = .infinity
@@ -12,14 +17,45 @@ struct ConnectView: View {
     private let fieldWidth: CGFloat = 260
     #endif
 
-    private var hasPassword: Bool {
-        !passwordField.isEmpty || !(service.password ?? "").isEmpty
+    private var currentHost: String {
+        let trimmed = hostField.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? service.host : trimmed
     }
 
-    var body: some View {
+    private var hostStatus: HostKeyState {
+        let h = currentHost
+        if service.connection == .connected && h == service.host { return .verified }
+        if service.hostKeyVerdict(for: h) == .matches { return .verified }
+
+        guard let pr = service.presentedHostKey(for: h) else {
+            return .awaitingResponse
+        }
+
+        guard let pin = service.pinnedHostKey(for: h) else {
+            return .needsRegistration
+        }
+
+        if pin != pr {
+            return .differs
+        }
+
+        if SSHSessionPool.isHostKeyApproved(host: h) {
+            return .verified
+        } else {
+            return .needsApproval
+        }
+    }
+
+    private var canConnect: Bool {
+        hostStatus == .verified && !passwordField.isEmpty && service.connection != .connecting
+    }
+
+    public var body: some View {
         @Bindable var service = service
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                HostKeyVerificationCard(service: service, host: currentHost, status: hostStatus, passwordField: $passwordField)
+
                 Card(title: "Вход на роутер") {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                         GridRow {
@@ -37,411 +73,324 @@ struct ConnectView: View {
                                 .onSubmit { connect() }
                         }
                     }
+
                     #if os(iOS)
                     Toggle("Запомнить пароль", isOn: $service.rememberPassword)
-                    if service.connection == .connected {
-                        Button("Отключиться", role: .destructive) { service.disconnect() }
-                    } else {
-                        Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(awaitingTrust || hostField.trimmingCharacters(in: .whitespaces).isEmpty || !hasPassword || service.connection == .connecting)
-                    }
+                    Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canConnect)
                     #else
                     HStack(spacing: 12) {
                         Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
                             .buttonStyle(.borderedProminent)
-                            .disabled(awaitingTrust || hostField.trimmingCharacters(in: .whitespaces).isEmpty || !hasPassword || service.connection == .connecting)
-                        if service.connection == .connected {
-                            Button("Отключиться") { service.disconnect() }
-                        }
+                            .disabled(!canConnect)
                         Toggle("Запомнить пароль", isOn: $service.rememberPassword)
                             .toggleStyle(.checkbox)
                         Spacer()
                     }
                     #endif
-                    if service.hostKeyChanged {
-                        if service.hostKeyDiffers {
-                            Label("Ключ роутера изменился. Сверьте отпечатки в блоке верификации ниже.", systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red).font(.callout)
-                        } else {
-                            Label("Ключ роутера не подтверждён. Подтвердите ключ в блоке верификации ниже.", systemImage: "exclamationmark.shield")
-                                .foregroundStyle(.orange).font(.callout)
+
+                    if hostStatus != .verified {
+                        Label("Подтвердите ключ безопасности выше для продолжения.", systemImage: "info.circle")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if service.connection == .connecting {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Подключение к роутеру…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
                         }
-                    } else if service.needsPassword {
-                        Label("Роутер требует пароль. Введите пароль root (тот же, что для веб‑интерфейса) и нажмите «\(Self.submitTitle)».", systemImage: "lock")
-                            .foregroundStyle(.orange).font(.callout)
-                    } else if case .failed(let why) = service.connection {
+                    } else if case .failed(let why) = service.connection, !service.hostKeyChanged {
                         Label(why, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange).font(.callout)
                     } else {
-                        Text(service.connection == .connected
-                             ? "Подключено по паролю."
-                             : "Введите пароль root (тот же, что для веб‑интерфейса роутера).")
+                        Text("Введите пароль root (тот же, что для веб‑интерфейса роутера).")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                }
-
-                HostKeyVerificationCard(service: service, host: hostField, passwordField: $passwordField)
-
-                Card(title: "Поиск в локальной сети") {
-                    HStack {
-                        Button {
-                            Task { await service.scan() }
-                        } label: {
-                            Label(service.isScanning ? "Ищу…" : "Найти роутер", systemImage: "magnifyingglass")
-                        }
-                        .disabled(service.isScanning)
-                        if service.isScanning { ProgressView().controlSize(.small) }
-                    }
-                    if service.discovered.isEmpty, !service.isScanning {
-                        Text(Self.scanHint)
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    ForEach(service.discovered) { r in
-                        HStack {
-                            Image(systemName: r.isOpenWrt ? "checkmark.circle.fill" : "questionmark.circle")
-                                .foregroundStyle(r.isOpenWrt ? .green : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(r.host).font(.body.monospaced())
-                                Text(r.label).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Подключиться") {
-                                hostField = r.host
-                                connect()
-                            }
-                            .disabled(!r.sshOpen)
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-
-                Card(title: "Если роутер не находится") {
-                    Text(Self.notFoundHint)
-                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
             .pagePadding()
         }
-        .onAppear {
-            hostField = service.host
-            passwordField = service.password ?? ""
-        }
-        .onChange(of: service.password) { _, new in passwordField = new ?? "" }
+        .pageBackground()
+        .navigationTitle(currentHost.isEmpty ? "Подключение" : currentHost)
         #if os(iOS)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                if service.connection == .connecting {
-                    ProgressView()
-                } else {
-                    Button("Готово") { submit() }
-                        .disabled(awaitingTrust)
-                        .accessibilityIdentifier("connect.done")
-                }
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear {
+            if !initialHost.isEmpty {
+                hostField = initialHost
+            } else if hostField.isEmpty {
+                hostField = service.host
+            }
+            if service.connection == .disconnected {
+                passwordField = ""
+            } else if passwordField.isEmpty, service.rememberPassword {
+                passwordField = Keychain.password(for: hostField) ?? ""
+            }
+            Task {
+                await service.probeHostKey(for: hostField)
             }
         }
-        #endif
-    }
-
-    #if os(iOS)
-    @Environment(\.dismiss) private var dismiss
-
-    /// Connects when the fields differ from the live session, otherwise just
-    /// closes the sheet. The sheet closes by itself once the login succeeds.
-    private func submit() {
-        if awaitingTrust { return }
-        let h = hostField.trimmingCharacters(in: .whitespaces)
-        let unchanged = h == service.host && passwordField == (service.password ?? "")
-        if h.isEmpty || (service.connection == .connected && unchanged) {
-            dismiss()
-        } else {
-            connect()
+        .onChange(of: service.password) { _, new in
+            if service.connection != .disconnected {
+                passwordField = new ?? ""
+            }
         }
     }
-    #endif
 
     #if os(iOS)
-    private static let submitTitle = "Готово"
-    private static let scanHint = "Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса роутеров."
-    private static let notFoundHint = "iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot."
+    public static let submitTitle = "Готово"
+    public static let scanHint = "Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса роутеров."
+    public static let notFoundHint = "iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot."
     #else
-    private static let submitTitle = "Войти"
-    private static let scanHint = "Проверяются шлюз этого Mac и обычные адреса роутеров."
-    private static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
+    public static let submitTitle = "Войти"
+    public static let scanHint = "Проверяются шлюз этого Mac и обычные адреса роутеров."
+    public static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
     #endif
-
-    /// True while this address still needs an explicit trust of the key on screen.
-    private var awaitingTrust: Bool {
-        let h = hostField.trimmingCharacters(in: .whitespaces)
-        return service.hostKeyChanged && h == service.host
-    }
 
     private func connect() {
         let h = hostField.trimmingCharacters(in: .whitespaces)
-        guard !h.isEmpty else { return }
-        if h == service.host, service.hostKeyChanged { return }
-        if h != service.host { service.password = nil }
-        let pw = passwordField.isEmpty ? (service.password ?? "") : passwordField
-        guard !pw.isEmpty else {
-            service.needsPassword = true
-            return
-        }
+        guard !h.isEmpty, canConnect else { return }
         service.host = h
-        Task { await service.connect(with: pw) }
+        Task { await service.connect(with: passwordField) }
     }
+}
+
+enum HostKeyState: Sendable, Equatable {
+    case verified
+    case needsRegistration
+    case needsApproval
+    case differs
+    case awaitingResponse
 }
 
 private struct HostKeyVerificationCard: View {
     let service: RouterService
     let host: String
+    let status: HostKeyState
     @Binding var passwordField: String
 
-    private var currentHost: String {
-        let trimmed = host.trimmingCharacters(in: .whitespaces)
-        return trimmed.isEmpty ? service.host : trimmed
-    }
-
-    private var pinnedKey: String? {
-        service.pinnedHostKey(for: currentHost)
-    }
-
     private var pinnedFingerprint: String? {
-        service.pinnedHostKeyFingerprint(for: currentHost)
-    }
-
-    private var presentedKey: String? {
-        service.presentedHostKey(for: currentHost)
+        service.pinnedHostKeyFingerprint(for: host)
     }
 
     private var presentedFingerprint: String? {
-        service.presentedHostKeyFingerprint(for: currentHost)
-    }
-
-    private var verdict: SSHHostKeyVerdict {
-        service.hostKeyVerdict(for: currentHost)
-    }
-
-    private var isConnected: Bool {
-        service.connection == .connected && currentHost == service.host
-    }
-
-    private var keysMatch: Bool {
-        if isConnected { return true }
-        if verdict == .matches { return true }
-        if let p = pinnedKey, let pr = presentedKey, p == pr, SSHSessionPool.isHostKeyApproved(host: currentHost) {
-            return true
-        }
-        return false
-    }
-
-    private var keysDiffer: Bool {
-        if isConnected { return false }
-        if verdict == .differs || (currentHost == service.host && service.hostKeyDiffers) { return true }
-        if let p = pinnedKey, let pr = presentedKey, p != pr { return true }
-        return false
-    }
-
-    private var isFirstConnection: Bool {
-        if keysMatch || keysDiffer { return false }
-        return pinnedKey == nil && (presentedKey != nil || (currentHost == service.host && service.hostKeyChanged))
-    }
-
-    private var shouldShow: Bool {
-        (currentHost == service.host && service.hostKeyChanged) ||
-        presentedKey != nil ||
-        pinnedKey != nil ||
-        isConnected
+        service.presentedHostKeyFingerprint(for: host)
     }
 
     var body: some View {
-        if shouldShow {
-            Card(title: "Верификация SSH-ключа хоста") {
-                VStack(alignment: .leading, spacing: 12) {
-                    if keysMatch {
-                        HStack(spacing: 8) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .font(.title3)
-                            Text("Ключи совпадают. Подлинность роутера подтверждена.")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.green)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                    } else if keysDiffer {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.red)
-                                .font(.title3)
-                            Text("Внимание! Ключ хоста отличается от сохранённого.")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.red)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                    } else if isFirstConnection {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.shield.fill")
-                                .foregroundStyle(.orange)
-                                .font(.title3)
-                            Text("Новый роутер: подтвердите отпечаток ключа")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.orange)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        Card(title: "Безопасность соединения (SSH Host Key)") {
+            VStack(alignment: .leading, spacing: 12) {
+                switch status {
+                case .verified:
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.title3)
+                        Text("Ключи совпадают. Подлинность роутера подтверждена.")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.green)
                     }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
 
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            LabeledContent {
-                                HStack(spacing: 6) {
-                                    if keysMatch {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.green)
-                                    } else if keysDiffer {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(.red)
-                                    } else {
-                                        Image(systemName: "questionmark.circle")
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(pinnedFingerprint ?? (pinnedKey != nil ? "Ключ сохранён" : "Не сохранён (первое подключение)"))
-                                        .font(.system(.subheadline, design: .monospaced))
-                                        .foregroundStyle(pinnedKey != nil ? .primary : .secondary)
-                                        .textSelection(.enabled)
-                                }
-                            } label: {
-                                Text("Ключ в приложении:")
-                                    .font(.subheadline.weight(.medium))
-                            }
-
-                            Divider()
-
-                            LabeledContent {
-                                HStack(spacing: 6) {
-                                    if keysMatch {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .foregroundStyle(.green)
-                                    } else if keysDiffer {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .foregroundStyle(.red)
-                                    } else {
-                                        Image(systemName: "exclamationmark.triangle.fill")
-                                            .foregroundStyle(.orange)
-                                    }
-                                    Text(presentedFingerprint ?? (presentedKey ?? (keysMatch ? (pinnedFingerprint ?? "Подтверждён") : "Ожидание ответа…")))
-                                        .font(.system(.subheadline, design: .monospaced))
-                                        .foregroundStyle((presentedKey != nil || keysMatch) ? .primary : .secondary)
-                                        .textSelection(.enabled)
-                                        .accessibilityIdentifier("connect.hostKeyFingerprint")
-                                }
-                            } label: {
-                                Text("Ключ роутера:")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                        }
-                        .padding(4)
+                case .needsRegistration:
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                            .font(.title3)
+                        Text("Новый роутер: подтвердите ключ хоста")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
                     }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
 
-                    if keysDiffer {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Почему это могло произойти:")
-                                .font(.subheadline.weight(.semibold))
-                            Text("• Роутер был перепрошит, обновлён или сброшен до заводских настроек.\n• Роутер был заменён на другое устройство с тем же IP-адресом.\n• Вы подключены к чужой сети (например, 192.168.1.1 в отеле или кафе) — возможна попытка подмены роутера (Man-in-the-Middle).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                case .needsApproval:
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                            .font(.title3)
+                        Text("Ключ роутера ожидает подтверждения")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Команда проверки ключа на роутере (dropbear):")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            HStack {
-                                Text("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key")
-                                    .font(.caption.monospaced())
+                case .differs:
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .font(.title3)
+                        Text("Внимание! Ключ хоста отличается от сохранённого.")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.red)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+
+                case .awaitingResponse:
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Проверка ключа роутера…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                switch status {
+                                case .verified:
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                case .differs:
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                                case .needsApproval:
+                                    Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
+                                default:
+                                    Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                                }
+                                Text(pinnedFingerprint ?? "Не сохранён (новое устройство)")
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(pinnedFingerprint != nil ? .primary : .secondary)
                                     .textSelection(.enabled)
-                                Spacer()
-                                Button {
-                                    #if os(macOS)
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key", forType: .string)
-                                    #else
-                                    UIPasteboard.general.string = "dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key"
-                                    #endif
-                                } label: {
-                                    Image(systemName: "doc.on.doc")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Скопировать команду")
                             }
-                            .padding(8)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                            Text("Или выполните dropbearkey -y для просмотра отпечатка активного ключа.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                        } label: {
+                            Text("Сохранённый ключ:")
+                                .font(.subheadline.weight(.medium))
                         }
+
+                        Divider()
+
+                        LabeledContent {
+                            HStack(spacing: 6) {
+                                switch status {
+                                case .verified:
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                case .differs:
+                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+                                case .needsRegistration, .needsApproval:
+                                    Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
+                                case .awaitingResponse:
+                                    Image(systemName: "clock").foregroundStyle(.secondary)
+                                }
+                                Text(presentedFingerprint ?? (status == .verified ? (pinnedFingerprint ?? "Подтверждён") : "Ожидание ответа…"))
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(presentedFingerprint != nil || status == .verified ? .primary : .secondary)
+                                    .textSelection(.enabled)
+                                    .accessibilityIdentifier("connect.hostKeyFingerprint")
+                            }
+                        } label: {
+                            Text("Ключ роутера:")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                    .padding(4)
+                }
+
+                if status == .needsRegistration {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("При первом подключении зарегистрируйте ключ хоста роутера. Приложение сохранит его в защищённом хранилище Keychain для защиты от подмены.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        dropbearCommandBox()
 
                         Button {
                             passwordField = ""
-                            service.trustPresentedHostKey()
+                            service.trustPresentedHostKey(for: host)
                         } label: {
-                            Label("Я доверяю этому роутеру (обновить ключ)", systemImage: "checkmark.shield.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .accessibilityIdentifier("connect.trustHostKey")
-                    } else if isFirstConnection {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Команда проверки ключа на роутере (dropbear):")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            HStack {
-                                Text("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key")
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                                Spacer()
-                                Button {
-                                    #if os(macOS)
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key", forType: .string)
-                                    #else
-                                    UIPasteboard.general.string = "dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key"
-                                    #endif
-                                } label: {
-                                    Image(systemName: "doc.on.doc")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Скопировать команду")
-                            }
-                            .padding(8)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-                            Text("Сверьте отпечаток с выводом команды dropbearkey -y на роутере.")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Button {
-                            passwordField = ""
-                            service.trustPresentedHostKey()
-                        } label: {
-                            Label("Я доверяю этому роутеру (сохранить ключ)", systemImage: "checkmark.shield.fill")
+                            Label("Зарегистрировать ключ и доверять", systemImage: "checkmark.shield.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("connect.trustHostKey")
                     }
+                } else if status == .needsApproval {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Ключ совпадает с сохранённым. Подтвердите доверие к этому роутеру для безопасного подключения.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            passwordField = ""
+                            service.trustPresentedHostKey(for: host)
+                        } label: {
+                            Label("Подтвердить ключ роутера", systemImage: "checkmark.shield.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("connect.trustHostKey")
+                    }
+                } else if status == .differs {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Почему это могло произойти:")
+                            .font(.subheadline.weight(.semibold))
+                        Text("• Роутер был перепрошит, обновлён или сброшен до заводских настроек.\n• Роутер был заменён на другое устройство с тем же IP-адресом.\n• Вы подключены к чужой сети (например, в отеле или кафе) — возможна попытка подмены роутера (Man-in-the-Middle).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+
+                    dropbearCommandBox()
+
+                    Button {
+                        passwordField = ""
+                        service.trustPresentedHostKey(for: host)
+                    } label: {
+                        Label("Я доверяю новому ключу (обновить ключ)", systemImage: "checkmark.shield.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .accessibilityIdentifier("connect.trustHostKey")
                 }
             }
+        }
+    }
+
+    private func dropbearCommandBox() -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Команда проверки ключа на роутере (dropbear):")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            HStack {
+                Text("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key")
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                Spacer()
+                Button {
+                    #if os(macOS)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString("dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key", forType: .string)
+                    #else
+                    UIPasteboard.general.string = "dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key"
+                    #endif
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Скопировать команду")
+            }
+            .padding(8)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            Text("Или выполните dropbearkey -y для просмотра отпечатка активного ключа.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
     }
 }

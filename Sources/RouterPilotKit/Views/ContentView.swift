@@ -125,7 +125,7 @@ private struct DesktopRoot: View {
                 case .system: SystemView()
                 case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()
-                case .connection: ConnectView()
+                case .connection: RouterSelectionView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

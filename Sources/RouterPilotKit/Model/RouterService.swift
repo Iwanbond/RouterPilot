@@ -137,7 +137,7 @@ public final class RouterService {
 
     private var sessionID = UUID()
     /// Set by the disconnect control. Background refresh must not open SSH again.
-    private var explicitlyDisconnected = false
+    var explicitlyDisconnected = false
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
@@ -343,15 +343,26 @@ public final class RouterService {
 
     /// The user compared the fingerprint and trusts this exact key.
     /// The saved administrator password is dropped; they type it again.
-    func trustPresentedHostKey() {
-        guard SSHSessionPool.pinPresentedHostKey(host: host) else { return }
-        Keychain.delete(for: host)
+    func trustPresentedHostKey(for targetHost: String? = nil) {
+        let h = targetHost ?? host
+        guard SSHSessionPool.pinPresentedHostKey(host: h) else { return }
+        Keychain.delete(for: h)
         password = nil
         needsPassword = true
         hostKeyChanged = false
         hostKeyDiffers = false
-        connection = .failed("Роутер требует пароль.")
-        note(.info, "Ключ роутера \(host) подтверждён", "введите пароль администратора заново")
+        connection = .disconnected
+        note(.info, "Ключ роутера \(h) подтверждён", "введите пароль администратора")
+    }
+
+    /// Queries the router's SSH port to learn its host key before the user enters a password.
+    func probeHostKey(for targetHost: String) async {
+        guard commandRunner == nil else { return }
+        let h = targetHost.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return }
+        if SSHSessionPool.presentedHostKey(host: h) != nil { return }
+        self.host = h
+        _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false)
     }
 
     var presentedHostKeyFingerprint: String? {
@@ -531,10 +542,12 @@ public final class RouterService {
         explicitlyDisconnected = true
         invalidateSession()
         if commandRunner == nil {
+            ssh.dropMaster()
             SSHClient.dropAllConnections()
         }
         connection = .disconnected
         clearRouterData()
+        password = nil
         note(.info, "Отключено", "")
     }
 
