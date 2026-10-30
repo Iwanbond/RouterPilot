@@ -45,10 +45,6 @@ struct RouterPilotApp: App {
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
-extension RouterService {
-    @MainActor static let shared = RouterService()
-}
-
 enum LoginItem {
     static var note: String?
 }

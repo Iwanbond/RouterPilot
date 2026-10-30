@@ -2,21 +2,16 @@ import SwiftUI
 import BackgroundTasks
 import RouterPilotKit
 
-enum AppRuntime {
-    @MainActor static weak var service: RouterService?
-}
-
 @main
 struct RouterPilotApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var service = RouterService()
+    @State private var service = RouterService.shared
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(service)
                 .task {
-                    AppRuntime.service = service
                     await service.start()
                 }
         }
@@ -31,7 +26,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
                 return
             }
             let work = Task { @MainActor in
-                let reached = await AppRuntime.service?.runBackgroundHealth() ?? false
+                let reached = await RouterService.shared.runBackgroundHealth()
                 // The system consumes this request. The next one has to be submitted here,
                 // or background health runs only once until the app is opened again.
                 LocalAlerts.schedule()

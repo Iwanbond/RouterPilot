@@ -486,4 +486,231 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.connection, .disconnected)
         XCTAssertFalse(service.hostKeyChanged)
     }
+
+    func testLegacyUserDefaultsHostKeyApprovalIsNotTrustedAndIsRemoved() {
+        let host = "audit-hk-legacy-ud-\(UUID().uuidString).invalid"
+        let legacyKey = "sshHostKeyApproved.\(host)"
+        defer {
+            Keychain.forgetHostKey(for: host)
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+        }
+
+        Keychain.forgetHostKey(for: host)
+        XCTAssertFalse(Keychain.isHostKeyApproved(for: host))
+
+        UserDefaults.standard.set(true, forKey: legacyKey)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: legacyKey))
+
+        XCTAssertFalse(Keychain.isHostKeyApproved(for: host))
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertNil(UserDefaults.standard.object(forKey: legacyKey))
+    }
+
+    func testPasswordNotSavedToUserDefaultsOnKeychainErrorOutsideSimulator() {
+        #if !targetEnvironment(simulator)
+        let host = "audit-kc-err-\(UUID().uuidString).invalid"
+        let fallbackKey = "simKeychain.\(host)"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: fallbackKey)
+        }
+
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemAddOverride = { _ in errSecMissingEntitlement }
+
+        let saved = Keychain.savePassword("super-secret-password", for: host)
+        XCTAssertFalse(saved)
+        XCTAssertNil(UserDefaults.standard.object(forKey: fallbackKey))
+
+        UserDefaults.standard.set("stale-leaked-password", forKey: fallbackKey)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: fallbackKey), "stale-leaked-password")
+
+        Keychain.secItemCopyMatchingOverride = { _, _ in errSecMissingEntitlement }
+        let fetched = Keychain.password(for: host)
+        XCTAssertNil(fetched)
+        XCTAssertNil(UserDefaults.standard.object(forKey: fallbackKey))
+        #endif
+    }
+
+    @MainActor
+    func testRouterServiceShowsWarningWhenKeychainUnavailableWithoutBreakingSession() async {
+        #if !targetEnvironment(simulator)
+        let host = "audit-kc-warning-\(UUID().uuidString).invalid"
+        let fallbackKey = "simKeychain.\(host)"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: fallbackKey)
+        }
+
+        let service = RouterService()
+        service.commandRunner = { _, command, _ in
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "state=awg0\nmode=auto\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        service.host = host
+        service.rememberPassword = true
+
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemAddOverride = { _ in errSecMissingEntitlement }
+
+        await service.connect(with: "secret")
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.lastError, "Пароль не сохранён, связка ключей недоступна")
+        XCTAssertNil(UserDefaults.standard.object(forKey: fallbackKey))
+        #endif
+    }
+
+    @MainActor
+    func testHostKeyProbePublicationUpdatesStatusFromAwaitingResponse() {
+        let service = RouterService()
+        let host = "probe-reactive-\(UUID().uuidString).invalid"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+        }
+
+        service.host = host
+        let initialRevision = service.hostKeyProbeRevision
+
+        // Before probe: no key presented or pinned -> awaitingResponse
+        XCTAssertEqual(service.hostStatus(for: host), .awaitingResponse)
+        XCTAssertEqual(service.hostKeyState(for: host), .awaitingResponse)
+
+        let testKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeReactiveTestKeyMaterial12345678"
+        let verdict = service.recordPresentedHostKey(testKey, for: host)
+        XCTAssertEqual(verdict, .unknown)
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, initialRevision)
+
+        // After publishing verdict via test seam: status transitions from awaitingResponse to needsRegistration
+        let status = service.hostStatus(for: host)
+        XCTAssertNotEqual(status, .awaitingResponse)
+        XCTAssertEqual(status, .needsRegistration)
+
+        // Trusting the key pins it and bumps revision
+        let revBeforeTrust = service.hostKeyProbeRevision
+        service.trustPresentedHostKey(for: host)
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeTrust)
+        XCTAssertEqual(service.hostStatus(for: host), .verified)
+    }
+
+    @MainActor
+    func testStaleProbeClearsLinkNoteAndDoesNotSendFalseRecoveryAlert() async {
+        defer {
+            LocalAlerts.resetTestingState()
+        }
+        LocalAlerts.resetTestingState()
+
+        var postedAlerts: [String] = []
+        LocalAlerts.onPost = { msg in
+            postedAlerts.append(msg)
+        }
+
+        let service = RouterService()
+        service.host = "stale-probe-\(UUID().uuidString).invalid"
+        service.connection = .connected
+
+        var pollCount = 0
+        service.commandRunner = { _, _, _ in
+            pollCount += 1
+            if pollCount == 1 {
+                // Poll 1: 1 bad probe (ru_probe down)
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=10\nprobe_mtime=1001\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+            } else if pollCount == 2 {
+                // Poll 2: 2 bad probes -> triggers linkNote and alert
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=12\nprobe_mtime=1002\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+            } else if pollCount == 3 {
+                // Poll 3: stale probe (probe_age > 120s) -> streak cleared, banner removed, no recovery alert
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=135\nprobe_mtime=1003\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+            } else {
+                // Poll 4: fresh probe with internet restored -> triggers recovery alert
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_mtime=1004\nprobe_ru=1\nprobe_ru_addr=1.1.1.1\n", err: "")
+            }
+        }
+
+        // Poll 1: 1st bad probe
+        await service.pollHealth()
+        XCTAssertNil(service.linkNote)
+        XCTAssertTrue(postedAlerts.isEmpty)
+
+        // Poll 2: 2nd bad probe -> linkNote appears and "У роутера нет интернета" alert is posted
+        await service.pollHealth()
+        XCTAssertNotNil(service.linkNote)
+        XCTAssertTrue(service.linkNote?.contains("молчит 1.1.1.1") == true)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "internet")
+
+        // Poll 3: Stale probe (> 120s) -> linkNote cleared, NO false recovery alert sent
+        await service.pollHealth()
+        XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"], "Stale probe must not post recovery alert")
+        XCTAssertNotEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "ok", "Alert state must not reset to ok on stale probe")
+
+        // Poll 4: Fresh probe with recovery -> recovery alert is delivered
+        await service.pollHealth()
+        XCTAssertNil(service.linkNote)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "ok")
+    }
+
+    @MainActor
+    func testStartDoesNotResetActiveConnectedSession() async {
+        let service = RouterService()
+        let host = "active-connected-\(UUID().uuidString).invalid"
+        service.host = host
+        service.connection = .connected
+
+        var connectCalled = false
+        service.commandRunner = { _, _, _ in
+            connectCalled = true
+            return SSHResult(code: 0, out: "installed", err: "")
+        }
+
+        await service.start()
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(connectCalled, "service.start() must not call connect() if connection is already .connected")
+    }
+
+    @MainActor
+    func testHostStatusDiffersPreventsConnection() async {
+        let service = RouterService()
+        let host = "differs-test-\(UUID().uuidString).invalid"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.forgetHostKey(for: host)
+        }
+        service.host = host
+
+        // Pin key A
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostStatusDiffersPinnedKey111111"
+        Keychain.savePinnedHostKey(keyA, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+
+        // Present key B (differs from key A)
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostStatusDiffersPresentedKey22222"
+        _ = service.recordPresentedHostKey(keyB, for: host)
+
+        XCTAssertEqual(service.hostStatus(for: host), .differs)
+        XCTAssertFalse(service.canConnect(password: "secret", for: host))
+        XCTAssertFalse(ConnectView.canConnect(hostStatus: service.hostStatus(for: host), password: "secret", connection: service.connection))
+
+        // Even with a typed password, attempting to connect must not run commands or enter connected state
+        var connectCommandsExecuted = 0
+        service.commandRunner = { _, _, _ in
+            connectCommandsExecuted += 1
+            return SSHResult(code: 0, out: "installed", err: "")
+        }
+        await service.connect(with: "secret")
+
+        XCTAssertEqual(connectCommandsExecuted, 0, "No SSH command should be executed when hostStatus differs")
+        XCTAssertNotEqual(service.connection, .connected)
+        XCTAssertTrue(service.hostKeyDiffers)
+    }
 }

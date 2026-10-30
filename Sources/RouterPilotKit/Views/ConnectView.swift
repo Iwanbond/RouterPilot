@@ -25,32 +25,17 @@ public struct ConnectView: View {
         return trimmed.isEmpty ? service.host : trimmed
     }
 
-    private var hostStatus: HostKeyState {
-        let h = currentHost
-        if service.connection == .connected && h == service.host { return .verified }
-        if service.hostKeyVerdict(for: h) == .matches { return .verified }
-
-        guard let pr = service.presentedHostKey(for: h) else {
-            return .awaitingResponse
-        }
-
-        guard let pin = service.pinnedHostKey(for: h) else {
-            return .needsRegistration
-        }
-
-        if pin != pr {
-            return .differs
-        }
-
-        if SSHSessionPool.isHostKeyApproved(host: h) {
-            return .verified
-        } else {
-            return .needsApproval
-        }
+    var hostStatus: HostKeyState {
+        _ = service.hostKeyProbeRevision
+        return service.hostStatus(for: currentHost)
     }
 
-    private var canConnect: Bool {
-        hostStatus == .verified && !passwordField.isEmpty && service.connection != .connecting
+    static func canConnect(hostStatus: HostKeyState, password: String, connection: ConnectionState = .disconnected) -> Bool {
+        hostStatus == .verified && !password.isEmpty && connection != .connecting
+    }
+
+    var canConnect: Bool {
+        Self.canConnect(hostStatus: hostStatus, password: passwordField, connection: service.connection)
     }
 
     public var body: some View {
@@ -90,6 +75,7 @@ public struct ConnectView: View {
                             Text("Пароль").foregroundStyle(.secondary)
                             SecretField(prompt: "пароль администратора", text: $passwordField, revealed: $showPassword, id: "connect.password")
                                 .frame(maxWidth: fieldWidth)
+                                .disabled(hostStatus != .verified)
                                 .onSubmit { connect() }
                         }
                     }
@@ -183,7 +169,7 @@ public struct ConnectView: View {
     }
 }
 
-enum HostKeyState: Sendable, Equatable {
+public enum HostKeyState: Sendable, Equatable {
     case verified
     case needsRegistration
     case needsApproval

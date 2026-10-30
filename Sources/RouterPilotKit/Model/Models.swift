@@ -85,6 +85,11 @@ struct RouterStatus {
     var probeAwg0OK: Bool?
     var probeAwg1OK: Bool?
 
+    public var isProbeFresh: Bool {
+        guard let age = probeAge else { return false }
+        return age >= 0 && age <= 120
+    }
+
     /// Route the screens should show. When the watchdog file and the default
     /// route both name a path and disagree, the route wins.
     var reading: (shown: HousePath, mismatchNote: String?) {
@@ -173,10 +178,10 @@ struct RouterStatus {
     func settled(for mode: PathMode) -> Bool {
         switch mode {
         case .full:
-            return fullTunnel && (activePath == "awg0" || activePath == "awg1")
+            return fullTunnel && (reading.shown == .tunnel("awg0") || reading.shown == .tunnel("awg1"))
         case .auto:
-            let onTunnel = activePath == "awg0" || activePath == "awg1"
-            let fellBack = (activePath == "wan" || activePath == "direct") && !anyTunnelAlive
+            let onTunnel = reading.shown == .tunnel("awg0") || reading.shown == .tunnel("awg1")
+            let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onTunnel || fellBack)
         case .awg0: return activePath == "awg0"
         case .awg1: return activePath == "awg1"

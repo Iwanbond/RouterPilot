@@ -33,6 +33,8 @@ struct KeyApplyResult {
 @MainActor
 @Observable
 public final class RouterService {
+    @MainActor public static let shared = RouterService()
+
     var host: String = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1" {
         didSet {
             if host != oldValue {
@@ -53,6 +55,7 @@ public final class RouterService {
     var hostKeyChanged = false
     /// Set when that key is different from the one already pinned.
     var hostKeyDiffers = false
+    public var hostKeyProbeRevision: Int = 0
     var password: String? = nil
     var rememberPassword: Bool = UserDefaults.standard.object(forKey: "rememberPassword") as? Bool ?? true {
         didSet { UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword") }
@@ -164,7 +167,11 @@ public final class RouterService {
     private var settingsTask: Task<Void, Never>?
     private var splitTask: Task<Void, Never>?
 
-    public init() {}
+    public init() {
+        #if !targetEnvironment(simulator)
+        Keychain.purgeLegacySimStorage()
+        #endif
+    }
 
     private func invalidateSession() {
         sessionID = UUID()
@@ -212,6 +219,9 @@ public final class RouterService {
         didStart = true
         lastActiveAt = Date()
         LocalAlerts.shared.requestOnce()
+        if connection == .connected {
+            return
+        }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         restoreCache()
         if SSHSessionPool.presentedHostKey(host: host) != nil,
@@ -352,59 +362,127 @@ public final class RouterService {
         hostKeyChanged = false
         hostKeyDiffers = false
         connection = .disconnected
+        hostKeyProbeRevision += 1
         note(.info, "Ключ роутера \(h) подтверждён", "введите пароль администратора")
     }
 
     /// Queries the router's SSH port to learn its host key before the user enters a password.
     func probeHostKey(for targetHost: String) async {
-        guard commandRunner == nil else { return }
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        defer {
+            hostKeyProbeRevision += 1
+        }
         if SSHSessionPool.presentedHostKey(host: h) != nil { return }
+        guard commandRunner == nil else { return }
         self.host = h
         _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false)
     }
 
+    /// Records a presented host key (e.g. from probe or test seam) and triggers state update.
+    @discardableResult
+    public func recordPresentedHostKey(_ presented: String, for targetHost: String? = nil) -> SSHHostKeyVerdict {
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return .unknown }
+        let verdict = SSHSessionPool.recordPresentedHostKey(presented, host: h)
+        hostKeyProbeRevision += 1
+        return verdict
+    }
+
+    @discardableResult
+    public func recordPresentedHostKeyForTesting(_ presented: String, host targetHost: String? = nil) -> SSHHostKeyVerdict {
+        recordPresentedHostKey(presented, for: targetHost)
+    }
+
     var presentedHostKeyFingerprint: String? {
-        SSHSessionPool.presentedHostKeyFingerprint(host: host)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.presentedHostKeyFingerprint(host: host)
     }
 
     var pinnedHostKey: String? {
-        SSHSessionPool.pinnedHostKey(host: host)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.pinnedHostKey(host: host)
     }
 
     var pinnedHostKeyFingerprint: String? {
+        _ = hostKeyProbeRevision
         guard let pinned = pinnedHostKey else { return nil }
         return SSHSessionPool.dropbearFingerprint(openSSHPublicKey: pinned)
     }
 
     var presentedHostKey: String? {
-        SSHSessionPool.presentedHostKey(host: host)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.presentedHostKey(host: host)
     }
 
     var hostKeyVerdict: SSHHostKeyVerdict {
-        SSHSessionPool.hostKeyVerdict(host: host)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.hostKeyVerdict(host: host)
     }
 
     func pinnedHostKey(for h: String) -> String? {
-        SSHSessionPool.pinnedHostKey(host: h)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.pinnedHostKey(host: h)
     }
 
     func pinnedHostKeyFingerprint(for h: String) -> String? {
+        _ = hostKeyProbeRevision
         guard let pinned = SSHSessionPool.pinnedHostKey(host: h) else { return nil }
         return SSHSessionPool.dropbearFingerprint(openSSHPublicKey: pinned)
     }
 
     func presentedHostKey(for h: String) -> String? {
-        SSHSessionPool.presentedHostKey(host: h)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.presentedHostKey(host: h)
     }
 
     func presentedHostKeyFingerprint(for h: String) -> String? {
-        SSHSessionPool.presentedHostKeyFingerprint(host: h)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.presentedHostKeyFingerprint(host: h)
     }
 
     func hostKeyVerdict(for h: String) -> SSHHostKeyVerdict {
-        SSHSessionPool.hostKeyVerdict(host: h)
+        _ = hostKeyProbeRevision
+        return SSHSessionPool.hostKeyVerdict(host: h)
+    }
+
+    public func hostStatus(for targetHost: String? = nil) -> HostKeyState {
+        _ = hostKeyProbeRevision
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return .awaitingResponse }
+        if connection == .connected && h == host { return .verified }
+        if hostKeyVerdict(for: h) == .matches { return .verified }
+
+        guard let pr = presentedHostKey(for: h) else {
+            return .awaitingResponse
+        }
+
+        guard let pin = pinnedHostKey(for: h) else {
+            return .needsRegistration
+        }
+
+        if pin != pr {
+            return .differs
+        }
+
+        if SSHSessionPool.isHostKeyApproved(host: h) {
+            return .verified
+        } else {
+            return .needsApproval
+        }
+    }
+
+    public func hostKeyState(for targetHost: String? = nil) -> HostKeyState {
+        hostStatus(for: targetHost)
+    }
+
+    public func canConnect(password: String? = nil, for targetHost: String? = nil) -> Bool {
+        let status = hostStatus(for: targetHost)
+        guard status == .verified else { return false }
+        let pw = password ?? self.password ?? (rememberPassword ? Keychain.password(for: targetHost ?? host) : nil)
+        guard let p = pw, !p.isEmpty else { return false }
+        guard connection != .connecting else { return false }
+        return true
     }
 
     // MARK: Connection
@@ -478,7 +556,15 @@ public final class RouterService {
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
             }
-            if rememberPassword { Keychain.save(pw, for: host) } else { Keychain.delete(for: host) }
+            if rememberPassword {
+                let saved = Keychain.savePassword(pw, for: host)
+                if !saved {
+                    lastError = "Пароль не сохранён, связка ключей недоступна"
+                    note(.fail, "Связка ключей", "Пароль не сохранён, связка ключей недоступна")
+                }
+            } else {
+                Keychain.delete(for: host)
+            }
             hostKeyChanged = false
             hostKeyDiffers = false
             connection = .connected
@@ -895,7 +981,11 @@ public final class RouterService {
     }
 
     private func noteProbeStreaks() {
-        guard let s = status, let age = s.probeAge, age >= 0, age <= 120 else { return }
+        guard let s = status, s.isProbeFresh else {
+            badInternet = 0
+            badVPN = 0
+            return
+        }
         // Health runs about every 10 s. Cron rewrites the probe about every 20 s.
         // The same file must move the streak only once. No stamp (old helper) still counts.
         if let stamp = s.probeMtime, stamp > 0 {
@@ -927,6 +1017,9 @@ public final class RouterService {
     }
 
     private func deliverAlerts() {
+        if healthFailures < 2 {
+            guard let s = status, s.isProbeFresh else { return }
+        }
         let unknown = status?.reading.shown == HousePath.unknown
         LocalAlerts.shared.consider(
             internetDown: badInternet >= 2,
@@ -1869,7 +1962,7 @@ public final class RouterService {
         }
     }
 
-    private func friendly(_ err: String) -> String {
+    func friendly(_ err: String) -> String {
         let e = err.trimmingCharacters(in: .whitespacesAndNewlines)
         if e.contains("No route to host") {
             #if os(iOS)
@@ -1887,8 +1980,12 @@ public final class RouterService {
         if e.contains("Permission denied") {
             return "Неверный пароль администратора."
         }
-        if e.contains("Connection timed out") || e.contains("Operation timed out") {
+        if e.contains("timed out") || e.contains("Connection timed out") || e.contains("Operation timed out") {
+            #if os(iOS)
+            return "Роутер \(host) не ответил вовремя. Проверьте сеть и доступ: Настройки → RouterPilot → Локальная сеть."
+            #else
             return "Роутер \(host) не ответил вовремя."
+            #endif
         }
         if e.contains("Connection refused") {
             return "На \(host) закрыт SSH (порт 22)."

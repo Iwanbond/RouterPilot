@@ -14,6 +14,15 @@ public enum HealthRefresh {
 public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     public static let shared = LocalAlerts()
 
+    public static var onPost: ((String) -> Void)?
+
+    public static func resetTestingState() {
+        onPost = nil
+        UserDefaults.standard.removeObject(forKey: "localAlertKind")
+        UserDefaults.standard.removeObject(forKey: "localAlertTroubleAt")
+        UserDefaults.standard.removeObject(forKey: "localAlertsAsked")
+    }
+
     private let center: UNUserNotificationCenter? = {
         let ext = Bundle.main.bundleURL.pathExtension
         guard ext == "app" || ext == "appex" else { return nil }
@@ -106,6 +115,7 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func post(_ body: String) {
+        Self.onPost?(body)
         guard let center else { return }
         let content = UNMutableNotificationContent()
         content.title = "RouterPilot"

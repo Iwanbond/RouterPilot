@@ -74,7 +74,7 @@ struct MobileRoot: View {
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
 
     private var isConnected: Bool {
-        service.connection == .connected || (service.connection == .connecting && service.status != nil && !service.explicitlyDisconnected)
+        service.connection == .connected
     }
 
     var body: some View {

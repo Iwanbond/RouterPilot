@@ -107,7 +107,7 @@ private struct DesktopRoot: View {
     }
 
     private var isConnected: Bool {
-        service.connection == .connected || (service.connection == .connecting && service.status != nil && !service.explicitlyDisconnected)
+        service.connection == .connected
     }
 
     var body: some View {

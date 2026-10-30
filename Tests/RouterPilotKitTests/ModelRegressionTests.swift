@@ -205,4 +205,46 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(SavedKey(file: "my-vpn-\(suffix).conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
         XCTAssertEqual(SavedKey(file: "my-vpn.conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
     }
+
+    func testSettledModeUsesReadingShownInsteadOfWatchdogState() {
+        var status = RouterStatus()
+        status.activePath = "awg0"
+        status.defaultDevice = "wan" // Watchdog and default route disagree: route wins, reading.shown is .direct("wan")
+        status.fullTunnel = true
+        status.forcedMode = ""
+
+        // Tunnel is alive:
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertTrue(status.anyTunnelAlive)
+        XCTAssertEqual(status.reading.shown, .direct("wan"))
+
+        // While reading.shown is .direct("wan") and tunnel is alive:
+        // .full must be false because reading.shown is not .tunnel("awg0") or .tunnel("awg1")
+        XCTAssertFalse(status.settled(for: .full))
+        // .auto must be false because tunnel is alive and reading.shown is not a tunnel
+        status.fullTunnel = false
+        XCTAssertFalse(status.settled(for: .auto))
+
+        // All tunnels dead:
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertFalse(status.anyTunnelAlive)
+        XCTAssertTrue(status.isDirect)
+
+        // For .auto with dead tunnels and direct route, fellBack is true -> settled is true:
+        XCTAssertTrue(status.settled(for: .auto))
+        // For .full, dead tunnels on direct route still do not satisfy full tunnel requirement:
+        status.fullTunnel = true
+        XCTAssertFalse(status.settled(for: .full))
+
+        // When reading.shown actually switches to awg0:
+        status.defaultDevice = "awg0"
+        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertTrue(status.settled(for: .full))
+        status.fullTunnel = false
+        XCTAssertTrue(status.settled(for: .auto))
+    }
 }
