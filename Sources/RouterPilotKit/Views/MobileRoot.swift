@@ -183,18 +183,6 @@ private struct MobileScreen: ViewModifier {
             .refreshable { await reload() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
-            .toolbar {
-                if root {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Image(systemName: "circle.fill")
-                            .font(.system(size: 8))
-                            .foregroundStyle(service.connection.color)
-                            .accessibilityLabel("Подключение")
-                            .accessibilityValue(service.connection.title)
-                            .accessibilityIdentifier("connectionIndicator")
-                    }
-                }
-            }
     }
 }
 
