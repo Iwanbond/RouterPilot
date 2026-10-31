@@ -1156,4 +1156,163 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(dMacOnly?.bypass, true)
         XCTAssertEqual(dMacOnly?.online, true)
     }
+
+    @MainActor
+    func testConnectionDisconnectAndHostChangeWorkflow() async {
+        let service = RouterService()
+        let hostA = "audit-workflow-a-\(UUID().uuidString).invalid"
+        let hostB = "audit-workflow-b-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(hostA)")
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(hostB)")
+        }
+
+        var commandsExecuted: [(host: String, command: String)] = []
+        service.commandRunner = { host, command, _ in
+            commandsExecuted.append((host: host, command: command))
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "state=awg0\nmode=auto\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=\(host)\nmodel=OpenWrt-Test\n", err: "")
+        }
+
+        // 1. Connect to Host A
+        service.host = hostA
+        service.rememberPassword = false
+        await service.connect(with: "pass-a")
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.host, hostA)
+        XCTAssertEqual(service.password, "pass-a")
+        XCTAssertFalse(service.explicitlyDisconnected)
+        XCTAssertNotNil(service.status)
+        XCTAssertTrue(commandsExecuted.allSatisfy { $0.host == hostA })
+
+        // 2. Disconnect from Host A
+        service.disconnect()
+
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertNil(service.password)
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertNil(service.status)
+        XCTAssertTrue(service.devices.isEmpty)
+
+        // 3. Change host to Host B
+        commandsExecuted.removeAll()
+        service.host = hostB
+
+        XCTAssertEqual(service.host, hostB)
+        XCTAssertEqual(service.defaults.string(forKey: "routerHost"), hostB)
+        XCTAssertNil(service.password)
+        XCTAssertFalse(service.hostKeyChanged)
+        XCTAssertFalse(service.hostKeyDiffers)
+        XCTAssertNil(service.status)
+
+        // 4. Connect to Host B
+        await service.connect(with: "pass-b")
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.host, hostB)
+        XCTAssertEqual(service.password, "pass-b")
+        XCTAssertFalse(service.explicitlyDisconnected)
+        XCTAssertNotNil(service.status)
+        XCTAssertTrue(commandsExecuted.allSatisfy { $0.host == hostB })
+    }
+
+    @MainActor
+    func testBackupDownloadAndExportExecutedTwiceInSuccession() async throws {
+        let service = RouterService()
+        let host = "audit-backup-\(UUID().uuidString).invalid"
+        service.host = host
+
+        let backupPayload1 = "archive-data-content-1-\(UUID().uuidString)".data(using: .utf8)!
+        let backupPayload2 = "archive-data-content-2-\(UUID().uuidString)".data(using: .utf8)!
+        var backupCallCount = 0
+
+        service.commandRunner = { _, command, _ in
+            if command.hasSuffix(" backup") {
+                backupCallCount += 1
+                let payload = backupCallCount == 1 ? backupPayload1 : backupPayload2
+                return SSHResult(code: 0, out: payload.base64EncodedString() + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // First backup download & export
+        guard let data1 = await service.downloadBackup() else {
+            XCTFail("First backup download failed")
+            return
+        }
+        XCTAssertEqual(data1, backupPayload1)
+        XCTAssertEqual(backupCallCount, 1)
+
+        let targetURL = tempDir.appendingPathComponent("router-backup.tar.gz")
+        try data1.write(to: targetURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetURL.path))
+        XCTAssertEqual(try Data(contentsOf: targetURL), backupPayload1)
+        let attrs1 = try FileManager.default.attributesOfItem(atPath: targetURL.path)
+        XCTAssertEqual(attrs1[.posixPermissions] as? Int, 0o600)
+
+        // Second backup download & export to the same file path (testing overwrite/collision/dead link handling)
+        guard let data2 = await service.downloadBackup() else {
+            XCTFail("Second backup download failed")
+            return
+        }
+        XCTAssertEqual(data2, backupPayload2)
+        XCTAssertEqual(backupCallCount, 2)
+
+        try data2.write(to: targetURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: targetURL.path)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetURL.path))
+        XCTAssertEqual(try Data(contentsOf: targetURL), backupPayload2)
+        let attrs2 = try FileManager.default.attributesOfItem(atPath: targetURL.path)
+        XCTAssertEqual(attrs2[.posixPermissions] as? Int, 0o600)
+
+        // Also test export to a second distinct file
+        let targetURL2 = tempDir.appendingPathComponent("router-backup-2.tar.gz")
+        try data2.write(to: targetURL2, options: .atomic)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: targetURL2.path))
+        XCTAssertEqual(try Data(contentsOf: targetURL), backupPayload2)
+        XCTAssertEqual(try Data(contentsOf: targetURL2), backupPayload2)
+    }
+
+    #if os(macOS)
+    func testLegacyPasswordFileMigrationRealKeychain() {
+        Keychain.resetTestingOverrides()
+        defer {
+            MockKeychainStorage.shared.install()
+        }
+
+        let host = "real-keychain-migration-\(UUID().uuidString).invalid"
+        let legacyDir = Keychain.legacyDir
+        let fileURL = legacyDir.appendingPathComponent(host)
+        try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let secret = "SuperSecretLegacyPassword987!"
+        try? secret.data(using: .utf8)?.write(to: fileURL)
+        defer {
+            try? FileManager.default.removeItem(at: fileURL)
+            Keychain.delete(for: host)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertNil(Keychain.get(service: Keychain.passwordService, account: host))
+
+        Keychain.migrateAndPurgeLegacyFiles()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path), "Legacy file must be removed after migration")
+        XCTAssertEqual(Keychain.get(service: Keychain.passwordService, account: host), secret, "Password must be migrated to Keychain")
+        XCTAssertEqual(Keychain.password(for: host), secret)
+    }
+    #endif
 }

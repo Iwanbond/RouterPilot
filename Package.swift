@@ -41,7 +41,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "RouterPilot",
-            dependencies: ["RouterPilotKit"],
+            dependencies: [
+                "RouterPilotKit",
+                "RouterPilotSSH",
+            ],
             path: "Sources/RouterPilot"
         ),
         .testTarget(name: "RouterPilotKitTests", dependencies: ["RouterPilotKit"], path: "Tests/RouterPilotKitTests"),
