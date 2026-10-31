@@ -185,7 +185,8 @@ struct RouterStatus {
             return !fullTunnel && forcedMode.isEmpty && (onTunnel || fellBack)
         case .awg0: return reading.shown == .tunnel("awg0")
         case .awg1: return reading.shown == .tunnel("awg1")
-        case .wan, .direct: return isDirect
+        case .wan: return isDirect && zapretRunning
+        case .direct: return isDirect && !zapretRunning
         }
     }
 

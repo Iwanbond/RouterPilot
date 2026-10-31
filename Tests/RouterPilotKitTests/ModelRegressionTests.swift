@@ -226,11 +226,16 @@ final class ModelRegressionTests: XCTestCase {
         // .auto must be false because tunnel is alive and reading.shown is not a tunnel
         status.fullTunnel = false
         XCTAssertFalse(status.settled(for: .auto))
-        // Point modes: awg0 must be false despite activePath == "awg0", while direct/wan are true
+        // Point modes: awg0 must be false despite activePath == "awg0".
+        // Direct and wan depend on zapretRunning:
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
-        XCTAssertTrue(status.settled(for: .wan))
+        status.zapretRunning = false
+        XCTAssertFalse(status.settled(for: .wan))
         XCTAssertTrue(status.settled(for: .direct))
+        status.zapretRunning = true
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
 
         // All tunnels dead:
         status.tunnels = [
@@ -275,7 +280,11 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(status.isDirect)
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
-        XCTAssertTrue(status.settled(for: .wan))
+        status.zapretRunning = false
+        XCTAssertFalse(status.settled(for: .wan))
         XCTAssertTrue(status.settled(for: .direct))
+        status.zapretRunning = true
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
     }
 }

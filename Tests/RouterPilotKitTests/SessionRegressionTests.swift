@@ -113,7 +113,12 @@ final class SessionRegressionTests: XCTestCase {
             let held = HeldReply()
             let service = RouterService()
             service.commandRunner = { _, _, _ in await held.wait() }
-            service.host = "audit-\(UUID().uuidString).invalid"
+            let host = "audit-\(UUID().uuidString).invalid"
+            defer {
+                UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+                UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.audit-next-router.invalid")
+            }
+            service.host = host
             service.connection = .connected
             let pending = Task { await service.refresh() }
             while !(await held.started) { await Task.yield() }
@@ -381,6 +386,10 @@ final class SessionRegressionTests: XCTestCase {
     @MainActor
     func testExplicitDisconnectStaysDisconnected() async {
         let service = RouterService()
+        let host = "audit-disc-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+        }
         service.commandRunner = { _, command, _ in
             if command.contains("installed") {
                 return SSHResult(code: 0, out: "installed", err: "")
@@ -390,7 +399,7 @@ final class SessionRegressionTests: XCTestCase {
             }
             return SSHResult(code: 0, out: "hostname=test\n", err: "")
         }
-        service.host = "audit-disc-\(UUID().uuidString).invalid"
+        service.host = host
         service.rememberPassword = false
         service.password = "secret"
         await service.connect(with: "secret")
@@ -400,6 +409,103 @@ final class SessionRegressionTests: XCTestCase {
         let reached = await service.runBackgroundHealth()
         XCTAssertFalse(reached)
         XCTAssertEqual(service.connection, .disconnected)
+    }
+
+    @MainActor
+    func testBackgroundHealthReconnectsWhenConnectionFailed() async {
+        let service = RouterService()
+        let host = "audit-reconnect-failed-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+            Keychain.delete(for: host)
+        }
+        var connectCalls = 0
+        service.commandRunner = { _, command, _ in
+            if command.contains("installed") {
+                connectCalls += 1
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if command.contains("health") {
+                return SSHResult(code: 0, out: "state=awg0\nmode=auto\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=test\n", err: "")
+        }
+        service.host = host
+        service.password = "secret"
+        service.rememberPassword = true
+        _ = Keychain.save("secret", for: host)
+
+        // Connection state is .failed after previous failures
+        service.connection = .failed("Предыдущий сбой связи")
+        XCTAssertTrue(service.isConnectionFailed)
+
+        let success = await service.runBackgroundHealth()
+        XCTAssertTrue(success)
+        XCTAssertEqual(connectCalls, 1)
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.isConnectionFailed)
+    }
+
+    @MainActor
+    func testExplicitDisconnectPersistsAcrossColdStart() async {
+        let host = "audit-cold-disc-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+            Keychain.delete(for: host)
+        }
+        _ = Keychain.save("secret", for: host)
+
+        var connectCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, command, _ in
+            if command.contains("installed") {
+                connectCalls += 1
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if command.contains("health") {
+                return SSHResult(code: 0, out: "state=awg0\nmode=auto\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=test\n", err: "")
+        }
+
+        let service1 = RouterService()
+        service1.commandRunner = runner
+        service1.host = host
+        service1.password = "secret"
+        await service1.connect(with: "secret")
+        XCTAssertEqual(service1.connection, .connected)
+        XCTAssertFalse(service1.explicitlyDisconnected)
+
+        // User explicitly disconnects
+        service1.disconnect()
+        XCTAssertEqual(service1.connection, .disconnected)
+        XCTAssertTrue(service1.explicitlyDisconnected)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)"))
+
+        // Simulating cold start: a fresh RouterService instance targeting the same host
+        let service2 = RouterService()
+        service2.commandRunner = runner
+        service2.host = host
+        XCTAssertTrue(service2.explicitlyDisconnected)
+
+        // Background health on cold start must not auto-connect because explicitlyDisconnected is true
+        let reached = await service2.runBackgroundHealth()
+        XCTAssertFalse(reached)
+        XCTAssertEqual(service2.connection, .disconnected)
+        XCTAssertEqual(connectCalls, 1) // Only service1 connected, service2 did not attempt
+
+        // When user explicitly connects, explicitlyDisconnected is cleared
+        service2.password = "secret"
+        await service2.connect(with: "secret")
+        XCTAssertEqual(service2.connection, .connected)
+        XCTAssertFalse(service2.explicitlyDisconnected)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)"))
+        XCTAssertEqual(connectCalls, 2)
     }
 
     func testHostKeyAndApprovalStoredInKeychain() {
@@ -432,6 +538,10 @@ final class SessionRegressionTests: XCTestCase {
     @MainActor
     func testDisconnectClearsRouterDataAndDropsConnections() async {
         let service = RouterService()
+        let host = "audit-disc-data-\(UUID().uuidString).invalid"
+        defer {
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+        }
         service.commandRunner = { _, command, _ in
             if command.contains("installed") {
                 return SSHResult(code: 0, out: "installed", err: "")
@@ -441,7 +551,7 @@ final class SessionRegressionTests: XCTestCase {
             }
             return SSHResult(code: 0, out: "hostname=openwrt\nmodel=OpenWrt-Test\n", err: "")
         }
-        service.host = "audit-disc-data-\(UUID().uuidString).invalid"
+        service.host = host
         service.rememberPassword = false
         service.password = "secret"
         await service.connect(with: "secret")

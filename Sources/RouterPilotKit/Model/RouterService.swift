@@ -49,6 +49,10 @@ public final class RouterService {
         }
     }
     var connection: ConnectionState = .disconnected
+    var isConnectionFailed: Bool {
+        if case .failed = connection { return true }
+        return false
+    }
     /// Set when the router refused a blank login: the Connect page asks for one.
     var needsPassword = false
     /// Set when the router presents an SSH host key that is not pinned yet.
@@ -140,7 +144,10 @@ public final class RouterService {
 
     private var sessionID = UUID()
     /// Set by the disconnect control. Background refresh must not open SSH again.
-    var explicitlyDisconnected = false
+    var explicitlyDisconnected: Bool {
+        get { UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)") }
+        set { UserDefaults.standard.set(newValue, forKey: "explicitlyDisconnected.\(host)") }
+    }
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
@@ -920,7 +927,7 @@ public final class RouterService {
     /// One health for a background refresh. A failed SSH stays silent: the caller checks the result.
     public func runBackgroundHealth() async -> Bool {
         if explicitlyDisconnected { return false }
-        if connection == .disconnected {
+        if connection == .disconnected || isConnectionFailed {
             guard canAutoConnect else { return false }
             await connect()
         }
