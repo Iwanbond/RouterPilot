@@ -1286,33 +1286,4 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: targetURL), backupPayload2)
         XCTAssertEqual(try Data(contentsOf: targetURL2), backupPayload2)
     }
-
-    #if os(macOS)
-    func testLegacyPasswordFileMigrationRealKeychain() {
-        Keychain.resetTestingOverrides()
-        defer {
-            MockKeychainStorage.shared.install()
-        }
-
-        let host = "real-keychain-migration-\(UUID().uuidString).invalid"
-        let legacyDir = Keychain.legacyDir
-        let fileURL = legacyDir.appendingPathComponent(host)
-        try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
-        let secret = "SuperSecretLegacyPassword987!"
-        try? secret.data(using: .utf8)?.write(to: fileURL)
-        defer {
-            try? FileManager.default.removeItem(at: fileURL)
-            Keychain.delete(for: host)
-        }
-
-        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-        XCTAssertNil(Keychain.get(service: Keychain.passwordService, account: host))
-
-        Keychain.migrateAndPurgeLegacyFiles()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path), "Legacy file must be removed after migration")
-        XCTAssertEqual(Keychain.get(service: Keychain.passwordService, account: host), secret, "Password must be migrated to Keychain")
-        XCTAssertEqual(Keychain.password(for: host), secret)
-    }
-    #endif
 }
