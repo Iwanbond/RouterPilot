@@ -1891,6 +1891,8 @@ apply-key)
 	IF=$1
 	CONF=$2
 	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	case "$CONF" in /etc/vpnsplit/secrets/*) ;; *) echo "config must be in /etc/vpnsplit/secrets" >&2; exit 1 ;; esac
+	case "$CONF" in *..*) echo "path traversal detected" >&2; exit 1 ;; esac
 	[ -f "$CONF" ] || { echo "config not found" >&2; exit 1; }
 	CFG=$(parse_awg "$CONF") || { echo "invalid or duplicate config field" >&2; exit 1; }
 	ADDR=$(kv Address)

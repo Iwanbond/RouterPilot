@@ -1,4 +1,5 @@
 import SwiftUI
+import RouterPilotSSH
 
 public struct ConnectView: View {
     @Environment(RouterService.self) private var service

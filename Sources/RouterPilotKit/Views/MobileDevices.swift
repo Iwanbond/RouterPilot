@@ -525,12 +525,14 @@ struct DeviceScreen: View {
                 set: { on in Task { await service.setBypass(d, on: on) } }
             ))
             .tint(.orange)
+            .disabled(service.isBusy)
             .accessibilityIdentifier("device.bypass")
             Toggle("Доступ в интернет", isOn: Binding(
                 get: { !d.blocked },
                 set: { on in Task { await service.setBlocked(d, on: !on) } }
             ))
             .tint(.green)
+            .disabled(service.isBusy)
             .accessibilityIdentifier("device.internet")
         } header: {
             Text("Интернет")

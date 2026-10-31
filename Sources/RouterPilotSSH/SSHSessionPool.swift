@@ -76,6 +76,7 @@ public final class SSHSessionPool: @unchecked Sendable {
             return keys.compactMap { entries.removeValue(forKey: $0) }
         }
         for t in victims {
+            t.cancel()
             Task { try? await t.value.channel.close() }
         }
     }
@@ -86,6 +87,7 @@ public final class SSHSessionPool: @unchecked Sendable {
             return Array(entries.values)
         }
         for t in victims {
+            t.cancel()
             Task { try? await t.value.channel.close() }
         }
     }

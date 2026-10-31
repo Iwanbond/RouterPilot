@@ -12,10 +12,10 @@ public enum Keychain {
     public static let hostKeyApprovedService = "RouterPilot.ssh-host-key-approved"
 
     // MARK: - Testing Hooks
-    public static var secItemAddOverride: ((CFDictionary) -> OSStatus)?
-    public static var secItemCopyMatchingOverride: ((CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
-    public static var secItemUpdateOverride: ((CFDictionary, CFDictionary) -> OSStatus)?
-    public static var secItemDeleteOverride: ((CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemAddOverride: (@Sendable (CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemCopyMatchingOverride: (@Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemUpdateOverride: (@Sendable (CFDictionary, CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemDeleteOverride: (@Sendable (CFDictionary) -> OSStatus)?
 
     public static func resetTestingOverrides() {
         secItemAddOverride = nil
@@ -27,12 +27,7 @@ public enum Keychain {
     // MARK: - Passwords
 
     public static func password(for host: String) -> String? {
-        #if !targetEnvironment(simulator)
-        let simKey = "simKeychain.\(host)"
-        if UserDefaults.standard.object(forKey: simKey) != nil {
-            UserDefaults.standard.removeObject(forKey: simKey)
-        }
-        #endif
+        cleanSimStorage(service: passwordService, account: host)
         if let pw = get(service: passwordService, account: host) {
             #if os(macOS)
             removeLegacyFile(for: host)
@@ -55,7 +50,9 @@ public enum Keychain {
     public static func savePassword(_ password: String, for host: String) -> Bool {
         let ok = set(password, service: passwordService, account: host)
         #if os(macOS)
-        removeLegacyFile(for: host)
+        if ok {
+            removeLegacyFile(for: host)
+        }
         #endif
         return ok
     }
@@ -128,18 +125,7 @@ public enum Keychain {
     // MARK: - Generic Keychain Primitives
 
     public static func get(service: String, account: String) -> String? {
-        #if !targetEnvironment(simulator)
-        let simKey = fallbackKey(service: service, account: account)
-        if UserDefaults.standard.object(forKey: simKey) != nil {
-            UserDefaults.standard.removeObject(forKey: simKey)
-        }
-        if service == passwordService {
-            let directKey = "simKeychain.\(account)"
-            if UserDefaults.standard.object(forKey: directKey) != nil {
-                UserDefaults.standard.removeObject(forKey: directKey)
-            }
-        }
-        #endif
+        cleanSimStorage(service: service, account: account)
 
         var query = baseQuery(service: service, account: account)
         query[kSecReturnData as String] = true
@@ -165,12 +151,7 @@ public enum Keychain {
 
     @discardableResult
     public static func set(_ value: String, service: String, account: String) -> Bool {
-        #if !targetEnvironment(simulator)
-        UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
-        if service == passwordService {
-            UserDefaults.standard.removeObject(forKey: "simKeychain.\(account)")
-        }
-        #endif
+        cleanSimStorage(service: service, account: account)
 
         let data = Data(value.utf8)
         let query = baseQuery(service: service, account: account)
@@ -212,10 +193,13 @@ public enum Keychain {
     public static func remove(service: String, account: String) {
         _ = secItemDeleteOverride?(baseQuery(service: service, account: account) as CFDictionary)
             ?? SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+        cleanSimStorage(service: service, account: account)
+        #if targetEnvironment(simulator)
         UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
         if service == passwordService {
             UserDefaults.standard.removeObject(forKey: "simKeychain.\(account)")
         }
+        #endif
     }
 
     public static func purgeLegacySimStorage() {
@@ -223,6 +207,48 @@ public enum Keychain {
         let defaults = UserDefaults.standard
         for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("simKeychain.") {
             defaults.removeObject(forKey: key)
+        }
+        #endif
+    }
+
+    public static func migrateAndPurgeLegacyFiles() {
+        #if os(macOS)
+        let dir = legacyDir
+        guard FileManager.default.fileExists(atPath: dir.path),
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else {
+            return
+        }
+        for fileURL in files {
+            let host = fileURL.lastPathComponent
+            if get(service: passwordService, account: host) == nil {
+                guard let data = try? Data(contentsOf: fileURL), !data.isEmpty,
+                      let password = String(data: data, encoding: .utf8) else {
+                    // Corrupted or empty file, remove it
+                    try? FileManager.default.removeItem(at: fileURL)
+                    continue
+                }
+                guard savePassword(password, for: host) else {
+                    NSLog("RouterPilot: Keychain write failed for %@, retaining legacy file", host)
+                    continue
+                }
+            }
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                do {
+                    try FileManager.default.removeItem(at: fileURL)
+                } catch {
+                    NSLog("RouterPilot: Failed to remove legacy password file at %@: %@", fileURL.path, error.localizedDescription)
+                }
+            }
+        }
+        #endif
+    }
+
+    private static func cleanSimStorage(service: String, account: String) {
+        #if !targetEnvironment(simulator)
+        let simKey = fallbackKey(service: service, account: account)
+        UserDefaults.standard.removeObject(forKey: simKey)
+        if service == passwordService {
+            UserDefaults.standard.removeObject(forKey: "simKeychain.\(account)")
         }
         #endif
     }
@@ -255,7 +281,13 @@ public enum Keychain {
     }
 
     private static func removeLegacyFile(for host: String) {
-        try? FileManager.default.removeItem(at: legacyURL(for: host))
+        let fileURL = legacyURL(for: host)
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch {
+            NSLog("RouterPilot: Failed to remove legacy password file at %@: %@", fileURL.path, error.localizedDescription)
+        }
     }
     #endif
 }

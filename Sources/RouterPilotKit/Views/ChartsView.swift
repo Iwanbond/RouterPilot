@@ -367,6 +367,20 @@ struct UsageChart: View {
         .fixedSize()
     }
 
+    private static let dailyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d.MM"
+        return f
+    }()
+
+    private static let monthlyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "LLL yy"
+        return f
+    }()
+
     private func series(_ u: UsageReport) -> [Row] {
         let monthly = range == 2
         let wanName = accountedProvider(u)
@@ -375,9 +389,7 @@ struct UsageChart: View {
         let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
         let keep = monthly ? 12 : 30
         let periods = wan.suffix(keep)
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = monthly ? "LLL yy" : "d.MM"
+        let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         var out: [Row] = []
         for p in periods {
             let counted = a0.contains { $0.date == p.date } || a1.contains { $0.date == p.date }
@@ -407,9 +419,7 @@ struct UsageChart: View {
         let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
         let keep = monthly ? 12 : 30
         let periods = Array(wan.suffix(keep))
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = monthly ? "LLL yy" : "d.MM"
+        let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         guard let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) else { return nil }
         let a0row = a0.first { $0.date == p.date }
         let a1row = a1.first { $0.date == p.date }

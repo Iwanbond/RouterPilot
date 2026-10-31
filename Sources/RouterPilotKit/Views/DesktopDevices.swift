@@ -335,10 +335,12 @@ struct DesktopDevices: View {
                     get: { d.bypass },
                     set: { on in Task { await service.setBypass(d, on: on) } }
                 ))
+                .disabled(service.isBusy)
                 Toggle("Доступ в интернет", isOn: Binding(
                     get: { !d.blocked },
                     set: { on in Task { await service.setBlocked(d, on: !on) } }
                 ))
+                .disabled(service.isBusy)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -627,6 +629,7 @@ struct DesktopDeviceDetail: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .tint(tint)
+                .disabled(service.isBusy)
                 .accessibilityIdentifier(id)
         }
     }

@@ -1,4 +1,7 @@
 import Foundation
+import os
+
+private let landeviceLogger = Logger(subsystem: "com.routerpilot", category: "LANDevice")
 
 struct TunnelStatus: Identifiable {
     let id: String
@@ -393,8 +396,13 @@ struct LANDevice: Identifiable, Hashable {
         var byID: [String: LANDevice] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("port|") { continue }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty { continue }
             var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard f.count >= 6, !f[0].isEmpty || !f[1].isEmpty else { continue }
+            guard f.count >= 6, !f[0].isEmpty || !f[1].isEmpty else {
+                landeviceLogger.warning("Discarded malformed LANDevice line: \(String(line))")
+                continue
+            }
             let key = f[0].isEmpty ? "mac:\(f[1].lowercased())" : f[0]
             guard byID[key] == nil else { continue }
             if f.count < 15 { f += Array(repeating: "", count: 15 - f.count) }

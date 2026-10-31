@@ -1,7 +1,87 @@
 import XCTest
+import Security
 @testable import RouterPilotKit
 @testable import RouterPilotSSH
 import NIOCore
+
+private final class MockKeychainStorage: @unchecked Sendable {
+    static let shared = MockKeychainStorage()
+    private let lock = NSLock()
+    private var storage: [String: Data] = [:]
+
+    private init() {}
+
+    func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        storage.removeAll()
+    }
+
+    private func storageKey(for dict: CFDictionary) -> String? {
+        let nsDict = dict as NSDictionary
+        guard let service = nsDict[kSecAttrService as String] as? String,
+              let account = nsDict[kSecAttrAccount as String] as? String else {
+            return nil
+        }
+        return "\(service)|\(account)"
+    }
+
+    func secItemAdd(_ attributes: CFDictionary) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let key = storageKey(for: attributes) else { return errSecParam }
+        let nsDict = attributes as NSDictionary
+        guard let data = nsDict[kSecValueData as String] as? Data else { return errSecParam }
+        if storage[key] != nil {
+            return errSecDuplicateItem
+        }
+        storage[key] = data
+        return errSecSuccess
+    }
+
+    func secItemCopyMatching(_ query: CFDictionary, _ result: UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let key = storageKey(for: query) else { return errSecParam }
+        guard let data = storage[key] else { return errSecItemNotFound }
+        result?.pointee = (data as CFData)
+        return errSecSuccess
+    }
+
+    func secItemUpdate(_ query: CFDictionary, _ attributesToUpdate: CFDictionary) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let key = storageKey(for: query) else { return errSecParam }
+        guard storage[key] != nil else { return errSecItemNotFound }
+        let nsDict = attributesToUpdate as NSDictionary
+        guard let data = nsDict[kSecValueData as String] as? Data else { return errSecParam }
+        storage[key] = data
+        return errSecSuccess
+    }
+
+    func secItemDelete(_ query: CFDictionary) -> OSStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let key = storageKey(for: query) else { return errSecParam }
+        storage.removeValue(forKey: key)
+        return errSecSuccess
+    }
+
+    func install() {
+        Keychain.secItemAddOverride = { [weak self] dict in
+            self?.secItemAdd(dict) ?? errSecParam
+        }
+        Keychain.secItemCopyMatchingOverride = { [weak self] query, result in
+            self?.secItemCopyMatching(query, result) ?? errSecItemNotFound
+        }
+        Keychain.secItemUpdateOverride = { [weak self] query, update in
+            self?.secItemUpdate(query, update) ?? errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { [weak self] query in
+            self?.secItemDelete(query) ?? errSecSuccess
+        }
+    }
+}
 
 private actor HeldReply {
     private var reply: CheckedContinuation<SSHResult, Never>?
@@ -11,6 +91,25 @@ private actor HeldReply {
 }
 
 final class SessionRegressionTests: XCTestCase {
+    @MainActor
+    override func setUp() async throws {
+        try await super.setUp()
+        let suite = UserDefaults(suiteName: "RouterPilotKitTests")!
+        suite.removePersistentDomain(forName: "RouterPilotKitTests")
+        RouterService.defaultDefaults = suite
+        MockKeychainStorage.shared.reset()
+        MockKeychainStorage.shared.install()
+    }
+
+    @MainActor
+    override func tearDown() async throws {
+        let suite = UserDefaults(suiteName: "RouterPilotKitTests")!
+        suite.removePersistentDomain(forName: "RouterPilotKitTests")
+        RouterService.defaultDefaults = .standard
+        Keychain.resetTestingOverrides()
+        MockKeychainStorage.shared.reset()
+        try await super.tearDown()
+    }
     @MainActor
     func testFullModeRequiresPolicyConfirmationAndActiveTunnel() async {
         for reply in ["state=awg0\n", "mode=auto\nstate=awg0\n"] {
@@ -485,7 +584,7 @@ final class SessionRegressionTests: XCTestCase {
         service1.disconnect()
         XCTAssertEqual(service1.connection, .disconnected)
         XCTAssertTrue(service1.explicitlyDisconnected)
-        XCTAssertTrue(UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)"))
+        XCTAssertTrue(service1.defaults.bool(forKey: "explicitlyDisconnected.\(host)"))
 
         // Simulating cold start: a fresh RouterService instance targeting the same host
         let service2 = RouterService()
@@ -504,7 +603,7 @@ final class SessionRegressionTests: XCTestCase {
         await service2.connect(with: "secret")
         XCTAssertEqual(service2.connection, .connected)
         XCTAssertFalse(service2.explicitlyDisconnected)
-        XCTAssertFalse(UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)"))
+        XCTAssertFalse(service2.defaults.bool(forKey: "explicitlyDisconnected.\(host)"))
         XCTAssertEqual(connectCalls, 2)
     }
 
@@ -621,8 +720,9 @@ final class SessionRegressionTests: XCTestCase {
         let host = "audit-kc-err-\(UUID().uuidString).invalid"
         let fallbackKey = "simKeychain.\(host)"
         defer {
-            Keychain.resetTestingOverrides()
+            MockKeychainStorage.shared.install()
             Keychain.delete(for: host)
+            Keychain.resetTestingOverrides()
             UserDefaults.standard.removeObject(forKey: fallbackKey)
         }
 
@@ -649,8 +749,9 @@ final class SessionRegressionTests: XCTestCase {
         let host = "audit-kc-warning-\(UUID().uuidString).invalid"
         let fallbackKey = "simKeychain.\(host)"
         defer {
-            Keychain.resetTestingOverrides()
+            MockKeychainStorage.shared.install()
             Keychain.delete(for: host)
+            Keychain.resetTestingOverrides()
             UserDefaults.standard.removeObject(forKey: fallbackKey)
         }
 
@@ -822,5 +923,232 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(connectCommandsExecuted, 0, "No SSH command should be executed when hostStatus differs")
         XCTAssertNotEqual(service.connection, .connected)
         XCTAssertTrue(service.hostKeyDiffers)
+    }
+
+    @MainActor
+    func testSavedKeyPathTraversalIsRejected() async {
+        let service = RouterService()
+        let maliciousFiles = [
+            "../secrets.conf",
+            "/etc/shadow",
+            "dir/name.conf",
+            "foo\\bar.conf",
+            "....",
+            "safe..name.conf"
+        ]
+        for file in maliciousFiles {
+            let key = SavedKey(file: file, endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
+            await service.useKey(key, on: "awg0")
+            XCTAssertEqual(service.lastError, "Недопустимое имя файла конфигурации")
+
+            await service.deleteKey(key)
+            XCTAssertEqual(service.lastError, "Недопустимое имя файла конфигурации")
+        }
+    }
+
+    @MainActor
+    func testRouterServiceDefaultsIsolation() {
+        let customSuite = UserDefaults(suiteName: "CustomRouterPilotSuite")!
+        customSuite.removePersistentDomain(forName: "CustomRouterPilotSuite")
+        defer { customSuite.removePersistentDomain(forName: "CustomRouterPilotSuite") }
+
+        let service = RouterService(defaults: customSuite)
+        let testHost = "10.20.30.40"
+        service.host = testHost
+        XCTAssertEqual(customSuite.string(forKey: "routerHost"), testHost)
+        XCTAssertNotEqual(UserDefaults.standard.string(forKey: "routerHost"), testHost)
+
+        service.rememberPassword = false
+        XCTAssertEqual(customSuite.object(forKey: "rememberPassword") as? Bool, false)
+
+        service.explicitlyDisconnected = true
+        XCTAssertTrue(customSuite.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+    }
+
+    #if os(macOS)
+    func testLegacyPasswordFileMigrationAndPurge() {
+        let host = "legacy-migration-\(UUID().uuidString).invalid"
+        let legacyDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RouterPilot", isDirectory: true)
+            .appendingPathComponent("passwords", isDirectory: true)
+        let fileURL = legacyDir.appendingPathComponent(host)
+        try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try? "legacySecretP@ss".data(using: .utf8)?.write(to: fileURL)
+        defer {
+            try? FileManager.default.removeItem(at: fileURL)
+            Keychain.delete(for: host)
+        }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertNil(Keychain.get(service: Keychain.passwordService, account: host))
+
+        Keychain.migrateAndPurgeLegacyFiles()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertEqual(Keychain.get(service: Keychain.passwordService, account: host), "legacySecretP@ss")
+        XCTAssertEqual(Keychain.password(for: host), "legacySecretP@ss")
+    }
+
+    func testLegacyPasswordFileMigrationRetainsFileOnKeychainErrorAndPurgesCorrupt() {
+        let hostFail = "legacy-fail-\(UUID().uuidString).invalid"
+        let hostEmpty = "legacy-empty-\(UUID().uuidString).invalid"
+        let legacyDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RouterPilot", isDirectory: true)
+            .appendingPathComponent("passwords", isDirectory: true)
+        let failURL = legacyDir.appendingPathComponent(hostFail)
+        let emptyURL = legacyDir.appendingPathComponent(hostEmpty)
+        try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try? "retainedSecretP@ss".data(using: .utf8)?.write(to: failURL)
+        try? Data().write(to: emptyURL)
+
+        defer {
+            MockKeychainStorage.shared.install()
+            Keychain.resetTestingOverrides()
+            try? FileManager.default.removeItem(at: failURL)
+            try? FileManager.default.removeItem(at: emptyURL)
+            Keychain.delete(for: hostFail)
+            Keychain.delete(for: hostEmpty)
+        }
+
+        // Force Keychain writes to fail
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemAddOverride = { _ in errSecMissingEntitlement }
+
+        Keychain.migrateAndPurgeLegacyFiles()
+
+        // Empty file should be removed
+        XCTAssertFalse(FileManager.default.fileExists(atPath: emptyURL.path))
+        // File whose keychain write failed should be retained
+        XCTAssertTrue(FileManager.default.fileExists(atPath: failURL.path))
+    }
+    #endif
+
+    func testWiFiSSIDAndKeyValidation() {
+        // SSID validation
+        XCTAssertEqual(WiFiValidator.problem(ssid: "", key: "validPass123"), "Название не может быть пустым.")
+        XCTAssertEqual(WiFiValidator.problem(ssid: "   ", key: "validPass123"), "Название не может быть пустым.")
+        XCTAssertNil(WiFiValidator.problem(ssid: "HomeWiFi", key: "validPass123"))
+        XCTAssertNil(WiFiValidator.problem(ssid: String(repeating: "a", count: 32), key: "validPass123"))
+        XCTAssertEqual(WiFiValidator.problem(ssid: String(repeating: "a", count: 33), key: "validPass123"),
+                       "Название сети не может превышать 32 байта (в UTF-8).")
+
+        // Cyrillic characters are 2 bytes each in UTF-8:
+        // 16 characters = 32 bytes (valid)
+        let cyrillic16 = String(repeating: "Сеть", count: 4)
+        XCTAssertEqual(cyrillic16.count, 16)
+        XCTAssertEqual(cyrillic16.utf8.count, 32)
+        XCTAssertNil(WiFiValidator.problem(ssid: cyrillic16, key: "validPass123"))
+
+        // 17 characters = 34 bytes (exceeds 32 bytes even though count <= 32)
+        let cyrillic17 = cyrillic16 + "я"
+        XCTAssertEqual(cyrillic17.count, 17)
+        XCTAssertEqual(cyrillic17.utf8.count, 34)
+        XCTAssertEqual(WiFiValidator.problem(ssid: cyrillic17, key: "validPass123"),
+                       "Название сети не может превышать 32 байта (в UTF-8).")
+
+        // Password validation
+        // Non-printable ASCII
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: "пароль12345"),
+                       "Пароль Wi‑Fi может содержать только печатные символы ASCII.")
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: "pass\u{1F}word123"),
+                       "Пароль Wi‑Fi может содержать только печатные символы ASCII.")
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: "🔒password123"),
+                       "Пароль Wi‑Fi может содержать только печатные символы ASCII.")
+
+        // Short password (< 8 chars)
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: "short"),
+                       "Пароль короче 8 символов.")
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: "1234567"),
+                       "Пароль короче 8 символов.")
+
+        // Valid 8..63 chars
+        XCTAssertNil(WiFiValidator.problem(ssid: "HomeWiFi", key: "12345678"))
+        XCTAssertNil(WiFiValidator.problem(ssid: "HomeWiFi", key: String(repeating: "x", count: 63)))
+
+        // 64-char hex key (valid PSK)
+        let valid64Hex = "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789ABCDEF"
+        XCTAssertEqual(valid64Hex.count, 64)
+        XCTAssertNil(WiFiValidator.problem(ssid: "HomeWiFi", key: valid64Hex))
+
+        // 64-char non-hex key
+        let nonHex64 = String(repeating: "z", count: 64)
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: nonHex64),
+                       "Пароль длиннее 63 символов (допускается ровно 64 только в виде 16-ричного ключа).")
+
+        // > 64 chars
+        let hex65 = valid64Hex + "a"
+        XCTAssertEqual(WiFiValidator.problem(ssid: "HomeWiFi", key: hex65),
+                       "Пароль длиннее 63 символов (допускается ровно 64 только в виде 16-ричного ключа).")
+    }
+
+    @MainActor
+    func testDeviceRenamingWithSpacesAndUTF8() async {
+        let service = RouterService()
+        var executedCommands: [String] = []
+        service.commandRunner = { _, command, _ in
+            executedCommands.append(command)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let testDev = LANDevice(ip: "192.168.1.55", mac: "00:11:22:33:44:55", bypass: false, blocked: false, online: true)
+        service.devices = [testDev]
+
+        // Rename with UTF-8 and spaces
+        let newAlias = "Телевизор в спальне 📺"
+        await service.renameDevice(testDev, to: "  \(newAlias)  ")
+
+        XCTAssertEqual(executedCommands.count, 1)
+        XCTAssertTrue(executedCommands[0].contains("set-alias"))
+        XCTAssertTrue(executedCommands[0].contains("00:11:22:33:44:55"))
+        XCTAssertTrue(executedCommands[0].contains(newAlias))
+        XCTAssertEqual(service.devices.first?.alias, newAlias)
+
+        // Clear alias
+        await service.renameDevice(testDev, to: "   ")
+        XCTAssertEqual(executedCommands.count, 2)
+        XCTAssertEqual(service.devices.first?.alias, "")
+    }
+
+    func testLANDeviceParseWithValidAndMalformedLines() {
+        let validNow = Date()
+        let sample = """
+        port|lan1|1000|up
+        192.168.1.10|00:11:22:33:44:01|device-one|0|0|1|Мой Mac|||wifi5|3600|-42|mac|phy0-ap0|866
+
+        invalid_short_line|col1|col2
+        ||hostname_without_ip_or_mac|0|0|1
+        |00:11:22:33:44:02|mac-only-device|1|0|1
+        192.168.1.20|00:11:22:33:44:03|device-two|0|1|0||||||||
+        """
+
+        let parsed = LANDevice.parse(sample, at: validNow)
+        // Should parse 3 valid devices (192.168.1.10, 192.168.1.20, and the mac-only device)
+        XCTAssertEqual(parsed.count, 3)
+
+        // Verify sorted: devices with IP come first (sorted by last octet), then devices without IP
+        let d10 = parsed.first { $0.ip == "192.168.1.10" }
+        XCTAssertNotNil(d10)
+        XCTAssertEqual(d10?.mac, "00:11:22:33:44:01")
+        XCTAssertEqual(d10?.hostname, "device-one")
+        XCTAssertEqual(d10?.alias, "Мой Mac")
+        XCTAssertEqual(d10?.online, true)
+        XCTAssertEqual(d10?.link, "wifi5")
+        XCTAssertEqual(d10?.connectedSeconds, 3600)
+        XCTAssertEqual(d10?.signal, -42)
+        XCTAssertEqual(d10?.blockedBy, "mac")
+        XCTAssertEqual(d10?.iface, "phy0-ap0")
+        XCTAssertEqual(d10?.rateMbps, 866)
+
+        let d20 = parsed.first { $0.ip == "192.168.1.20" }
+        XCTAssertNotNil(d20)
+        XCTAssertEqual(d20?.mac, "00:11:22:33:44:03")
+        XCTAssertEqual(d20?.blocked, true)
+        XCTAssertEqual(d20?.online, false)
+
+        let dMacOnly = parsed.first { $0.ip.isEmpty }
+        XCTAssertNotNil(dMacOnly)
+        XCTAssertEqual(dMacOnly?.mac, "00:11:22:33:44:02")
+        XCTAssertEqual(dMacOnly?.bypass, true)
+        XCTAssertEqual(dMacOnly?.online, true)
     }
 }

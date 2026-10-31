@@ -407,6 +407,12 @@ struct BackupCard: View {
             case .failure(let error): service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
             }
         }
+        .onChange(of: archive) { old, _ in
+            old?.cleanup()
+        }
+        .onDisappear {
+            archive?.cleanup()
+        }
         #endif
     }
 
@@ -468,7 +474,7 @@ struct BackupCard: View {
 /// The downloaded archive, for the Files picker and the share sheet. The
 /// share sheet needs a real file, so a copy goes to the temporary folder
 /// (readable by this app only) and is replaced on the next download.
-struct BackupArchive: FileDocument {
+struct BackupArchive: FileDocument, Equatable {
     static var readableContentTypes: [UTType] { [.gzip] }
     let data: Data
     let filename: String
@@ -495,6 +501,15 @@ struct BackupArchive: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+
+    func cleanup() {
+        guard let temporaryURL else { return }
+        try? FileManager.default.removeItem(at: temporaryURL)
+    }
+
+    static func == (lhs: BackupArchive, rhs: BackupArchive) -> Bool {
+        lhs.temporaryURL == rhs.temporaryURL && lhs.data == rhs.data
     }
 }
 #endif

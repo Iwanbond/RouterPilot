@@ -142,6 +142,7 @@ struct SecretField: View {
         Group {
             if revealed {
                 TextField(prompt, text: $text)
+                    .autocorrectionDisabled()
             } else {
                 SecureField(prompt, text: $text)
             }

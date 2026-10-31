@@ -184,6 +184,18 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root/'uci.json').read_text()),{})
         self.assertFalse((self.root/'commands.jsonl').exists())
 
+    def test_apply_key_path_traversal_rejected(self):
+        evil_paths = [
+            str(self.root / 'other.conf'),
+            str(self.router / 'secrets' / '..' / 'secrets' / 'test.conf'),
+            '/etc/passwd',
+            '/tmp/test.conf',
+        ]
+        for path in evil_paths:
+            with self.subTest(path=path):
+                res = self.run_helper('apply-key', 'awg0', path, ok=False)
+                self.assertTrue('config must be in' in res.stderr or 'path traversal detected' in res.stderr)
+
     def test_duplicates_rejected_and_prefix_cannot_mask_endpoint(self):
         self.run_helper('apply-key','awg0',str(self.config(extra=' Endpoint = evil.example:1\n')),ok=False)
         path=self.config(extra='EndpointExtra = fake.example:1\n')

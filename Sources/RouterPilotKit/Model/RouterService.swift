@@ -34,18 +34,20 @@ struct KeyApplyResult {
 @Observable
 public final class RouterService {
     @MainActor public static let shared = RouterService()
+    nonisolated(unsafe) public static var defaultDefaults: UserDefaults = .standard
+    public var defaults: UserDefaults
 
-    var host: String = UserDefaults.standard.string(forKey: "routerHost") ?? "192.168.1.1" {
+    var host: String {
         didSet {
             if host != oldValue {
                 invalidateSession()
-                if commandRunner == nil { SSHClient(host: oldValue, password: password).dropMaster() }
+                SSHSessionPool.shared.drop(host: oldValue)
                 password = nil
                 hostKeyChanged = false
                 hostKeyDiffers = false
                 clearRouterData()
             }
-            UserDefaults.standard.set(host, forKey: "routerHost")
+            defaults.set(host, forKey: "routerHost")
         }
     }
     var connection: ConnectionState = .disconnected
@@ -61,8 +63,8 @@ public final class RouterService {
     var hostKeyDiffers = false
     public var hostKeyProbeRevision: Int = 0
     var password: String? = nil
-    var rememberPassword: Bool = UserDefaults.standard.object(forKey: "rememberPassword") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(rememberPassword, forKey: "rememberPassword") }
+    var rememberPassword: Bool {
+        didSet { defaults.set(rememberPassword, forKey: "rememberPassword") }
     }
     var status: RouterStatus?
     var settings: RouterSettings?
@@ -145,8 +147,12 @@ public final class RouterService {
     private var sessionID = UUID()
     /// Set by the disconnect control. Background refresh must not open SSH again.
     var explicitlyDisconnected: Bool {
-        get { UserDefaults.standard.bool(forKey: "explicitlyDisconnected.\(host)") }
-        set { UserDefaults.standard.set(newValue, forKey: "explicitlyDisconnected.\(host)") }
+        get { defaults.bool(forKey: "explicitlyDisconnected.\(host)") }
+        set { defaults.set(newValue, forKey: "explicitlyDisconnected.\(host)") }
+    }
+    var isExplicitlyDisconnected: Bool {
+        get { explicitlyDisconnected }
+        set { explicitlyDisconnected = newValue }
     }
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
     private var ssh: SSHClient {
@@ -174,10 +180,14 @@ public final class RouterService {
     private var settingsTask: Task<Void, Never>?
     private var splitTask: Task<Void, Never>?
 
-    public init() {
+    public init(defaults: UserDefaults = RouterService.defaultDefaults) {
+        self.defaults = defaults
+        self.host = defaults.string(forKey: "routerHost") ?? "192.168.1.1"
+        self.rememberPassword = defaults.object(forKey: "rememberPassword") as? Bool ?? true
         #if !targetEnvironment(simulator)
         Keychain.purgeLegacySimStorage()
         #endif
+        Keychain.migrateAndPurgeLegacyFiles()
     }
 
     private func invalidateSession() {
@@ -375,6 +385,7 @@ public final class RouterService {
 
     /// Queries the router's SSH port to learn its host key before the user enters a password.
     func probeHostKey(for targetHost: String) async {
+        guard !Task.isCancelled else { return }
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
         defer {
@@ -383,6 +394,7 @@ public final class RouterService {
         if SSHSessionPool.presentedHostKey(host: h) != nil { return }
         guard commandRunner == nil else { return }
         self.host = h
+        guard !Task.isCancelled else { return }
         _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false)
     }
 
@@ -789,9 +801,9 @@ public final class RouterService {
             while !Task.isCancelled {
                 guard let self else { return }
                 #if os(iOS)
-                let active = !self.sceneInBackground
+                let active = self.connection == .connected && !self.sceneInBackground
                 #else
-                let active = true
+                let active = self.connection == .connected
                 #endif
                 if active {
                     await self.pollHealth()
@@ -803,7 +815,9 @@ public final class RouterService {
         statusTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
-                guard !Task.isCancelled, let self, !self.isBusy else { continue }
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+                guard !self.isBusy else { continue }
                 #if os(iOS)
                 guard !self.sceneInBackground else { continue }
                 #endif
@@ -1259,9 +1273,7 @@ public final class RouterService {
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
         var handshake = false
         let ok = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится", celebrate: false) {
-            if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
-            }
+            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
@@ -1301,10 +1313,12 @@ public final class RouterService {
     func useKey(_ key: SavedKey, on iface: String) async {
         keyResult = nil
         var handshake = false
+        let stamp = Self.stamp()
         let ok = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится", celebrate: false) {
-            if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-                _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(Self.stamp())")
+            guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
+                throw SSHError.failed("Недопустимое имя файла конфигурации")
             }
+            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
             let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             handshake = out.contains("handshake=1") || keyResult?.ok == true
@@ -1316,8 +1330,17 @@ public final class RouterService {
 
     func deleteKey(_ key: SavedKey) async {
         _ = await busy("Удалить «\(key.title)»", "Удаляю конфигурацию…") {
+            guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
+                throw SSHError.failed("Недопустимое имя файла конфигурации")
+            }
             _ = try await ssh.helper("delete-key", key.file)
             await loadKeys()
+        }
+    }
+
+    private func backupActiveKeyIfNeeded(for iface: String, stamp: String) async throws {
+        if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
+            _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
         }
     }
 
