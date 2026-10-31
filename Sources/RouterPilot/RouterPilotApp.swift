@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import ServiceManagement
 import RouterPilotKit
+import RouterPilotSSH
 
 @main
 struct RouterPilotApp: App {
@@ -51,6 +52,7 @@ enum LoginItem {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Keychain.migrateAndPurgeLegacyFiles()
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         Task { @MainActor in

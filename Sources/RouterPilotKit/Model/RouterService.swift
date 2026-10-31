@@ -187,7 +187,6 @@ public final class RouterService {
         #if !targetEnvironment(simulator)
         Keychain.purgeLegacySimStorage()
         #endif
-        Keychain.migrateAndPurgeLegacyFiles()
     }
 
     private func invalidateSession() {

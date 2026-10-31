@@ -99,6 +99,11 @@ final class SessionRegressionTests: XCTestCase {
         RouterService.defaultDefaults = suite
         MockKeychainStorage.shared.reset()
         MockKeychainStorage.shared.install()
+        #if os(macOS)
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-legacy-passwords-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        Keychain.legacyPasswordsDirOverride = tempDir
+        #endif
     }
 
     @MainActor
@@ -106,6 +111,11 @@ final class SessionRegressionTests: XCTestCase {
         let suite = UserDefaults(suiteName: "RouterPilotKitTests")!
         suite.removePersistentDomain(forName: "RouterPilotKitTests")
         RouterService.defaultDefaults = .standard
+        #if os(macOS)
+        if let dir = Keychain.legacyPasswordsDirOverride {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        #endif
         Keychain.resetTestingOverrides()
         MockKeychainStorage.shared.reset()
         try await super.tearDown()
@@ -969,9 +979,7 @@ final class SessionRegressionTests: XCTestCase {
     #if os(macOS)
     func testLegacyPasswordFileMigrationAndPurge() {
         let host = "legacy-migration-\(UUID().uuidString).invalid"
-        let legacyDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("RouterPilot", isDirectory: true)
-            .appendingPathComponent("passwords", isDirectory: true)
+        let legacyDir = Keychain.legacyDir
         let fileURL = legacyDir.appendingPathComponent(host)
         try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
         try? "legacySecretP@ss".data(using: .utf8)?.write(to: fileURL)
@@ -993,9 +1001,7 @@ final class SessionRegressionTests: XCTestCase {
     func testLegacyPasswordFileMigrationRetainsFileOnKeychainErrorAndPurgesCorrupt() {
         let hostFail = "legacy-fail-\(UUID().uuidString).invalid"
         let hostEmpty = "legacy-empty-\(UUID().uuidString).invalid"
-        let legacyDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("RouterPilot", isDirectory: true)
-            .appendingPathComponent("passwords", isDirectory: true)
+        let legacyDir = Keychain.legacyDir
         let failURL = legacyDir.appendingPathComponent(hostFail)
         let emptyURL = legacyDir.appendingPathComponent(hostEmpty)
         try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
@@ -1004,7 +1010,6 @@ final class SessionRegressionTests: XCTestCase {
 
         defer {
             MockKeychainStorage.shared.install()
-            Keychain.resetTestingOverrides()
             try? FileManager.default.removeItem(at: failURL)
             try? FileManager.default.removeItem(at: emptyURL)
             Keychain.delete(for: hostFail)

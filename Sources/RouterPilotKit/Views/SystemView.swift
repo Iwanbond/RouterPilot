@@ -407,8 +407,10 @@ struct BackupCard: View {
             case .failure(let error): service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
             }
         }
-        .onChange(of: archive) { old, _ in
-            old?.cleanup()
+        .onChange(of: archive) { old, new in
+            if let old, old.temporaryURL != new?.temporaryURL {
+                old.cleanup()
+            }
         }
         .onDisappear {
             archive?.cleanup()
@@ -483,8 +485,11 @@ struct BackupArchive: FileDocument, Equatable {
     init(data: Data, filename: String) {
         self.data = data
         self.filename = filename
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let uniqueDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = uniqueDir.appendingPathComponent(filename)
         do {
+            try FileManager.default.createDirectory(at: uniqueDir, withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             temporaryURL = url
@@ -505,7 +510,8 @@ struct BackupArchive: FileDocument, Equatable {
 
     func cleanup() {
         guard let temporaryURL else { return }
-        try? FileManager.default.removeItem(at: temporaryURL)
+        let dir = temporaryURL.deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: dir)
     }
 
     static func == (lhs: BackupArchive, rhs: BackupArchive) -> Bool {

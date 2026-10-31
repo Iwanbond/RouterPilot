@@ -16,12 +16,23 @@ public enum Keychain {
     nonisolated(unsafe) public static var secItemCopyMatchingOverride: (@Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
     nonisolated(unsafe) public static var secItemUpdateOverride: (@Sendable (CFDictionary, CFDictionary) -> OSStatus)?
     nonisolated(unsafe) public static var secItemDeleteOverride: (@Sendable (CFDictionary) -> OSStatus)?
+    #if os(macOS)
+    nonisolated(unsafe) public static var legacyPasswordsDirOverride: URL?
+    public static var legacyDir: URL {
+        legacyPasswordsDirOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RouterPilot", isDirectory: true)
+            .appendingPathComponent("passwords", isDirectory: true)
+    }
+    #endif
 
     public static func resetTestingOverrides() {
         secItemAddOverride = nil
         secItemCopyMatchingOverride = nil
         secItemUpdateOverride = nil
         secItemDeleteOverride = nil
+        #if os(macOS)
+        legacyPasswordsDirOverride = nil
+        #endif
     }
 
     // MARK: - Passwords
@@ -269,12 +280,6 @@ public enum Keychain {
     }
 
     #if os(macOS)
-    private static var legacyDir: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("RouterPilot", isDirectory: true)
-            .appendingPathComponent("passwords", isDirectory: true)
-    }
-
     private static func legacyURL(for host: String) -> URL {
         let safe = host.replacingOccurrences(of: "/", with: "_")
         return legacyDir.appendingPathComponent(safe)
