@@ -5,11 +5,12 @@ import Foundation
 /// the helper snapshots and validates consumed fields before applying them.
 struct AWGConfig {
     static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
-    private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey"]
+    private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey", "HeaderProtectionKey"]
     private static let numberFields: Set<String> = [
         "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
         "H1", "H2", "H3", "H4", "RekeyAfterTime", "RekeyTimeout",
-        "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "PersistentKeepalive"
+        "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "PersistentKeepalive",
+        "ContentPaddingAddition"
     ]
     let address: String
     let endpoint: String
@@ -54,13 +55,9 @@ struct AWGConfig {
             if keyFields.contains(key) {
                 valid = !val.isEmpty && val.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 43 || $0 == 47 || $0 == 61 }
             } else if numberFields.contains(key) {
-                valid = !val.isEmpty && val.utf8.allSatisfy { (48...57).contains($0) }
-            } else if key == "ContentPaddingAddition" {
                 valid = val.range(of: #"^[0-9]+(-[0-9]+)?$"#, options: .regularExpression) != nil
-            } else if key == "HeaderProtectionKey" {
-                valid = val.range(of: #"^([0-9]+|0x[0-9a-fA-F]+)$"#, options: .regularExpression) != nil
             } else if key == "I1" {
-                valid = val.range(of: #"^([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])([ ]+([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>]))*$"#, options: .regularExpression) != nil
+                valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<rd [0-9]+>)[ ]*)+$"#, options: .regularExpression) != nil
             } else if key == "Address" {
                 valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.:/ ,]+$"#, options: .regularExpression) != nil
             } else if key == "Endpoint" {

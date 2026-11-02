@@ -295,6 +295,44 @@ final class ModelRegressionTests: XCTestCase {
 
         let evilI1 = base + "Endpoint=host:443\nI1 = $(reboot)\n"
         XCTAssertFalse(AWGConfig.parse(evilI1).isComplete)
+
+        let evilHpk = base + "Endpoint=host:443\nHeaderProtectionKey = $(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilHpk).isComplete)
+
+        let evilJc = base.replacingOccurrences(of: "Jc = 4", with: "Jc = $(reboot)") + "Endpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilJc).isComplete)
+    }
+
+    func testRealAmneziaWGConfigWithRangesAndBase64HPK() {
+        let realConfig = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.0.0.2/32
+        Jc = 4
+        Jmin = 40-50
+        Jmax = 70-100
+        S1 = 15-30
+        S2 = 20-40
+        H1 = 1-10
+        HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=
+        I1 = <b 0x1234><rd 4><b 0xabcd>
+
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 192.0.2.1:51820
+        AllowedIPs = 0.0.0.0/0
+        PersistentKeepalive = 25
+        """
+        let parsed = AWGConfig.parse(realConfig)
+        XCTAssertTrue(parsed.isComplete)
+        XCTAssertEqual(parsed.endpoint, "192.0.2.1:51820")
+        XCTAssertEqual(parsed.jc, "4")
+        XCTAssertTrue(parsed.hasHeaderKey)
+
+        // Also test with spaces in I1
+        let spacedI1Config = realConfig.replacingOccurrences(of: "<b 0x1234><rd 4><b 0xabcd>", with: "<b 0x1234> <rd 4> <b 0xabcd>")
+        let parsedSpaced = AWGConfig.parse(spacedI1Config)
+        XCTAssertTrue(parsedSpaced.isComplete)
     }
 
     func testWiFiValidatorSpecialCharactersAndNewlines() {

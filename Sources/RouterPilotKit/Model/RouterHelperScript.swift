@@ -81,14 +81,16 @@ valid_mac() {
 }
 
 valid_ipv4() {
-	case "$1" in ""|*.*.*.*.*|*..*) return 1 ;; esac
-	oifs=$IFS; IFS=.
-	set -- $1
-	IFS=$oifs
-	[ $# -eq 4 ] || return 1
-	for oct in "$1" "$2" "$3" "$4"; do
-		case "$oct" in ""|*[!0-9]*) return 1 ;; esac
-		[ "$oct" -ge 0 ] 2>/dev/null && [ "$oct" -le 255 ] 2>/dev/null || return 1
+	case "$1" in ""|*[!0-9.]*|*..*|.*|*.) return 1 ;; esac
+	case "$1" in *.*.*.*.*) return 1 ;; *.*.*.*) ;; *) return 1 ;; esac
+	_o1=${1%%.*}; _r1=${1#*.}
+	_o2=${_r1%%.*}; _r2=${_r1#*.}
+	_o3=${_r2%%.*}; _o4=${_r2#*.}
+	case "$_o4" in *.*) return 1 ;; esac
+	for _o in "$_o1" "$_o2" "$_o3" "$_o4"; do
+		case "$_o" in ""|*[!0-9]*) return 1 ;; esac
+		[ ${#_o} -le 3 ] || return 1
+		[ "$_o" -le 255 ] 2>/dev/null || return 1
 	done
 	return 0
 }
@@ -488,9 +490,9 @@ parse_awg() {
 		BEGIN {
 			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
 			for(i=1;i<=n;i++) known[order[i]]=1
-			split("PrivateKey PublicKey PresharedKey", keys, " ")
+			split("PrivateKey PublicKey PresharedKey HeaderProtectionKey", keys, " ")
 			for(i in keys) is_key[keys[i]]=1
-			split("Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", nums, " ")
+			split("Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive ContentPaddingAddition", nums, " ")
 			for(i in nums) is_num[nums[i]]=1
 		}
 		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
@@ -504,13 +506,9 @@ parse_awg() {
 		  if (k in is_key) {
 		    if (v !~ /^[A-Za-z0-9+\/=]+$/) fmt_ok=0
 		  } else if (k in is_num) {
-		    if (v !~ /^[0-9]+$/) fmt_ok=0
-		  } else if (k == "ContentPaddingAddition") {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
-		  } else if (k == "HeaderProtectionKey") {
-		    if (v !~ /^([0-9]+|0x[0-9a-fA-F]+)$/) fmt_ok=0
 		  } else if (k == "I1") {
-		    if (v !~ /^([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])([ ]+([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>]))*$/) fmt_ok=0
+		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])[ ]*)+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
 		  } else if (k == "Endpoint") {

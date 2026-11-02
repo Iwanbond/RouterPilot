@@ -389,6 +389,45 @@ class HelperTests(unittest.TestCase):
         self.run_helper('apply-key', 'awg0', str(p2), ok=False)
         self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
 
+        p3 = self.config(extra='HeaderProtectionKey = $(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p3), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p4 = self.router / 'secrets' / 'evil_jc.conf'
+        p4.write_text('PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = $(reboot)\nEndpoint = vpn.example:443\n')
+        self.run_helper('apply-key', 'awg0', str(p4), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+    def test_real_amnezia_wg_config_accepted(self):
+        real_conf = (
+            "[Interface]\n"
+            "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n"
+            "Address = 10.0.0.2/32\n"
+            "Jc = 4\n"
+            "Jmin = 40-50\n"
+            "Jmax = 70-100\n"
+            "S1 = 15-30\n"
+            "S2 = 20-40\n"
+            "H1 = 1-10\n"
+            "HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=\n"
+            "I1 = <b 0x1234><rd 4><b 0xabcd>\n"
+            "\n"
+            "[Peer]\n"
+            "PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n"
+            "Endpoint = 192.0.2.1:51820\n"
+            "AllowedIPs = 0.0.0.0/0\n"
+            "PersistentKeepalive = 25\n"
+        )
+        p = self.router / 'secrets' / 'real.conf'
+        p.write_text(real_conf)
+        res = self.run_helper('apply-key', 'awg0', str(p))
+        self.assertIn('address=10.0.0.2/32', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('network.awg0.awg_jmin'), '40-50')
+        self.assertEqual(data.get('network.awg0.awg_s1'), '15-30')
+        self.assertEqual(data.get('network.awg0.awg_header_protection_key'), 'aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=')
+        self.assertEqual(data.get('network.awg0.awg_i1'), '<b 0x1234><rd 4><b 0xabcd>')
+
     def test_wifi_special_characters_stored_safely(self):
         (self.root / 'uci.json').write_text(json.dumps({'wireless.radio0': 'wifi-device'}))
         special_ssid = "My$Net'\"Work"
@@ -400,7 +439,13 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(data.get('wireless.default_radio0.key'), special_key)
 
     def test_set_block_rejects_invalid_ipv4(self):
-        for bad_ip in ('999.999.999.999', '....', '1.2.3.4.5', '1.2.3', '1.2..3', ''):
+        touch_target = self.root / 'pwned_id'
+        cmd_injection = f'1.2.3.$(touch {touch_target})'
+        res = self.run_helper('set-block', cmd_injection, '-', 'on', ok=False)
+        self.assertIn('bad ip', res.stderr)
+        self.assertFalse(touch_target.exists())
+
+        for bad_ip in ('999.999.999.999', '....', '1.2.3.4.5', '1.2.3', '1.2..3', '.1.2.3', '1.2.3.', ''):
             with self.subTest(bad_ip=bad_ip):
                 res = self.run_helper('set-block', bad_ip, '-', 'on', ok=False)
                 self.assertIn('bad ip', res.stderr)
