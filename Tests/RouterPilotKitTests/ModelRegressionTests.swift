@@ -1,9 +1,10 @@
 import Foundation
 import XCTest
 @testable import RouterPilotKit
+@testable import RouterPilotSSH
 
 final class ModelRegressionTests: XCTestCase {
-    private let base = "PrivateKey = test-private\nPublicKey = test-public\nAddress = 10.0.0.2/32\nJc = 4\n"
+    private let base = "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\n"
 
     func testEndpointValidationAndParserAgreement() {
         for endpoint in ["192.0.2.1:51820", "vpn.example.com:443", "vpn.example.:443", "localhost:1", "vpn-1.example:65535"] {
@@ -22,9 +23,9 @@ final class ModelRegressionTests: XCTestCase {
     }
 
     func testOpaqueOptionalValuesRoundTrip() {
-        let cfg = AWGConfig.parse(base + "Endpoint=host:443\nI1 = <b 0x1234> = opaque\n# комментарий\n")
+        let cfg = AWGConfig.parse(base + "Endpoint=host:443\nI1 = <b 0x1234> <rd 4>\n# комментарий\n")
         XCTAssertTrue(cfg.isComplete)
-        XCTAssertTrue(cfg.raw.contains("I1 = <b 0x1234> = opaque"))
+        XCTAssertTrue(cfg.raw.contains("I1 = <b 0x1234> <rd 4>"))
         XCTAssertEqual(AWGConfig.parse(cfg.raw).raw, cfg.raw)
         let portable = "[Interface]\n" + base + "MTU=1280\n# комментарий\n[Peer]\nEndpoint=host:443\nAllowedIPs=0.0.0.0/0\n"
         XCTAssertEqual(AWGConfig.parse(portable).raw, portable)
@@ -286,5 +287,59 @@ final class ModelRegressionTests: XCTestCase {
         status.zapretRunning = true
         XCTAssertTrue(status.settled(for: .wan))
         XCTAssertFalse(status.settled(for: .direct))
+    }
+
+    func testAWGConfigRejectsCommandSubstitution() {
+        let evilPk = base.replacingOccurrences(of: "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=", with: "PrivateKey = $(reboot)") + "Endpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilPk).isComplete)
+
+        let evilI1 = base + "Endpoint=host:443\nI1 = $(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilI1).isComplete)
+    }
+
+    func testWiFiValidatorSpecialCharactersAndNewlines() {
+        // Accepts $, ", and ' in SSID and password
+        XCTAssertNil(WiFiValidator.problem(ssid: "My$Net'\"Work", key: "P@$$w0rd'\"123"))
+
+        // Rejects newlines in SSID
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\nNetwork", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\rNetwork", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+
+        // Rejects ASCII control characters in SSID
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\u{0007}Network", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\u{007F}Network", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+    }
+
+    func testLegacyURLTraversalProtection() {
+        XCTAssertNil(Keychain.legacyURL(for: ".."))
+        XCTAssertNil(Keychain.legacyURL(for: "."))
+        XCTAssertNil(Keychain.legacyURL(for: "../etc/passwd"))
+        XCTAssertNil(Keychain.legacyURL(for: "../../secret"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "192.168.1.1"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "router.lan"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "192.168.1.1:22"))
+    }
+
+    func testPinPresentedReturnsFalseWhenNoHostKeyPresented() {
+        let host = "audit-unpresented-\(UUID().uuidString).invalid"
+        UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+        Keychain.deletePinnedHostKey(for: host)
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
+
+        // Even if a host key is already pinned in Keychain, pinPresented must return false if no key was presented
+        Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedKeyForTestOnlyAAAA", for: host)
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
     }
 }

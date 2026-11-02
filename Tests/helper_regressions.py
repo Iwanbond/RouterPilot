@@ -86,6 +86,14 @@ elif name=='ip':
         sys.exit(0)
     if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
         sys.exit(0)
+elif name=='sysupgrade':
+    if '-b' in args:
+        idx=args.index('-b')
+        tar_path=Path(args[idx+1])
+        mode=tar_path.stat().st_mode & 0o777
+        (root/'backup_mode.txt').write_text(oct(mode))
+        tar_path.write_bytes(b'dummy-backup-archive-content')
+        sys.exit(0)
 '''
 
 
@@ -97,7 +105,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -172,7 +180,7 @@ class HelperTests(unittest.TestCase):
 
     def config(self,endpoint='vpn.example:443',extra=''):
         path=self.router/'secrets'/'test.conf'
-        path.write_text('PrivateKey = test-private\nPublicKey = test-public\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = '+endpoint+'\n'+extra)
+        path.write_text('PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = '+endpoint+'\n'+extra)
         return path
 
     def test_malicious_endpoints_rejected_before_mutation(self):
@@ -211,7 +219,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn("PRIMARY_EP='vpn.example'",self.routes.read_text())
 
     def test_optional_fields_export_and_reapply(self):
-        fields={'ContentPaddingAddition':'11','RekeyAfterTime':'120','RekeyTimeout':'7','RejectAfterTime':'240','KeepaliveTimeout':'30','MaxHandshakeAttempts':'12','I1':'<b 0x1234> = opaque'}
+        fields={'ContentPaddingAddition':'11','RekeyAfterTime':'120','RekeyTimeout':'7','RejectAfterTime':'240','KeepaliveTimeout':'30','MaxHandshakeAttempts':'12','I1':'<b 0x1234> <rd 4>'}
         self.run_helper('apply-key','awg0',str(self.config(extra=''.join(k+' = '+v+'\n' for k,v in fields.items()))))
         before=json.loads((self.root/'uci.json').read_text())
         self.run_helper('export-key','awg0','recovery')
@@ -370,6 +378,40 @@ class HelperTests(unittest.TestCase):
         # > 64 char string rejected
         res = self.run_helper('set-wifi', '0', stdin=f"key={'a' * 65}\n", ok=False)
         self.assertIn("password longer than 63 characters", res.stderr)
+
+    def test_apply_key_rejects_command_substitution_and_invalid_formats(self):
+        p1 = self.router / 'secrets' / 'evil_pk.conf'
+        p1.write_text('PrivateKey = $(reboot)\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = vpn.example:443\n')
+        self.run_helper('apply-key', 'awg0', str(p1), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p2 = self.config(extra='I1 = $(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p2), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+    def test_wifi_special_characters_stored_safely(self):
+        (self.root / 'uci.json').write_text(json.dumps({'wireless.radio0': 'wifi-device'}))
+        special_ssid = "My$Net'\"Work"
+        special_key = "P@$$w0rd'\"123"
+        res = self.run_helper('set-wifi', '0', stdin=f"ssid={special_ssid}\nkey={special_key}\n")
+        self.assertIn('ok', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('wireless.default_radio0.ssid'), special_ssid)
+        self.assertEqual(data.get('wireless.default_radio0.key'), special_key)
+
+    def test_set_block_rejects_invalid_ipv4(self):
+        for bad_ip in ('999.999.999.999', '....', '1.2.3.4.5', '1.2.3', '1.2..3', ''):
+            with self.subTest(bad_ip=bad_ip):
+                res = self.run_helper('set-block', bad_ip, '-', 'on', ok=False)
+                self.assertIn('bad ip', res.stderr)
+
+    def test_backup_creates_archive_with_0600_permissions(self):
+        res = self.run_helper('backup')
+        self.assertTrue((self.root / 'backup_mode.txt').exists())
+        mode_str = (self.root / 'backup_mode.txt').read_text().strip()
+        self.assertEqual(mode_str, '0o600')
+        content = base64.b64decode(res.stdout.strip())
+        self.assertEqual(content, b'dummy-backup-archive-content')
 
 
 if __name__=='__main__':

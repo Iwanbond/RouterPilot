@@ -193,6 +193,7 @@ public enum WiFiValidator {
     public static func problem(ssid: String, key: String) -> String? {
         if ssid.trimmingCharacters(in: .whitespaces).isEmpty { return "Название не может быть пустым." }
         if ssid.utf8.count > 32 { return "Название сети не может превышать 32 байта (в UTF-8)." }
+        if ssid.contains(where: { $0.isNewline || ($0.isASCII && ($0.asciiValue! < 0x20 || $0.asciiValue! == 0x7F)) }) { return "Название сети не может содержать управляющие символы и переводы строк." }
         let isPrintableASCII = key.allSatisfy { $0.isASCII && $0.asciiValue! >= 0x20 && $0.asciiValue! <= 0x7E }
         let is64Hex = key.count == 64 && key.allSatisfy { $0.isHexDigit }
         if !isPrintableASCII {

@@ -16,23 +16,19 @@ public enum Keychain {
     nonisolated(unsafe) public static var secItemCopyMatchingOverride: (@Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
     nonisolated(unsafe) public static var secItemUpdateOverride: (@Sendable (CFDictionary, CFDictionary) -> OSStatus)?
     nonisolated(unsafe) public static var secItemDeleteOverride: (@Sendable (CFDictionary) -> OSStatus)?
-    #if os(macOS)
     nonisolated(unsafe) public static var legacyPasswordsDirOverride: URL?
     public static var legacyDir: URL {
         legacyPasswordsDirOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("RouterPilot", isDirectory: true)
             .appendingPathComponent("passwords", isDirectory: true)
     }
-    #endif
 
     public static func resetTestingOverrides() {
         secItemAddOverride = nil
         secItemCopyMatchingOverride = nil
         secItemUpdateOverride = nil
         secItemDeleteOverride = nil
-        #if os(macOS)
         legacyPasswordsDirOverride = nil
-        #endif
     }
 
     // MARK: - Passwords
@@ -46,7 +42,7 @@ public enum Keychain {
             return pw
         }
         #if os(macOS)
-        let legacy = legacyURL(for: host)
+        guard let legacy = legacyURL(for: host) else { return nil }
         guard let data = try? Data(contentsOf: legacy), !data.isEmpty,
               let password = String(data: data, encoding: .utf8) else { return nil }
         save(password, for: host)
@@ -278,14 +274,19 @@ public enum Keychain {
         ]
     }
 
-    #if os(macOS)
-    private static func legacyURL(for host: String) -> URL {
-        let safe = host.replacingOccurrences(of: "/", with: "_")
-        return legacyDir.appendingPathComponent(safe)
+    public static func legacyURL(for host: String) -> URL? {
+        guard !host.contains("/"), !host.contains("\\") else { return nil }
+        let filtered = host.filter { c in
+            c.isASCII && (c.isLetter || c.isNumber || c == "." || c == ":" || c == "_" || c == "-")
+        }
+        guard !filtered.isEmpty, filtered != ".", filtered != "..", !filtered.contains("..") else { return nil }
+        guard filtered == host else { return nil }
+        return legacyDir.appendingPathComponent(filtered)
     }
 
+    #if os(macOS)
     private static func removeLegacyFile(for host: String) {
-        let fileURL = legacyURL(for: host)
+        guard let fileURL = legacyURL(for: host) else { return }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
         do {
             try FileManager.default.removeItem(at: fileURL)

@@ -80,6 +80,19 @@ valid_mac() {
 	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
 }
 
+valid_ipv4() {
+	case "$1" in ""|*.*.*.*.*|*..*) return 1 ;; esac
+	oifs=$IFS; IFS=.
+	set -- $1
+	IFS=$oifs
+	[ $# -eq 4 ] || return 1
+	for oct in "$1" "$2" "$3" "$4"; do
+		case "$oct" in ""|*[!0-9]*) return 1 ;; esac
+		[ "$oct" -ge 0 ] 2>/dev/null && [ "$oct" -le 255 ] 2>/dev/null || return 1
+	done
+	return 0
+}
+
 # Unicast mDNS reverse lookup: a one-shot PTR query sent straight to each
 # device's port 5353 (RFC 6762 5.5), so no multicast and no mDNS daemon on the
 # router. Prints "ip name" for every device that answers within 0.8 s.
@@ -472,7 +485,14 @@ devinfo_refresh() {
 # Match AWGConfig: LF/CRLF, ASCII space/tab around '=', exact recognized keys.
 parse_awg() {
 	LC_ALL=C awk '
-		BEGIN { n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " "); for(i=1;i<=n;i++) known[order[i]]=1 }
+		BEGIN {
+			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
+			for(i=1;i<=n;i++) known[order[i]]=1
+			split("PrivateKey PublicKey PresharedKey", keys, " ")
+			for(i in keys) is_key[keys[i]]=1
+			split("Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", nums, " ")
+			for(i in nums) is_num[nums[i]]=1
+		}
 		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
 		  if (line ~ /^[#;]/) next
 		  eq=index(line,"="); if (!eq) next
@@ -480,6 +500,27 @@ parse_awg() {
 		  if (!(k in known)) next
 		  v=substr(line,eq+1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
 		  if (v ~ /[^ -~]/ || k in seen) { bad=1; next }
+		  fmt_ok=1
+		  if (k in is_key) {
+		    if (v !~ /^[A-Za-z0-9+\/=]+$/) fmt_ok=0
+		  } else if (k in is_num) {
+		    if (v !~ /^[0-9]+$/) fmt_ok=0
+		  } else if (k == "ContentPaddingAddition") {
+		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
+		  } else if (k == "HeaderProtectionKey") {
+		    if (v !~ /^([0-9]+|0x[0-9a-fA-F]+)$/) fmt_ok=0
+		  } else if (k == "I1") {
+		    if (v !~ /^([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])([ ]+([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>]))*$/) fmt_ok=0
+		  } else if (k == "Address") {
+		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
+		  } else if (k == "Endpoint") {
+		    if (v !~ /^[A-Za-z0-9.:-]+$/) fmt_ok=0
+		  }
+		  if (!fmt_ok) {
+		    printf "invalid format for %s\n", k > "/dev/stderr"
+		    bad=1
+		    next
+		  }
 		  seen[k]=1; values[k]=v
 		}
 		END { if (bad) exit 1; for(i=1;i<=n;i++) if(order[i] in seen) printf "%s\t%s\n", order[i], values[order[i]] }
@@ -489,6 +530,12 @@ parse_awg() {
 # CFG is an immutable parsed snapshot, not another read of the input file.
 kv() {
 	printf '%s\n' "$CFG" | awk -F'\t' -v key="$1" '$1 == key {sub(/^[^\t]*\t/, ""); print; exit}'
+}
+
+uci_set_safe() {
+	# $1: option path, $2: value
+	local esc=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
+	eval "uci set $1='$esc'"
 }
 
 valid_endpoint() {
@@ -1593,7 +1640,7 @@ set-block)
 	# set-block <ip> <mac|-> on|off. Blocks by MAC; by IP only when the MAC
 	# is unknown. Turning it on or off also clears an older IP entry.
 	ip=$1; mac=$(echo "$2" | tr 'A-F' 'a-f'); mode=$3
-	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	valid_ipv4 "$ip" || { echo "bad ip" >&2; exit 1; }
 	[ "$mac" = "-" ] && mac=""
 	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
 	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
@@ -1649,7 +1696,7 @@ migrate-block)
 set-name)
 	# set-name <ip> <mac> <name>: static lease with a readable name.
 	ip=$1; mac=$2; name=$3
-	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	valid_ipv4 "$ip" || { echo "bad ip" >&2; exit 1; }
 	case "$mac" in *[!0-9a-fA-F:]*|"") echo "bad mac" >&2; exit 1 ;; esac
 	case "$name" in *[!A-Za-z0-9-]*|"") echo "name: latin letters, digits and dash only" >&2; exit 1 ;; esac
 	i=0; found=""
@@ -1694,7 +1741,7 @@ forget-device)
 	mac=$(echo "$1" | tr 'A-F' 'a-f'); ip=$2
 	[ "$mac" = "-" ] && mac=""
 	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
-	case "$ip" in *[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;; esac
+	valid_ipv4 "$ip" || { echo "bad ip" >&2; exit 1; }
 	if grep -qxF "$ip" $BLOCK_LIST 2>/dev/null || { [ -n "$mac" ] && grep -qxF "$mac" $BLOCK_MACS 2>/dev/null; }; then
 		echo "device is blocked: turn its internet back on first" >&2; exit 1
 	fi
@@ -1751,9 +1798,7 @@ set-bypass)
 	ip=$1
 	mode=$2
 	F=/etc/hotplug.d/iface/30-pc-bypass
-	case "$ip" in
-		*[!0-9.]*|"") echo "bad ip" >&2; exit 1 ;;
-	esac
+	valid_ipv4 "$ip" || { echo "bad ip" >&2; exit 1; }
 	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
 	[ -f "$F" ] || { echo "bypass file missing" >&2; exit 1; }
 	grep -q '^BYPASS_IPS="' "$F" || { echo "BYPASS_IPS line missing" >&2; exit 1; }
@@ -1867,7 +1912,7 @@ set-dns)
 		k=${line%%=*}; v=${line#*=}
 		v=$(echo "$v" | tr -s ' ,' '  ' | sed 's/^ *//; s/ *$//')
 		for ip in $v; do
-			case "$ip" in *[!0-9.]*|"") echo "bad address: $ip" >&2; exit 1 ;; esac
+			valid_ipv4 "$ip" || { echo "bad address: $ip" >&2; exit 1; }
 		done
 		case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
 	done
@@ -1936,38 +1981,38 @@ apply-key)
 	uci export network > /root/pilot-backups/network-$(date +%Y%m%d-%H%M%S).uci
 	uci set network.$IF=interface
 	uci set network.$IF.proto="amneziawg"
-	uci set network.$IF.private_key="$(kv PrivateKey)"
+	uci_set_safe "network.$IF.private_key" "$(kv PrivateKey)"
 	uci set network.$IF.mtu="1280"
 	uci set network.$IF.nohostroute="1"
-	uci set network.$IF.addresses="$ADDR"
-	uci set network.$IF.awg_jc="$(kv Jc)"
-	uci set network.$IF.awg_jmin="$(kv Jmin)"
-	uci set network.$IF.awg_jmax="$(kv Jmax)"
-	uci set network.$IF.awg_s1="$(kv S1)"
-	uci set network.$IF.awg_s2="$(kv S2)"
-	uci set network.$IF.awg_s3="$(kv S3)"
-	uci set network.$IF.awg_s4="$(kv S4)"
-	uci set network.$IF.awg_h1="$(kv H1)"
-	uci set network.$IF.awg_h2="$(kv H2)"
-	uci set network.$IF.awg_h3="$(kv H3)"
-	uci set network.$IF.awg_h4="$(kv H4)"
+	uci_set_safe "network.$IF.addresses" "$ADDR"
+	uci_set_safe "network.$IF.awg_jc" "$(kv Jc)"
+	uci_set_safe "network.$IF.awg_jmin" "$(kv Jmin)"
+	uci_set_safe "network.$IF.awg_jmax" "$(kv Jmax)"
+	uci_set_safe "network.$IF.awg_s1" "$(kv S1)"
+	uci_set_safe "network.$IF.awg_s2" "$(kv S2)"
+	uci_set_safe "network.$IF.awg_s3" "$(kv S3)"
+	uci_set_safe "network.$IF.awg_s4" "$(kv S4)"
+	uci_set_safe "network.$IF.awg_h1" "$(kv H1)"
+	uci_set_safe "network.$IF.awg_h2" "$(kv H2)"
+	uci_set_safe "network.$IF.awg_h3" "$(kv H3)"
+	uci_set_safe "network.$IF.awg_h4" "$(kv H4)"
 	I1=$(kv I1)
-	if [ -n "$I1" ]; then uci set network.$IF.awg_i1="$I1"; else uci -q delete network.$IF.awg_i1; fi
+	if [ -n "$I1" ]; then uci_set_safe "network.$IF.awg_i1" "$I1"; else uci -q delete network.$IF.awg_i1; fi
 	HPK=$(kv HeaderProtectionKey)
-	if [ -n "$HPK" ]; then uci set network.$IF.awg_header_protection_key="$HPK"; else uci -q delete network.$IF.awg_header_protection_key; fi
-	uci set network.$IF.awg_content_padding_addition="$(kv ContentPaddingAddition)"
-	uci set network.$IF.awg_rekey_after_time="$(kv RekeyAfterTime)"
-	uci set network.$IF.awg_rekey_timeout="$(kv RekeyTimeout)"
-	uci set network.$IF.awg_reject_after_time="$(kv RejectAfterTime)"
-	uci set network.$IF.awg_keepalive_timeout="$(kv KeepaliveTimeout)"
-	uci set network.$IF.awg_max_handshake_attempts="$(kv MaxHandshakeAttempts)"
+	if [ -n "$HPK" ]; then uci_set_safe "network.$IF.awg_header_protection_key" "$HPK"; else uci -q delete network.$IF.awg_header_protection_key; fi
+	uci_set_safe "network.$IF.awg_content_padding_addition" "$(kv ContentPaddingAddition)"
+	uci_set_safe "network.$IF.awg_rekey_after_time" "$(kv RekeyAfterTime)"
+	uci_set_safe "network.$IF.awg_rekey_timeout" "$(kv RekeyTimeout)"
+	uci_set_safe "network.$IF.awg_reject_after_time" "$(kv RejectAfterTime)"
+	uci_set_safe "network.$IF.awg_keepalive_timeout" "$(kv KeepaliveTimeout)"
+	uci_set_safe "network.$IF.awg_max_handshake_attempts" "$(kv MaxHandshakeAttempts)"
 	uci set network.${IF}_peer=amneziawg_$IF
-	uci set network.${IF}_peer.public_key="$(kv PublicKey)"
+	uci_set_safe "network.${IF}_peer.public_key" "$(kv PublicKey)"
 	PSK=$(kv PresharedKey)
-	if [ -n "$PSK" ]; then uci set network.${IF}_peer.preshared_key="$PSK"; else uci -q delete network.${IF}_peer.preshared_key; fi
-	uci set network.${IF}_peer.endpoint_host="$EP_HOST"
-	uci set network.${IF}_peer.endpoint_port="$EP_PORT"
-	uci set network.${IF}_peer.persistent_keepalive="$(kv PersistentKeepalive)"
+	if [ -n "$PSK" ]; then uci_set_safe "network.${IF}_peer.preshared_key" "$PSK"; else uci -q delete network.${IF}_peer.preshared_key; fi
+	uci_set_safe "network.${IF}_peer.endpoint_host" "$EP_HOST"
+	uci_set_safe "network.${IF}_peer.endpoint_port" "$EP_PORT"
+	uci_set_safe "network.${IF}_peer.persistent_keepalive" "$(kv PersistentKeepalive)"
 	uci set network.${IF}_peer.route_allowed_ips="0"
 	uci set network.${IF}_peer.allowed_ips="0.0.0.0/0"
 	uci commit network
@@ -2024,10 +2069,10 @@ export-key)
 		echo "PrivateKey = $(uci -q get network.$IF.private_key)"
 		echo "Address = $(uci -q get network.$IF.addresses)"
 		echo "Jc = $(uci -q get network.$IF.awg_jc)"
-		echo "Jmin = $(uci -q get network.$IF.awg_jmin)"
-		echo "Jmax = $(uci -q get network.$IF.awg_jmax)"
-		for n in 1 2 3 4; do echo "S$n = $(uci -q get network.$IF.awg_s$n)"; done
-		for n in 1 2 3 4; do echo "H$n = $(uci -q get network.$IF.awg_h$n)"; done
+		v=$(uci -q get network.$IF.awg_jmin); [ -n "$v" ] && echo "Jmin = $v"
+		v=$(uci -q get network.$IF.awg_jmax); [ -n "$v" ] && echo "Jmax = $v"
+		for n in 1 2 3 4; do v=$(uci -q get network.$IF.awg_s$n); [ -n "$v" ] && echo "S$n = $v"; done
+		for n in 1 2 3 4; do v=$(uci -q get network.$IF.awg_h$n); [ -n "$v" ] && echo "H$n = $v"; done
 		i1=$(uci -q get network.$IF.awg_i1); [ -n "$i1" ] && echo "I1 = $i1"
 		hp=$(uci -q get network.$IF.awg_header_protection_key); [ -n "$hp" ] && echo "HeaderProtectionKey = $hp"
 		for field in ContentPaddingAddition:content_padding_addition RekeyAfterTime:rekey_after_time RekeyTimeout:rekey_timeout RejectAfterTime:reject_after_time KeepaliveTimeout:keepalive_timeout MaxHandshakeAttempts:max_handshake_attempts; do
@@ -2432,10 +2477,23 @@ diag)
 
 backup)
 	# Full settings archive (sysupgrade -b), base64 so it survives the text channel.
-	f=/tmp/pilot-backup-$$.tar.gz
-	sysupgrade -b $f >/dev/null 2>&1 || { echo "sysupgrade -b failed" >&2; exit 1; }
-	base64 $f
-	rm -f $f
+	old_umask=$(umask)
+	umask 077
+	f=$(mktemp /tmp/pilot-backup.XXXXXX.tar.gz 2>/dev/null || mktemp /tmp/pilot-backup.XXXXXX)
+	if [ -z "$f" ]; then
+		umask "$old_umask"
+		echo "failed to create temporary file" >&2
+		exit 1
+	fi
+	if ! sysupgrade -b "$f" >/dev/null 2>&1; then
+		rm -f "$f"
+		umask "$old_umask"
+		echo "sysupgrade -b failed" >&2
+		exit 1
+	fi
+	base64 < "$f" 2>/dev/null || base64 "$f"
+	rm -f "$f"
+	umask "$old_umask"
 	;;
 
 update-zapret)
@@ -2618,8 +2676,11 @@ set-wifi)
 	[ -n "$(uci -q get wireless.radio$r)" ] || { echo "radio$r not found" >&2; exit 1; }
 	W_ON=""; W_SSID=""; W_KEY=""; HAS_SSID=0; HAS_KEY=0
 	W_CH=""; W_HT=""; W_HID=""; W_ENC=""; W_TX=""; HAS_TX=0
+	CR=$(printf '\r')
+	NL='
+'
 	while IFS= read -r line; do
-		line=$(echo "$line" | tr -d '\r')
+		case "$line" in *$CR) line=${line%$CR} ;; esac
 		k=${line%%=*}
 		v=${line#*=}
 		case "$k" in
@@ -2635,10 +2696,12 @@ set-wifi)
 	done
 	# Validate everything before touching uci, so a bad value leaves nothing staged.
 	if [ "$HAS_SSID" = 1 ]; then
+		case "$W_SSID" in *"$NL"*|*"$CR"*) echo "ssid contains newlines" >&2; exit 1 ;; esac
 		[ -n "$W_SSID" ] || { echo "ssid is empty" >&2; exit 1; }
 		[ ${#W_SSID} -le 32 ] || { echo "ssid longer than 32 characters" >&2; exit 1; }
 	fi
 	if [ "$HAS_KEY" = 1 ]; then
+		case "$W_KEY" in *"$NL"*|*"$CR"*) echo "password contains newlines" >&2; exit 1 ;; esac
 		if [ ${#W_KEY} -eq 64 ]; then
 			case "$W_KEY" in *[!0-9a-fA-F]*) echo "64-character key must be hexadecimal" >&2; exit 1 ;; esac
 		else
@@ -2655,8 +2718,14 @@ set-wifi)
 		1) uci set wireless.radio$r.disabled=0 ;;
 		0) uci set wireless.radio$r.disabled=1 ;;
 	esac
-	[ "$HAS_SSID" = 1 ] && uci set wireless.default_radio$r.ssid="$W_SSID"
-	[ "$HAS_KEY" = 1 ] && uci set wireless.default_radio$r.key="$W_KEY"
+	if [ "$HAS_SSID" = 1 ]; then
+		esc_ssid=$(printf '%s' "$W_SSID" | sed "s/'/'\\\\''/g")
+		eval "uci set wireless.default_radio$r.ssid='$esc_ssid'"
+	fi
+	if [ "$HAS_KEY" = 1 ]; then
+		esc_key=$(printf '%s' "$W_KEY" | sed "s/'/'\\\\''/g")
+		eval "uci set wireless.default_radio$r.key='$esc_key'"
+	fi
 	[ -n "$W_CH" ] && uci set wireless.radio$r.channel="$W_CH"
 	[ -n "$W_HT" ] && uci set wireless.radio$r.htmode="$W_HT"
 	if [ "$W_HID" = 1 ]; then uci set wireless.default_radio$r.hidden=1; elif [ "$W_HID" = 0 ]; then uci -q delete wireless.default_radio$r.hidden; fi
