@@ -233,9 +233,9 @@ struct RouterStatus {
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
         s.dnsServers = (kv["dns"] ?? "").split(separator: " ").map(String.init)
         s.exitIP = kv["exit_ip"] ?? ""
-        s.ruReachable = kv["ru_probe"] == "1" || kv["probe_ru"] == "1"
         if let age = Int(kv["probe_age"] ?? "") { s.probeAge = age }
         if let stamp = Int(kv["probe_mtime"] ?? "") { s.probeMtime = stamp }
+        s.ruReachable = kv["ru_probe"] == "1" || (s.isProbeFresh && kv["probe_ru"] == "1")
         if let ru = kv["probe_ru"], !ru.isEmpty { s.probeRUOK = ru == "1" }
         if let addr = kv["probe_ru_addr"], !addr.isEmpty { s.probeRUAddress = addr }
         s.probeTunnel = kv["probe_tunnel"] ?? ""

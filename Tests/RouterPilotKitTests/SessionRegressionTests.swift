@@ -1778,4 +1778,38 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(coldService.explicitlyDisconnected)
         XCTAssertGreaterThan(commandCalls, commandsBeforeStart, "Manual connect() must establish connection")
     }
+
+    @MainActor
+    func testMergeHealthUpdatesRuReachable() async {
+        let service = RouterService()
+        var initial = RouterStatus()
+        initial.ruReachable = true
+        service.status = initial
+        XCTAssertEqual(service.status?.ruReachable, true)
+
+        // 1. Simulate health text where probe_ru=0 and verify mergeHealth updates status.ruReachable to false
+        let healthDown = "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=10\nprobe_ru=0\n"
+        service.mergeHealth(healthDown)
+        XCTAssertEqual(service.status?.ruReachable, false)
+
+        // 2. Simulate health text where probe_ru=1 with fresh probe and verify mergeHealth updates status.ruReachable to true
+        let healthUp = "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=10\nprobe_ru=1\n"
+        service.mergeHealth(healthUp)
+        XCTAssertEqual(service.status?.ruReachable, true)
+
+        // 3. Verify that when probe_age=300 (stale), ruReachable becomes false
+        let healthStale = "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=300\nprobe_ru=1\n"
+        service.mergeHealth(healthStale)
+        XCTAssertEqual(service.status?.ruReachable, false)
+
+        // Additional guard: missing probe_age must be treated as stale
+        let healthNoAge = "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_ru=1\n"
+        service.mergeHealth(healthNoAge)
+        XCTAssertEqual(service.status?.ruReachable, false)
+
+        // Additional guard: direct ping ru_probe=1 is fresh without probe_age
+        let healthRuProbe = "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nru_probe=1\n"
+        service.mergeHealth(healthRuProbe)
+        XCTAssertEqual(service.status?.ruReachable, true)
+    }
 }

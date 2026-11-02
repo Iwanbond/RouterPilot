@@ -1033,7 +1033,7 @@ public final class RouterService {
         return connection == .connected && healthFailures <= before
     }
 
-    private func mergeHealth(_ text: String) {
+    func mergeHealth(_ text: String) {
         let h = RouterStatus.parse(text)
         if status == nil {
             status = h
@@ -1044,6 +1044,7 @@ public final class RouterService {
             status?.defaultDevice = h.defaultDevice
             status?.watchdogRunning = h.watchdogRunning
             status?.zapretRunning = h.zapretRunning
+            status?.ruReachable = h.ruReachable
             status?.probeAge = h.probeAge
             status?.probeMtime = h.probeMtime
             status?.probeRUOK = h.probeRUOK

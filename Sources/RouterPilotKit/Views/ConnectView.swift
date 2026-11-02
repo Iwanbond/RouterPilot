@@ -176,6 +176,15 @@ public struct ConnectView: View {
                 passwordField = new ?? ""
             }
         }
+        .onChange(of: hostStatus) { _, newStatus in
+            if newStatus == .verified {
+                if passwordField.isEmpty && service.rememberPassword {
+                    passwordField = Keychain.password(for: currentHost) ?? ""
+                }
+            } else {
+                passwordField = ""
+            }
+        }
     }
 
     #if os(iOS)
