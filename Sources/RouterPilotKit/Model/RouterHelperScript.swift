@@ -2639,8 +2639,12 @@ set-wifi)
 		[ ${#W_SSID} -le 32 ] || { echo "ssid longer than 32 characters" >&2; exit 1; }
 	fi
 	if [ "$HAS_KEY" = 1 ]; then
-		[ ${#W_KEY} -ge 8 ] || { echo "password shorter than 8 characters" >&2; exit 1; }
-		[ ${#W_KEY} -le 63 ] || { echo "password longer than 63 characters" >&2; exit 1; }
+		if [ ${#W_KEY} -eq 64 ]; then
+			case "$W_KEY" in *[!0-9a-fA-F]*) echo "64-character key must be hexadecimal" >&2; exit 1 ;; esac
+		else
+			[ ${#W_KEY} -ge 8 ] || { echo "password shorter than 8 characters" >&2; exit 1; }
+			[ ${#W_KEY} -le 63 ] || { echo "password longer than 63 characters" >&2; exit 1; }
+		fi
 	fi
 	case "$W_CH" in ""|auto) ;; *[!0-9]*) echo "bad channel" >&2; exit 1 ;; esac
 	case "$W_HT" in ""|HT20|HT40|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160) ;; *) echo "bad channel width" >&2; exit 1 ;; esac

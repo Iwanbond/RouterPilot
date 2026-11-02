@@ -347,6 +347,30 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('10.8.0.2', result2.stdout)
         self.assertNotIn('8.8.8.8', result2.stdout)
 
+    def test_set_wifi_accepts_64_hex_psk_and_rejects_invalid(self):
+        (self.root / 'uci.json').write_text(json.dumps({'wireless.radio0': 'wifi-device'}))
+
+        # 64-hex string accepted
+        hex_64 = "0123456789abcdef" * 4
+        res = self.run_helper('set-wifi', '0', stdin=f"key={hex_64}\n")
+        self.assertIn('ok', res.stdout)
+
+        # Standard 8-63 passphrase accepted
+        res = self.run_helper('set-wifi', '0', stdin="key=ValidPassphrase123\n")
+        self.assertIn('ok', res.stdout)
+
+        # 64-char non-hex string rejected
+        res = self.run_helper('set-wifi', '0', stdin=f"key={'g' * 64}\n", ok=False)
+        self.assertIn("64-character key must be hexadecimal", res.stderr)
+
+        # < 8 char string rejected
+        res = self.run_helper('set-wifi', '0', stdin="key=short\n", ok=False)
+        self.assertIn("password shorter than 8 characters", res.stderr)
+
+        # > 64 char string rejected
+        res = self.run_helper('set-wifi', '0', stdin=f"key={'a' * 65}\n", ok=False)
+        self.assertIn("password longer than 63 characters", res.stderr)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
