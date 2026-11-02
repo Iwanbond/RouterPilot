@@ -1027,6 +1027,32 @@ final class SessionRegressionTests: XCTestCase {
         // File whose keychain write failed should be retained
         XCTAssertTrue(FileManager.default.fileExists(atPath: failURL.path))
     }
+
+    func testLegacyPasswordFileRetainedWhenPasswordLookupKeychainMigrationFails() {
+        let host = "legacy-lookup-fail-\(UUID().uuidString).invalid"
+        let legacyDir = Keychain.legacyDir
+        let fileURL = legacyDir.appendingPathComponent(host)
+        try? FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        try? "retainedLookupP@ss".data(using: .utf8)?.write(to: fileURL)
+
+        defer {
+            MockKeychainStorage.shared.install()
+            try? FileManager.default.removeItem(at: fileURL)
+            Keychain.delete(for: host)
+        }
+
+        // Force Keychain writes to fail
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemAddOverride = { _ in errSecMissingEntitlement }
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertEqual(Keychain.password(for: host), "retainedLookupP@ss")
+        // Legacy file must be retained because Keychain write failed
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        // Subsequent lookup still succeeds from retained legacy file
+        XCTAssertEqual(Keychain.password(for: host), "retainedLookupP@ss")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+    }
     #endif
 
     func testWiFiSSIDAndKeyValidation() {

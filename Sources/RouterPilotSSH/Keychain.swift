@@ -50,7 +50,6 @@ public enum Keychain {
         guard let data = try? Data(contentsOf: legacy), !data.isEmpty,
               let password = String(data: data, encoding: .utf8) else { return nil }
         save(password, for: host)
-        removeLegacyFile(for: host)
         return password
         #else
         return nil
