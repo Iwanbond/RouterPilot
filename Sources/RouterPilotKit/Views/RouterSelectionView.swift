@@ -68,8 +68,80 @@ public struct RouterSelectionView: View {
                             }
                             .padding(.vertical, 6)
                         }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            service.selectRouter(r.host)
+                        })
                         .buttonStyle(.plain)
                         Divider()
+                    }
+                }
+
+                if !service.knownHosts.isEmpty {
+                    Card(title: "Ранее использованные роутеры") {
+                        ForEach(service.knownHosts, id: \.self) { h in
+                            let discoveredRouter = service.discovered.first(where: { $0.host == h })
+                            let isOpenWrt = discoveredRouter?.isOpenWrt == true
+                            let isOnline = service.discovered.contains(where: { $0.host == h })
+                            HStack(spacing: 8) {
+                                NavigationLink(destination: ConnectView(initialHost: h)) {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: isOpenWrt ? "wifi.router.fill" : "network")
+                                            .font(.title2)
+                                            .foregroundStyle(isOpenWrt ? Color.accentColor : (isOnline ? .primary : .secondary))
+                                            .frame(width: 32)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            HStack(spacing: 6) {
+                                                Text(h)
+                                                    .font(.body.weight(.semibold).monospaced())
+                                                    .foregroundStyle(.primary)
+                                                if isOpenWrt {
+                                                    Text("OpenWrt")
+                                                        .font(.caption2.weight(.bold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.green.opacity(0.15), in: Capsule())
+                                                        .foregroundStyle(.green)
+                                                } else if isOnline {
+                                                    Text("В сети")
+                                                        .font(.caption2.weight(.bold))
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(Color.blue.opacity(0.15), in: Capsule())
+                                                        .foregroundStyle(.blue)
+                                                }
+                                            }
+                                            if let label = discoveredRouter?.label, !label.isEmpty {
+                                                Text(label)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.vertical, 6)
+                                    .contentShape(Rectangle())
+                                }
+                                .simultaneousGesture(TapGesture().onEnded {
+                                    service.selectRouter(h)
+                                })
+                                .buttonStyle(.plain)
+
+                                Button(role: .destructive) {
+                                    service.removeKnownHost(h)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Удалить из истории")
+                                .accessibilityIdentifier("routerSelection.removeKnownHost.\(h)")
+                            }
+                            Divider()
+                        }
                     }
                 }
 
@@ -87,6 +159,9 @@ public struct RouterSelectionView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .simultaneousGesture(TapGesture().onEnded {
+                                service.selectRouter(manualHost.trimmingCharacters(in: .whitespaces))
+                            })
                         }
                     }
                 }

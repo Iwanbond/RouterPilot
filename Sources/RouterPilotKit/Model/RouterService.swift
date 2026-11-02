@@ -37,8 +37,9 @@ public final class RouterService {
     nonisolated(unsafe) public static var defaultDefaults: UserDefaults = .standard
     public var defaults: UserDefaults
 
-    var host: String {
+    public var host: String {
         didSet {
+            recordKnownHost(host)
             if host != oldValue {
                 invalidateSession()
                 SSHSessionPool.shared.drop(host: oldValue)
@@ -49,6 +50,51 @@ public final class RouterService {
             }
             defaults.set(host, forKey: "routerHost")
         }
+    }
+    public var knownHosts: [String] {
+        get { defaults.stringArray(forKey: "knownRouterHosts") ?? [] }
+        set { defaults.set(newValue, forKey: "knownRouterHosts") }
+    }
+    #if os(macOS)
+    public var localNetworkAccessGranted: Bool {
+        get { true }
+        set {}
+    }
+    #else
+    public var localNetworkAccessGranted: Bool {
+        get { defaults.bool(forKey: "localNetworkAccessGranted") }
+        set { defaults.set(newValue, forKey: "localNetworkAccessGranted") }
+    }
+    #endif
+    private var probingHosts = Set<String>()
+
+    public func recordKnownHost(_ h: String) {
+        let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var list = knownHosts.filter { $0 != trimmed }
+        list.insert(trimmed, at: 0)
+        if list.count > 10 {
+            list = Array(list.prefix(10))
+        }
+        knownHosts = list
+    }
+
+    public func selectRouter(_ targetHost: String) {
+        let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        self.host = trimmed
+        hostKeyProbeRevision += 1
+    }
+
+    public func removeKnownHost(_ h: String) {
+        let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
+        var list = knownHosts
+        list.removeAll { $0 == trimmed || $0 == h }
+        knownHosts = list
+    }
+
+    public func isProbingHostKey(for targetHost: String? = nil) -> Bool {
+        probingHosts.contains((targetHost ?? host).trimmingCharacters(in: .whitespaces))
     }
     var connection: ConnectionState = .disconnected
     var isConnectionFailed: Bool {
@@ -155,6 +201,7 @@ public final class RouterService {
         set { explicitlyDisconnected = newValue }
     }
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
+    @ObservationIgnored var probeHostKeyRunner: ((String) async -> String?)?
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
         let destination = host
@@ -369,7 +416,7 @@ public final class RouterService {
 
     /// The user compared the fingerprint and trusts this exact key.
     /// The saved administrator password is dropped; they type it again.
-    func trustPresentedHostKey(for targetHost: String? = nil) {
+    public func trustPresentedHostKey(for targetHost: String? = nil) {
         let h = targetHost ?? host
         guard SSHSessionPool.pinPresentedHostKey(host: h) else { return }
         Keychain.delete(for: h)
@@ -382,19 +429,50 @@ public final class RouterService {
         note(.info, "Ключ роутера \(h) подтверждён", "введите пароль администратора")
     }
 
+    /// Forgets any pinned or presented host key and cached credentials for the router.
+    public func forgetHostKey(for targetHost: String? = nil) {
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return }
+        SSHSessionPool.forgetHostKey(host: h)
+        Keychain.delete(for: h)
+        password = nil
+        needsPassword = true
+        hostKeyChanged = false
+        hostKeyDiffers = false
+        hostKeyProbeRevision += 1
+    }
+
     /// Queries the router's SSH port to learn its host key before the user enters a password.
-    func probeHostKey(for targetHost: String) async {
+    public func probeHostKey(for targetHost: String, force: Bool = true) async {
         guard !Task.isCancelled else { return }
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        if isProbingHostKey(for: h) { return }
+
+        probingHosts.insert(h)
         defer {
+            probingHosts.remove(h)
             hostKeyProbeRevision += 1
         }
-        if SSHSessionPool.presentedHostKey(host: h) != nil { return }
-        guard commandRunner == nil else { return }
+
+        if force {
+            SSHSessionPool.clearPresentedHostKey(host: h)
+            hostKeyProbeRevision += 1
+        }
+
         self.host = h
+        if let probeHostKeyRunner {
+            if let presentedKey = await probeHostKeyRunner(h) {
+                recordPresentedHostKey(presentedKey, for: h)
+                localNetworkAccessGranted = true
+            }
+            return
+        }
         guard !Task.isCancelled else { return }
         _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false)
+        if SSHSessionPool.presentedHostKey(host: h) != nil {
+            localNetworkAccessGranted = true
+        }
     }
 
     /// Records a presented host key (e.g. from probe or test seam) and triggers state update.
@@ -468,8 +546,8 @@ public final class RouterService {
         _ = hostKeyProbeRevision
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return .awaitingResponse }
+        if isProbingHostKey(for: h) { return .awaitingResponse }
         if connection == .connected && h == host { return .verified }
-        if hostKeyVerdict(for: h) == .matches { return .verified }
 
         guard let pr = presentedHostKey(for: h) else {
             return .awaitingResponse
@@ -586,6 +664,7 @@ public final class RouterService {
             hostKeyChanged = false
             hostKeyDiffers = false
             connection = .connected
+            localNetworkAccessGranted = true
             lastActiveAt = Date()
             note(.info, "Подключено к \(host)", "вход по паролю, помощник pilot.sh обновлён")
             // iPhone/iPad never put their product id into mDNS; tell the
@@ -852,10 +931,14 @@ public final class RouterService {
 
     // MARK: Discovery
 
-    func scan() async {
+    public func scan() async {
+        guard !isScanning else { return }
         isScanning = true
-        discovered = await RouterDiscovery.scan(extra: [host])
-        isScanning = false
+        defer { isScanning = false }
+        discovered = await RouterDiscovery.scan(extra: [host] + knownHosts)
+        if discovered.contains(where: { $0.sshOpen }) {
+            localNetworkAccessGranted = true
+        }
         note(.info, "Поиск роутера", discovered.isEmpty ? "ничего не найдено" : discovered.map(\.host).joined(separator: ", "))
     }
 
@@ -1993,11 +2076,15 @@ public final class RouterService {
 
     func friendly(_ err: String) -> String {
         let e = err.trimmingCharacters(in: .whitespacesAndNewlines)
-        if e.contains("No route to host") {
+        if e.contains("No route to host") || e.contains("timed out") || e.contains("Connection timed out") || e.contains("Operation timed out") {
             #if os(iOS)
-            return "Роутер не отвечает по адресу \(host). Проверьте, что iPhone подключён к Wi‑Fi роутера и что приложению разрешён доступ к локальной сети (Настройки → Конфиденциальность → Локальная сеть)."
+            if localNetworkAccessGranted {
+                return "Роутер \(host) недоступен. Проверьте, что роутер включён и iPhone подключён к его сети."
+            } else {
+                return "Роутер не отвечает по адресу \(host). Если при первом запуске не был выдан доступ к локальной сети, разрешите его: Настройки → Конфиденциальность → Локальная сеть."
+            }
             #else
-            return "Роутер не отвечает по адресу \(host). Проверьте, что Mac в сети роутера, и что к нему не подключены сразу два интерфейса в одной подсети."
+            return "Роутер \(host) недоступен. Проверьте, что роутер включён и Mac подключён к его сети."
             #endif
         }
         if e.contains("current password is wrong") {
@@ -2008,13 +2095,6 @@ public final class RouterService {
         }
         if e.contains("Permission denied") {
             return "Неверный пароль администратора."
-        }
-        if e.contains("timed out") || e.contains("Connection timed out") || e.contains("Operation timed out") {
-            #if os(iOS)
-            return "Роутер \(host) не ответил вовремя. Проверьте сеть и доступ: Настройки → RouterPilot → Локальная сеть."
-            #else
-            return "Роутер \(host) не ответил вовремя."
-            #endif
         }
         if e.contains("Connection refused") {
             return "На \(host) закрыт SSH (порт 22)."

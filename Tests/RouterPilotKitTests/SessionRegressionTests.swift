@@ -1286,4 +1286,364 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: targetURL), backupPayload2)
         XCTAssertEqual(try Data(contentsOf: targetURL2), backupPayload2)
     }
+
+    @MainActor
+    func testClearPresentedKeyAndHostKeyVerdictWithoutPresentedKey() {
+        let host = "host-key-verdict-\(UUID().uuidString).invalid"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.forgetHostKey(for: host)
+        }
+
+        let testKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIClearPresentedKeyTest12345678"
+        // Pin and approve the key
+        Keychain.savePinnedHostKey(testKey, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: host), testKey)
+
+        // With no presented key stored, verdict MUST be .unknown (not falling back to pinned)
+        SSHSessionPool.clearPresentedHostKey(host: host)
+        XCTAssertNil(SSHSessionPool.presentedHostKey(host: host))
+        XCTAssertEqual(HostKeyPin.verdict(host: host), .unknown)
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .unknown)
+
+        // Record presented key -> now matches
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(testKey, host: host), .matches)
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .matches)
+
+        // Clear presented key via SSHSessionPool
+        SSHSessionPool.clearPresentedHostKey(host: host)
+        XCTAssertNil(SSHSessionPool.presentedHostKey(host: host))
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .unknown)
+
+        // Record again, then forgetHostKey
+        SSHSessionPool.recordPresentedHostKey(testKey, host: host)
+        XCTAssertNotNil(SSHSessionPool.presentedHostKey(host: host))
+        SSHSessionPool.forgetHostKey(host: host)
+        XCTAssertNil(SSHSessionPool.presentedHostKey(host: host))
+        XCTAssertNil(SSHSessionPool.pinnedHostKey(host: host))
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+    }
+
+    @MainActor
+    func testKnownHostsHistoryAndRouterSelection() {
+        let suiteName = "test-known-hosts-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        XCTAssertEqual(service.knownHosts, [])
+
+        // Setting host triggers recordKnownHost
+        service.host = "  192.168.1.1  \n"
+        XCTAssertEqual(service.knownHosts, ["192.168.1.1"])
+
+        // Adding more hosts
+        service.recordKnownHost("192.168.2.1")
+        XCTAssertEqual(service.knownHosts, ["192.168.2.1", "192.168.1.1"])
+
+        // Recording existing host deduplicates and moves to front
+        service.recordKnownHost("  192.168.1.1  ")
+        XCTAssertEqual(service.knownHosts, ["192.168.1.1", "192.168.2.1"])
+
+        // Recording empty or whitespace ignored
+        service.recordKnownHost("   ")
+        XCTAssertEqual(service.knownHosts, ["192.168.1.1", "192.168.2.1"])
+
+        // Max 10 hosts limit
+        for i in 3...15 {
+            service.recordKnownHost("192.168.\(i).1")
+        }
+        XCTAssertEqual(service.knownHosts.count, 10)
+        XCTAssertEqual(service.knownHosts.first, "192.168.15.1")
+
+        // Removing a host
+        service.removeKnownHost("192.168.15.1")
+        XCTAssertEqual(service.knownHosts.count, 9)
+        XCTAssertFalse(service.knownHosts.contains("192.168.15.1"))
+
+        // selectRouter trims whitespace, updates host and increments revision
+        let revBefore = service.hostKeyProbeRevision
+        service.selectRouter("  192.168.50.1  ")
+        XCTAssertEqual(service.host, "192.168.50.1")
+        XCTAssertEqual(service.knownHosts.first, "192.168.50.1")
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBefore)
+    }
+
+    @MainActor
+    func testHostStatusRequiresLiveProbeAndForgetHostKey() {
+        let suiteName = "test-host-status-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "probe-required-\(UUID().uuidString).invalid"
+        defer {
+            service.forgetHostKey(for: host)
+        }
+
+        service.host = host
+
+        // Pin and approve key A
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostStatusLiveProbeKeyA1234567"
+        Keychain.savePinnedHostKey(keyA, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+
+        // Without a presented key, hostStatus MUST be .awaitingResponse (NOT .verified!)
+        SSHSessionPool.clearPresentedHostKey(host: host)
+        XCTAssertNil(service.presentedHostKey(for: host))
+        XCTAssertEqual(service.hostStatus(for: host), .awaitingResponse)
+
+        // Presenting matching key A makes status .verified
+        service.recordPresentedHostKey(keyA, for: host)
+        XCTAssertEqual(service.hostStatus(for: host), .verified)
+
+        // Presenting differing key B makes status .differs
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostStatusLiveProbeKeyB7654321"
+        service.recordPresentedHostKey(keyB, for: host)
+        XCTAssertEqual(service.hostStatus(for: host), .differs)
+
+        // Calling forgetHostKey clears pins, presented keys, and resets state to .awaitingResponse
+        service.forgetHostKey(for: host)
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertNil(service.presentedHostKey(for: host))
+        XCTAssertEqual(service.hostStatus(for: host), .awaitingResponse)
+    }
+
+    @MainActor
+    func testFriendlyErrorMessageFormatting() {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+
+        let timeoutMsg = service.friendly("Connection timed out")
+        let noRouteMsg = service.friendly("No route to host")
+
+        #if os(macOS)
+        XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
+        XCTAssertEqual(noRouteMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
+        #else
+        if service.localNetworkAccessGranted {
+            XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и iPhone подключён к его сети.")
+        }
+        #endif
+
+        XCTAssertEqual(service.friendly("Permission denied (publickey,password)."), "Неверный пароль администратора.")
+        XCTAssertEqual(service.friendly("Connection refused"), "На 192.168.1.1 закрыт SSH (порт 22).")
+    }
+
+    @MainActor
+    func testProbeHostKeyDetectsKeyChangeImmediately() async {
+        let suiteName = "test-probe-detect-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "probe-detect-\(UUID().uuidString).invalid"
+        defer {
+            service.forgetHostKey(for: host)
+        }
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeKeyA1111111111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeKeyB2222222222222222"
+
+        // Host has a pinned key Key A
+        Keychain.savePinnedHostKey(keyA, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        XCTAssertEqual(service.pinnedHostKey(for: host), keyA)
+
+        // Mock command runner or SSH probe returns Key B
+        service.commandRunner = { targetHost, cmd, _ in
+            if cmd == "exit 0" {
+                service.recordPresentedHostKey(keyB, for: targetHost)
+                return SSHResult(code: 0, out: "", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Run live probe
+        await service.probeHostKey(for: host, force: true)
+
+        // Verify service.hostStatus(for: host) == .differs
+        XCTAssertEqual(service.hostStatus(for: host), .differs)
+
+        // Verify service.pinnedHostKey(for: host) != service.presentedHostKey(for: host)
+        XCTAssertNotEqual(service.pinnedHostKey(for: host), service.presentedHostKey(for: host))
+        XCTAssertEqual(service.pinnedHostKey(for: host), keyA)
+        XCTAssertEqual(service.presentedHostKey(for: host), keyB)
+
+        // Verify ConnectView.canConnect is false with .differs
+        XCTAssertFalse(ConnectView.canConnect(hostStatus: service.hostStatus(for: host), password: "secretPassword"))
+        XCTAssertFalse(ConnectView.canConnect(hostStatus: service.hostStatus(for: host), password: ""))
+        XCTAssertFalse(service.canConnect(password: "secretPassword", for: host))
+    }
+
+    @MainActor
+    func testTrustingNewKeyUpdatesPinAndPreservesHost() async {
+        let suiteName = "test-trust-new-key-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "trust-key-\(UUID().uuidString).invalid"
+        defer {
+            service.forgetHostKey(for: host)
+        }
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITrustOldKeyA1111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITrustNewKeyB2222222222"
+
+        service.selectRouter(host)
+        Keychain.savePinnedHostKey(keyA, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        Keychain.save("oldPassword", for: host)
+
+        service.recordPresentedHostKey(keyB, for: host)
+        XCTAssertEqual(service.hostStatus(for: host), .differs)
+
+        // With .differs, calling service.trustPresentedHostKey(for: host) pins Key B
+        service.trustPresentedHostKey(for: host)
+
+        // Verify service.host remains the chosen host
+        XCTAssertEqual(service.host, host)
+
+        // Verify Key B is now pinned and approved
+        XCTAssertEqual(service.pinnedHostKey(for: host), keyB)
+        XCTAssertEqual(service.presentedHostKey(for: host), keyB)
+
+        // Verify service.hostStatus(for: host) becomes .verified after password
+        XCTAssertTrue(service.needsPassword)
+        XCTAssertNil(service.password)
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertEqual(service.hostStatus(for: host), .verified)
+        XCTAssertFalse(service.canConnect(password: nil, for: host))
+        XCTAssertTrue(service.canConnect(password: "newPassword", for: host))
+        XCTAssertTrue(ConnectView.canConnect(hostStatus: service.hostStatus(for: host), password: "newPassword"))
+    }
+
+    @MainActor
+    func testForgetHostKeyWorkflow() async {
+        let suiteName = "test-forget-workflow-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "forget-workflow-\(UUID().uuidString).invalid"
+        defer {
+            service.forgetHostKey(for: host)
+        }
+
+        service.selectRouter(host)
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIForgetWorkflowKey12345"
+        Keychain.savePinnedHostKey(key, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        Keychain.save("savedAdminPass", for: host)
+        service.recordPresentedHostKey(key, for: host)
+
+        XCTAssertEqual(service.hostStatus(for: host), .verified)
+        XCTAssertNotNil(service.pinnedHostKey(for: host))
+        XCTAssertNotNil(Keychain.password(for: host))
+
+        // Calling service.forgetHostKey(for: host) removes pin and password from Keychain
+        service.forgetHostKey(for: host)
+
+        XCTAssertNil(Keychain.pinnedHostKey(for: host))
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertNil(service.presentedHostKey(for: host))
+        XCTAssertNil(service.password)
+        XCTAssertTrue(service.needsPassword)
+
+        // Status transitions to .awaitingResponse
+        XCTAssertEqual(service.hostStatus(for: host), .awaitingResponse)
+
+        // On probe presenting a key, status transitions to .needsRegistration (since no pin exists)
+        service.commandRunner = { targetHost, cmd, _ in
+            if cmd == "exit 0" {
+                service.recordPresentedHostKey(key, for: targetHost)
+                return SSHResult(code: 0, out: "", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.probeHostKey(for: host, force: false)
+
+        XCTAssertEqual(service.hostStatus(for: host), .needsRegistration)
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertEqual(service.presentedHostKey(for: host), key)
+    }
+
+    @MainActor
+    func testRouterSelectionAndHistoryInclusion() async {
+        let suiteName = "test-router-selection-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let targetHost = "192.168.1.250"
+
+        // service.selectRouter("192.168.1.250") updates service.host = "192.168.1.250" and appends to service.knownHosts
+        service.selectRouter(targetHost)
+        XCTAssertEqual(service.host, targetHost)
+        XCTAssertTrue(service.knownHosts.contains(targetHost))
+        XCTAssertEqual(service.knownHosts.first, targetHost)
+
+        // Discovery scan candidates include 192.168.1.250
+        let candidates = RouterDiscovery.scanCandidates(extra: [service.host] + service.knownHosts)
+        XCTAssertTrue(candidates.contains(targetHost))
+    }
+
+    @MainActor
+    func testFriendlyErrorMessageForLocalNetworkAccess() {
+        let service = RouterService()
+        let host = "192.168.1.200"
+        service.host = host
+
+        // service.localNetworkAccessGranted = true -> friendly error says
+        // "Роутер \(host) недоступен. Проверьте, что роутер включён и Mac/iPhone подключён к его сети."
+        service.localNetworkAccessGranted = true
+
+        let timeoutMsg = service.friendly("Connection timed out")
+        let noRouteMsg = service.friendly("No route to host")
+
+        #if os(macOS)
+        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и Mac подключён к его сети."
+        #else
+        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и iPhone подключён к его сети."
+        #endif
+
+        XCTAssertEqual(timeoutMsg, expectedMsg)
+        XCTAssertEqual(noRouteMsg, expectedMsg)
+
+        // Tests verify no unwanted Settings redirection when access is already granted
+        XCTAssertFalse(timeoutMsg.contains("Настройки"))
+        XCTAssertFalse(timeoutMsg.contains("Конфиденциальность"))
+        XCTAssertFalse(noRouteMsg.contains("Настройки"))
+        XCTAssertFalse(noRouteMsg.contains("Конфиденциальность"))
+
+        #if os(iOS)
+        // When local network access is not granted on iOS, it should guide to Settings
+        service.localNetworkAccessGranted = false
+        let ungrantedMsg = service.friendly("Connection timed out")
+        XCTAssertTrue(ungrantedMsg.contains("Настройки"))
+        XCTAssertTrue(ungrantedMsg.contains("Локальная сеть"))
+        #endif
+    }
 }

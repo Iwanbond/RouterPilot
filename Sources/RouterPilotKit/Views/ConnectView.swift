@@ -135,6 +135,7 @@ public struct ConnectView: View {
         .onAppear {
             if !initialHost.isEmpty {
                 hostField = initialHost
+                service.selectRouter(initialHost)
             } else if hostField.isEmpty {
                 hostField = service.host
             }
@@ -145,7 +146,7 @@ public struct ConnectView: View {
             }
             probeTask?.cancel()
             probeTask = Task {
-                await service.probeHostKey(for: currentHost)
+                await service.probeHostKey(for: currentHost, force: true)
             }
         }
         .onDisappear {
@@ -162,7 +163,7 @@ public struct ConnectView: View {
             probeTask = Task {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard !Task.isCancelled else { return }
-                await service.probeHostKey(for: target)
+                await service.probeHostKey(for: target, force: true)
             }
         }
         .onChange(of: service.password) { _, new in
@@ -203,6 +204,7 @@ private struct HostKeyVerificationCard: View {
     let host: String
     let status: HostKeyState
     @Binding var passwordField: String
+    @State private var confirmForget = false
 
     private var pinnedFingerprint: String? {
         service.pinnedHostKeyFingerprint(for: host)
@@ -391,7 +393,35 @@ private struct HostKeyVerificationCard: View {
                     .tint(.red)
                     .accessibilityIdentifier("connect.trustHostKey")
                 }
+
+                if pinnedFingerprint != nil {
+                    Button(role: .destructive) {
+                        confirmForget = true
+                    } label: {
+                        Label("Забыть сохранённый ключ", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .accessibilityIdentifier("connect.forgetHostKey")
+                }
             }
+        }
+        .confirmationDialog(
+            "Забыть сохранённый ключ?",
+            isPresented: $confirmForget,
+            titleVisibility: .visible
+        ) {
+            Button("Забыть ключ", role: .destructive) {
+                service.forgetHostKey(for: host)
+                passwordField = ""
+                Task {
+                    await service.probeHostKey(for: host, force: true)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("При следующем подключении к \(host) потребуется проверить и зарегистрировать ключ заново.")
         }
     }
 

@@ -97,9 +97,13 @@ public final class SSHSessionPool: @unchecked Sendable {
     public static func forgetHostKey(host: String) {
         Keychain.forgetHostKey(for: host)
         UserDefaults.standard.removeObject(forKey: HostKeyPin.defaultsKey(host))
-        UserDefaults.standard.removeObject(forKey: HostKeyPin.presentedKey(host))
+        clearPresentedHostKey(host: host)
         UserDefaults.standard.removeObject(forKey: HostKeyPin.approvalKey(host))
         UserDefaults.standard.removeObject(forKey: HostKeyPin.approvedKey(host))
+    }
+
+    public static func clearPresentedHostKey(host: String) {
+        HostKeyPin.clearPresentedKey(host: host)
     }
 
     /// True when `host` already has a user-approved pinned SSH host key.
@@ -502,17 +506,17 @@ public enum SSHHostKeyVerdict: Sendable, Equatable {
     case differs
 }
 
-enum HostKeyPin {
-    static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
-    static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
-    static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
-    static func approvedKey(_ host: String) -> String { "sshHostKeyApproved.\(host)" }
+public enum HostKeyPin {
+    public static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
+    public static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
+    public static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
+    public static func approvedKey(_ host: String) -> String { "sshHostKeyApproved.\(host)" }
 
-    static func isApproved(_ host: String) -> Bool {
+    public static func isApproved(_ host: String) -> Bool {
         Keychain.isHostKeyApproved(for: host)
     }
 
-    static func stored(_ key: String) -> String? {
+    public static func stored(_ key: String) -> String? {
         if key.starts(with: "sshHostKey.") {
             let host = String(key.dropFirst("sshHostKey.".count))
             return Keychain.pinnedHostKey(for: host)
@@ -521,8 +525,15 @@ enum HostKeyPin {
         return value
     }
 
-    static func verdict(host: String) -> SSHHostKeyVerdict {
-        guard let presented = stored(presentedKey(host)), let pinned = Keychain.pinnedHostKey(for: host) else {
+    public static func clearPresentedKey(host: String) {
+        UserDefaults.standard.removeObject(forKey: presentedKey(host))
+    }
+
+    public static func verdict(host: String) -> SSHHostKeyVerdict {
+        guard let presented = stored(presentedKey(host)) else {
+            return .unknown
+        }
+        guard let pinned = Keychain.pinnedHostKey(for: host) else {
             return .unknown
         }
         if pinned != presented { return .differs }
