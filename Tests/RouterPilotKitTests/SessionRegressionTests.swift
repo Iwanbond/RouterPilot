@@ -1672,4 +1672,110 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(ungrantedMsg.contains("Локальная сеть"))
         #endif
     }
+
+    @MainActor
+    func testForgetHostKeyClearsTargetHostPasswordWhilePreservingOtherHosts() async {
+        let hostA = "router-a-\(UUID().uuidString).invalid"
+        let hostB = "router-b-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.delete(for: hostA)
+            Keychain.delete(for: hostB)
+            SSHSessionPool.forgetHostKey(host: hostA)
+            SSHSessionPool.forgetHostKey(host: hostB)
+        }
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyA1111111111111111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKeyB2222222222222222222222"
+
+        Keychain.savePinnedHostKey(keyA, for: hostA)
+        Keychain.setHostKeyApproved(true, for: hostA)
+        Keychain.savePassword("password-router-A", for: hostA)
+
+        Keychain.savePinnedHostKey(keyB, for: hostB)
+        Keychain.setHostKeyApproved(true, for: hostB)
+        Keychain.savePassword("password-router-B", for: hostB)
+
+        let service = RouterService()
+        service.host = hostA
+        service.password = "password-router-A"
+
+        XCTAssertEqual(Keychain.password(for: hostA), "password-router-A")
+        XCTAssertEqual(Keychain.password(for: hostB), "password-router-B")
+        XCTAssertEqual(service.password, "password-router-A")
+
+        service.forgetHostKey(for: hostA)
+
+        XCTAssertNil(Keychain.password(for: hostA), "Keychain password for hostA must be deleted")
+        XCTAssertNil(service.password, "service.password must be nil after forgetting hostA")
+        XCTAssertEqual(Keychain.password(for: hostB), "password-router-B", "Keychain password for hostB must remain unchanged")
+    }
+
+    @MainActor
+    func testDisconnectPersistsAcrossColdLaunchAndPreventsAutoConnectUntilManualConnect() async {
+        let suiteName = "test-cold-launch-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let host = "router-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.delete(for: host)
+            SSHSessionPool.forgetHostKey(host: host)
+        }
+
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIColdLaunchKeyMaterial12345"
+        Keychain.savePinnedHostKey(key, for: host)
+        Keychain.setHostKeyApproved(true, for: host)
+        Keychain.savePassword("router-secret-password", for: host)
+        _ = SSHSessionPool.recordPresentedHostKey(key, host: host)
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, command, _ in
+            commandCalls += 1
+            if command.contains("installed") {
+                return SSHResult(code: 0, out: "installed", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=test-box\n", err: "")
+        }
+
+        // 1. Given a service connected to a router with a saved password
+        let service = RouterService(defaults: customDefaults)
+        service.host = host
+        service.rememberPassword = true
+        service.commandRunner = runner
+
+        await service.connect(with: "router-secret-password")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.explicitlyDisconnected)
+        let commandsAfterConnect = commandCalls
+        XCTAssertGreaterThan(commandsAfterConnect, 0)
+
+        // 2. User calls service.disconnect(). Verify explicitlyDisconnected == true and connection == .disconnected
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertNil(service.password)
+
+        // 3. Simulate cold launch on a new RouterService instance using the same defaults/keychain
+        let coldService = RouterService(defaults: customDefaults)
+        coldService.host = host
+        coldService.rememberPassword = true
+        coldService.commandRunner = runner
+
+        let commandsBeforeStart = commandCalls
+        await coldService.start()
+
+        // 4. Assert that connection remains .disconnected, no connection is established, and session is not restored
+        XCTAssertEqual(coldService.connection, .disconnected)
+        XCTAssertEqual(commandCalls, commandsBeforeStart, "Cold launch start() must not auto-connect when explicitlyDisconnected is true")
+        XCTAssertNil(coldService.status, "Session status must not be restored from cache on cold start when disconnected")
+
+        // 5. Manually call service.connect(). Assert connection succeeds and explicitlyDisconnected becomes false
+        await coldService.connect()
+        XCTAssertEqual(coldService.connection, .connected)
+        XCTAssertFalse(coldService.explicitlyDisconnected)
+        XCTAssertGreaterThan(commandCalls, commandsBeforeStart, "Manual connect() must establish connection")
+    }
 }

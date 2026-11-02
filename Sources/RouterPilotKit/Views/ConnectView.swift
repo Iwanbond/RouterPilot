@@ -70,6 +70,9 @@ public struct ConnectView: View {
                             Text("Адрес").foregroundStyle(.secondary)
                             TextField("192.168.1.1", text: $hostField)
                                 .inputField(.address)
+                                #if os(iOS)
+                                .textContentType(.username)
+                                #endif
                                 .frame(maxWidth: fieldWidth)
                                 .onSubmit { connect() }
                                 .accessibilityIdentifier("connect.host")
@@ -139,10 +142,10 @@ public struct ConnectView: View {
             } else if hostField.isEmpty {
                 hostField = service.host
             }
-            if service.connection == .disconnected {
+            if hostStatus == .verified && service.rememberPassword {
+                passwordField = Keychain.password(for: currentHost) ?? ""
+            } else {
                 passwordField = ""
-            } else if passwordField.isEmpty, service.rememberPassword {
-                passwordField = Keychain.password(for: hostField) ?? ""
             }
             probeTask?.cancel()
             probeTask = Task {
@@ -157,6 +160,8 @@ public struct ConnectView: View {
             let oldTrimmed = oldHost.trimmingCharacters(in: .whitespaces)
             let newTrimmed = newHost.trimmingCharacters(in: .whitespaces)
             guard oldTrimmed != newTrimmed else { return }
+            passwordField = ""
+            service.password = nil
             probeTask?.cancel()
             let target = currentHost
             guard !target.isEmpty else { return }
@@ -415,6 +420,8 @@ private struct HostKeyVerificationCard: View {
             Button("Забыть ключ", role: .destructive) {
                 service.forgetHostKey(for: host)
                 passwordField = ""
+                service.password = nil
+                Keychain.delete(for: host)
                 Task {
                     await service.probeHostKey(for: host, force: true)
                 }

@@ -285,7 +285,7 @@ public final class RouterService {
         if connection == .connected {
             return
         }
-        if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        guard canAutoConnect else { return }
         restoreCache()
         if SSHSessionPool.presentedHostKey(host: host) != nil,
            SSHSessionPool.hostKeyVerdict(host: host) != .matches {

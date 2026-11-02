@@ -80,6 +80,10 @@ elif name=='ip':
                 if os.environ.get('RULE_BARE') and addr.endswith('/32'): addr=addr[:-3]
                 print('from %s lookup 200'%addr)
         sys.exit(0)
+    if 'neigh' in args:
+        neigh=root/'ip-neigh'
+        if neigh.exists(): sys.stdout.write(neigh.read_text())
+        sys.exit(0)
     if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
         sys.exit(0)
 '''
@@ -87,6 +91,7 @@ elif name=='ip':
 
 class HelperTests(unittest.TestCase):
     def setUp(self):
+        if WORK: os.makedirs(WORK, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=WORK)
         self.root = Path(self.temp.name)
         self.router = self.root/'vpnsplit'
@@ -313,9 +318,39 @@ class HelperTests(unittest.TestCase):
         self.assert_no_success(result)
         self.assertIn('ifup', result.stderr)
 
+    def test_device_list_lan_prefix_wider_than_24(self):
+        (self.root/'uci.json').write_text(json.dumps({'network.lan.ipaddr': '10.10.0.1/16'}))
+        (self.router/'blocked-ips').write_text('10.10.1.20\n10.8.0.2\n')
+        (self.root/'ip-neigh').write_text(
+            '10.10.1.20 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+            '10.10.0.1 lladdr aa:bb:cc:dd:ee:00 REACHABLE\n'
+            '10.10.255.255 lladdr aa:bb:cc:dd:ee:fe REACHABLE\n'
+            '10.8.0.2 lladdr aa:bb:cc:dd:ee:02 REACHABLE\n'
+            '8.8.8.8 lladdr aa:bb:cc:dd:ee:03 REACHABLE\n'
+        )
+        result = self.run_helper('devices')
+        self.assertIn('10.10.1.20|aa:bb:cc:dd:ee:01||0|1|1|||||||ip||', result.stdout)
+        self.assertNotIn('10.10.0.1|', result.stdout)
+        self.assertNotIn('10.10.255.255', result.stdout)
+        self.assertNotIn('10.8.0.2', result.stdout)
+        self.assertNotIn('8.8.8.8', result.stdout)
+
+        # Netmask defined separately from ipaddr
+        (self.root/'uci.json').write_text(json.dumps({
+            'network.lan.ipaddr': '10.10.0.1',
+            'network.lan.netmask': '255.255.0.0',
+        }))
+        result2 = self.run_helper('devices')
+        self.assertIn('10.10.1.20|aa:bb:cc:dd:ee:01||0|1|1|||||||ip||', result2.stdout)
+        self.assertNotIn('10.10.0.1|', result2.stdout)
+        self.assertNotIn('10.10.255.255', result2.stdout)
+        self.assertNotIn('10.8.0.2', result2.stdout)
+        self.assertNotIn('8.8.8.8', result2.stdout)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir
+    if WORK: os.makedirs(WORK, exist_ok=True)
     if args.source_root: ROOT=Path(args.source_root)
     unittest.main(argv=[__file__,*remaining],verbosity=2)

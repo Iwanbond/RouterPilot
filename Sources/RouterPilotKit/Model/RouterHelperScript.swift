@@ -1279,7 +1279,10 @@ devices)
 	F=/etc/hotplug.d/iface/30-pc-bypass
 	lan_ip=$(uci -q get network.lan.ipaddr); lan_ip=${lan_ip%%/*}
 	[ -n "$lan_ip" ] || lan_ip="192.168.1.1"
-	lan_pfx="${lan_ip%.*}."
+	lan_cidr=$(lan_v4_cidr)
+	lan_net=${lan_cidr%%/*}
+	lan_pfx=${lan_cidr#*/}
+	lan_mask=$(cidr2mask "$lan_pfx")
 	{
 		printf 'BY\t%s\n' "$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)"
 		printf 'BLI\t%s\n' "$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')"
@@ -1316,9 +1319,24 @@ devices)
 		brctl showmacs br-lan | awk 'NR>1 && $3=="no" {printf "F\t%s\t%s\n", $1, tolower($2)}'
 		[ -f $NAMES ] && awk -F'\t' 'NF>=2 {printf "A\t%s\t%s\n", tolower($1), $2}' $NAMES
 		[ -f $MDNS_CACHE ] && awk -F'\t' '$3!="" {printf "M\t%s\t%s\n", $1, $3}' $MDNS_CACHE
-	} 2>/dev/null | awk -F'\t' -v lan="$lan_ip" -v pfx="$lan_pfx" '
-		function valid_lan_ip(x) {
-			return x != "" && x != lan && index(x, pfx) == 1 && x != (pfx "255") && x != (pfx "0")
+	} 2>/dev/null | awk -F'\t' -v lan="$lan_ip" -v lnet="$lan_net" -v lmask="$lan_mask" '
+		function band(a, m) { return (m == 0) ? 0 : int(a / (256 - m)) * (256 - m) }
+		function valid_lan_ip(x,    a, i) {
+			if (x == "" || x == lan || x == lnet || x == lbcast) return 0
+			if (split(x, a, ".") != 4) return 0
+			for (i = 1; i <= 4; i++) {
+				if (band(a[i] + 0, nm[i]) != nt[i]) return 0
+			}
+			return 1
+		}
+		BEGIN {
+			split(lmask, nm, ".")
+			split(lnet, nt, ".")
+			for (i = 1; i <= 4; i++) {
+				nm[i] += 0; nt[i] += 0
+				bc[i] = nt[i] + (255 - nm[i])
+			}
+			lbcast = bc[1] "." bc[2] "." bc[3] "." bc[4]
 		}
 		function add(m) { if (m != "" && !(m in seen)) { seen[m]=1; order[++n]=m } }
 		function add_ip(x) { if (valid_lan_ip(x) && !(x in seen_ip)) { seen_ip[x]=1; ip_order[++nip_only]=x } }
