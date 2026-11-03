@@ -168,7 +168,7 @@ struct StatusView: View {
             }
             HStack(spacing: 8) {
                 StatusDot(ok: s.internetState == .ok, neutral: s.internetState == .unknown)
-                Text("Российский интернет")
+                Text("Интернет")
                 Spacer()
                 Text(s.internetState.title).foregroundStyle(.secondary)
             }

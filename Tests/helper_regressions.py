@@ -343,22 +343,27 @@ class HelperTests(unittest.TestCase):
         return f
 
     def test_ip_rule_refusal_is_not_success(self):
-        self.bypass_file()
+        f = self.bypass_file()
+        before = f.read_text()
         self.env['IP_RULE_FAIL']='1'
         result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
         self.assert_no_success(result)
+        self.assertEqual(f.read_text(), before)
+        self.assertNotIn('192.0.2.50', f.read_text())
 
     def test_host_route_without_prefix_counts_as_the_rule(self):
-        self.bypass_file()
+        f = self.bypass_file()
         self.env['RULE_BARE']='1'
         result=self.run_helper('set-bypass','192.0.2.50','on')
         self.assertIn('bypass=on', result.stdout)
+        self.assertIn('192.0.2.50', f.read_text())
         self.env['IP_RULE_EXISTS']='1'
         again=self.run_helper('set-bypass','192.0.2.50','on')
         self.assertIn('bypass=on', again.stdout)
         kept=self.run_helper('set-bypass','192.0.2.50','off', ok=False)
         self.assert_no_success(kept)
         self.assertIn('ip rule still present', kept.stderr)
+        self.assertIn('192.0.2.50', f.read_text())
 
     def test_watchdog_init_refusal_is_not_success(self):
         (self.root/'services'/'vpnfailover').write_text('#!/bin/sh\nexit 1\n')
@@ -646,6 +651,15 @@ class HelperTests(unittest.TestCase):
         self.assertIn('tunnels=awg0 awg1 wg0 awg2\n', out)
         self.assertIn('wg0_present=1\n', out)
         self.assertIn('awg2_present=0\n', out)
+
+    def test_dns_conf_targets_used_by_probe(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
+        (self.router / 'dns.conf').write_text('RU_DNS="77.88.8.88"\nGLOBAL_DNS="1.0.0.1"\n')
+        self.env['PING_OK'] = '100.64.0.1 77.88.8.88'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', probe_text)
+        self.assertIn('probe_ru_addr=77.88.8.88\n', probe_text)
 
 
 if __name__=='__main__':

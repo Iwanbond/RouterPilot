@@ -63,6 +63,7 @@ CTL_STATE=/tmp/pilot-ctl
 CTL_ZONES=/etc/vpnsplit/timezones
 CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
+DNS_CONF=/etc/vpnsplit/dns.conf
 PROBE_FILE=/tmp/pilot-probe
 PROBE_MAX_AGE=120
 HANDSHAKE_MAX_AGE=180
@@ -1843,12 +1844,19 @@ ctl-set)
 	[ -n "$C_ZONE" ] || C_ZONE=UTC0
 	[ -n "$C_LABEL" ] || C_LABEL=-
 	touch $CTL_RULES
+	cp $CTL_RULES $CTL_RULES.bak
 	grep -v "^$mac	" $CTL_RULES > $CTL_RULES.tmp
 	if [ "$CLEAR" != 1 ] && { [ "$C_DOWN$C_UP$C_DAILY" != 000 ] || [ "$C_CUT$C_SCH" != -- ]; }; then
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" "$C_ZONE" "$C_LABEL" >> $CTL_RULES.tmp
 	fi
 	mv $CTL_RULES.tmp $CTL_RULES
-	ctl_apply || { echo "nft rejected the rules" >&2; exit 1; }
+	if ! ctl_apply; then
+		mv -f $CTL_RULES.bak $CTL_RULES 2>/dev/null
+		ctl_apply >/dev/null 2>&1 || true
+		echo "nft rejected the rules" >&2
+		exit 1
+	fi
+	rm -f $CTL_RULES.bak
 	echo ok
 	;;
 
@@ -1875,6 +1883,13 @@ set-block)
 	[ -z "$mac" ] || valid_mac "$mac" || { echo "bad mac" >&2; exit 1; }
 	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
 	touch $BLOCK_LIST $BLOCK_MACS
+	cp $BLOCK_LIST $BLOCK_LIST.bak
+	cp $BLOCK_MACS $BLOCK_MACS.bak
+	rollback_block() {
+		mv -f $BLOCK_LIST.bak $BLOCK_LIST 2>/dev/null
+		mv -f $BLOCK_MACS.bak $BLOCK_MACS 2>/dev/null
+		write_block_nft >/dev/null 2>&1 || true
+	}
 	grep -vxF "$ip" $BLOCK_LIST > $BLOCK_LIST.tmp
 	[ "$mode" = on ] && [ -z "$mac" ] && echo "$ip" >> $BLOCK_LIST.tmp
 	if [ -n "$mac" ]; then
@@ -1883,20 +1898,21 @@ set-block)
 		mv $BLOCK_MACS.tmp $BLOCK_MACS
 	fi
 	mv $BLOCK_LIST.tmp $BLOCK_LIST
-	write_block_nft || exit 1
+	write_block_nft || { rollback_block; exit 1; }
 	if [ "$mode" = on ]; then
 		if [ -n "$mac" ]; then
-			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 || { echo "block set does not contain $mac" >&2; exit 1; }
+			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 || { rollback_block; echo "block set does not contain $mac" >&2; exit 1; }
 		else
-			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 || { echo "block set does not contain $ip" >&2; exit 1; }
+			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 || { rollback_block; echo "block set does not contain $ip" >&2; exit 1; }
 		fi
 	else
 		if [ -n "$mac" ]; then
-			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 && { echo "block set still contains $mac" >&2; exit 1; }
+			nft get element inet fw4 pilot_blockmac "{ $mac }" >/dev/null 2>&1 && { rollback_block; echo "block set still contains $mac" >&2; exit 1; }
 		else
-			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 && { echo "block set still contains $ip" >&2; exit 1; }
+			nft get element inet fw4 pilot_block4 "{ $ip }" >/dev/null 2>&1 && { rollback_block; echo "block set still contains $ip" >&2; exit 1; }
 		fi
 	fi
+	rm -f $BLOCK_LIST.bak $BLOCK_MACS.bak
 	echo "blocked=$mode dropped=$(drop_flows $ip)"
 	;;
 
@@ -2007,20 +2023,26 @@ forget-device)
 		[ -f $MDNS_CACHE ] && awk -F'\t' -v m="$mac" '$1 != m' $MDNS_CACHE > $MDNS_CACHE.tmp && mv $MDNS_CACHE.tmp $MDNS_CACHE
 	fi
 	F=/etc/hotplug.d/iface/30-pc-bypass
-	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
-	other=$(mac_of_ip "$ip")
-	case " $BY " in *" $ip "*)
-		if [ -z "$other" ] || [ "$other" = "$mac" ]; then
-			NEW=""
-			for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
-			sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"
-			ip rule del from $ip/32 table 200 2>/dev/null
-			removed="$removed direct"
-		else
-			removed="$removed direct-kept"
-		fi
-		;;
-	esac
+	if [ -f "$F" ]; then
+		BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+		other=$(mac_of_ip "$ip")
+		case " $BY " in *" $ip "*)
+			if [ -z "$other" ] || [ "$other" = "$mac" ]; then
+				NEW=""
+				for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
+				if sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; then
+					ip rule del from $ip/32 table 200 2>/dev/null
+					ip rule del from $ip table 200 2>/dev/null
+					removed="$removed direct"
+				else
+					rm -f "$F.tmp"
+				fi
+			else
+				removed="$removed direct-kept"
+			fi
+			;;
+		esac
+	fi
 	echo "ok removed=${removed# }"
 	;;
 
@@ -2032,18 +2054,19 @@ set-bypass)
 	case "$mode" in on|off) ;; *) echo "mode must be on or off" >&2; exit 1 ;; esac
 	[ -f "$F" ] || { echo "bypass file missing" >&2; exit 1; }
 	grep -q '^BYPASS_IPS="' "$F" || { echo "BYPASS_IPS line missing" >&2; exit 1; }
-	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
+	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+	case " $BY " in
+		*" $ip "*) had_in_file=1 ;;
+		*) had_in_file=0 ;;
+	esac
 	NEW=""
 	for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
 	[ "$mode" = on ] && NEW="$NEW$ip "
-	{ sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; } || { echo "could not write bypass file" >&2; exit 1; }
-	BY2=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)
-	case " $BY2 " in
-		*" $ip "*) in_file=1 ;;
-		*) in_file=0 ;;
-	esac
-	if [ "$mode" = on ] && [ "$in_file" != 1 ]; then echo "bypass file does not contain $ip" >&2; exit 1; fi
-	if [ "$mode" = off ] && [ "$in_file" != 0 ]; then echo "bypass file still contains $ip" >&2; exit 1; fi
+	rollback_bypass_rule() {
+		ip rule del from $ip/32 table 200 2>/dev/null
+		ip rule del from $ip table 200 2>/dev/null
+		[ "$had_in_file" = 1 ] && ip rule add from $ip/32 table 200 priority 100 2>/dev/null || true
+	}
 	# iproute2 prints a host route as "from 192.0.2.8" and omits /32.
 	# BusyBox often keeps the suffix. Both are the same rule.
 	ip rule del from $ip/32 table 200 2>/dev/null
@@ -2062,8 +2085,38 @@ set-bypass)
 		}
 		END { exit !found }
 	'; then has_rule=1; else has_rule=0; fi
-	if [ "$mode" = on ] && [ "$has_rule" != 1 ]; then echo "ip rule missing for $ip" >&2; exit 1; fi
-	if [ "$mode" = off ] && [ "$has_rule" != 0 ]; then echo "ip rule still present for $ip" >&2; exit 1; fi
+	if [ "$mode" = on ] && [ "$has_rule" != 1 ]; then
+		[ "$had_in_file" = 1 ] && ip rule add from $ip/32 table 200 priority 100 2>/dev/null || true
+		echo "ip rule missing for $ip" >&2
+		exit 1
+	fi
+	if [ "$mode" = off ] && [ "$has_rule" != 0 ]; then
+		echo "ip rule still present for $ip" >&2
+		exit 1
+	fi
+	if ! { sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; }; then
+		rm -f "$F.tmp"
+		rollback_bypass_rule
+		echo "could not write bypass file" >&2
+		exit 1
+	fi
+	BY2=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+	case " $BY2 " in
+		*" $ip "*) in_file=1 ;;
+		*) in_file=0 ;;
+	esac
+	if [ "$mode" = on ] && [ "$in_file" != 1 ]; then
+		sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
+		rollback_bypass_rule
+		echo "bypass file does not contain $ip" >&2
+		exit 1
+	fi
+	if [ "$mode" = off ] && [ "$in_file" != 0 ]; then
+		sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
+		rollback_bypass_rule
+		echo "bypass file still contains $ip" >&2
+		exit 1
+	fi
 	ip route flush cache 2>/dev/null
 	echo "bypass=$mode dropped=$(drop_flows $ip)"
 	;;
@@ -2453,6 +2506,7 @@ wifi-air)
 		/channel receive time:/ { rx=$4 }
 		/channel transmit time:/ { tx=$4 }
 		END { out() }'
+	trap 'rm -f /tmp/pilot-air1.* /tmp/pilot-air2.*' EXIT
 	radios=""
 	for r in 0 1 2; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
