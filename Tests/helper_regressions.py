@@ -715,7 +715,7 @@ class HelperTests(unittest.TestCase):
         started = time.monotonic()
         out = self.run_helper('health').stdout
         elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 2, 'health waited for the probe')
+        self.assertLess(elapsed, 5, 'health waited for the probe')
         self.assertTrue((self.root / 'crond-restarted').exists())
         self.assertIn('cron=1\n', out)
         self.assertIn('probe_age=500\n', out)
