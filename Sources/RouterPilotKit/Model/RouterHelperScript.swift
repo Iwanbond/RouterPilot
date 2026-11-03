@@ -2563,11 +2563,25 @@ keys)
 	;;
 
 export-key)
-	# export-key <awg0|awg1> <name>: write the live uci tunnel config as a .conf
+	# export-key <tunnel> <name>: write the live uci tunnel config as a .conf
 	# so it can be picked again later after switching to another key.
 	IF=$1
 	NAME=$2
-	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	if [ -z "$IF" ] || ! valid_ifname "$IF"; then
+		echo "unknown tunnel interface: $IF" >&2
+		exit 1
+	fi
+	_known=0
+	for _t in $(list_tunnels); do
+		if [ "$_t" = "$IF" ]; then
+			_known=1
+			break
+		fi
+	done
+	if [ "$_known" != 1 ]; then
+		echo "unknown tunnel interface: $IF" >&2
+		exit 1
+	fi
 	case "$NAME" in *[!A-Za-z0-9_.-]*|"") echo "bad name" >&2; exit 1 ;; esac
 	[ -n "$(uci -q get "network.$IF.private_key")" ] || { echo "$IF has no key" >&2; exit 1; }
 	mkdir -p $SECRETS; chmod 700 $SECRETS
@@ -2604,7 +2618,7 @@ delete-key)
 	[ -f "$f" ] || { echo "no such config" >&2; exit 1; }
 	CFG=$(parse_awg "$f") || { echo "invalid config: cannot determine active key" >&2; exit 1; }
 	pk=$(kv PrivateKey)
-	for IF in awg0 awg1; do
+	for IF in $(list_tunnels); do
 		[ -n "$pk" ] && [ "$pk" = "$(uci -q get "network.$IF.private_key")" ] && { echo "this config is in use on $IF" >&2; exit 1; }
 	done
 	rm -f "$f"
@@ -2653,10 +2667,25 @@ restart-watchdog)
 
 settings)
 	f=$(read_ifname_file /etc/vpnsplit/force)
+	_mode=""
 	case "$f" in
-		awg0|awg1|wan|direct) echo "mode=$f" ;;
-		*) [ -f $FULL_NFT ] && echo "mode=full" || echo "mode=auto" ;;
+		wan|direct) _mode="$f" ;;
+		*)
+			if [ -n "$f" ] && valid_ifname "$f"; then
+				for _t in $(list_tunnels); do
+					if [ "$_t" = "$f" ]; then
+						_mode="$f"
+						break
+					fi
+				done
+			fi
+			;;
 	esac
+	if [ -n "$_mode" ]; then
+		echo "mode=$_mode"
+	else
+		[ -f $FULL_NFT ] && echo "mode=full" || echo "mode=auto"
+	fi
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "zonename=$(uci -q get system.@system[0].zonename)"
 	echo "timezone=$(uci -q get system.@system[0].timezone)"

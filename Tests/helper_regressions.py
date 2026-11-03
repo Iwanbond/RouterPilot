@@ -935,6 +935,79 @@ class HelperTests(unittest.TestCase):
         self.assertIn('probe_awg0_ok=unknown\n', probe_text)
         self.assertIn('awg0_probe=unknown\n', probe_text)
 
+    def test_arbitrary_tunnel_name_settings_export_and_delete(self):
+        # Discover wg0 via sysfs and uci
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        priv_key = 'd2cwLXByaXZhdGUta2V5LTEyMzQ1Njc4OTAxMjM0NTY='
+        pub_key = 'd2ctcHVibGljLWtleS0xMjM0NTY3ODkwMTIzNDU2Nw=='
+        db = {
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.private_key': priv_key,
+            'network.wg0.addresses': '10.10.0.2/32',
+            'network.wg0_peer.public_key': pub_key,
+            'network.wg0_peer.endpoint_host': 'wg.example.com',
+            'network.wg0_peer.endpoint_port': '51820',
+        }
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        # 1. Forced mode wg0 in /etc/vpnsplit/force is read back by settings as mode=wg0
+        (self.router / 'force').write_text('wg0\n')
+        settings_out = self.run_helper('settings').stdout
+        self.assertIn('mode=wg0\n', settings_out)
+
+        # 2. Forced mode wan and direct
+        (self.router / 'force').write_text('wan\n')
+        self.assertIn('mode=wan\n', self.run_helper('settings').stdout)
+        (self.router / 'force').write_text('direct\n')
+        self.assertIn('mode=direct\n', self.run_helper('settings').stdout)
+
+        # 3. No force with full policy present vs absent
+        (self.router / 'force').unlink(missing_ok=True)
+        self.assertIn('mode=auto\n', self.run_helper('settings').stdout)
+        full_nft = self.root / 'nftables' / '36-pilot-fullvpn.nft'
+        full_nft.parent.mkdir(parents=True, exist_ok=True)
+        full_nft.write_text('# full policy')
+        self.assertIn('mode=full\n', self.run_helper('settings').stdout)
+        full_nft.unlink(missing_ok=True)
+
+        # 4. export-key for wg0 succeeds and writes live uci config to secrets
+        export_res = self.run_helper('export-key', 'wg0', 'wg-backup')
+        self.assertIn('wg-backup.conf', export_res.stdout)
+        exported_file = self.router / 'secrets' / 'wg-backup.conf'
+        self.assertTrue(exported_file.exists())
+        self.assertIn(f'PrivateKey = {priv_key}', exported_file.read_text())
+        self.assertIn('Endpoint = wg.example.com:51820', exported_file.read_text())
+
+        # 5. export-key rejects unknown or invalid tunnel names
+        res_unknown = self.run_helper('export-key', 'nonexistent_tun', 'test', ok=False)
+        self.assertIn('unknown tunnel interface: nonexistent_tun', res_unknown.stderr)
+        res_invalid = self.run_helper('export-key', 'bad/name;echo', 'test', ok=False)
+        self.assertIn('unknown tunnel interface: bad/name;echo', res_invalid.stderr)
+
+        # 6. delete-key for a config in use on active wg0 is rejected
+        in_use_conf = self.router / 'secrets' / 'in_use.conf'
+        in_use_conf.write_text(
+            f'PrivateKey = {priv_key}\n'
+            f'PublicKey = {pub_key}\n'
+            'Address = 10.10.0.2/32\n'
+            'Endpoint = wg.example.com:51820\n'
+        )
+        del_in_use = self.run_helper('delete-key', 'in_use.conf', ok=False)
+        self.assertIn('this config is in use on wg0', del_in_use.stderr)
+        self.assertTrue(in_use_conf.exists())
+
+        # 7. delete-key for a config NOT in use succeeds
+        not_in_use_conf = self.router / 'secrets' / 'not_in_use.conf'
+        not_in_use_conf.write_text(
+            'PrivateKey = b3RoZXItcHJpdmF0ZS1rZXktMTIzNDU2Nzg5MDEyMzQ1Ng==\n'
+            f'PublicKey = {pub_key}\n'
+            'Address = 10.10.0.3/32\n'
+            'Endpoint = wg.example.com:51820\n'
+        )
+        del_ok = self.run_helper('delete-key', 'not_in_use.conf')
+        self.assertIn('ok', del_ok.stdout)
+        self.assertFalse(not_in_use_conf.exists())
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
