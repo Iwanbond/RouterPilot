@@ -132,7 +132,7 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
         fromCache: Bool,
         pathUnknown: Bool
     ) {
-        guard enabled, !fromCache else { return }
+        guard enabled, !fromCache, !pathUnknown else { return }
         #if os(iOS)
         let unreachableSignal = false
         #else
@@ -157,8 +157,6 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
             post(recovery(from: previous))
             return
         }
-
-        guard !pathUnknown else { return }
 
         let now = Date().timeIntervalSince1970
         if next == previous {

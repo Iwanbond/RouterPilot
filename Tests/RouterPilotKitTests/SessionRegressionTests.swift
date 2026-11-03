@@ -993,6 +993,57 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalAlertsDefersRecoveryWhilePathIsUnknown() {
+        defer { LocalAlerts.resetTestingState() }
+        LocalAlerts.resetTestingState()
+
+        var posted: [String] = []
+        LocalAlerts.onPost = { posted.append($0) }
+
+        let host = "path-unknown-\(UUID().uuidString).invalid"
+
+        // 1. Trigger a VPN incident
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: true,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["VPN не отвечает"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn")
+
+        // 2. While pathUnknown == true, even if internetDown/vpnDown/unreachable are false,
+        // recovery must NOT be posted and stored incident kind must NOT be cleared.
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: true
+        )
+        XCTAssertEqual(posted, ["VPN не отвечает"], "Unknown route must not emit a false recovery notification")
+        XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn", "Stored incident kind must be preserved while path is unknown")
+
+        // 3. Once pathUnknown == false with all-clear flags, recovery IS posted and kind resets to ok
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
+    }
+
+    @MainActor
     func testStartDoesNotResetActiveConnectedSession() async {
         let service = RouterService()
         let host = "active-connected-\(UUID().uuidString).invalid"
