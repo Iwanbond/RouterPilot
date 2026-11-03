@@ -6,6 +6,7 @@ import SwiftUI
 public struct RouterSelectionView: View {
     @Environment(RouterService.self) private var service
     @State private var manualHost = "192.168.1.1"
+    @State private var pendingRemoval: String?
 
     public init() {}
 
@@ -76,9 +77,7 @@ public struct RouterSelectionView: View {
                             .buttonStyle(.plain)
 
                             Button(role: .destructive) {
-                                withAnimation {
-                                    service.removeKnownHost(r.host)
-                                }
+                                pendingRemoval = r.host
                             } label: {
                                 Image(systemName: "trash")
                                     .font(.subheadline)
@@ -148,9 +147,7 @@ public struct RouterSelectionView: View {
                                 .buttonStyle(.plain)
 
                                 Button(role: .destructive) {
-                                    withAnimation {
-                                        service.removeKnownHost(h)
-                                    }
+                                    pendingRemoval = h
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.subheadline)
@@ -210,6 +207,24 @@ public struct RouterSelectionView: View {
             if service.discovered.isEmpty && !service.isScanning {
                 Task { await service.scan() }
             }
+        }
+        .confirmationDialog(
+            "Удалить роутер \(pendingRemoval ?? "")?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Удалить", role: .destructive) {
+                if let host = pendingRemoval {
+                    withAnimation { service.removeKnownHost(host) }
+                }
+                pendingRemoval = nil
+            }
+            Button("Отмена", role: .cancel) { pendingRemoval = nil }
+        } message: {
+            Text("Сохранённый пароль этого роутера будет удалён.")
         }
     }
 }
