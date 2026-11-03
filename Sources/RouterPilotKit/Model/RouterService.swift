@@ -430,7 +430,11 @@ public final class RouterService {
     /// The saved administrator password is dropped; they type it again.
     public func trustPresentedHostKey(for targetHost: String? = nil) {
         let h = targetHost ?? host
-        guard SSHSessionPool.pinPresentedHostKey(host: h) else { return }
+        guard SSHSessionPool.pinPresentedHostKey(host: h) else {
+            lastError = "Не удалось сохранить ключ роутера. Связка ключей недоступна."
+            note(.fail, "Ключ роутера \(h)", lastError ?? "")
+            return
+        }
         Keychain.delete(for: h)
         password = nil
         needsPassword = true

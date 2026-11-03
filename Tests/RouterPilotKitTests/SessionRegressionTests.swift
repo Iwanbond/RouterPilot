@@ -1654,6 +1654,39 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testPinPresentedKeepsTheOldPinWhenTheWriteFails() {
+        let host = "pin-fail-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.forgetHostKey(for: host)
+            Keychain.resetTestingOverrides()
+        }
+        let oldKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldPinMustStay11111111111111"
+        let newKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewPinMustNotReplace222222222"
+        XCTAssertTrue(Keychain.savePinnedHostKey(oldKey, for: host))
+        Keychain.setHostKeyApproved(true, for: host)
+        UserDefaults.standard.set(oldKey, forKey: "sshHostKey.\(host)")
+        _ = SSHSessionPool.recordPresentedHostKey(newKey, host: host)
+
+        Keychain.secItemUpdateOverride = { _, _ in errSecAuthFailed }
+        Keychain.secItemAddOverride = { _ in errSecAuthFailed }
+        Keychain.secItemDeleteOverride = { _ in
+            XCTFail("a failed pin write must not delete the old pin")
+            return errSecSuccess
+        }
+
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
+        XCTAssertEqual(Keychain.pinnedHostKey(for: host), oldKey)
+        XCTAssertTrue(Keychain.isHostKeyApproved(for: host))
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "sshHostKey.\(host)"), oldKey)
+
+        let service = RouterService()
+        service.recordPresentedHostKey(newKey, for: host)
+        service.trustPresentedHostKey(for: host)
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(service.pinnedHostKey(for: host), oldKey)
+    }
+
+    @MainActor
     func testProbeHostKeyDropsSessionsBeforeTheHandshake() async {
         let service = RouterService()
         let host = "probe-drop-\(UUID().uuidString).invalid"

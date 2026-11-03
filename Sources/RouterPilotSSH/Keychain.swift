@@ -87,9 +87,40 @@ public enum Keychain {
         return nil
     }
 
-    public static func savePinnedHostKey(_ key: String, for host: String) {
-        set(key, service: hostKeyService, account: host)
-        UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+    /// Writes the pin. On failure the previous pin, including the legacy
+    /// UserDefaults copy, is left in place.
+    @discardableResult
+    public static func savePinnedHostKey(_ key: String, for host: String) -> Bool {
+        cleanSimStorage(service: hostKeyService, account: host)
+        let data = Data(key.utf8)
+        let query = baseQuery(service: hostKeyService, account: host)
+        let update = [kSecValueData as String: data] as CFDictionary
+        let status = secItemUpdateOverride?(query as CFDictionary, update)
+            ?? SecItemUpdate(query as CFDictionary, update)
+        if status == errSecSuccess {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+        }
+        // Anything other than "not there yet" must not delete the current pin.
+        guard status == errSecItemNotFound else { return false }
+
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = secItemAddOverride?(add as CFDictionary)
+            ?? SecItemAdd(add as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+        }
+        #if targetEnvironment(simulator)
+        if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable || addStatus == errSecAuthFailed {
+            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+        }
+        #endif
+        return false
     }
 
     public static func deletePinnedHostKey(for host: String) {
