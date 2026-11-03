@@ -91,7 +91,6 @@ enum ModeApply: Equatable {
 
 struct RouterStatus {
     static let maxProbeAge = 120
-    static let defaultProbeAddress = "77.88.8.8"
 
     /// Names that may be substituted into a shell command.
     static func isValidTunnelName(_ raw: String) -> Bool {

@@ -69,9 +69,6 @@ PROBE_LOCK="${PROBE_FILE}.lock"
 PROBE_MAX_AGE=120
 PROBE_MAX_TARGETS=4
 HANDSHAKE_MAX_AGE=180
-PROBE_FALLBACK=77.88.8.8
-PROBE_TUNNEL_FALLBACK=1.1.1.1
-PROBE_TUNNEL_FALLBACK_ALT=9.9.9.9
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
 # installed packages, and the radios' band / country / on-off state (a radio
@@ -882,8 +879,22 @@ sync_zapret() {
 }
 
 # DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
+# When called without interface name, returns DNS configured across all tunnels.
 tunnel_dns() {
 	_if=$1
+	if [ -z "$_if" ]; then
+		_all_tdns=""
+		for _t in $(list_tunnels 2>/dev/null); do
+			for _ip in $(tunnel_dns "$_t" 2>/dev/null); do
+				case " $_all_tdns " in
+					*" $_ip "*) ;;
+					*) _all_tdns="${_all_tdns:+$_all_tdns }$_ip" ;;
+				esac
+			done
+		done
+		printf '%s\n' "$_all_tdns"
+		[ -n "$_all_tdns" ] && return 0 || return 1
+	fi
 	valid_ifname "$_if" || return 1
 
 	# 1) network.<if>.dns in UCI
@@ -1356,6 +1367,35 @@ EOF
 		fi
 	fi
 	echo "unknown||||"
+}
+
+# Provider DNS from WAN interface (5th field of wan_ifstatus) or UCI fallback.
+wan_dns() {
+	_w=$(wan_ifstatus 2>/dev/null)
+	_r=${_w#*|}; _r=${_r#*|}; _r=${_r#*|}; _wdns=${_r#*|}
+	_res=""
+	for _ip in $_wdns; do
+		if valid_ipv4 "$_ip"; then
+			case " $_res " in
+				*" $_ip "*) ;;
+				*) _res="${_res:+$_res }$_ip" ;;
+			esac
+		fi
+	done
+	if [ -z "$_res" ]; then
+		_wif=$(wan_if_name 2>/dev/null)
+		[ -z "$_wif" ] && _wif="wan"
+		for _ip in $(uci -q get "network.${_wif}.dns" 2>/dev/null); do
+			if valid_ipv4 "$_ip"; then
+				case " $_res " in
+					*" $_ip "*) ;;
+					*) _res="${_res:+$_res }$_ip" ;;
+				esac
+			fi
+		done
+	fi
+	printf '%s\n' "$_res"
+	[ -n "$_res" ] && return 0 || return 1
 }
 
 user_dns_list() {
@@ -2359,9 +2399,11 @@ domains)
 
 set-domains)
 	# stdin: lines "direct=<name>" and "vpn=<name>". Rewrites both user files.
-	RU_DNS="77.88.8.8 77.88.8.1"
-	GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+	RU_DNS=""
+	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
+	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	ru1=${RU_DNS%% *}
 	gl1=${GLOBAL_DNS%% *}
 	mkdir -p /root/pilot-backups
@@ -2383,7 +2425,7 @@ set-domains)
 		echo "# Managed by RouterPilot. These names bypass the tunnel."
 		echo "# Resolved through the RU resolver so the answer comes from a Russian vantage point."
 		list=""
-		for d in $DL; do echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
+		for d in $DL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "${pfx}nftset=$list/inet#fw4#direct4"
 	} > $F.tmp && mv $F.tmp $F
 	F=/etc/dnsmasq.d/user-vpn.conf
@@ -2391,7 +2433,7 @@ set-domains)
 		echo "# Managed by RouterPilot. These names are forced through the tunnel"
 		echo "# even if they resolve into Russian / direct ranges."
 		list=""
-		for d in $VL; do echo "server=/$d/$gl1"; list="$list/$d"; done
+		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"
 	} > $F.tmp && mv $F.tmp $F
 	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null
@@ -2404,9 +2446,11 @@ set-domains)
 	;;
 
 dns)
-	RU_DNS="77.88.8.8 77.88.8.1"
-	GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 149.112.112.112 94.140.14.14"
+	RU_DNS=""
+	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
+	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	echo "ru=$RU_DNS"
 	echo "global=$GLOBAL_DNS"
 	echo "mode=$(cat /tmp/vpnsplit.dns-mode 2>/dev/null)"
@@ -2425,6 +2469,8 @@ set-dns)
 		done
 		case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
 	done
+	[ -n "$RU" ] || RU=$(wan_dns)
+	[ -n "$GL" ] || GL=$(tunnel_dns)
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
 	mkdir -p /root/pilot-backups
@@ -3214,9 +3260,9 @@ set-mode)
 	[ -n "$target_state" ] && echo "$target_state" > /tmp/vpnsplit.active
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
 	if [ "$m" = "full" ] && command -v uci >/dev/null 2>&1; then
-		GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 149.112.112.112 94.140.14.14"
+		GLOBAL_DNS=""
 		[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
-		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4"
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
 		for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server="$ns" 2>/dev/null || true; done
 		uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || true

@@ -1008,6 +1008,40 @@ class HelperTests(unittest.TestCase):
         self.assertIn('ok', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
 
+    def test_no_hardcoded_public_resolvers_in_helper(self):
+        source = (ROOT / 'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
+        helper = source.split('static let text = #"""\n', 1)[1].rsplit('\n"""#', 1)[0]
+        for resolver in ('77.88.8.8', '1.1.1.1', '8.8.8.8', '9.9.9.9'):
+            self.assertNotIn(resolver, helper)
+            self.assertNotIn(resolver, self.helper.read_text())
+
+    def test_set_dns_ru_taken_from_wan_dns_when_not_in_stdin(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='pppoe-wan',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1', '195.208.5.1']
+        )
+        dnsmasq = self.root / 'services' / 'dnsmasq'
+        dnsmasq.write_text('#!/bin/sh\nexit 0\n')
+        dnsmasq.chmod(0o755)
+
+        result = self.run_helper('set-dns', stdin='global=198.51.100.1\n')
+        self.assertEqual(result.stdout.strip(), 'ok')
+
+        dns_conf = (self.router / 'dns.conf').read_text()
+        self.assertIn('RU_DNS="195.208.4.1 195.208.5.1"\n', dns_conf)
+        self.assertIn('GLOBAL_DNS="198.51.100.1"\n', dns_conf)
+
+        # When dns.conf already had previous RU_DNS, omitted stdin ru still resolves from WAN DNS
+        (self.router / 'dns.conf').write_text('RU_DNS="10.0.0.53"\nGLOBAL_DNS="198.51.100.2"\n')
+        result2 = self.run_helper('set-dns', stdin='global=198.51.100.99\n')
+        self.assertEqual(result2.stdout.strip(), 'ok')
+        dns_conf2 = (self.router / 'dns.conf').read_text()
+        self.assertIn('RU_DNS="195.208.4.1 195.208.5.1"\n', dns_conf2)
+        self.assertIn('GLOBAL_DNS="198.51.100.99"\n', dns_conf2)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
