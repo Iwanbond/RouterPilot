@@ -20,8 +20,17 @@ import datetime,json,os,sys,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
-    if '-r' in args: print('0'); sys.exit(0)
     now=datetime.datetime.fromisoformat(os.environ.get('TEST_NOW','2026-10-23T12:00:00+00:00'))
+    if '-r' in args:
+        r_idx=args.index('-r')
+        target_file=Path(args[r_idx+1]) if r_idx+1<len(args) else None
+        if 'TEST_PROBE_MTIME' in os.environ:
+            print(os.environ['TEST_PROBE_MTIME'])
+        elif target_file and target_file.exists():
+            print(int(now.timestamp()))
+        else:
+            print('0')
+        sys.exit(0)
     tz=os.environ.get('TZ') or (root/'TZ').read_text().strip()
     if tz.startswith((':','/')):
         with open(tz.removeprefix(':'),'rb') as f: zone=zoneinfo.ZoneInfo.from_file(f)
@@ -39,6 +48,37 @@ if name == 'uci':
         key,val=args[1].split('=',1); db[key]=val; dbfile.write_text(json.dumps(db))
     elif args[0]=='delete': db.pop(args[1],None); dbfile.write_text(json.dumps(db))
     elif args[0]=='export': print(json.dumps(db))
+    elif args[0]=='show':
+        prefix=(args[1]+'.') if len(args)>1 else ''
+        for k,v in db.items():
+            if not prefix or k.startswith(prefix) or k==args[1]:
+                print(f"{k}='{v}'")
+elif name=='ifstatus':
+    f=root/'ifstatus.json'
+    if f.exists():
+        sys.stdout.write(f.read_text())
+    elif os.environ.get('TEST_IFSTATUS'):
+        print(os.environ['TEST_IFSTATUS'])
+    sys.exit(0)
+elif name=='ping':
+    target=args[-1] if args else ''
+    ok_targets=set(os.environ.get('PING_OK','').split())
+    if target in ok_targets:
+        print(f'64 bytes from {target}: seq=0 ttl=56 time=12.3 ms')
+        sys.exit(0)
+    sys.exit(1)
+elif name=='pidof':
+    proc=args[-1] if args else ''
+    alive=set(os.environ.get('PIDOF_ALIVE','crond').split())
+    if proc=='crond' and (root/'crond-restarted').exists():
+        sys.exit(0)
+    sys.exit(0 if proc in alive else 1)
+elif name=='ps':
+    if os.environ.get('PS_OUTPUT'):
+        print(os.environ['PS_OUTPUT'])
+    elif 'crond' in set(os.environ.get('PIDOF_ALIVE','crond').split()) or (root/'crond-restarted').exists():
+        print('100 root crond -f')
+    sys.exit(0)
 elif name=='nft':
     if os.environ.get('TEST_FULL'):
         chain=root/'full-chain'
@@ -105,7 +145,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -114,7 +154,12 @@ class HelperTests(unittest.TestCase):
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
         for name in ('cron','system','vpnfailover'):
-            p=services/name; p.write_text('#!/bin/sh\nexit 0\n'); p.chmod(0o755)
+            p=services/name
+            if name == 'cron':
+                p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
+            else:
+                p.write_text('#!/bin/sh\nexit 0\n')
+            p.chmod(0o755)
         source=(ROOT/'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
         helper=source.split('static let text = #"""\n',1)[1].rsplit('\n"""#',1)[0]
         replacements={'/etc/vpnsplit':str(self.router),'/root/pilot-backups':str(self.root/'backups'),
@@ -457,6 +502,150 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(mode_str, '0o600')
         content = base64.b64decode(res.stdout.strip())
         self.assertEqual(content, b'dummy-backup-archive-content')
+
+    def write_wan_ifstatus(self, up=True, l3_device='pppoe-wan', address='100.64.0.10', nexthop='100.64.0.1', dns=None):
+        payload = {
+            'up': up,
+            'l3_device': l3_device,
+            'device': 'eth1',
+            'ipv4-address': [{'address': address, 'mask': 24}] if address else [],
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': nexthop}] if nexthop else [],
+            'dns-server': dns if dns is not None else ['195.208.4.1', '195.208.5.1'],
+            'inactive': {
+                'ipv4-address': [{'address': '192.0.2.99', 'mask': 24}],
+                'dns-server': ['192.0.2.53']
+            }
+        }
+        (self.root / 'ifstatus.json').write_text(json.dumps(payload, indent=2))
+
+    def logged_commands(self, cmd_name=None):
+        f = self.root / 'commands.jsonl'
+        if not f.exists():
+            return []
+        items = [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+        if cmd_name:
+            return [args for name, args in items if name == cmd_name]
+        return items
+
+    def test_probe_wan_down_skips_ping_and_reports_down(self):
+        self.write_wan_ifstatus(up=False, l3_device='', address='')
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=down\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertEqual(self.logged_commands('ping'), [])
+
+    def test_probe_wan_any_target_answering_reports_ok_via_wan_interface(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='pppoe-wan',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        (self.root / 'uci.json').write_text(json.dumps({
+            'dhcp.@dnsmasq[0].server': '/ru/77.88.8.1 1.1.1.1'
+        }))
+        self.env['PING_OK'] = '100.64.0.1 77.88.8.1'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', probe_text)
+        self.assertIn('probe_ru=1\n', probe_text)
+        self.assertIn('probe_ru_addr=77.88.8.1\n', probe_text)
+        self.assertIn('probe_gw=1\n', probe_text)
+        self.assertIn('wan_dev=pppoe-wan\n', probe_text)
+        pings = self.logged_commands('ping')
+        self.assertTrue(len(pings) >= 2)
+        for p_args in pings:
+            self.assertIn('-I', p_args)
+            idx = p_args.index('-I')
+            self.assertEqual(p_args[idx + 1], 'pppoe-wan')
+
+    def test_probe_wan_gateway_answers_all_dns_silent_reports_isp_only(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = '100.64.0.1'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=isp_only\n', probe_text)
+        self.assertIn('probe_gw=1\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertIn('probe_ru_addr=195.208.4.1\n', probe_text)
+
+    def test_probe_wan_gateway_silent_and_dns_silent_reports_no_isp(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = ''
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=no_isp\n', probe_text)
+        self.assertIn('probe_gw=0\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertIn('probe_ru_addr=100.64.0.1\n', probe_text)
+
+    def test_health_restarts_dead_cron_and_refreshes_stale_probe_on_the_spot(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        # Pre-populate cron entries so only dead crond triggers cron restart
+        (self.root / 'cron').write_text('* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe\n')
+        # Pre-populate stale probe file
+        (self.root / 'pilot-probe').write_text('probe_ru=0\nwan_state=no_isp\n')
+        self.env['PIDOF_ALIVE'] = ''
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+
+        # Make date -r return stale mtime on first check, then fresh mtime after run_probe rewrites pilot-probe
+        date_script = self.bin / 'date'
+        date_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "root = Path(os.environ['FIXTURE_ROOT'])\n"
+            "args = sys.argv[1:]\n"
+            "if '-r' in args:\n"
+            "    probe = root / 'pilot-probe'\n"
+            "    if probe.exists() and 'wan_state=ok' in probe.read_text():\n"
+            "        print('1000')\n"
+            "    else:\n"
+            "        print('500')\n"
+            "    sys.exit(0)\n"
+            "print('1000')\n"
+        )
+        date_script.chmod(0o755)
+
+        out = self.run_helper('health').stdout
+        self.assertTrue((self.root / 'crond-restarted').exists())
+        self.assertIn('cron=1\n', out)
+        self.assertIn('probe_age=0\n', out)
+        self.assertIn('wan_state=ok\n', out)
+        self.assertIn('probe_ru=1\n', out)
+
+    def test_dynamic_tunnel_discovery_in_health_and_status(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0.proto': 'wireguard',
+            'network.awg2.proto': 'amneziawg'
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        out = self.run_helper('health').stdout
+        self.assertIn('tunnels=awg0 awg1 wg0 awg2\n', out)
+        self.assertIn('wg0_present=1\n', out)
+        self.assertIn('awg2_present=0\n', out)
 
 
 if __name__=='__main__':

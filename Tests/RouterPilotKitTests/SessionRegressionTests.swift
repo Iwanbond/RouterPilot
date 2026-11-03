@@ -841,17 +841,23 @@ final class SessionRegressionTests: XCTestCase {
         service.commandRunner = { _, _, _ in
             pollCount += 1
             if pollCount == 1 {
-                // Poll 1: 1 bad probe (ru_probe down)
-                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=10\nprobe_mtime=1001\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+                // Poll 1: 1 bad probe (isp_only)
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=10\nprobe_mtime=1001\nprobe_ru=0\nprobe_gw=1\nwan_state=isp_only\nprobe_ru_addr=195.208.4.1\n", err: "")
             } else if pollCount == 2 {
                 // Poll 2: 2 bad probes -> triggers linkNote and alert
-                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=12\nprobe_mtime=1002\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=12\nprobe_mtime=1002\nprobe_ru=0\nprobe_gw=1\nwan_state=isp_only\nprobe_ru_addr=195.208.4.1\n", err: "")
             } else if pollCount == 3 {
-                // Poll 3: stale probe (probe_age > 120s) -> streak cleared, banner removed, no recovery alert
-                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=135\nprobe_mtime=1003\nprobe_ru=0\nprobe_ru_addr=1.1.1.1\n", err: "")
+                // Poll 3: stale probe (probe_age > 120s -> unknown) -> streak cleared, linkNote removed, alert reset & recovery sent
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=180\nprobe_mtime=1003\nprobe_ru=0\nprobe_ru_addr=195.208.4.1\n", err: "")
+            } else if pollCount == 4 {
+                // Poll 4: 1st new outage probe
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=5\nprobe_mtime=1004\nprobe_ru=0\nprobe_gw=0\nwan_state=no_isp\nprobe_ru_addr=100.64.0.1\n", err: "")
+            } else if pollCount == 5 {
+                // Poll 5: 2nd new outage probe -> triggers alert again
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=8\nprobe_mtime=1005\nprobe_ru=0\nprobe_gw=0\nwan_state=no_isp\nprobe_ru_addr=100.64.0.1\n", err: "")
             } else {
-                // Poll 4: fresh probe with internet restored -> triggers recovery alert
-                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_mtime=1004\nprobe_ru=1\nprobe_ru_addr=1.1.1.1\n", err: "")
+                // Poll 6: fresh probe with internet restored -> resets alert and sends recovery notification
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=4\nprobe_mtime=1006\nprobe_ru=1\nprobe_gw=1\nwan_state=ok\nprobe_ru_addr=195.208.4.1\n", err: "")
             }
         }
 
@@ -863,21 +869,127 @@ final class SessionRegressionTests: XCTestCase {
         // Poll 2: 2nd bad probe -> linkNote appears and "У роутера нет интернета" alert is posted
         await service.pollHealth()
         XCTAssertNotNil(service.linkNote)
-        XCTAssertTrue(service.linkNote?.contains("молчит 1.1.1.1") == true)
+        XCTAssertTrue(service.linkNote?.contains("провайдер есть, внешка молчит") == true)
+        XCTAssertTrue(service.linkNote?.contains("молчит 195.208.4.1") == true)
         XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "internet")
+        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
 
-        // Poll 3: Stale probe (> 120s) -> linkNote cleared, NO false recovery alert sent
+        // Poll 3: Stale probe (> 120s -> .unknown) -> linkNote cleared, alert reset and recovery sent
         await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .unknown)
         XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"], "Stale probe must not post recovery alert")
-        XCTAssertNotEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "ok", "Alert state must not reset to ok on stale probe")
-
-        // Poll 4: Fresh probe with recovery -> recovery alert is delivered
-        await service.pollHealth()
-        XCTAssertNil(service.linkNote)
+        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok", "Alert state must reset on unknown/stale probe")
         XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
-        XCTAssertEqual(UserDefaults.standard.string(forKey: "localAlertKind"), "ok")
+
+        // Poll 4 & 5: Outage occurs again -> alert fires
+        await service.pollHealth()
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .noISP)
+        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
+        XCTAssertEqual(postedAlerts.count, 3)
+
+        // Poll 6: Fresh probe with recovery -> recovery alert is delivered and state is ok
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .ok)
+        XCTAssertNil(service.linkNote)
+        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok")
+        XCTAssertEqual(postedAlerts.last, "Интернет роутера снова есть")
+        XCTAssertEqual(postedAlerts.count, 4)
+    }
+
+    @MainActor
+    func testLocalAlertsIsolationAcrossRoutersByHostKeyAndAddress() {
+        defer { LocalAlerts.resetTestingState() }
+        LocalAlerts.resetTestingState()
+
+        var posted: [String] = []
+        LocalAlerts.onPost = { posted.append($0) }
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAlertKeyRouterA111111111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAlertKeyRouterB222222222222222"
+
+        // Router A goes down (internetDown = true)
+        LocalAlerts.shared.consider(
+            host: "192.168.1.1",
+            hostKey: keyA,
+            internetDown: true,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["У роутера нет интернета"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet")
+        XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "ok")
+
+        // Switching to Router B (healthy) must NOT emit a false recovery notification for Router A
+        LocalAlerts.shared.consider(
+            host: "192.168.1.1",
+            hostKey: keyB,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["У роутера нет интернета"], "Healthy Router B must not trigger false recovery from Router A")
+        XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet", "Router A state must remain internet")
+
+        // If Router B also loses internet within 15 minutes, its alert must NOT be suppressed by Router A's timer
+        LocalAlerts.shared.consider(
+            host: "192.168.1.1",
+            hostKey: keyB,
+            internetDown: true,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["У роутера нет интернета", "У роутера нет интернета"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "internet")
+
+        // Address fallback when hostKey is nil
+        LocalAlerts.shared.consider(
+            host: "10.0.0.1",
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: true,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(LocalAlerts.currentKind(for: "10.0.0.1", hostKey: nil), "vpn")
+        XCTAssertEqual(LocalAlerts.currentKind(for: "10.0.0.2", hostKey: nil), "ok")
+    }
+
+    @MainActor
+    func testLocalAlertsLegacyGlobalKeysMigration() {
+        defer { LocalAlerts.resetTestingState() }
+        LocalAlerts.resetTestingState()
+
+        var posted: [String] = []
+        LocalAlerts.onPost = { posted.append($0) }
+
+        UserDefaults.standard.set("internet", forKey: "localAlertKind")
+        UserDefaults.standard.set(12345.0, forKey: "localAlertTroubleAt")
+
+        let host = "192.168.88.1"
+        XCTAssertEqual(LocalAlerts.currentKind(for: host), "internet")
+        XCTAssertNil(UserDefaults.standard.object(forKey: "localAlertKind"))
+        XCTAssertNil(UserDefaults.standard.object(forKey: "localAlertTroubleAt"))
+
+        // Recovery on the migrated router posts recovery notification and resets to ok
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["Интернет роутера снова есть"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
     }
 
     @MainActor

@@ -99,7 +99,7 @@ struct MobileOverview: View {
         Card(title: "Сторож и защита") {
             flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
             flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
-            flag("Российский интернет", s.ruReachable ? "доступен" : "недоступен", ok: s.ruReachable)
+            flag("Российский интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
         }
     }
 

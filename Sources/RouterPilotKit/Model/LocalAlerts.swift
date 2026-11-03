@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import RouterPilotSSH
 #if os(iOS)
 import BackgroundTasks
 #endif
@@ -18,9 +19,40 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     public static func resetTestingState() {
         onPost = nil
-        UserDefaults.standard.removeObject(forKey: "localAlertKind")
-        UserDefaults.standard.removeObject(forKey: "localAlertTroubleAt")
-        UserDefaults.standard.removeObject(forKey: "localAlertsAsked")
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "localAlertKind")
+        defaults.removeObject(forKey: "localAlertTroubleAt")
+        defaults.removeObject(forKey: "localAlertsAsked")
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix("localAlertKind.") || key.hasPrefix("localAlertTroubleAt.") {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    public static func scopeKey(for host: String, hostKey: String? = nil) -> String {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedKey: String?
+        if let hk = hostKey?.trimmingCharacters(in: .whitespacesAndNewlines), !hk.isEmpty {
+            resolvedKey = hk
+        } else if !trimmedHost.isEmpty,
+                  let pinned = Keychain.pinnedHostKey(for: trimmedHost)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !pinned.isEmpty {
+            resolvedKey = pinned
+        } else {
+            resolvedKey = nil
+        }
+
+        if let key = resolvedKey {
+            let fp = SSHSessionPool.dropbearFingerprint(openSSHPublicKey: key) ?? key
+            return "key:\(fp)"
+        }
+        return "host:\(trimmedHost.isEmpty ? "default" : trimmedHost)"
+    }
+
+    public static func currentKind(for host: String, hostKey: String? = nil) -> String {
+        let scope = scopeKey(for: host, hostKey: hostKey)
+        shared.migrateLegacyKeysIfNeeded(to: scope)
+        return UserDefaults.standard.string(forKey: shared.kindKey(for: scope)) ?? Kind.ok.rawValue
     }
 
     private let center: UNUserNotificationCenter? = {
@@ -29,9 +61,36 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
         return UNUserNotificationCenter.current()
     }()
     private let repeatWindow: TimeInterval = 15 * 60
-    private let kindKey = "localAlertKind"
-    private let troubleKey = "localAlertTroubleAt"
+    private let legacyKindKey = "localAlertKind"
+    private let legacyTroubleKey = "localAlertTroubleAt"
     private let askedKey = "localAlertsAsked"
+
+    private func kindKey(for scope: String) -> String {
+        "localAlertKind.\(scope)"
+    }
+
+    private func troubleKey(for scope: String) -> String {
+        "localAlertTroubleAt.\(scope)"
+    }
+
+    private func migrateLegacyKeysIfNeeded(to scope: String, defaults: UserDefaults = .standard) {
+        let hasLegacyKind = defaults.object(forKey: legacyKindKey) != nil
+        let hasLegacyTrouble = defaults.object(forKey: legacyTroubleKey) != nil
+        guard hasLegacyKind || hasLegacyTrouble else { return }
+
+        let scopedKindKey = kindKey(for: scope)
+        let scopedTroubleKey = troubleKey(for: scope)
+        if defaults.object(forKey: scopedKindKey) == nil {
+            if let oldKind = defaults.string(forKey: legacyKindKey) {
+                defaults.set(oldKind, forKey: scopedKindKey)
+            }
+            if hasLegacyTrouble {
+                defaults.set(defaults.double(forKey: legacyTroubleKey), forKey: scopedTroubleKey)
+            }
+        }
+        defaults.removeObject(forKey: legacyKindKey)
+        defaults.removeObject(forKey: legacyTroubleKey)
+    }
 
     private enum Kind: String {
         case ok, internet, vpn, unreachable
@@ -64,8 +123,16 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     /// Quiet while the reading is still the on-disk cache or the path is unknown.
     /// Unreachable is announced on the Mac only, and only as «Мак не видит роутер».
-    func consider(internetDown: Bool, vpnDown: Bool, unreachable: Bool, fromCache: Bool, pathUnknown: Bool) {
-        guard enabled, !fromCache, !pathUnknown else { return }
+    public func consider(
+        host: String = "",
+        hostKey: String? = nil,
+        internetDown: Bool,
+        vpnDown: Bool,
+        unreachable: Bool,
+        fromCache: Bool,
+        pathUnknown: Bool
+    ) {
+        guard enabled, !fromCache else { return }
         #if os(iOS)
         let unreachableSignal = false
         #else
@@ -77,23 +144,33 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
         else if vpnDown { next = .vpn }
         else { next = .ok }
 
-        let previous = Kind(rawValue: UserDefaults.standard.string(forKey: kindKey) ?? Kind.ok.rawValue) ?? .ok
-        let now = Date().timeIntervalSince1970
-        if next == previous {
-            guard next != .ok else { return }
-            let last = UserDefaults.standard.double(forKey: troubleKey)
-            guard now - last >= repeatWindow else { return }
-            post(text(for: next, previous: previous))
-            UserDefaults.standard.set(now, forKey: troubleKey)
+        let scope = Self.scopeKey(for: host, hostKey: hostKey)
+        migrateLegacyKeysIfNeeded(to: scope)
+        let scopedKindKey = kindKey(for: scope)
+        let scopedTroubleKey = troubleKey(for: scope)
+
+        let previous = Kind(rawValue: UserDefaults.standard.string(forKey: scopedKindKey) ?? Kind.ok.rawValue) ?? .ok
+        if next == .ok {
+            guard previous != .ok else { return }
+            UserDefaults.standard.removeObject(forKey: scopedTroubleKey)
+            UserDefaults.standard.set(Kind.ok.rawValue, forKey: scopedKindKey)
+            post(recovery(from: previous))
             return
         }
-        if next == .ok {
-            post(recovery(from: previous))
-        } else {
+
+        guard !pathUnknown else { return }
+
+        let now = Date().timeIntervalSince1970
+        if next == previous {
+            let last = UserDefaults.standard.double(forKey: scopedTroubleKey)
+            guard now - last >= repeatWindow else { return }
             post(text(for: next, previous: previous))
-            UserDefaults.standard.set(now, forKey: troubleKey)
+            UserDefaults.standard.set(now, forKey: scopedTroubleKey)
+            return
         }
-        UserDefaults.standard.set(next.rawValue, forKey: kindKey)
+        post(text(for: next, previous: previous))
+        UserDefaults.standard.set(now, forKey: scopedTroubleKey)
+        UserDefaults.standard.set(next.rawValue, forKey: scopedKindKey)
     }
 
     private func recovery(from previous: Kind) -> String {

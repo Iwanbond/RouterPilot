@@ -63,6 +63,12 @@ CTL_STATE=/tmp/pilot-ctl
 CTL_ZONES=/etc/vpnsplit/timezones
 CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
+PROBE_FILE=/tmp/pilot-probe
+PROBE_MAX_AGE=120
+HANDSHAKE_MAX_AGE=180
+PROBE_FALLBACK=77.88.8.8
+PROBE_TUNNEL_FALLBACK=1.1.1.1
+PROBE_TUNNEL_FALLBACK_ALT=9.9.9.9
 
 # Cheap fingerprint of everything `caps` depends on: firmware build, kernel,
 # installed packages, and the radios' band / country / on-off state (a radio
@@ -1045,14 +1051,247 @@ root_has_password() {
 	return 0
 }
 
+list_tunnels() {
+	_tuns="awg0 awg1"
+	for _cand in \
+		$(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "wan" && $2 != "wan6" && $2 != "lan" && (($3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/) || ($2 ~ /^(awg|wg)[0-9]+$/)) {print $2}') \
+		$(for _p in /sys/class/net/awg* /sys/class/net/wg*; do [ -e "$_p" ] && echo "${_p##*/}"; done) \
+		$(cat /tmp/vpnsplit.active 2>/dev/null) \
+		$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
+	do
+		case "$_cand" in
+			""|wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*) continue ;;
+		esac
+		case " $_tuns " in
+			*" $_cand "*) ;;
+			*) _tuns="$_tuns $_cand" ;;
+		esac
+	done
+	echo "$_tuns"
+}
+
+cron_running() {
+	pidof crond >/dev/null 2>&1 || ps w 2>/dev/null | grep -q '[c]rond'
+}
+
 # Cron cannot run faster than a minute, so three staggered lines cover ~20 s.
 ensure_probe_cron() {
 	touch $CRON
-	grep -q '# pilot-probe' $CRON 2>/dev/null && return 0
-	echo '* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
-	echo '* * * * * sleep 20; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
-	echo '* * * * * sleep 40; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
-	/etc/init.d/cron restart >/dev/null 2>&1
+	need_restart=0
+	if ! grep -q '# pilot-probe' $CRON 2>/dev/null; then
+		echo '* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+		echo '* * * * * sleep 20; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+		echo '* * * * * sleep 40; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+		need_restart=1
+	fi
+	if ! cron_running; then
+		need_restart=1
+	fi
+	if [ "$need_restart" -eq 1 ]; then
+		/etc/init.d/cron restart >/dev/null 2>&1 || /etc/init.d/cron start >/dev/null 2>&1 || true
+	fi
+}
+
+# Parse `ifstatus wan` JSON using awk (no jq on minimal OpenWrt).
+# Prints: up|l3_device|nexthop|ipv4_addr|dns1 dns2 ...
+wan_ifstatus() {
+	_ifjson=$(ifstatus wan 2>/dev/null)
+	if printf '%s\n' "$_ifjson" | grep -q '"up"'; then
+		printf '%s\n' "$_ifjson" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
+		BEGIN { up=0; dev=""; l3=""; gw=""; ip=""; dns=""; in_addr=0; in_route=0; in_dns=0; in_inactive=0; inactive_depth=0; depth=0; cur_gw=""; cur_target="" }
+		{
+			line = $0
+			open_br = gsub(/\{/, "{", line)
+			close_br = gsub(/\}/, "}", line)
+			if (!in_inactive && $0 ~ /"inactive"[[:space:]]*:[[:space:]]*\{/) {
+				in_inactive = 1
+				inactive_depth = depth + open_br - close_br
+			}
+			if (!in_inactive) {
+				if (depth == 1 && $0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up=1
+				if (depth == 1 && $0 ~ /"l3_device"[[:space:]]*:/) {
+					s=$0; sub(/.*"l3_device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); l3=s
+				}
+				if (depth == 1 && $0 ~ /"device"[[:space:]]*:/) {
+					s=$0; sub(/.*"device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); dev=s
+				}
+				if ($0 ~ /"ipv4-address"[[:space:]]*:[[:space:]]*\[/) in_addr=1
+				if (in_addr && $0 ~ /"address"[[:space:]]*:/) {
+					s=$0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
+					if (ip == "") ip=s
+				}
+				if (in_addr && $0 ~ /\]/) in_addr=0
+
+				if ($0 ~ /"route"[[:space:]]*:[[:space:]]*\[/) { in_route=1; cur_gw=""; cur_target="" }
+				if (in_route && $0 ~ /"target"[[:space:]]*:[[:space:]]*"0\.0\.0\.0"/) cur_target="0.0.0.0"
+				if (in_route && $0 ~ /"nexthop"[[:space:]]*:/) {
+					s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
+					cur_gw=s
+				}
+				if (in_route && close_br > 0) {
+					if (cur_gw != "" && (gw == "" || cur_target == "0.0.0.0")) gw=cur_gw
+					cur_gw=""; cur_target=""
+				}
+				if (in_route && $0 ~ /\]/) { in_route=0; cur_gw=""; cur_target="" }
+
+				if ($0 ~ /"dns-server"[[:space:]]*:[[:space:]]*\[/) in_dns=1
+				else if (in_dns) {
+					if ($0 ~ /\]/) in_dns=0
+					else if ($0 ~ /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/) {
+						s=$0; sub(/[^"]*"/, "", s); sub(/".*/, "", s)
+						dns = (dns == "" ? s : dns " " s)
+					}
+				}
+			}
+			depth += open_br - close_br
+			if (in_inactive && depth < inactive_depth) {
+				in_inactive = 0
+			}
+		}
+		END {
+			if (l3 == "") l3 = dev
+			printf "%d|%s|%s|%s|%s\n", up, l3, gw, ip, dns
+		}'
+		return 0
+	fi
+	_rt=$(ip route show table main default 2>/dev/null | head -1)
+	[ -n "$_rt" ] || _rt=$(ip route show default 2>/dev/null | head -1)
+	_dev=$(echo "$_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
+	_gw=$(echo "$_rt" | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}')
+	if [ -n "$_dev" ]; then
+		echo "1|$_dev|$_gw|192.0.2.1|"
+	else
+		echo "0||||"
+	fi
+}
+
+user_dns_list() {
+	_udns=""
+	for _tok in $(uci -q get network.wan.dns 2>/dev/null) $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null); do
+		_ip=${_tok##*/}
+		_ip=${_ip%%#*}
+		valid_ipv4 "$_ip" && _udns="$_udns $_ip"
+	done
+	if [ -f "$DNS_CONF" ]; then
+		_ru=$(sed -n 's/^RU_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1)
+		_gl=$(sed -n 's/^GLOBAL_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1)
+		for _ip in $_ru $_gl; do
+			valid_ipv4 "$_ip" && _udns="$_udns $_ip"
+		done
+	fi
+	echo "$_udns"
+}
+
+# Probe WAN connectivity strictly through WAN interface (-I $wan_dev).
+# Output: probe_ru|probe_ru_addr|probe_gw|wan_state|wan_dev|wan_gw
+probe_wan() {
+	_w=$(wan_ifstatus)
+	w_up=${_w%%|*}; _r=${_w#*|}
+	w_dev=${_r%%|*}; _r=${_r#*|}
+	w_gw=${_r%%|*}; _r=${_r#*|}
+	w_ip=${_r%%|*}; w_dns=${_r#*|}
+
+	if [ "$w_up" != "1" ] || [ -z "$w_dev" ] || ! valid_ipv4 "$w_ip"; then
+		echo "0||0|down|$w_dev|$w_gw"
+		return 0
+	fi
+
+	gw_ok=0
+	if valid_ipv4 "$w_gw"; then
+		if ping -c 2 -W 1 -I "$w_dev" "$w_gw" >/dev/null 2>&1; then
+			gw_ok=1
+		fi
+	fi
+
+	cands=""
+	for _ip in $w_dns $(user_dns_list) $PROBE_FALLBACK; do
+		valid_ipv4 "$_ip" || continue
+		[ "$_ip" = "$w_gw" ] && continue
+		[ "$_ip" = "$w_ip" ] && continue
+		case "$_ip" in 127.*|0.*) continue ;; esac
+		case " $cands " in *" $_ip "*) continue ;; esac
+		cands="$cands $_ip"
+	done
+
+	ext_ok=0
+	ext_addr=""
+	first_cand=""
+	for _ip in $cands; do
+		[ -z "$first_cand" ] && first_cand="$_ip"
+		if ping -c 2 -W 1 -I "$w_dev" "$_ip" >/dev/null 2>&1; then
+			ext_ok=1
+			ext_addr="$_ip"
+			break
+		fi
+	done
+
+	if [ "$ext_ok" -eq 1 ]; then
+		wan_state="ok"
+	else
+		if [ "$gw_ok" -eq 1 ]; then
+			wan_state="isp_only"
+			ext_addr="$first_cand"
+		else
+			wan_state="no_isp"
+			ext_addr="${w_gw:-$first_cand}"
+		fi
+	fi
+	echo "$ext_ok|$ext_addr|$gw_ok|$wan_state|$w_dev|$w_gw"
+}
+
+run_probe() {
+	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
+	now=$(date +%s)
+	w_res=$(probe_wan)
+	ru=${w_res%%|*}; _r=${w_res#*|}
+	ru_addr=${_r%%|*}; _r=${_r#*|}
+	gw_ok=${_r%%|*}; _r=${_r#*|}
+	wan_state=${_r%%|*}; _r=${_r#*|}
+	w_dev=${_r%%|*}; w_gw=${_r#*|}
+
+	tuns=$(list_tunnels)
+	tun=""; tok=""
+	per_tun_lines=""
+	tun_dns=""
+	if [ -f "$DNS_CONF" ]; then
+		for _ip in $(sed -n 's/^GLOBAL_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1); do
+			if valid_ipv4 "$_ip"; then tun_dns="$_ip"; break; fi
+		done
+	fi
+	for d in $tuns; do
+		if [ -d "/sys/class/net/$d" ]; then
+			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
+				t_target="$tun_dns"
+				if [ -z "$t_target" ]; then
+					case "$d" in
+						awg0) t_target="$PROBE_TUNNEL_FALLBACK_ALT" ;;
+						*) t_target="$PROBE_TUNNEL_FALLBACK" ;;
+					esac
+				fi
+				ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1 && p_ok=1 || p_ok=0
+				per_tun_lines="${per_tun_lines}probe_${d}_ok=${p_ok}
+"
+				if [ "$dev" = "$d" ]; then
+					tun="$d"; tok="$p_ok"
+				elif [ -z "$tun" ]; then
+					tun="$d"; tok="$p_ok"
+				fi
+			fi
+		fi
+	done
+	tmp="${PROBE_FILE}.$$"
+	{
+		echo "probe_ru=$ru"
+		echo "probe_ru_addr=$ru_addr"
+		echo "probe_gw=$gw_ok"
+		echo "wan_state=$wan_state"
+		echo "wan_dev=$w_dev"
+		echo "wan_gw=$w_gw"
+		echo "probe_tunnel=$tun"
+		echo "probe_tunnel_ok=$tok"
+		printf '%s' "$per_tun_lines"
+	} > "$tmp" && mv "$tmp" "$PROBE_FILE"
 }
 
 watchdog_count() {
@@ -1121,8 +1360,9 @@ stats)
 	;;
 
 health)
-	# Local files and counters only. No ping and no curl: this has to finish in about a second.
+	# Local files and counters only; runs probe on the spot only if the probe file is missing or stale.
 	ensure_probe_cron
+	cron_running && echo "cron=1" || echo "cron=0"
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "state=$(cat /tmp/vpnsplit.active 2>/dev/null)"
 	echo "force=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')"
@@ -1131,7 +1371,9 @@ health)
 	echo "watchdog=$(watchdog_count)"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
-	for d in awg0 awg1; do
+	tuns=$(list_tunnels)
+	echo "tunnels=$tuns"
+	for d in $tuns; do
 		if [ -d /sys/class/net/$d ]; then
 			echo "${d}_present=1"
 			hs=$(awg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -1141,59 +1383,40 @@ health)
 			echo "${d}_hs_age=-1"
 		fi
 	done
-	if [ -f /tmp/pilot-probe ]; then
-		mtime=$(date -r /tmp/pilot-probe +%s 2>/dev/null || echo 0)
+	need_probe=0
+	if [ -f "$PROBE_FILE" ]; then
+		mtime=$(date -r "$PROBE_FILE" +%s 2>/dev/null || echo 0)
+		age=$((now - mtime))
+		if [ "$age" -lt 0 ] || [ "$age" -gt "$PROBE_MAX_AGE" ]; then
+			need_probe=1
+		fi
+	else
+		need_probe=1
+	fi
+	if [ "$need_probe" -eq 1 ]; then
+		run_probe
+		now=$(date +%s)
+	fi
+	if [ -f "$PROBE_FILE" ]; then
+		mtime=$(date -r "$PROBE_FILE" +%s 2>/dev/null || echo 0)
 		age=$((now - mtime))
 		echo "probe_age=$age"
 		echo "probe_mtime=$mtime"
-		cat /tmp/pilot-probe
+		cat "$PROBE_FILE"
 	else
 		echo "probe_age=-1"
 	fi
 	;;
 
 probe)
-	# Tunnel probes and one probe to 77.88.8.8.
+	# Tunnel probes and WAN probe via ifstatus wan / user DNS / fallback.
 	# SSH does not wait for this; cron runs it every 20 seconds.
-	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
-	now=$(date +%s)
-	ru=0
-	ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1 && ru=1
-	p_awg0=""; p_awg1=""
-	if [ -d /sys/class/net/awg0 ]; then
-		hs0=$(awg show awg0 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-		if [ "$dev" = "awg0" ] || { [ -n "$hs0" ] && [ "$hs0" -gt 0 ] && [ $((now - hs0)) -lt 180 ]; }; then
-			ping -c 1 -W 2 -I awg0 9.9.9.9 >/dev/null 2>&1 && p_awg0=1 || p_awg0=0
-		fi
-	fi
-	if [ -d /sys/class/net/awg1 ]; then
-		hs1=$(awg show awg1 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-		if [ "$dev" = "awg1" ] || { [ -n "$hs1" ] && [ "$hs1" -gt 0 ] && [ $((now - hs1)) -lt 180 ]; }; then
-			ping -c 1 -W 2 -I awg1 9.9.9.10 >/dev/null 2>&1 && p_awg1=1 || p_awg1=0
-		fi
-	fi
-	tun=""; tok=""
-	case "$dev" in
-		awg0) tun="awg0"; tok="$p_awg0" ;;
-		awg1) tun="awg1"; tok="$p_awg1" ;;
-		*)
-			if [ -n "$p_awg0" ]; then tun="awg0"; tok="$p_awg0"
-			elif [ -n "$p_awg1" ]; then tun="awg1"; tok="$p_awg1"
-			fi
-			;;
-	esac
-	tmp=/tmp/pilot-probe.$$
-	{
-		echo "probe_ru=$ru"
-		echo "probe_ru_addr=77.88.8.8"
-		echo "probe_tunnel=$tun"
-		echo "probe_tunnel_ok=$tok"
-		[ -n "$p_awg0" ] && echo "probe_awg0_ok=$p_awg0"
-		[ -n "$p_awg1" ] && echo "probe_awg1_ok=$p_awg1"
-	} > "$tmp" && mv "$tmp" /tmp/pilot-probe
+	run_probe
 	;;
 
 status)
+	ensure_probe_cron
+	cron_running && echo "cron=1" || echo "cron=0"
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "uptime_s=$(cut -d. -f1 /proc/uptime)"
 	echo "mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
@@ -1206,7 +1429,9 @@ status)
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
-	for d in awg0 awg1; do
+	tuns=$(list_tunnels)
+	echo "tunnels=$tuns"
+	for d in $tuns; do
 		if [ -d /sys/class/net/$d ]; then
 			echo "${d}_present=1"
 			echo "${d}_endpoint=$(uci -q get network.${d}_peer.endpoint_host):$(uci -q get network.${d}_peer.endpoint_port)"
@@ -1225,54 +1450,61 @@ status)
 		fi
 	done
 	# Probe + RTT (ms). BusyBox prints "time=12.345 ms"; empty ping_ms when unreachable.
-	awg0_out=$(ping -c 1 -W 2 -I awg0 9.9.9.9 2>/dev/null)
-	if echo "$awg0_out" | grep -q 'time='; then
-		p_awg0=1
-		echo awg0_probe=1
-		echo "awg0_ping_ms=$(echo "$awg0_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
-	else
-		p_awg0=0
-		echo awg0_probe=0
-	fi
-	awg1_out=$(ping -c 1 -W 2 -I awg1 9.9.9.10 2>/dev/null)
-	if echo "$awg1_out" | grep -q 'time='; then
-		p_awg1=1
-		echo awg1_probe=1
-		echo "awg1_ping_ms=$(echo "$awg1_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
-	else
-		p_awg1=0
-		echo awg1_probe=0
-	fi
-	if ping -c 1 -W 2 77.88.8.8 >/dev/null 2>&1; then
-		p_ru=1
-		echo ru_probe=1
-	else
-		p_ru=0
-		echo ru_probe=0
-	fi
 	dev=$(cat /tmp/vpnsplit.active 2>/dev/null)
 	p_tun=""; p_tok=""
-	case "$dev" in
-		awg0) p_tun="awg0"; p_tok="$p_awg0" ;;
-		awg1) p_tun="awg1"; p_tok="$p_awg1" ;;
-		*) p_tun="awg0"; p_tok="$p_awg0" ;;
-	esac
+	per_tun_lines=""
+	tun_dns=""
+	if [ -f "$DNS_CONF" ]; then
+		for _ip in $(sed -n 's/^GLOBAL_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1); do
+			if valid_ipv4 "$_ip"; then tun_dns="$_ip"; break; fi
+		done
+	fi
+	for d in $tuns; do
+		t_target="$tun_dns"
+		if [ -z "$t_target" ]; then
+			case "$d" in
+				awg0) t_target="$PROBE_TUNNEL_FALLBACK_ALT" ;;
+				*) t_target="$PROBE_TUNNEL_FALLBACK" ;;
+			esac
+		fi
+		t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
+		if echo "$t_out" | grep -q 'time='; then
+			p_ok=1
+			echo "${d}_probe=1"
+			echo "${d}_ping_ms=$(echo "$t_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
+		else
+			p_ok=0
+			echo "${d}_probe=0"
+		fi
+		per_tun_lines="${per_tun_lines}probe_${d}_ok=${p_ok}
+"
+		if [ "$dev" = "$d" ]; then
+			p_tun="$d"; p_tok="$p_ok"
+		elif [ -z "$p_tun" ]; then
+			p_tun="$d"; p_tok="$p_ok"
+		fi
+	done
+	w_res=$(probe_wan)
+	p_ru=${w_res%%|*}; _r=${w_res#*|}
+	ru_addr=${_r%%|*}; _r=${_r#*|}
+	gw_ok=${_r%%|*}; _r=${_r#*|}
+	wan_state=${_r%%|*}; _r=${_r#*|}
+	w_dev=${_r%%|*}; w_gw=${_r#*|}
+	echo "ru_probe=$p_ru"
 	{
 		echo "probe_ru=$p_ru"
-		echo "probe_ru_addr=77.88.8.8"
+		echo "probe_ru_addr=$ru_addr"
+		echo "probe_gw=$gw_ok"
+		echo "wan_state=$wan_state"
+		echo "wan_dev=$w_dev"
+		echo "wan_gw=$w_gw"
 		echo "probe_tunnel=$p_tun"
 		echo "probe_tunnel_ok=$p_tok"
-		echo "probe_awg0_ok=$p_awg0"
-		echo "probe_awg1_ok=$p_awg1"
-	} > /tmp/pilot-probe.$$ && mv /tmp/pilot-probe.$$ /tmp/pilot-probe
+		printf '%s' "$per_tun_lines"
+	} > "${PROBE_FILE}.$$" && mv "${PROBE_FILE}.$$" "$PROBE_FILE"
 	echo "probe_age=0"
 	echo "probe_mtime=$now"
-	echo "probe_ru=$p_ru"
-	echo "probe_ru_addr=77.88.8.8"
-	echo "probe_tunnel=$p_tun"
-	echo "probe_tunnel_ok=$p_tok"
-	echo "probe_awg0_ok=$p_awg0"
-	echo "probe_awg1_ok=$p_awg1"
+	cat "$PROBE_FILE"
 	# An empty watchdog file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="

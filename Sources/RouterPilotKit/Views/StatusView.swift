@@ -167,10 +167,10 @@ struct StatusView: View {
                 Text(s.zapretRunning ? "включён" : "выключен").foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                StatusDot(ok: s.ruReachable)
+                StatusDot(ok: s.internetState == .ok, neutral: s.internetState == .unknown)
                 Text("Российский интернет")
                 Spacer()
-                Text(s.ruReachable ? "доступен" : "недоступен").foregroundStyle(.secondary)
+                Text(s.internetState.title).foregroundStyle(.secondary)
             }
         }
     }

@@ -49,6 +49,52 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.fromCache = fromCache
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case updatedAt
+        case hostname
+        case vpnHeadline
+        case model
+        case firmware
+        case country
+        case onlineText
+        case busyWiFi
+        case fromCache
+        // Legacy key from v1 / v2 schemas:
+        case vpnPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+        self.hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        if let headline = try c.decodeIfPresent(String.self, forKey: .vpnHeadline), !headline.isEmpty {
+            self.vpnHeadline = headline
+        } else if let legacyPath = try c.decodeIfPresent(String.self, forKey: .vpnPath), !legacyPath.isEmpty {
+            self.vpnHeadline = legacyPath
+        } else {
+            self.vpnHeadline = "Нет данных"
+        }
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.firmware = try c.decodeIfPresent(String.self, forKey: .firmware) ?? ""
+        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? "страна неизвестна"
+        self.onlineText = try c.decodeIfPresent(String.self, forKey: .onlineText) ?? "—"
+        self.busyWiFi = try c.decodeIfPresent(String.self, forKey: .busyWiFi)
+        self.fromCache = try c.decodeIfPresent(Bool.self, forKey: .fromCache) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(hostname, forKey: .hostname)
+        try c.encode(vpnHeadline, forKey: .vpnHeadline)
+        try c.encode(model, forKey: .model)
+        try c.encode(firmware, forKey: .firmware)
+        try c.encode(country, forKey: .country)
+        try c.encode(onlineText, forKey: .onlineText)
+        try c.encodeIfPresent(busyWiFi, forKey: .busyWiFi)
+        try c.encode(fromCache, forKey: .fromCache)
+    }
+
     public static var empty: WidgetSnapshot {
         WidgetSnapshot(
             updatedAt: .distantPast,

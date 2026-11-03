@@ -380,4 +380,98 @@ final class ModelRegressionTests: XCTestCase {
         Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedKeyForTestOnlyAAAA", for: host)
         XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
     }
+
+    func testInternetStateGradationsAndStaleProbeUnknown() {
+        // 1. Stale file (> 120s) -> .unknown ("неизвестно")
+        let stale = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=180\nprobe_ru=1\nwan_state=ok\n")
+        XCTAssertEqual(stale.internetState, .unknown)
+        XCTAssertEqual(stale.internetState.title, "неизвестно")
+        XCTAssertFalse(stale.ruReachable)
+        XCTAssertNil(stale.probeRUOK)
+
+        // Missing probe file (probe_age=-1) -> .unknown ("неизвестно")
+        let missing = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=-1\n")
+        XCTAssertEqual(missing.internetState, .unknown)
+        XCTAssertEqual(missing.internetState.title, "неизвестно")
+        XCTAssertFalse(missing.ruReachable)
+
+        // 2. At least one target answered (wan_state=ok) -> .ok ("есть")
+        let ok = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=1\nprobe_gw=1\nwan_state=ok\nprobe_ru_addr=195.208.4.1\n")
+        XCTAssertEqual(ok.internetState, .ok)
+        XCTAssertEqual(ok.internetState.title, "есть")
+        XCTAssertTrue(ok.ruReachable)
+        XCTAssertEqual(ok.probeRUOK, true)
+        XCTAssertEqual(ok.probeRUAddress, "195.208.4.1")
+
+        // 3. Gateway answers, DNS silent (wan_state=isp_only) -> .ispOnly ("провайдер есть, внешка молчит")
+        let ispOnly = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=0\nprobe_gw=1\nwan_state=isp_only\nprobe_ru_addr=195.208.4.1\n")
+        XCTAssertEqual(ispOnly.internetState, .ispOnly)
+        XCTAssertEqual(ispOnly.internetState.title, "провайдер есть, внешка молчит")
+        XCTAssertFalse(ispOnly.ruReachable)
+        XCTAssertTrue(ispOnly.internetState.isDown)
+
+        // 4. Gateway silent (wan_state=no_isp) -> .noISP ("нет связи с провайдером")
+        let noISP = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=0\nprobe_gw=0\nwan_state=no_isp\nprobe_ru_addr=100.64.0.1\n")
+        XCTAssertEqual(noISP.internetState, .noISP)
+        XCTAssertEqual(noISP.internetState.title, "нет связи с провайдером")
+        XCTAssertFalse(noISP.ruReachable)
+        XCTAssertTrue(noISP.internetState.isDown)
+
+        // 5. WAN down (wan_state=down) -> .down ("нет интернета")
+        let down = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=0\nprobe_ru=0\nprobe_gw=0\nwan_state=down\n")
+        XCTAssertEqual(down.internetState, .down)
+        XCTAssertEqual(down.internetState.title, "нет интернета")
+        XCTAssertFalse(down.ruReachable)
+        XCTAssertTrue(down.internetState.isDown)
+
+        // 6. Dynamic tunnel discovery in RouterStatus.parse
+        let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
+        XCTAssertEqual(dyn.tunnels.map(\.id), ["awg0", "awg1", "wg0"])
+        XCTAssertEqual(dyn.reading.shown, .tunnel("wg0"))
+        XCTAssertTrue(dyn.tunnelAlive("wg0"))
+    }
+
+    func testWidgetSnapshotDecodesLegacySchemasWithoutReturningEmpty() throws {
+        // Legacy v1 JSON payload with vpnPath, downMbit, upMbit, watchdogRunning, zapretRunning, ruReachable, connected
+        // and missing model, firmware, country, onlineText, fromCache
+        let legacyV1JSON = """
+        {
+            "updatedAt": 1000000,
+            "hostname": "legacy-router",
+            "vpnPath": "Раздельно · основной",
+            "downMbit": 42.5,
+            "upMbit": 12.1,
+            "watchdogRunning": true,
+            "zapretRunning": false,
+            "ruReachable": true,
+            "connected": true
+        }
+        """.data(using: .utf8)!
+
+        let decodedV1 = try JSONDecoder().decode(WidgetSnapshot.self, from: legacyV1JSON)
+        XCTAssertNotEqual(decodedV1, .empty)
+        XCTAssertEqual(decodedV1.hostname, "legacy-router")
+        XCTAssertEqual(decodedV1.vpnHeadline, "Раздельно · основной")
+        XCTAssertEqual(decodedV1.model, "")
+        XCTAssertEqual(decodedV1.firmware, "")
+        XCTAssertEqual(decodedV1.country, "страна неизвестна")
+        XCTAssertEqual(decodedV1.onlineText, "—")
+        XCTAssertFalse(decodedV1.fromCache)
+
+        // Partial v2 JSON payload with vpnHeadline present and new optional fields missing
+        let partialV2JSON = """
+        {
+            "updatedAt": 2000000,
+            "hostname": "v2-router",
+            "vpnHeadline": "VPN включён"
+        }
+        """.data(using: .utf8)!
+
+        let decodedV2 = try JSONDecoder().decode(WidgetSnapshot.self, from: partialV2JSON)
+        XCTAssertNotEqual(decodedV2, .empty)
+        XCTAssertEqual(decodedV2.hostname, "v2-router")
+        XCTAssertEqual(decodedV2.vpnHeadline, "VPN включён")
+        XCTAssertEqual(decodedV2.country, "страна неизвестна")
+        XCTAssertEqual(decodedV2.onlineText, "—")
+    }
 }

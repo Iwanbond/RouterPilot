@@ -3,7 +3,34 @@ import os
 
 private let landeviceLogger = Logger(subsystem: "com.routerpilot", category: "LANDevice")
 
+public enum InternetState: String, Equatable, Sendable {
+    case ok = "ok"
+    case ispOnly = "isp_only"
+    case noISP = "no_isp"
+    case down = "down"
+    case unknown = "unknown"
+
+    public var title: String {
+        switch self {
+        case .ok: return "есть"
+        case .ispOnly: return "провайдер есть, внешка молчит"
+        case .noISP: return "нет связи с провайдером"
+        case .down: return "нет интернета"
+        case .unknown: return "неизвестно"
+        }
+    }
+
+    public var isDown: Bool {
+        switch self {
+        case .ispOnly, .noISP, .down: return true
+        case .ok, .unknown: return false
+        }
+    }
+}
+
 struct TunnelStatus: Identifiable {
+    static let maxHandshakeAge = 180
+
     let id: String
     let role: String
     let present: Bool
@@ -22,7 +49,7 @@ struct TunnelStatus: Identifiable {
     /// the watchdog on the router uses. A stale or missing probe is not alive.
     var alive: Bool {
         guard let age = handshakeAge else { return false }
-        return age < 180 && probeOK && probeAnswered
+        return age < Self.maxHandshakeAge && probeOK && probeAnswered
     }
 
     var handshakeText: String {
@@ -60,6 +87,9 @@ enum ModeApply: Equatable {
 }
 
 struct RouterStatus {
+    static let maxProbeAge = 120
+    static let defaultProbeAddress = "77.88.8.8"
+
     var hostname = ""
     var uptimeSeconds = 0
     var memAvailKB = 0
@@ -73,16 +103,21 @@ struct RouterStatus {
     var defaultDevice = ""
     var watchdogRunning = false
     var zapretRunning = false
+    var cronRunning = true
     var dnsServers: [String] = []
     var exitIP = ""
     var ruReachable = false
+    var internetState: InternetState = .unknown
+    var wanDevice = ""
+    var wanGateway = ""
+    var probeGWOK: Bool?
     var tunnels: [TunnelStatus] = []
     /// Age of `/tmp/pilot-probe` in seconds. Nil when this reading had no probe file.
     var probeAge: Int?
     /// mtime of that file. The same stamp must not be counted as a new probe.
     var probeMtime: Int?
     var probeRUOK: Bool?
-    var probeRUAddress = "77.88.8.8"
+    var probeRUAddress = ""
     var probeTunnel = ""
     var probeTunnelOK: Bool?
     var probeAwg0OK: Bool?
@@ -90,14 +125,14 @@ struct RouterStatus {
 
     public var isProbeFresh: Bool {
         guard let age = probeAge else { return false }
-        return age >= 0 && age <= 120
+        return age >= 0 && age <= Self.maxProbeAge
     }
 
     /// Route the screens should show. When the watchdog file and the default
     /// route both name a path and disagree, the route wins.
     var reading: (shown: HousePath, mismatchNote: String?) {
-        let watch = Self.named(activePath)
-        let route = Self.named(defaultDevice)
+        let watch = Self.named(activePath, tunnels: tunnels)
+        let route = Self.named(defaultDevice, tunnels: tunnels)
         if let watch, let route, watch != route {
             return (Self.house(route), "сторож и маршрут не совпали")
         }
@@ -170,7 +205,7 @@ struct RouterStatus {
 
     /// Handshake is young, but the probe is missing or older than a couple of minutes.
     func tunnelProbePending(_ id: String) -> Bool {
-        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < 180 else { return false }
+        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < TunnelStatus.maxHandshakeAge else { return false }
         if t.alive { return false }
         return !t.probeAnswered
     }
@@ -179,13 +214,16 @@ struct RouterStatus {
 
     /// The watchdog file matches the mode the user asked for.
     func settled(for mode: PathMode) -> Bool {
+        let onAnyTunnel: Bool = {
+            if case .tunnel = reading.shown { return true }
+            return false
+        }()
         switch mode {
         case .full:
-            return fullTunnel && (reading.shown == .tunnel("awg0") || reading.shown == .tunnel("awg1"))
+            return fullTunnel && onAnyTunnel
         case .auto:
-            let onTunnel = reading.shown == .tunnel("awg0") || reading.shown == .tunnel("awg1")
             let fellBack = isDirect && !anyTunnelAlive
-            return !fullTunnel && forcedMode.isEmpty && (onTunnel || fellBack)
+            return !fullTunnel && forcedMode.isEmpty && (onAnyTunnel || fellBack)
         case .awg0: return reading.shown == .tunnel("awg0")
         case .awg1: return reading.shown == .tunnel("awg1")
         case .wan: return isDirect && zapretRunning
@@ -196,16 +234,20 @@ struct RouterStatus {
     func modeApply(for mode: PathMode) -> ModeApply {
         if settled(for: mode) { return .none }
         let wantsTunnel = mode == .auto || mode == .full || mode == .awg0 || mode == .awg1
-        if wantsTunnel && !anyTunnelAlive && tunnels.contains(where: { ($0.handshakeAge ?? 0) >= 180 || ($0.probeAnswered && !$0.probeOK) }) {
+        if wantsTunnel && !anyTunnelAlive && tunnels.contains(where: { ($0.handshakeAge ?? 0) >= TunnelStatus.maxHandshakeAge || ($0.probeAnswered && !$0.probeOK) }) {
             return .recordedTunnelIdle
         }
         return .applying
     }
 
-    private static func named(_ raw: String) -> String? {
+    private static func named(_ raw: String, tunnels: [TunnelStatus] = []) -> String? {
         switch raw {
         case "awg0", "awg1", "wan", "direct": return raw
-        default: return nil
+        default:
+            if raw.hasPrefix("awg") || raw.hasPrefix("wg") || tunnels.contains(where: { $0.id == raw }) {
+                return raw
+            }
+            return nil
         }
     }
 
@@ -231,18 +273,64 @@ struct RouterStatus {
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
+        if let cron = kv["cron"], !cron.isEmpty { s.cronRunning = cron == "1" }
         s.dnsServers = (kv["dns"] ?? "").split(separator: " ").map(String.init)
         s.exitIP = kv["exit_ip"] ?? ""
         if let age = Int(kv["probe_age"] ?? "") { s.probeAge = age }
         if let stamp = Int(kv["probe_mtime"] ?? "") { s.probeMtime = stamp }
-        s.ruReachable = kv["ru_probe"] == "1" || (s.isProbeFresh && kv["probe_ru"] == "1")
-        if let ru = kv["probe_ru"], !ru.isEmpty { s.probeRUOK = ru == "1" }
-        if let addr = kv["probe_ru_addr"], !addr.isEmpty { s.probeRUAddress = addr }
+        s.wanDevice = kv["wan_dev"] ?? ""
+        s.wanGateway = kv["wan_gw"] ?? ""
+        if let gw = kv["probe_gw"], !gw.isEmpty { s.probeGWOK = gw == "1" }
+        if let addr = kv["probe_ru_addr"] ?? kv["ru_probe_addr"], !addr.isEmpty { s.probeRUAddress = addr }
+
+        let fresh = s.isProbeFresh || kv["ru_probe"] != nil
+        if !fresh {
+            s.internetState = .unknown
+            s.probeRUOK = nil
+        } else {
+            if let ru = kv["probe_ru"] ?? kv["ru_probe"], !ru.isEmpty { s.probeRUOK = ru == "1" }
+            if let rawState = kv["wan_state"], let parsed = InternetState(rawValue: rawState) {
+                s.internetState = parsed
+            } else if kv["ru_probe"] == "1" || kv["probe_ru"] == "1" {
+                s.internetState = .ok
+            } else if kv["ru_probe"] == "0" || kv["probe_ru"] == "0" {
+                if s.probeGWOK == true {
+                    s.internetState = .ispOnly
+                } else if s.probeGWOK == false {
+                    s.internetState = .noISP
+                } else {
+                    s.internetState = .down
+                }
+            } else {
+                s.internetState = .unknown
+            }
+        }
+        s.ruReachable = (s.internetState == .ok)
+
         s.probeTunnel = kv["probe_tunnel"] ?? ""
         if let ok = kv["probe_tunnel_ok"], !ok.isEmpty { s.probeTunnelOK = ok == "1" }
         if let ok0 = kv["probe_awg0_ok"], !ok0.isEmpty { s.probeAwg0OK = ok0 == "1" }
         if let ok1 = kv["probe_awg1_ok"], !ok1.isEmpty { s.probeAwg1OK = ok1 == "1" }
-        for (dev, role) in [("awg0", "Основной"), ("awg1", "Запасной")] {
+
+        let tunnelIDs: [String] = {
+            if let list = kv["tunnels"], !list.trimmingCharacters(in: .whitespaces).isEmpty {
+                var seen = Set<String>()
+                var out: [String] = []
+                for raw in list.split(separator: " ").map(String.init) where !raw.isEmpty {
+                    if seen.insert(raw).inserted { out.append(raw) }
+                }
+                if !out.isEmpty { return out }
+            }
+            return ["awg0", "awg1"]
+        }()
+
+        for (idx, dev) in tunnelIDs.enumerated() {
+            let role: String
+            switch dev {
+            case "awg0": role = "Основной"
+            case "awg1": role = "Запасной"
+            default: role = idx == 0 ? "Основной" : (idx == 1 ? "Запасной" : "Туннель \(dev)")
+            }
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
@@ -250,10 +338,15 @@ struct RouterStatus {
             // A probe file older than the freshness window (or older than the
             // current handshake) is not a live answer. A ping in this same
             // status command (`awg0_probe`) still is.
-            let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= 120 } ?? true
+            let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= Self.maxProbeAge } ?? true
             let handshakeNotNewer = (ageRaw >= 0 && s.probeAge != nil) ? (s.probeAge! <= ageRaw + 5) : true
-            let perTunnelOK = (dev == "awg0" ? s.probeAwg0OK : s.probeAwg1OK)
-                ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil)
+            let perTunnelRaw = kv["probe_\(dev)_ok"]
+            let perTunnelOK: Bool? = {
+                if let perTunnelRaw, !perTunnelRaw.isEmpty { return perTunnelRaw == "1" }
+                if dev == "awg0" { return s.probeAwg0OK ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil) }
+                if dev == "awg1" { return s.probeAwg1OK ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil) }
+                return s.probeTunnel == dev ? s.probeTunnelOK : nil
+            }()
             let fileForThis = fileFresh && handshakeNotNewer && perTunnelOK != nil
             let answered = (pingKey != nil && fileFresh) || fileForThis
             let ok = fileForThis ? (perTunnelOK == true) : (pingKey == "1")

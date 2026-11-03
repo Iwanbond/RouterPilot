@@ -970,7 +970,10 @@ public final class RouterService {
             pollFailures = 0
             healthFailures = 0
             if linkNote == Self.unreachableNote { linkNote = nil }
+            noteProbeStreaks()
+            updateLinkNote()
             publishWidgetSnapshot()
+            deliverAlerts()
         } catch {
             guard !(error is CancellationError) else { return }
             pollFailures += 1
@@ -985,12 +988,12 @@ public final class RouterService {
         }
     }
 
-    /// Short reading: watchdog file, default route, handshake age, probe file. No ping.
+    /// Short reading: watchdog file, default route, handshake age, probe file.
     func pollHealth() async {
         guard connection != .disconnected else { return }
         let generation = sessionID
         do {
-            let out = try await ssh.helper("health", timeout: 8, lane: "health")
+            let out = try await ssh.helper("health", timeout: 15, lane: "health")
             guard generation == sessionID else { return }
             mergeHealth(out)
             lastActiveAt = Date()
@@ -1044,11 +1047,16 @@ public final class RouterService {
             status?.defaultDevice = h.defaultDevice
             status?.watchdogRunning = h.watchdogRunning
             status?.zapretRunning = h.zapretRunning
+            status?.cronRunning = h.cronRunning
             status?.ruReachable = h.ruReachable
+            status?.internetState = h.internetState
+            status?.wanDevice = h.wanDevice
+            status?.wanGateway = h.wanGateway
+            status?.probeGWOK = h.probeGWOK
             status?.probeAge = h.probeAge
             status?.probeMtime = h.probeMtime
             status?.probeRUOK = h.probeRUOK
-            status?.probeRUAddress = h.probeRUAddress
+            if !h.probeRUAddress.isEmpty { status?.probeRUAddress = h.probeRUAddress }
             status?.probeTunnel = h.probeTunnel
             status?.probeTunnelOK = h.probeTunnelOK
             status?.probeAwg0OK = h.probeAwg0OK
@@ -1061,7 +1069,7 @@ public final class RouterService {
                     // A stale probe file (or one older than the current handshake)
                     // must not keep the previous answer.
                     let staleProbe = h.probeAge.map { age in
-                        age < 0 || age > 120 || (t.handshakeAge != nil && age > t.handshakeAge! + 5)
+                        age < 0 || age > RouterStatus.maxProbeAge || (t.handshakeAge != nil && age > t.handshakeAge! + 5)
                     } ?? false
                     tunnels[i] = TunnelStatus(
                         id: t.id, role: old.role, present: t.present,
@@ -1085,10 +1093,26 @@ public final class RouterService {
     }
 
     private func noteProbeStreaks() {
-        guard let s = status, s.isProbeFresh else {
+        guard let s = status, (s.isProbeFresh || s.internetState != .unknown) else {
             badInternet = 0
             badVPN = 0
             return
+        }
+        if s.internetState == .unknown {
+            badInternet = 0
+            badVPN = 0
+            return
+        }
+        if s.internetState == .ok {
+            badInternet = 0
+        }
+        switch s.reading.shown {
+        case .tunnel(let id):
+            if s.tunnelAlive(id) { badVPN = 0 }
+        case .direct:
+            badVPN = 0
+        case .unknown:
+            break
         }
         // Health runs about every 10 s. Cron rewrites the probe about every 20 s.
         // The same file must move the streak only once. No stamp (old helper) still counts.
@@ -1096,23 +1120,21 @@ public final class RouterService {
             guard stamp != countedProbeMtime else { return }
             countedProbeMtime = stamp
         }
-        if s.probeRUOK == false { badInternet += 1 }
-        else if s.probeRUOK == true { badInternet = 0 }
+        if s.internetState.isDown { badInternet += 1 }
         switch s.reading.shown {
         case .tunnel(let id):
-            if s.tunnelProbePending(id) { break }
-            else if s.tunnelAlive(id) { badVPN = 0 }
-            else { badVPN += 1 }
-        case .direct:
-            badVPN = 0
-        case .unknown:
+            if !s.tunnelProbePending(id) && !s.tunnelAlive(id) {
+                badVPN += 1
+            }
+        case .direct, .unknown:
             break
         }
     }
 
     private func updateLinkNote() {
         if badInternet >= 2, let s = status {
-            linkNote = "Роутер на связи, интернет нет (молчит \(s.probeRUAddress))"
+            let detail = s.probeRUAddress.isEmpty ? "" : " (молчит \(s.probeRUAddress))"
+            linkNote = "Роутер на связи, \(s.internetState.title)\(detail)"
         } else if badVPN >= 2 {
             linkNote = "Роутер на связи, VPN не отвечает"
         } else {
@@ -1122,10 +1144,12 @@ public final class RouterService {
 
     private func deliverAlerts() {
         if healthFailures < 2 {
-            guard let s = status, s.isProbeFresh else { return }
+            guard status != nil else { return }
         }
         let unknown = status?.reading.shown == HousePath.unknown
         LocalAlerts.shared.consider(
+            host: host,
+            hostKey: SSHSessionPool.pinnedHostKey(host: host),
             internetDown: badInternet >= 2,
             vpnDown: badVPN >= 2,
             unreachable: healthFailures >= 2,
