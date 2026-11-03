@@ -1858,6 +1858,25 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletingTheCurrentRouterSelectsAnotherOrClearsTheAddress() {
+        let suiteName = "test-delete-current-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let service = RouterService(defaults: defaults)
+        service.selectRouter("192.168.1.1")
+        service.selectRouter("192.168.1.2")
+        service.removeKnownHost("192.168.1.2")
+        XCTAssertEqual(service.host, "192.168.1.1")
+        XCTAssertEqual(service.knownHosts, ["192.168.1.1"])
+        service.removeKnownHost("192.168.1.1")
+        XCTAssertEqual(service.host, "")
+        XCTAssertTrue(service.knownHosts.isEmpty)
+    }
+
+    @MainActor
     func testRouterSelectionAndHistoryInclusion() async {
         let suiteName = "test-router-selection-\(UUID().uuidString)"
         guard let customDefaults = UserDefaults(suiteName: suiteName) else {

@@ -96,9 +96,11 @@ public final class RouterService {
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
         if host == trimmed || host == h {
-            host = ""
-            password = nil
-            clearRouterData()
+            if let next = knownHosts.first {
+                host = next
+            } else {
+                host = ""
+            }
         }
     }
 

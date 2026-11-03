@@ -3,9 +3,7 @@ import RouterPilotSSH
 
 public struct ConnectView: View {
     @Environment(RouterService.self) private var service
-    #if os(macOS)
     @Environment(\.dismiss) private var dismiss
-    #endif
     let initialHost: String
     @State private var hostField = ""
     @State private var passwordField = ""
@@ -155,6 +153,18 @@ public struct ConnectView: View {
         .onDisappear {
             probeTask?.cancel()
             probeTask = nil
+        }
+        .onChange(of: service.host) { _, newHost in
+            let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                hostField = ""
+                passwordField = ""
+                dismiss()
+                return
+            }
+            if hostField.trimmingCharacters(in: .whitespacesAndNewlines) != trimmed {
+                hostField = trimmed
+            }
         }
         .onChange(of: hostField) { oldHost, newHost in
             let oldTrimmed = oldHost.trimmingCharacters(in: .whitespaces)
