@@ -84,6 +84,8 @@ enum ModeApply: Equatable {
     case none
     case applying
     case recordedTunnelIdle
+    /// The command was refused because the router has no tunnels.
+    case noTunnels
 }
 
 struct RouterStatus {
@@ -159,6 +161,7 @@ struct RouterStatus {
         switch modeApply {
         case .applying: return "применяю режим"
         case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .noTunnels: return "режим не применён: туннелей нет"
         case .none: return glanceHeadline
         }
     }
@@ -168,6 +171,7 @@ struct RouterStatus {
         switch modeApply {
         case .applying: return "применяю режим"
         case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .noTunnels: return "режим не применён: туннелей нет"
         case .none:
             var line = pathTitle
             if !forcedMode.isEmpty { line += " · вручную" }
@@ -221,7 +225,7 @@ struct RouterStatus {
         }()
         switch mode {
         case .full:
-            return fullTunnel && (onAnyTunnel || tunnels.isEmpty)
+            return fullTunnel && onAnyTunnel && !tunnels.isEmpty
         case .auto:
             let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onAnyTunnel || fellBack)
@@ -233,6 +237,7 @@ struct RouterStatus {
     }
 
     func modeApply(for mode: PathMode) -> ModeApply {
+        if mode == .full && tunnels.isEmpty { return .noTunnels }
         if settled(for: mode) { return .none }
         let wantsTunnel = mode == .auto || mode == .full || mode == .awg0 || mode == .awg1
         if wantsTunnel && !anyTunnelAlive && (tunnels.isEmpty || tunnels.contains(where: { ($0.handshakeAge ?? 0) >= TunnelStatus.maxHandshakeAge || ($0.probeAnswered && !$0.probeOK) })) {
@@ -378,6 +383,7 @@ enum DevicePath {
         switch modeApply {
         case .applying: return "применяю режим"
         case .recordedTunnelIdle: return "режим записан, туннель не активен"
+        case .noTunnels: return "режим не применён: туннелей нет"
         case .none: break
         }
         switch status.reading.shown {

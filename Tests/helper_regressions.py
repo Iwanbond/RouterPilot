@@ -198,6 +198,18 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
+    def test_full_without_tunnels_fails_before_changing_policy(self):
+        config=self.setup_full()
+        (self.root/'active').write_text('')
+        (self.router/'force').write_text('direct\n')
+        result=self.run_helper('set-mode','full',ok=False)
+        self.assertIn('туннелей нет', result.stderr)
+        self.assertNotIn('mode=full', result.stdout)
+        self.assertFalse(config.exists())
+        self.assertFalse((self.root/'full-chain').exists())
+        self.assertEqual((self.router/'force').read_text(), 'direct\n')
+        self.assertEqual((self.root/'active').read_text(), '')
+
     def test_full_applies_rules_and_confirms_mode(self):
         config=self.setup_full()
         result=self.run_helper('set-mode','full')

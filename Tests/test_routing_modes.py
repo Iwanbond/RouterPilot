@@ -27,6 +27,7 @@ class RoutingModeTests(unittest.TestCase):
             '/tmp/vpnsplit.active': str(self.root / 'active'),
             '/tmp/pilot': str(self.root / 'pilot'),
             '/etc/init.d/vpnfailover': str(self.root / 'watchdog'),
+            '/sys/class/net': str(self.root / 'sys-net'),
         }.items():
             script = script.replace(before, after)
         self.helper = self.root / 'helper.sh'
@@ -70,6 +71,17 @@ esac
         self.assertNotIn('mode=full', result.stdout)
         self.assertEqual(self.pin.read_text(), 'direct\n')
         self.assertEqual(self.config.read_text(), 'previous config\n')
+        self.assertFalse(self.chain.exists())
+
+    def test_full_without_tunnels_does_not_apply(self):
+        self.pin.write_text('direct\n')
+        (self.root / 'active').write_text('')
+        result = self.run_mode('full')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('туннелей нет', result.stderr)
+        self.assertNotIn('mode=full', result.stdout)
+        self.assertEqual(self.pin.read_text(), 'direct\n')
+        self.assertFalse(self.config.exists())
         self.assertFalse(self.chain.exists())
 
     def test_full_confirms_applied_policy_and_clears_pin(self):

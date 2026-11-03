@@ -2907,6 +2907,13 @@ set-mode)
 		auto|full|awg0|wan|direct) ;;
 		*) echo "mode must be auto, full, awg0, wan or direct" >&2; exit 1 ;;
 	esac
+	if [ "$m" = full ]; then
+		_full_tuns=$(list_tunnels)
+		if [ -z "$_full_tuns" ]; then
+			echo "Режим «Всё через VPN» не применён: туннелей нет." >&2
+			exit 1
+		fi
+	fi
 	before=$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	if [ "$m" = full ]; then full_on || exit 1; else full_off || exit 1; fi
 	case "$m" in

@@ -978,7 +978,7 @@ public final class RouterService {
             remember("status", out)
             if let mode = pendingMode, let status {
                 modeApply = status.modeApply(for: mode)
-                if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
+                if modeApply == .none || modeApply == .recordedTunnelIdle || modeApply == .noTunnels { pendingMode = nil }
             }
             refreshCountry(status?.exitIP ?? "")
             if connection != .connected {
@@ -1105,7 +1105,7 @@ public final class RouterService {
         }
         if let mode = pendingMode, let status {
             modeApply = status.modeApply(for: mode)
-            if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
+            if modeApply == .none || modeApply == .recordedTunnelIdle || modeApply == .noTunnels { pendingMode = nil }
         }
         noteProbeStreaks()
     }
@@ -1662,6 +1662,7 @@ public final class RouterService {
 
     func setMode(_ mode: PathMode) async {
         var settled = false
+        let previousMode = settings?.mode
         let ok = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…", celebrate: false) {
             let reply = try await ssh.helper("set-mode", mode.rawValue)
             guard Self.value("mode", in: reply) == mode.rawValue else {
@@ -1676,6 +1677,11 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
             if let status {
                 modeApply = status.modeApply(for: mode)
+                if modeApply == .noTunnels {
+                    settings?.mode = previousMode
+                    pendingMode = nil
+                    throw SSHError.failed("Режим «\(mode.title)» не применён: туннелей нет.")
+                }
                 settled = modeApply == .none
                 if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
             }

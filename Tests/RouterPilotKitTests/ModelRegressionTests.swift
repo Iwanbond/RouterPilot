@@ -615,10 +615,10 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertEqual(status.modeApply(for: .awg0), .recordedTunnelIdle)
 
-        // When router confirms fullTunnel == true with no tunnels configured:
-        // full mode is settled because fullTunnel && tunnels.isEmpty, and modeApply is .none
+        // A full-VPN flag with an empty tunnel list is not applied.
         status.fullTunnel = true
-        XCTAssertTrue(status.settled(for: .full))
-        XCTAssertEqual(status.modeApply(for: .full), .none)
+        XCTAssertFalse(status.settled(for: .full))
+        XCTAssertEqual(status.modeApply(for: .full), .noTunnels)
+        XCTAssertEqual(status.cardHeadline(modeApply: .noTunnels), "режим не применён: туннелей нет")
     }
 }
