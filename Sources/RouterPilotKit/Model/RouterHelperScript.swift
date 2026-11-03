@@ -881,6 +881,22 @@ sync_zapret() {
 	fi
 }
 
+# DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
+tunnel_dns() {
+	_if=$1
+	valid_ifname "$_if" || return 1
+	_raw=$(uci -q get "network.${_if}.dns" 2>/dev/null)
+	for _ip in $_raw; do
+		_ip=${_ip%%/*}
+		_ip=${_ip%%#*}
+		if valid_ipv4 "$_ip"; then
+			printf '%s\n' "$_ip"
+			return 0
+		fi
+	done
+	return 1
+}
+
 # Wait for netifd to bring up a tunnel interface and complete a handshake.
 wait_tunnel_up() {
 	t_if=$1
@@ -892,8 +908,10 @@ wait_tunnel_up() {
 	done
 	[ -d /sys/class/net/"$t_if" ] || return 1
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
-	t_tgt="$PROBE_TUNNEL_FALLBACK"
-	ping -c 1 -W 1 -I "$t_if" "$t_tgt" >/dev/null 2>&1 &
+	t_tgt=$(tunnel_dns "$t_if" 2>/dev/null || true)
+	if [ -n "$t_tgt" ]; then
+		ping -c 1 -W 1 -I "$t_if" "$t_tgt" >/dev/null 2>&1 &
+	fi
 	t_i=0
 	while [ $t_i -lt 8 ]; do
 		t_now=$(date +%s)
@@ -1357,12 +1375,6 @@ run_probe() {
 	tuns=$(list_tunnels)
 	tun=""; tok=""
 	per_tun_lines=""
-	tun_dns=""
-	if [ -f "$DNS_CONF" ]; then
-		for _ip in $(sed -n 's/^GLOBAL_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1); do
-			if valid_ipv4 "$_ip"; then tun_dns="$_ip"; break; fi
-		done
-	fi
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -1370,12 +1382,9 @@ run_probe() {
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			fi
 			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
-				t_target="$tun_dns"
+				t_target=$(tunnel_dns "$d" 2>/dev/null || true)
 				if [ -z "$t_target" ]; then
-					case "$d" in
-						awg0) t_target="$PROBE_TUNNEL_FALLBACK_ALT" ;;
-						*) t_target="$PROBE_TUNNEL_FALLBACK" ;;
-					esac
+					continue
 				fi
 				ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1 && p_ok=1 || p_ok=0
 				per_tun_lines="${per_tun_lines}probe_${d}_ok=${p_ok}
@@ -1565,19 +1574,10 @@ status)
 	dev=$(read_ifname_file /tmp/vpnsplit.active)
 	p_tun=""; p_tok=""
 	per_tun_lines=""
-	tun_dns=""
-	if [ -f "$DNS_CONF" ]; then
-		for _ip in $(sed -n 's/^GLOBAL_DNS="\([^"]*\)".*/\1/p' "$DNS_CONF" | head -1); do
-			if valid_ipv4 "$_ip"; then tun_dns="$_ip"; break; fi
-		done
-	fi
 	for d in $tuns; do
-		t_target="$tun_dns"
+		t_target=$(tunnel_dns "$d" 2>/dev/null || true)
 		if [ -z "$t_target" ]; then
-			case "$d" in
-				awg0) t_target="$PROBE_TUNNEL_FALLBACK_ALT" ;;
-				*) t_target="$PROBE_TUNNEL_FALLBACK" ;;
-			esac
+			continue
 		fi
 		t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
 		if echo "$t_out" | grep -q 'time='; then

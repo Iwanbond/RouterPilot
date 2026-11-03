@@ -782,6 +782,34 @@ class HelperTests(unittest.TestCase):
         external = [t for t in targets if t != '100.64.0.1']
         self.assertEqual(external, dns[:4])
 
+    def test_each_tunnel_is_probed_through_its_own_dns(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        for name in ('awg0', 'awg1'):
+            (self.root/'sys-net'/name).mkdir(parents=True)
+        db = json.loads((self.root/'uci.json').read_text())
+        db['network.awg0.proto'] = 'amneziawg'
+        db['network.awg1.proto'] = 'amneziawg'
+        db['network.awg0.dns'] = '198.51.100.10'
+        db['network.awg1.dns'] = '198.51.100.20'
+        (self.root/'uci.json').write_text(json.dumps(db))
+        (self.router/'dns.conf').write_text('GLOBAL_DNS="1.1.1.1"\n')
+        (self.bin/'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin/'awg').chmod(0o755)
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1 198.51.100.10 198.51.100.20'
+        self.run_helper('probe')
+        pairs = []
+        for args in self.logged_commands('ping'):
+            if '-I' in args:
+                idx = args.index('-I')
+                pairs.append((args[idx+1], args[-1]))
+        self.assertIn(('awg0', '198.51.100.10'), pairs)
+        self.assertIn(('awg1', '198.51.100.20'), pairs)
+        self.assertNotIn(('awg0', '198.51.100.20'), pairs)
+        self.assertNotIn(('awg1', '198.51.100.10'), pairs)
+        self.assertNotIn(('awg0', '1.1.1.1'), pairs)
+        self.assertNotIn(('awg1', '1.1.1.1'), pairs)
+        self.assertFalse(any(target in ('1.1.1.1', '9.9.9.9', '8.8.8.8') for _, target in pairs))
+
     def test_dns_conf_targets_used_by_probe(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
         (self.router / 'dns.conf').write_text('RU_DNS="77.88.8.88"\nGLOBAL_DNS="1.0.0.1"\n')
