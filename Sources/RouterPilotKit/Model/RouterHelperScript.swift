@@ -65,7 +65,9 @@ CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 DNS_CONF=/etc/vpnsplit/dns.conf
 PROBE_FILE=/tmp/pilot-probe
+PROBE_LOCK="${PROBE_FILE}.lock"
 PROBE_MAX_AGE=120
+PROBE_MAX_TARGETS=4
 HANDSHAKE_MAX_AGE=180
 PROBE_FALLBACK=77.88.8.8
 PROBE_TUNNEL_FALLBACK=1.1.1.1
@@ -1133,10 +1135,67 @@ ensure_probe_cron() {
 	fi
 }
 
-# Parse `ifstatus wan` JSON using awk (no jq on minimal OpenWrt).
+# UCI name of the upstream interface. Not the literal string "wan".
+wan_if_name() {
+	_i=0
+	while uci -q get "firewall.@zone[$_i].name" >/dev/null 2>&1; do
+		if [ "$(uci -q get "firewall.@zone[$_i].name")" = "wan" ]; then
+			for _n in $(uci -q get "firewall.@zone[$_i].network"); do
+				valid_ifname "$_n" && { echo "$_n"; return 0; }
+			done
+		fi
+		_i=$((_i + 1))
+	done
+	_saved_ifs=$IFS
+	IFS='
+'
+	for _line in $(uci -q show network 2>/dev/null); do
+		case "$_line" in
+			network.*.proto=*)
+				_name=${_line#network.}
+				_name=${_name%%.proto=*}
+				_proto=${_line#*=}
+				_proto=${_proto#\'}
+				_proto=${_proto%\'}
+				case "$_name" in lan|loopback|wan6) continue ;; esac
+				case "$_proto" in dhcp|pppoe|static|ncm|qmi|mbim)
+					if valid_ifname "$_name"; then
+						IFS=$_saved_ifs
+						echo "$_name"
+						return 0
+					fi
+					;;
+				esac
+				;;
+		esac
+	done
+	IFS=$_saved_ifs
+	return 1
+}
+
+acquire_probe_lock() {
+	_i=0
+	while ! mkdir "$PROBE_LOCK" 2>/dev/null; do
+		_i=$((_i + 1))
+		[ "$_i" -ge 8 ] && return 1
+		sleep 1
+	done
+	return 0
+}
+
+release_probe_lock() {
+	rmdir "$PROBE_LOCK" 2>/dev/null || true
+}
+
+# Parse ifstatus JSON using awk (no jq on minimal OpenWrt).
 # Prints: up|l3_device|nexthop|ipv4_addr|dns1 dns2 ...
 wan_ifstatus() {
-	_ifjson=$(ifstatus wan 2>/dev/null)
+	_if=$(wan_if_name) || _if=""
+	if [ -z "$_if" ]; then
+		echo "0||||"
+		return 0
+	fi
+	_ifjson=$(ifstatus "$_if" 2>/dev/null)
 	if printf '%s\n' "$_ifjson" | grep -q '"up"'; then
 		printf '%s\n' "$_ifjson" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
 		BEGIN { up=0; dev=""; l3=""; gw=""; ip=""; dns=""; in_addr=0; in_route=0; in_dns=0; in_inactive=0; inactive_depth=0; depth=0; cur_gw=""; cur_target="" }
@@ -1195,15 +1254,7 @@ wan_ifstatus() {
 		}'
 		return 0
 	fi
-	_rt=$(ip route show table main default 2>/dev/null | head -1)
-	[ -n "$_rt" ] || _rt=$(ip route show default 2>/dev/null | head -1)
-	_dev=$(echo "$_rt" | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
-	_gw=$(echo "$_rt" | awk '{for(i=1;i<=NF;i++) if($i=="via") print $(i+1)}')
-	if [ -n "$_dev" ]; then
-		echo "1|$_dev|$_gw|192.0.2.1|"
-	else
-		echo "0||||"
-	fi
+	echo "0||||"
 }
 
 user_dns_list() {
@@ -1226,6 +1277,16 @@ user_dns_list() {
 # Probe WAN connectivity strictly through WAN interface (-I $wan_dev).
 # Output: probe_ru|probe_ru_addr|probe_gw|wan_state|wan_dev|wan_gw
 probe_wan() {
+	if ! acquire_probe_lock; then
+		echo "0||0|down||"
+		return 0
+	fi
+	_out=$(probe_wan_unlocked)
+	release_probe_lock
+	printf '%s\n' "$_out"
+}
+
+probe_wan_unlocked() {
 	_w=$(wan_ifstatus)
 	w_up=${_w%%|*}; _r=${_w#*|}
 	w_dev=${_r%%|*}; _r=${_r#*|}
@@ -1245,13 +1306,16 @@ probe_wan() {
 	fi
 
 	cands=""
-	for _ip in $w_dns $(user_dns_list) $PROBE_FALLBACK; do
+	_ncand=0
+	for _ip in $w_dns $(user_dns_list); do
 		valid_ipv4 "$_ip" || continue
 		[ "$_ip" = "$w_gw" ] && continue
 		[ "$_ip" = "$w_ip" ] && continue
 		case "$_ip" in 127.*|0.*) continue ;; esac
 		case " $cands " in *" $_ip "*) continue ;; esac
 		cands="$cands $_ip"
+		_ncand=$((_ncand + 1))
+		[ "$_ncand" -ge "$PROBE_MAX_TARGETS" ] && break
 	done
 
 	ext_ok=0

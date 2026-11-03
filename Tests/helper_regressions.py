@@ -598,6 +598,12 @@ class HelperTests(unittest.TestCase):
             }
         }
         (self.root / 'ifstatus.json').write_text(json.dumps(payload, indent=2))
+        db_path = self.root / 'uci.json'
+        db = json.loads(db_path.read_text()) if db_path.exists() else {}
+        db.setdefault('firewall.@zone[0].name', 'wan')
+        db.setdefault('firewall.@zone[0].network', 'wan')
+        db.setdefault('network.wan.proto', 'dhcp')
+        db_path.write_text(json.dumps(db))
 
     def logged_commands(self, cmd_name=None):
         f = self.root / 'commands.jsonl'
@@ -625,6 +631,9 @@ class HelperTests(unittest.TestCase):
             dns=['195.208.4.1']
         )
         (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'network.wan.proto': 'dhcp',
             'dhcp.@dnsmasq[0].server': '/ru/77.88.8.1 1.1.1.1'
         }))
         self.env['PING_OK'] = '100.64.0.1 77.88.8.1'
@@ -719,6 +728,9 @@ class HelperTests(unittest.TestCase):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
         (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'network.wan.proto': 'dhcp',
             'network.wg0.proto': 'wireguard',
             'network.awg2.proto': 'amneziawg'
         }))
@@ -734,6 +746,42 @@ class HelperTests(unittest.TestCase):
         stats_out = self.run_helper('stats').stdout
         self.assertIn('if_wg0_rx=123456\n', stats_out)
         self.assertIn('if_wg0_tx=654321\n', stats_out)
+
+    def test_probe_uses_configured_wan_not_a_hardcoded_name_or_address(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        db = json.loads((self.root/'uci.json').read_text())
+        db['firewall.@zone[0].network'] = 'wwan'
+        db['network.wwan.proto'] = 'dhcp'
+        (self.root/'uci.json').write_text(json.dumps(db))
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        self.run_helper('probe')
+        ifstatus = self.logged_commands('ifstatus')
+        self.assertTrue(ifstatus)
+        self.assertEqual(ifstatus[0], ['wwan'])
+        self.assertNotIn('192.0.2.1', (self.root/'pilot-probe').read_text())
+
+    def test_probe_without_wan_config_does_not_invent_an_address(self):
+        (self.root/'uci.json').write_text('{}')
+        (self.root/'active').write_text('')
+        self.run_helper('probe')
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('wan_state=down\n', text)
+        self.assertNotIn('192.0.2.1', text)
+        self.assertEqual(self.logged_commands('ifstatus'), [])
+        self.assertEqual(self.logged_commands('ping'), [])
+
+    def test_probe_caps_targets_and_skips_hardcoded_resolvers(self):
+        dns = [f'203.0.113.{i}' for i in range(1, 7)]
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=dns)
+        self.env['PING_OK'] = ''
+        self.run_helper('probe')
+        targets = [args[-1] for args in self.logged_commands('ping')]
+        self.assertNotIn('77.88.8.8', targets)
+        self.assertNotIn('1.1.1.1', targets)
+        self.assertNotIn('8.8.8.8', targets)
+        self.assertNotIn('9.9.9.9', targets)
+        external = [t for t in targets if t != '100.64.0.1']
+        self.assertEqual(external, dns[:4])
 
     def test_dns_conf_targets_used_by_probe(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
