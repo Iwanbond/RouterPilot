@@ -84,11 +84,14 @@ private struct PathCheckCard: View {
     }
 
     private func tunnelNote(_ active: String) -> String {
+        if let tunnel = service.status?.tunnels.first(where: { $0.id == active }) {
+            return "Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id))."
+        }
         switch active {
-        case "awg1": return "Сейчас работает запасной туннель."
-        case "wan": return "Сейчас оба туннеля молчат: такой трафик идёт напрямую через zapret."
+        case "wan": return "Сейчас туннели молчат: такой трафик идёт напрямую через zapret."
         case "direct": return "Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую."
-        default: return "Сейчас работает основной туннель."
+        case "": return "Сейчас путь неизвестен."
+        default: return "Сейчас работает туннель \(active)."
         }
     }
 
@@ -189,12 +192,10 @@ private struct NetToolsCard: View {
             Text("Как обычно").tag("")
             let tunnels = service.status?.tunnels ?? []
             if tunnels.isEmpty {
-                Text("Основной туннель").tag("awg0")
-                Text("Запасной туннель").tag("awg1")
+                Text(service.status?.tunnelsMissingTitle ?? "туннели не найдены").tag("")
             } else {
                 ForEach(tunnels) { tunnel in
-                    let label = tunnel.role.localizedCaseInsensitiveContains("туннель") ? tunnel.role : "\(tunnel.role) туннель"
-                    Text("\(label) (\(tunnel.id))").tag(tunnel.id)
+                    Text("\(tunnel.role) (\(tunnel.id))").tag(tunnel.id)
                 }
             }
             Text("Напрямую").tag("wan")

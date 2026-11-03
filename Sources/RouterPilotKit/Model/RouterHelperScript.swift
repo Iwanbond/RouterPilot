@@ -891,7 +891,6 @@ wait_tunnel_up() {
 	[ -d /sys/class/net/"$t_if" ] || return 1
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
 	t_tgt="$PROBE_TUNNEL_FALLBACK"
-	[ "$t_if" = "awg1" ] && t_tgt="$PROBE_TUNNEL_FALLBACK_ALT"
 	ping -c 1 -W 1 -I "$t_if" "$t_tgt" >/dev/null 2>&1 &
 	t_i=0
 	while [ $t_i -lt 8 ]; do
@@ -2950,8 +2949,21 @@ set-mode)
 	# Failover between tunnels is the separate custom watchdog (failover.sh).
 	m=$1
 	case "$m" in
-		auto|full|awg0|wan|direct) ;;
-		*) echo "mode must be auto, full, awg0, wan or direct" >&2; exit 1 ;;
+		auto|full|wan|direct) ;;
+		*)
+			if ! valid_ifname "$m"; then
+				echo "mode must be auto, full, a tunnel, wan or direct" >&2
+				exit 1
+			fi
+			_known=0
+			for _t in $(list_tunnels); do
+				[ "$_t" = "$m" ] && _known=1
+			done
+			if [ "$_known" != 1 ]; then
+				echo "tunnel $m not found" >&2
+				exit 1
+			fi
+			;;
 	esac
 	if [ "$m" = full ]; then
 		_full_tuns=$(list_tunnels)
@@ -2972,7 +2984,7 @@ set-mode)
 	now=$(date +%s)
 	target_state="$cur_state"
 	case "$m" in
-		wan|direct|awg0) target_state="$m" ;;
+		wan|direct) target_state="$m" ;;
 		auto|full)
 			all_tuns=$(list_tunnels)
 			case " $all_tuns " in
@@ -3000,6 +3012,7 @@ set-mode)
 					;;
 			esac
 			;;
+		*) target_state="$m" ;;
 	esac
 	[ -n "$target_state" ] && echo "$target_state" > /tmp/vpnsplit.active
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true

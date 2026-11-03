@@ -243,8 +243,12 @@ struct RouterStatus {
         case .auto:
             let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onAnyTunnel || fellBack)
-        case .awg0: return reading.shown == .tunnel("awg0")
-        case .awg1: return reading.shown == .tunnel("awg1")
+        case .awg0:
+            guard let id = tunnels.first?.id else { return false }
+            return reading.shown == .tunnel(id)
+        case .awg1:
+            guard tunnels.count > 1 else { return false }
+            return reading.shown == .tunnel(tunnels[1].id)
         case .wan: return isDirect && zapretRunning
         case .direct: return isDirect && !zapretRunning
         }
@@ -262,13 +266,32 @@ struct RouterStatus {
 
     private static func named(_ raw: String, tunnels: [TunnelStatus] = []) -> String? {
         switch raw {
-        case "awg0", "awg1", "wan", "direct": return raw
+        case "wan", "direct": return raw
         default:
-            if raw.hasPrefix("awg") || raw.hasPrefix("wg") || tunnels.contains(where: { $0.id == raw }) {
-                return raw
-            }
+            if tunnels.contains(where: { $0.id == raw }) { return raw }
             return nil
         }
+    }
+
+    /// Tunnel ids present in this reading. A missing `tunnels=` line is not awg0 plus awg1.
+    static func discoveredTunnelIDs(_ kv: [String: String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        func add(_ raw: String) {
+            guard isValidTunnelName(raw), raw != "wan", raw != "direct", raw != "auto", raw != "full",
+                  seen.insert(raw).inserted else { return }
+            out.append(raw)
+        }
+        let suffixes = ["_present", "_hs_age", "_endpoint", "_addr", "_probe"]
+        for key in kv.keys.sorted() {
+            for suffix in suffixes where key.hasSuffix(suffix) {
+                add(String(key.dropLast(suffix.count)))
+            }
+        }
+        for key in ["state", "default_dev", "force", "probe_tunnel"] {
+            if let raw = kv[key] { add(raw) }
+        }
+        return out
     }
 
     private static func house(_ name: String) -> HousePath {
@@ -345,7 +368,7 @@ struct RouterStatus {
                 }
                 return out
             }
-            return ["awg0", "awg1"]
+            return Self.discoveredTunnelIDs(kv)
         }()
         if tunnelIDs.isEmpty {
             // UCI listed nothing, but the same reading still shows real awg interfaces.
@@ -362,12 +385,7 @@ struct RouterStatus {
         }
 
         for (idx, dev) in tunnelIDs.enumerated() {
-            let role: String
-            switch dev {
-            case "awg0": role = "Основной"
-            case "awg1": role = "Запасной"
-            default: role = idx == 0 ? "Основной" : (idx == 1 ? "Запасной" : "Туннель \(dev)")
-            }
+            let role = idx == 0 ? "Основной" : (idx == 1 ? "Запасной" : "Туннель \(dev)")
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)

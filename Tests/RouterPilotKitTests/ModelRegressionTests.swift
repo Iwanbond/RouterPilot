@@ -265,7 +265,11 @@ final class ModelRegressionTests: XCTestCase {
 
     func testSettledPointModesDependOnEffectiveRoute() {
         var status = RouterStatus()
-        // Watchdog says wan, but default route is awg1:
+        // Watchdog says wan, but default route is the second discovered tunnel:
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
+            TunnelStatus(id: "awg1", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
         status.activePath = "wan"
         status.defaultDevice = "awg1"
         XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
@@ -440,6 +444,11 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(missing.tunnels.isEmpty)
         XCTAssertTrue(missing.tunnelsMissing)
         XCTAssertEqual(missing.tunnelsMissingTitle, "туннели не найдены")
+
+        let onlyNamed = RouterStatus.parse("state=wg0\ndefault_dev=wg0\nwg0_present=1\n")
+        XCTAssertEqual(onlyNamed.tunnels.map(\.id), ["wg0"])
+        XCTAssertEqual(onlyNamed.tunnels.first?.role, "Основной")
+        XCTAssertNotEqual(onlyNamed.tunnels.map(\.id), ["awg0", "awg1"])
 
         let recovered = RouterStatus.parse("tunnels=\nawg1_present=1\nawg0_present=1\n")
         XCTAssertEqual(recovered.tunnels.map(\.id), ["awg0", "awg1"])

@@ -1655,6 +1655,15 @@ public final class RouterService {
         }
     }
 
+    /// `awg0` / `awg1` in the UI mean the first and second discovered tunnels.
+    static func modeArgument(_ mode: PathMode, tunnels: [String]) -> String {
+        switch mode {
+        case .awg0: return tunnels.first ?? mode.rawValue
+        case .awg1: return tunnels.count > 1 ? tunnels[1] : mode.rawValue
+        default: return mode.rawValue
+        }
+    }
+
     private static func value(_ key: String, in text: String) -> String? {
         let prefix = key + "="
         return text.split(whereSeparator: \.isNewline).first { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
@@ -1664,8 +1673,9 @@ public final class RouterService {
         var settled = false
         let previousMode = settings?.mode
         let ok = await busy("Режим: \(mode.title)", "Переключаю маршрутизацию…", celebrate: false) {
-            let reply = try await ssh.helper("set-mode", mode.rawValue)
-            guard Self.value("mode", in: reply) == mode.rawValue else {
+            let argument = Self.modeArgument(mode, tunnels: status?.tunnels.map(\.id) ?? [])
+            let reply = try await ssh.helper("set-mode", argument)
+            guard Self.value("mode", in: reply) == argument else {
                 throw SSHError.failed("Роутер не подтвердил применение режима. Обновите подключение и повторите попытку.")
             }
             settings?.mode = mode

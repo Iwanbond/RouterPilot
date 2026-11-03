@@ -198,6 +198,22 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
+    def test_set_mode_pins_discovered_tunnel_not_only_awg0(self):
+        self.env['TEST_FULL'] = '1'
+        self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
+        (self.root/'nftables').mkdir(exist_ok=True)
+        (self.root/'sys-net'/'wg0').mkdir(parents=True)
+        (self.root/'active').write_text('wg0\n')
+        result = self.run_helper('set-mode', 'wg0')
+        self.assertIn('mode=wg0\n', result.stdout)
+        self.assertIn('state=wg0\n', result.stdout)
+        self.assertEqual((self.router/'force').read_text().strip(), 'wg0')
+
+    def test_set_mode_rejects_unknown_tunnel_name(self):
+        result = self.run_helper('set-mode', 'awg0;echo', ok=False)
+        self.assertNotIn('mode=', result.stdout)
+        self.assertFalse((self.router/'force').exists())
+
     def test_awg_sysfs_interfaces_survive_empty_uci(self):
         (self.root/'uci.json').write_text('{}')
         (self.root/'active').write_text('')
