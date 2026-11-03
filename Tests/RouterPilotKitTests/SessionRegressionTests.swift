@@ -920,6 +920,76 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testStaleProbeFollowedByOutageAndThenRecoveryEmitsSingleRecoveryAlert() async {
+        defer { LocalAlerts.resetTestingState() }
+        LocalAlerts.resetTestingState()
+        UserDefaults.standard.set(true, forKey: "localAlerts")
+
+        var postedAlerts: [String] = []
+        LocalAlerts.onPost = { postedAlerts.append($0) }
+
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var pollCount = 0
+        service.commandRunner = { _, _, _ in
+            pollCount += 1
+            switch pollCount {
+            case 1:
+                // Stale probe: internetState unknown. No alerts should fire.
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=200\nprobe_mtime=2001\n", err: "")
+            case 2:
+                // Outage starts (1st bad probe): badInternet = 1, threshold not yet reached, no alert.
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=5\nprobe_mtime=2002\nwan_state=no_isp\nprobe_ru=0\n", err: "")
+            case 3:
+                // Outage confirmed (2nd bad probe): badInternet = 2, sends "У роутера нет интернета".
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=7\nprobe_mtime=2003\nwan_state=no_isp\nprobe_ru=0\n", err: "")
+            case 4:
+                // Probe goes stale again: internetState unknown, streak preserved, no recovery sent.
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=190\nprobe_mtime=2004\n", err: "")
+            case 5:
+                // Outage continues (bad probe): no duplicate outage alert, no false recovery.
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=4\nprobe_mtime=2005\nwan_state=no_isp\nprobe_ru=0\n", err: "")
+            default:
+                // Real recovery: fresh probe with wan_state=ok. Sends single "Интернет роутера снова есть".
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=3\nprobe_mtime=2006\nwan_state=ok\nprobe_ru=1\n", err: "")
+            }
+        }
+
+        // Poll 1: Stale probe -> 0 alerts
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .unknown)
+        XCTAssertTrue(postedAlerts.isEmpty)
+
+        // Poll 2: 1st bad probe -> 0 alerts
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .noISP)
+        XCTAssertTrue(postedAlerts.isEmpty)
+
+        // Poll 3: 2nd bad probe -> outage alert posted
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .noISP)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+
+        // Poll 4: Probe becomes stale -> no new alert, no recovery alert
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .unknown)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+
+        // Poll 5: Outage resumes -> still only the 1 outage alert
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .noISP)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+
+        // Poll 6: Real verified recovery -> single recovery alert emitted
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.internetState, .ok)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
+        XCTAssertEqual(postedAlerts.filter { $0 == "Интернет роутера снова есть" }.count, 1)
+    }
+
+    @MainActor
     func testLocalAlertsIsolationAcrossRoutersByHostKeyAndAddress() {
         defer { LocalAlerts.resetTestingState() }
         LocalAlerts.resetTestingState()

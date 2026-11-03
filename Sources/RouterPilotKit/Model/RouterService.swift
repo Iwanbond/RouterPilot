@@ -1123,14 +1123,8 @@ public final class RouterService {
     }
 
     private func noteProbeStreaks() {
-        guard let s = status, (s.isProbeFresh || s.internetState != .unknown) else {
-            badInternet = 0
-            badVPN = 0
-            return
-        }
-        if s.internetState == .unknown {
-            badInternet = 0
-            badVPN = 0
+        guard let s = status else { return }
+        if s.internetState == .unknown || !s.isProbeFresh {
             return
         }
         if s.internetState == .ok {
@@ -1162,7 +1156,7 @@ public final class RouterService {
     }
 
     private func updateLinkNote() {
-        if badInternet >= 2, let s = status {
+        if badInternet >= 2, let s = status, s.internetState != .unknown, s.isProbeFresh {
             let detail = s.probeRUAddress.isEmpty ? "" : " (молчит \(s.probeRUAddress))"
             linkNote = "Роутер на связи, \(s.internetState.title)\(detail)"
         } else if badVPN >= 2 {
@@ -1178,7 +1172,7 @@ public final class RouterService {
         }
         // A stale probe makes internetState unknown while the watchdog path
         // is still a known tunnel. That is not a recovery and not a new outage.
-        let unknown = status?.reading.shown == HousePath.unknown || status?.internetState == .unknown
+        let unknown = status?.reading.shown == HousePath.unknown || status?.internetState == .unknown || (status?.isProbeFresh == false)
         LocalAlerts.shared.consider(
             host: host,
             hostKey: SSHSessionPool.pinnedHostKey(host: host),
