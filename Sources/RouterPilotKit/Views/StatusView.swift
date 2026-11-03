@@ -10,6 +10,11 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
+                    if s.tunnels.isEmpty {
+                        Text(s.tunnelsMissingTitle)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     AdaptiveStack {
                         ForEach(s.tunnels) { t in
                             tunnelCard(t, active: s.shownTunnel?.id == t.id)

@@ -134,6 +134,10 @@ struct RouterStatus {
     var probeTunnelOK: Bool?
     var probeAwg0OK: Bool?
     var probeAwg1OK: Bool?
+    /// The helper looked and found no tunnel interfaces. An empty list is this state, not a quiet success.
+    var tunnelsMissing = false
+
+    var tunnelsMissingTitle: String { "туннели не найдены" }
 
     public var isProbeFresh: Bool {
         guard let age = probeAge else { return false }
@@ -328,7 +332,7 @@ struct RouterStatus {
         if let ok0 = kv["probe_awg0_ok"], !ok0.isEmpty { s.probeAwg0OK = ok0 == "1" }
         if let ok1 = kv["probe_awg1_ok"], !ok1.isEmpty { s.probeAwg1OK = ok1 == "1" }
 
-        let tunnelIDs: [String] = {
+        var tunnelIDs: [String] = {
             if let list = kv["tunnels"] {
                 var seen = Set<String>()
                 var out: [String] = []
@@ -343,6 +347,19 @@ struct RouterStatus {
             }
             return ["awg0", "awg1"]
         }()
+        if tunnelIDs.isEmpty {
+            // UCI listed nothing, but the same reading still shows real awg interfaces.
+            var seen = Set<String>()
+            for key in kv.keys {
+                guard key.hasSuffix("_present"), let name = key.split(separator: "_").first.map(String.init),
+                      name.hasPrefix("awg"), Self.isValidTunnelName(name), seen.insert(name).inserted else { continue }
+                tunnelIDs.append(name)
+            }
+            tunnelIDs.sort()
+        }
+        if tunnelIDs.isEmpty {
+            s.tunnelsMissing = true
+        }
 
         for (idx, dev) in tunnelIDs.enumerated() {
             let role: String

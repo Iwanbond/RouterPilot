@@ -1422,6 +1422,7 @@ health)
 	now=$(date +%s)
 	tuns=$(list_tunnels)
 	echo "tunnels=$tuns"
+	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"
@@ -1483,6 +1484,7 @@ status)
 	now=$(date +%s)
 	tuns=$(list_tunnels)
 	echo "tunnels=$tuns"
+	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"

@@ -435,6 +435,15 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(RouterStatus.isValidTunnelName("awg 0"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("awg0"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
+
+        let missing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
+        XCTAssertTrue(missing.tunnels.isEmpty)
+        XCTAssertTrue(missing.tunnelsMissing)
+        XCTAssertEqual(missing.tunnelsMissingTitle, "туннели не найдены")
+
+        let recovered = RouterStatus.parse("tunnels=\nawg1_present=1\nawg0_present=1\n")
+        XCTAssertEqual(recovered.tunnels.map(\.id), ["awg0", "awg1"])
+        XCTAssertFalse(recovered.tunnelsMissing)
         XCTAssertEqual(dyn.reading.shown, .tunnel("wg0"))
         XCTAssertTrue(dyn.tunnelAlive("wg0"))
     }

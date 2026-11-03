@@ -66,6 +66,9 @@ struct MobileOverview: View {
 
     private func tunnelsCard(_ s: RouterStatus) -> some View {
         Card(title: "Туннели") {
+            if s.tunnels.isEmpty {
+                Text(s.tunnelsMissingTitle).font(.callout).foregroundStyle(.secondary)
+            }
             ForEach(s.tunnels) { t in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     StatusDot(ok: t.alive, neutral: !t.present)

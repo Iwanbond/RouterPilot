@@ -198,6 +198,24 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
+    def test_awg_sysfs_interfaces_survive_empty_uci(self):
+        (self.root/'uci.json').write_text('{}')
+        (self.root/'active').write_text('')
+        for name in ('awg0', 'awg1'):
+            (self.root/'sys-net'/name).mkdir(parents=True)
+        out = self.run_helper('health').stdout
+        self.assertIn('tunnels=awg0 awg1\n', out)
+        self.assertNotIn('tunnels_missing=1', out)
+        self.assertIn('awg0_present=1\n', out)
+        self.assertIn('awg1_present=1\n', out)
+
+    def test_empty_tunnel_list_is_explicit(self):
+        (self.root/'uci.json').write_text('{}')
+        (self.root/'active').write_text('')
+        out = self.run_helper('health').stdout
+        self.assertIn('tunnels=\n', out)
+        self.assertIn('tunnels_missing=1\n', out)
+
     def test_shell_metacharacters_in_tunnel_names_are_skipped(self):
         bad_names = ['awg0;echo PWN', '$(id)', 'awg0)', 'awg 0']
         for name in bad_names:
