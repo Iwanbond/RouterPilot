@@ -198,6 +198,36 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
+    def test_shell_metacharacters_in_tunnel_names_are_skipped(self):
+        bad_names = ['awg0;echo PWN', '$(id)', 'awg0)', 'awg 0']
+        for name in bad_names:
+            with self.subTest(name=name):
+                (self.root/'active').write_text(name + '\n')
+                (self.router/'force').write_text(name + '\n')
+                uci_name = name if ' ' not in name else 'awg0;echo PWN'
+                (self.root/'uci.json').write_text(json.dumps({
+                    f'network.{uci_name}.proto': 'amneziawg'
+                }))
+                marker = self.root / 'pwn'
+                marker.unlink(missing_ok=True)
+                result = self.run_helper('health')
+                self.assertNotIn('PWN', result.stdout)
+                self.assertNotIn('PWN', result.stderr)
+                tunnels = next(line for line in result.stdout.splitlines() if line.startswith('tunnels='))
+                self.assertEqual(tunnels, 'tunnels=')
+                self.assertFalse(marker.exists())
+                logged = self.logged_commands('logger')
+                self.assertTrue(any('skip invalid tunnel name' in ' '.join(args) for args in logged), logged)
+                (self.root/'commands.jsonl').unlink(missing_ok=True)
+        for via in ['wan;echo PWN', '$(echo PWN)', 'wan)', 'wa n']:
+            with self.subTest(via=via):
+                result = self.run_helper('diag', 'ping', '127.0.0.1', via, ok=False)
+                self.assertIn('bad interface', result.stderr)
+                self.assertNotIn('PWN', result.stdout)
+                self.assertNotIn('PWN', result.stderr)
+                pings = self.logged_commands('ping')
+                self.assertEqual(pings, [])
+
     def test_full_without_tunnels_fails_before_changing_policy(self):
         config=self.setup_full()
         (self.root/'active').write_text('')

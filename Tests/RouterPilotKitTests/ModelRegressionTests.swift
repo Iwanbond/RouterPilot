@@ -427,6 +427,14 @@ final class ModelRegressionTests: XCTestCase {
         // 6. Dynamic tunnel discovery in RouterStatus.parse
         let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
         XCTAssertEqual(dyn.tunnels.map(\.id), ["awg0", "awg1", "wg0"])
+        let hostile = RouterStatus.parse("tunnels=awg0 awg0;echo $(id) awg0) wg_ok\nawg0_present=1\n")
+        XCTAssertEqual(hostile.tunnels.map(\.id), ["awg0", "wg_ok"])
+        XCTAssertFalse(RouterStatus.isValidTunnelName("awg0;echo"))
+        XCTAssertFalse(RouterStatus.isValidTunnelName("$(id)"))
+        XCTAssertFalse(RouterStatus.isValidTunnelName("awg0)"))
+        XCTAssertFalse(RouterStatus.isValidTunnelName("awg 0"))
+        XCTAssertTrue(RouterStatus.isValidTunnelName("awg0"))
+        XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
         XCTAssertEqual(dyn.reading.shown, .tunnel("wg0"))
         XCTAssertTrue(dyn.tunnelAlive("wg0"))
     }

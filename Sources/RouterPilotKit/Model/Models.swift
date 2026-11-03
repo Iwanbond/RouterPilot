@@ -2,6 +2,7 @@ import Foundation
 import os
 
 private let landeviceLogger = Logger(subsystem: "com.routerpilot", category: "LANDevice")
+private let tunnelLogger = Logger(subsystem: "com.routerpilot", category: "tunnels")
 
 public enum InternetState: String, Equatable, Sendable {
     case ok = "ok"
@@ -91,6 +92,15 @@ enum ModeApply: Equatable {
 struct RouterStatus {
     static let maxProbeAge = 120
     static let defaultProbeAddress = "77.88.8.8"
+
+    /// Names that may be substituted into a shell command.
+    static func isValidTunnelName(_ raw: String) -> Bool {
+        raw.range(of: "^[A-Za-z0-9_]{1,15}$", options: .regularExpression) != nil
+    }
+
+    static func noteInvalidTunnelName(_ raw: String) {
+        tunnelLogger.error("skip invalid tunnel name: \(raw, privacy: .public)")
+    }
 
     var hostname = ""
     var uptimeSeconds = 0
@@ -323,6 +333,10 @@ struct RouterStatus {
                 var seen = Set<String>()
                 var out: [String] = []
                 for raw in list.split(separator: " ").map(String.init) where !raw.isEmpty {
+                    guard Self.isValidTunnelName(raw) else {
+                        Self.noteInvalidTunnelName(raw)
+                        continue
+                    }
                     if seen.insert(raw).inserted { out.append(raw) }
                 }
                 return out

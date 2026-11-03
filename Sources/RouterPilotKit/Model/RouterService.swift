@@ -1920,6 +1920,11 @@ public final class RouterService {
             lastError = "Адрес: латиница, цифры, точки и дефис, без http:// и пути."
             return nil
         }
+        if !via.isEmpty, !RouterStatus.isValidTunnelName(via) {
+            RouterStatus.noteInvalidTunnelName(via)
+            lastError = "Некорректное имя интерфейса."
+            return nil
+        }
         do {
             let out = try await ssh.helper(["diag", kind, h] + (via.isEmpty ? [] : [via]))
             note(.info, "Диагностика: \(kind) \(h)" + (via.isEmpty ? "" : " через \(via)"), "")
