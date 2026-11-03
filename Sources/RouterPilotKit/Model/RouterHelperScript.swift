@@ -1194,6 +1194,12 @@ wan_if_name() {
 acquire_probe_lock() {
 	_i=0
 	while ! mkdir "$PROBE_LOCK" 2>/dev/null; do
+		# A holder that died must not make every later check say the WAN is down.
+		_now=$(date +%s)
+		_then=$(date -r "$PROBE_LOCK" +%s 2>/dev/null || echo "$_now")
+		if [ $((_now - _then)) -gt 30 ]; then
+			rmdir "$PROBE_LOCK" 2>/dev/null || true
+		fi
 		_i=$((_i + 1))
 		[ "$_i" -ge 8 ] && return 1
 		sleep 1
@@ -1296,8 +1302,7 @@ user_dns_list() {
 # Output: probe_ru|probe_ru_addr|probe_gw|wan_state|wan_dev|wan_gw
 probe_wan() {
 	if ! acquire_probe_lock; then
-		echo "0||0|down||"
-		return 0
+		return 1
 	fi
 	_out=$(probe_wan_unlocked)
 	release_probe_lock
@@ -1365,7 +1370,7 @@ probe_wan_unlocked() {
 run_probe() {
 	dev=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)
-	w_res=$(probe_wan)
+	w_res=$(probe_wan) || return 0
 	ru=${w_res%%|*}; _r=${w_res#*|}
 	ru_addr=${_r%%|*}; _r=${_r#*|}
 	gw_ok=${_r%%|*}; _r=${_r#*|}
@@ -1596,7 +1601,11 @@ status)
 			p_tun="$d"; p_tok="$p_ok"
 		fi
 	done
-	w_res=$(probe_wan)
+	if ! w_res=$(probe_wan); then
+		echo "probe_busy=1"
+		if [ -f "$PROBE_FILE" ]; then cat "$PROBE_FILE"; fi
+		exit 0
+	fi
 	p_ru=${w_res%%|*}; _r=${w_res#*|}
 	ru_addr=${_r%%|*}; _r=${_r#*|}
 	gw_ok=${_r%%|*}; _r=${_r#*|}

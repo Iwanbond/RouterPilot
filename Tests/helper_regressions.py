@@ -782,6 +782,16 @@ class HelperTests(unittest.TestCase):
         external = [t for t in targets if t != '100.64.0.1']
         self.assertEqual(external, dns[:4])
 
+    def test_busy_probe_lock_does_not_record_wan_down(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.root/'pilot-probe').write_text('probe_ru=1\nwan_state=ok\n')
+        (self.root/'pilot-probe.lock').mkdir()
+        self.run_helper('probe')
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', text)
+        self.assertNotIn('wan_state=down', text)
+        self.assertEqual(self.logged_commands('ping'), [])
+
     def test_each_tunnel_is_probed_through_its_own_dns(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         for name in ('awg0', 'awg1'):
