@@ -94,7 +94,7 @@ struct RouterStatus {
 
     /// Names that may be substituted into a shell command.
     static func isValidTunnelName(_ raw: String) -> Bool {
-        raw.range(of: "^[A-Za-z0-9_]{1,15}$", options: .regularExpression) != nil
+        raw.range(of: "^[A-Za-z0-9_.-]{1,15}$", options: .regularExpression) != nil
     }
 
     static func noteInvalidTunnelName(_ raw: String) {
@@ -146,13 +146,13 @@ struct RouterStatus {
     /// Route the screens should show. When the watchdog file and the default
     /// route both name a path and disagree, the route wins.
     var reading: (shown: HousePath, mismatchNote: String?) {
-        let watch = Self.named(activePath, tunnels: tunnels)
-        let route = Self.named(defaultDevice, tunnels: tunnels)
+        let watch = Self.named(activePath, tunnels: tunnels, isRoute: false)
+        let route = Self.named(defaultDevice, tunnels: tunnels, isRoute: true)
         if let watch, let route, watch != route {
             return (Self.house(route), "сторож и маршрут не совпали")
         }
-        if let watch { return (Self.house(watch), nil) }
         if let route { return (Self.house(route), nil) }
+        if let watch { return (Self.house(watch), nil) }
         return (.unknown, nil)
     }
 
@@ -232,6 +232,7 @@ struct RouterStatus {
 
     /// The watchdog file matches the mode the user asked for.
     func settled(for mode: PathMode) -> Bool {
+        if reading.mismatchNote != nil { return false }
         let onAnyTunnel: Bool = {
             if case .tunnel = reading.shown { return true }
             return false
@@ -263,11 +264,12 @@ struct RouterStatus {
         return .applying
     }
 
-    private static func named(_ raw: String, tunnels: [TunnelStatus] = []) -> String? {
+    private static func named(_ raw: String, tunnels: [TunnelStatus] = [], isRoute: Bool = false) -> String? {
         switch raw {
         case "wan", "direct": return raw
         default:
             if tunnels.contains(where: { $0.id == raw }) { return raw }
+            if isRoute && isValidTunnelName(raw) { return "wan" }
             return nil
         }
     }
@@ -287,7 +289,7 @@ struct RouterStatus {
                 add(String(key.dropLast(suffix.count)))
             }
         }
-        for key in ["state", "default_dev", "force", "probe_tunnel"] {
+        for key in ["state", "force", "probe_tunnel"] {
             if let raw = kv[key] { add(raw) }
         }
         return out

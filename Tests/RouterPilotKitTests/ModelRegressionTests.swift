@@ -220,22 +220,19 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertTrue(status.anyTunnelAlive)
         XCTAssertEqual(status.reading.shown, .direct("wan"))
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
 
-        // While reading.shown is .direct("wan") and tunnel is alive:
-        // .full must be false because reading.shown is not .tunnel("awg0") or .tunnel("awg1")
+        // While watchdog and default route disagree, settled(for: mode) is false for any mode:
         XCTAssertFalse(status.settled(for: .full))
-        // .auto must be false because tunnel is alive and reading.shown is not a tunnel
         status.fullTunnel = false
         XCTAssertFalse(status.settled(for: .auto))
-        // Point modes: awg0 must be false despite activePath == "awg0".
-        // Direct and wan depend on zapretRunning:
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
         status.zapretRunning = false
         XCTAssertFalse(status.settled(for: .wan))
-        XCTAssertTrue(status.settled(for: .direct))
+        XCTAssertFalse(status.settled(for: .direct))
         status.zapretRunning = true
-        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .wan))
         XCTAssertFalse(status.settled(for: .direct))
 
         // All tunnels dead:
@@ -245,15 +242,30 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(status.anyTunnelAlive)
         XCTAssertTrue(status.isDirect)
 
-        // For .auto with dead tunnels and direct route, fellBack is true -> settled is true:
-        XCTAssertTrue(status.settled(for: .auto))
-        // For .full, dead tunnels on direct route still do not satisfy full tunnel requirement:
+        // Still disagreeing (watchdog awg0 vs route wan) -> settled remains false:
+        XCTAssertFalse(status.settled(for: .auto))
         status.fullTunnel = true
         XCTAssertFalse(status.settled(for: .full))
 
-        // When reading.shown actually switches to awg0:
+        // When watchdog is absent (activePath == ""), settled is determined by effective route:
+        status.activePath = ""
+        XCTAssertNil(status.reading.mismatchNote)
+        status.fullTunnel = false
+        // For .auto with dead tunnels and direct route, fellBack is true -> settled is true:
+        XCTAssertTrue(status.settled(for: .auto))
+        status.zapretRunning = false
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertTrue(status.settled(for: .direct))
+        status.zapretRunning = true
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // When reading.shown and activePath both switch to awg0 (in agreement):
+        status.activePath = "awg0"
         status.defaultDevice = "awg0"
         XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertNil(status.reading.mismatchNote)
+        status.fullTunnel = true
         XCTAssertTrue(status.settled(for: .full))
         status.fullTunnel = false
         XCTAssertTrue(status.settled(for: .auto))
@@ -265,24 +277,44 @@ final class ModelRegressionTests: XCTestCase {
 
     func testSettledPointModesDependOnEffectiveRoute() {
         var status = RouterStatus()
-        // Watchdog says wan, but default route is the second discovered tunnel:
+        // When watchdog is absent, settled point modes depend on effective route:
         status.tunnels = [
             TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
             TunnelStatus(id: "awg1", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
+        // Disagreement: watchdog says wan, but default route is awg1:
         status.activePath = "wan"
         status.defaultDevice = "awg1"
         XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        // Mismatch refuses settled state:
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // Watchdog absent: route determines settled state:
+        status.activePath = ""
+        XCTAssertNil(status.reading.mismatchNote)
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertTrue(status.settled(for: .awg1))
         XCTAssertFalse(status.settled(for: .wan))
         XCTAssertFalse(status.settled(for: .direct))
 
-        // Watchdog says awg0, but default route is direct:
+        // Disagreement: watchdog says awg0, but default route is direct:
         status.activePath = "awg0"
         status.defaultDevice = "direct"
         XCTAssertEqual(status.reading.shown, .direct("direct"))
         XCTAssertTrue(status.isDirect)
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // Watchdog absent: route determines settled state:
+        status.activePath = ""
+        XCTAssertNil(status.reading.mismatchNote)
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
         status.zapretRunning = false
@@ -291,6 +323,76 @@ final class ModelRegressionTests: XCTestCase {
         status.zapretRunning = true
         XCTAssertTrue(status.settled(for: .wan))
         XCTAssertFalse(status.settled(for: .direct))
+    }
+
+    func testPhysicalWANDeviceAsDirectRouteWithoutWatchdog() {
+        // (а) сторожа нет (activePath = ""), default_dev = "pppoe-wan": ожидается «напрямую»
+        // (reading.shown == .direct("wan"), isDirect == true, mismatchNote == nil);
+        var status = RouterStatus()
+        status.activePath = ""
+        status.defaultDevice = "pppoe-wan"
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(status.reading.shown, .direct("wan"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+
+        let parsed = RouterStatus.parse("state=\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\n")
+        XCTAssertEqual(parsed.reading.shown, .direct("wan"))
+        XCTAssertTrue(parsed.isDirect)
+        XCTAssertNil(parsed.reading.mismatchNote)
+    }
+
+    func testPhysicalWANDeviceMismatchWithWatchdogRefusesSettled() {
+        // (б) сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
+        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "сторож и маршрут не совпали",
+        // и не «применено» (settled(for: .auto) == false, settled(for: .awg0) == false, settled(for: .direct) == false, modeApply != .none);
+        var status = RouterStatus()
+        status.activePath = "awg0"
+        status.defaultDevice = "pppoe-wan"
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(status.reading.shown, .direct("wan"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertFalse(status.settled(for: .auto))
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .direct))
+        XCTAssertNotEqual(status.modeApply(for: .auto), .none)
+        XCTAssertNotEqual(status.modeApply(for: .awg0), .none)
+        XCTAssertNotEqual(status.modeApply(for: .direct), .none)
+
+        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\n")
+        XCTAssertEqual(parsed.reading.shown, .direct("wan"))
+        XCTAssertTrue(parsed.isDirect)
+        XCTAssertEqual(parsed.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertFalse(parsed.settled(for: .auto))
+        XCTAssertFalse(parsed.settled(for: .awg0))
+        XCTAssertFalse(parsed.settled(for: .direct))
+        XCTAssertNotEqual(parsed.modeApply(for: .auto), .none)
+        XCTAssertNotEqual(parsed.modeApply(for: .awg0), .none)
+        XCTAssertNotEqual(parsed.modeApply(for: .direct), .none)
+    }
+
+    func testTunnelDeviceAsRouteWithoutWatchdog() {
+        // (в) сторожа нет (activePath = ""), default_dev = "awg0": ожидается «через туннель»
+        // (reading.shown == .tunnel("awg0"), isDirect == false, mismatchNote == nil).
+        var status = RouterStatus()
+        status.activePath = ""
+        status.defaultDevice = "awg0"
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertFalse(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+
+        let parsed = RouterStatus.parse("state=\ndefault_dev=awg0\ntunnels=awg0\nawg0_present=1\n")
+        XCTAssertEqual(parsed.reading.shown, .tunnel("awg0"))
+        XCTAssertFalse(parsed.isDirect)
+        XCTAssertNil(parsed.reading.mismatchNote)
     }
 
     func testAWGConfigRejectsCommandSubstitution() {
@@ -446,6 +548,8 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(RouterStatus.isValidTunnelName("awg 0"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("awg0"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
+        XCTAssertTrue(RouterStatus.isValidTunnelName("pppoe-wan"))
+        XCTAssertTrue(RouterStatus.isValidTunnelName("eth0.2"))
 
         let tunnelsMissing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
         XCTAssertTrue(tunnelsMissing.tunnels.isEmpty)
