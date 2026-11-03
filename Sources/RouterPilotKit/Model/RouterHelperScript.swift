@@ -1267,70 +1267,95 @@ release_probe_lock() {
 # Prints: up|l3_device|nexthop|ipv4_addr|dns1 dns2 ...
 wan_ifstatus() {
 	_if=$(wan_if_name) || _if=""
-	if [ -z "$_if" ]; then
-		echo "0||||"
-		return 0
-	fi
-	_ifjson=$(ifstatus "$_if" 2>/dev/null)
-	if printf '%s\n' "$_ifjson" | grep -q '"up"'; then
-		printf '%s\n' "$_ifjson" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
-		BEGIN { up=0; dev=""; l3=""; gw=""; ip=""; dns=""; in_addr=0; in_route=0; in_dns=0; in_inactive=0; inactive_depth=0; depth=0; cur_gw=""; cur_target="" }
-		{
-			line = $0
-			open_br = gsub(/\{/, "{", line)
-			close_br = gsub(/\}/, "}", line)
-			if (!in_inactive && $0 ~ /"inactive"[[:space:]]*:[[:space:]]*\{/) {
-				in_inactive = 1
-				inactive_depth = depth + open_br - close_br
-			}
-			if (!in_inactive) {
-				if (depth == 1 && $0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up=1
-				if (depth == 1 && $0 ~ /"l3_device"[[:space:]]*:/) {
-					s=$0; sub(/.*"l3_device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); l3=s
+	if [ -n "$_if" ]; then
+		_ifjson=$(ifstatus "$_if" 2>/dev/null)
+		if printf '%s\n' "$_ifjson" | grep -q '"up"'; then
+			printf '%s\n' "$_ifjson" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
+			BEGIN { up=0; dev=""; l3=""; gw=""; ip=""; dns=""; in_addr=0; in_route=0; in_dns=0; in_inactive=0; inactive_depth=0; depth=0; cur_gw=""; cur_target="" }
+			{
+				line = $0
+				open_br = gsub(/\{/, "{", line)
+				close_br = gsub(/\}/, "}", line)
+				if (!in_inactive && $0 ~ /"inactive"[[:space:]]*:[[:space:]]*\{/) {
+					in_inactive = 1
+					inactive_depth = depth + open_br - close_br
 				}
-				if (depth == 1 && $0 ~ /"device"[[:space:]]*:/) {
-					s=$0; sub(/.*"device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); dev=s
-				}
-				if ($0 ~ /"ipv4-address"[[:space:]]*:[[:space:]]*\[/) in_addr=1
-				if (in_addr && $0 ~ /"address"[[:space:]]*:/) {
-					s=$0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
-					if (ip == "") ip=s
-				}
-				if (in_addr && $0 ~ /\]/) in_addr=0
+				if (!in_inactive) {
+					if (depth == 1 && $0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up=1
+					if (depth == 1 && $0 ~ /"l3_device"[[:space:]]*:/) {
+						s=$0; sub(/.*"l3_device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); l3=s
+					}
+					if (depth == 1 && $0 ~ /"device"[[:space:]]*:/) {
+						s=$0; sub(/.*"device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); dev=s
+					}
+					if ($0 ~ /"ipv4-address"[[:space:]]*:[[:space:]]*\[/) in_addr=1
+					if (in_addr && $0 ~ /"address"[[:space:]]*:/) {
+						s=$0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
+						if (ip == "") ip=s
+					}
+					if (in_addr && $0 ~ /\]/) in_addr=0
 
-				if ($0 ~ /"route"[[:space:]]*:[[:space:]]*\[/) { in_route=1; cur_gw=""; cur_target="" }
-				if (in_route && $0 ~ /"target"[[:space:]]*:[[:space:]]*"0\.0\.0\.0"/) cur_target="0.0.0.0"
-				if (in_route && $0 ~ /"nexthop"[[:space:]]*:/) {
-					s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
-					cur_gw=s
-				}
-				if (in_route && close_br > 0) {
-					if (cur_gw != "" && (gw == "" || cur_target == "0.0.0.0")) gw=cur_gw
-					cur_gw=""; cur_target=""
-				}
-				if (in_route && $0 ~ /\]/) { in_route=0; cur_gw=""; cur_target="" }
+					if ($0 ~ /"route"[[:space:]]*:[[:space:]]*\[/) { in_route=1; cur_gw=""; cur_target="" }
+					if (in_route && $0 ~ /"target"[[:space:]]*:[[:space:]]*"0\.0\.0\.0"/) cur_target="0.0.0.0"
+					if (in_route && $0 ~ /"nexthop"[[:space:]]*:/) {
+						s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s)
+						cur_gw=s
+					}
+					if (in_route && close_br > 0) {
+						if (cur_gw != "" && (gw == "" || cur_target == "0.0.0.0")) gw=cur_gw
+						cur_gw=""; cur_target=""
+					}
+					if (in_route && $0 ~ /\]/) { in_route=0; cur_gw=""; cur_target="" }
 
-				if ($0 ~ /"dns-server"[[:space:]]*:[[:space:]]*\[/) in_dns=1
-				else if (in_dns) {
-					if ($0 ~ /\]/) in_dns=0
-					else if ($0 ~ /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/) {
-						s=$0; sub(/[^"]*"/, "", s); sub(/".*/, "", s)
-						dns = (dns == "" ? s : dns " " s)
+					if ($0 ~ /"dns-server"[[:space:]]*:[[:space:]]*\[/) in_dns=1
+					else if (in_dns) {
+						if ($0 ~ /\]/) in_dns=0
+						else if ($0 ~ /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/) {
+							s=$0; sub(/[^"]*"/, "", s); sub(/".*/, "", s)
+							dns = (dns == "" ? s : dns " " s)
+						}
 					}
 				}
+				depth += open_br - close_br
+				if (in_inactive && depth < inactive_depth) {
+					in_inactive = 0
+				}
 			}
-			depth += open_br - close_br
-			if (in_inactive && depth < inactive_depth) {
-				in_inactive = 0
-			}
-		}
-		END {
-			if (l3 == "") l3 = dev
-			printf "%d|%s|%s|%s|%s\n", up, l3, gw, ip, dns
-		}'
-		return 0
+			END {
+				if (l3 == "") l3 = dev
+				printf "%d|%s|%s|%s|%s\n", up, l3, gw, ip, dns
+			}'
+			return 0
+		fi
 	fi
-	echo "0||||"
+	_tuns=$(list_tunnels)
+	_route=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) | awk -v tuns=" $_tuns " '
+	/^default|^0\.0\.0\.0\/0/ {
+		dev = ""; gw = ""; ip = ""
+		for (i = 1; i <= NF; i++) {
+			if ($i == "dev" && i < NF) dev = $(i + 1)
+			if ($i == "via" && i < NF) gw = $(i + 1)
+			if ($i == "src" && i < NF) ip = $(i + 1)
+		}
+		if (dev != "" && (tuns == "" || index(tuns, " " dev " ") == 0)) {
+			print dev, gw, ip
+			exit
+		}
+	}')
+	if [ -n "$_route" ]; then
+		read -r _rdev _rgw _rip <<EOF
+$_route
+EOF
+		if valid_ifname "$_rdev"; then
+			valid_ipv4 "$_rgw" || _rgw=""
+			valid_ipv4 "$_rip" || _rip=""
+			[ -z "$_rip" ] && _rip=$(ip -4 addr show dev "$_rdev" 2>/dev/null | awk '/inet / {sub(/\/.*/, "", $2); print $2; exit}')
+			valid_ipv4 "$_rip" || _rip=""
+			echo "route|$_rdev|$_rgw|$_rip|"
+			return 0
+		fi
+	fi
+	echo "unknown||||"
 }
 
 user_dns_list() {
@@ -1368,8 +1393,13 @@ probe_wan_unlocked() {
 	w_gw=${_r%%|*}; _r=${_r#*|}
 	w_ip=${_r%%|*}; w_dns=${_r#*|}
 
-	if [ "$w_up" != "1" ] || [ -z "$w_dev" ] || ! valid_ipv4 "$w_ip"; then
+	if [ "$w_up" = "0" ] || { [ "$w_up" = "1" ] && ! valid_ipv4 "$w_ip"; }; then
 		echo "0||0|down|$w_dev|$w_gw"
+		return 0
+	fi
+
+	if [ "$w_up" = "unknown" ] || [ -z "$w_dev" ]; then
+		echo "0||0|unknown|$w_dev|$w_gw"
 		return 0
 	fi
 

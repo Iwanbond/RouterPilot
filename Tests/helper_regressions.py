@@ -103,7 +103,14 @@ elif name=='ifup':
     if iface: (root/'sys-net'/iface).mkdir(parents=True, exist_ok=True)
     sys.exit(0)
 elif name=='ip':
-    if args[:2]==['route','show']:
+    if 'route' in args and 'show' in args:
+        if os.environ.get('NO_DEFAULT_ROUTE') or (root/'no_default_route').exists():
+            sys.exit(0)
+        route_file=root/'ip_route.txt'
+        if route_file.exists():
+            sys.stdout.write(route_file.read_text()); sys.exit(0)
+        if os.environ.get('IP_ROUTE_OUTPUT'):
+            sys.stdout.write(os.environ['IP_ROUTE_OUTPUT']); sys.exit(0)
         print('default via 192.0.2.254 dev wan'); sys.exit(0)
     if args[:2]==['rule','add']:
         if os.environ.get('IP_RULE_FAIL'):
@@ -762,12 +769,51 @@ class HelperTests(unittest.TestCase):
     def test_probe_without_wan_config_does_not_invent_an_address(self):
         (self.root/'uci.json').write_text('{}')
         (self.root/'active').write_text('')
+        self.env['NO_DEFAULT_ROUTE'] = '1'
         self.run_helper('probe')
         text = (self.root/'pilot-probe').read_text()
-        self.assertIn('wan_state=down\n', text)
+        self.assertIn('wan_state=unknown\n', text)
         self.assertNotIn('192.0.2.1', text)
         self.assertEqual(self.logged_commands('ifstatus'), [])
         self.assertEqual(self.logged_commands('ping'), [])
+
+    def test_probe_fallback_to_ip_route_when_wan_not_in_uci(self):
+        (self.root/'uci.json').write_text('{}')
+        (self.root/'active').write_text('')
+        (self.router/'dns.conf').write_text('GLOBAL_DNS="1.1.1.1"\n')
+        self.env['PING_OK'] = '192.0.2.254 1.1.1.1'
+        self.run_helper('probe')
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('wan_dev=wan\n', text)
+        self.assertIn('wan_gw=192.0.2.254\n', text)
+        self.assertIn('probe_gw=1\n', text)
+        self.assertIn('probe_ru=1\n', text)
+        self.assertIn('probe_ru_addr=1.1.1.1\n', text)
+        self.assertIn('wan_state=ok\n', text)
+        pings = self.logged_commands('ping')
+        self.assertTrue(len(pings) >= 2)
+        for p_args in pings:
+            self.assertIn('-I', p_args)
+            idx = p_args.index('-I')
+            self.assertEqual(p_args[idx + 1], 'wan')
+
+    def test_probe_fallback_to_ip_route_custom_device_and_gateway(self):
+        (self.root/'uci.json').write_text('{}')
+        (self.root/'active').write_text('')
+        (self.root/'ip_route.txt').write_text('default via 198.51.100.1 dev eth2\n')
+        self.env['PING_OK'] = '198.51.100.1'
+        self.run_helper('probe')
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('wan_dev=eth2\n', text)
+        self.assertIn('wan_gw=198.51.100.1\n', text)
+        self.assertIn('probe_gw=1\n', text)
+        self.assertIn('wan_state=isp_only\n', text)
+        pings = self.logged_commands('ping')
+        self.assertTrue(pings)
+        self.assertEqual(pings[0][-1], '198.51.100.1')
+        self.assertIn('-I', pings[0])
+        idx = pings[0].index('-I')
+        self.assertEqual(pings[0][idx + 1], 'eth2')
 
     def test_probe_caps_targets_and_skips_hardcoded_resolvers(self):
         dns = [f'203.0.113.{i}' for i in range(1, 7)]

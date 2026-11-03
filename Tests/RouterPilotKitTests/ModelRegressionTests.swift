@@ -428,7 +428,14 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(down.ruReachable)
         XCTAssertTrue(down.internetState.isDown)
 
-        // 6. Dynamic tunnel discovery in RouterStatus.parse
+        // 6. WAN unknown (wan_state=unknown) -> .unknown ("неизвестно")
+        let unknown = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=0\nprobe_ru=0\nprobe_gw=0\nwan_state=unknown\n")
+        XCTAssertEqual(unknown.internetState, .unknown)
+        XCTAssertEqual(unknown.internetState.title, "неизвестно")
+        XCTAssertFalse(unknown.ruReachable)
+        XCTAssertFalse(unknown.internetState.isDown)
+
+        // 7. Dynamic tunnel discovery in RouterStatus.parse
         let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
         XCTAssertEqual(dyn.tunnels.map(\.id), ["awg0", "awg1", "wg0"])
         let hostile = RouterStatus.parse("tunnels=awg0 awg0;echo $(id) awg0) wg_ok\nawg0_present=1\n")
