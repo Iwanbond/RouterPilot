@@ -16,7 +16,7 @@ MAC = "aa:bb:cc:dd:ee:ff"
 ROOT = Path(__file__).resolve().parents[1]
 WORK = None
 MOCK = r'''#!/usr/bin/env python3
-import datetime,json,os,sys,zoneinfo
+import datetime,json,os,sys,time,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
@@ -61,6 +61,8 @@ elif name=='ifstatus':
         print(os.environ['TEST_IFSTATUS'])
     sys.exit(0)
 elif name=='ping':
+    delay=float(os.environ.get('PING_SLEEP') or 0)
+    if delay: time.sleep(delay)
     target=args[-1] if args else ''
     ok_targets=set(os.environ.get('PING_OK','').split())
     if target in ok_targets:
@@ -683,7 +685,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('probe_ru=0\n', probe_text)
         self.assertIn('probe_ru_addr=100.64.0.1\n', probe_text)
 
-    def test_health_restarts_dead_cron_and_refreshes_stale_probe_on_the_spot(self):
+    def test_health_restarts_dead_cron_and_does_not_wait_for_probe(self):
         self.write_wan_ifstatus(
             up=True,
             l3_device='eth1',
@@ -691,38 +693,35 @@ class HelperTests(unittest.TestCase):
             nexthop='100.64.0.1',
             dns=['195.208.4.1']
         )
-        # Pre-populate cron entries so only dead crond triggers cron restart
         (self.root / 'cron').write_text('* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe\n')
-        # Pre-populate stale probe file
         (self.root / 'pilot-probe').write_text('probe_ru=0\nwan_state=no_isp\n')
         self.env['PIDOF_ALIVE'] = ''
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        self.env['PING_SLEEP'] = '2'
 
-        # Make date -r return stale mtime on first check, then fresh mtime after run_probe rewrites pilot-probe
         date_script = self.bin / 'date'
         date_script.write_text(
             "#!/usr/bin/env python3\n"
             "import os, sys\n"
-            "from pathlib import Path\n"
-            "root = Path(os.environ['FIXTURE_ROOT'])\n"
             "args = sys.argv[1:]\n"
             "if '-r' in args:\n"
-            "    probe = root / 'pilot-probe'\n"
-            "    if probe.exists() and 'wan_state=ok' in probe.read_text():\n"
-            "        print('1000')\n"
-            "    else:\n"
-            "        print('500')\n"
+            "    print('500')\n"
             "    sys.exit(0)\n"
             "print('1000')\n"
         )
         date_script.chmod(0o755)
 
+        import time
+        started = time.monotonic()
         out = self.run_helper('health').stdout
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2, 'health waited for the probe')
         self.assertTrue((self.root / 'crond-restarted').exists())
         self.assertIn('cron=1\n', out)
-        self.assertIn('probe_age=0\n', out)
-        self.assertIn('wan_state=ok\n', out)
-        self.assertIn('probe_ru=1\n', out)
+        self.assertIn('probe_age=500\n', out)
+        self.assertIn('wan_state=no_isp\n', out)
+        self.assertNotIn('wan_state=ok\n', out)
+        self.assertEqual(self.logged_commands('ping'), [])
 
     def test_dynamic_tunnel_discovery_in_health_and_status(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])

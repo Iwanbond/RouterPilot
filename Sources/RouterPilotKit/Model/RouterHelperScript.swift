@@ -1472,7 +1472,8 @@ stats)
 	;;
 
 health)
-	# Local files and counters only; runs probe on the spot only if the probe file is missing or stale.
+	# Local files and counters only. A stale probe is left for cron: this command
+	# must finish inside the client's 15 second budget.
 	ensure_probe_cron
 	cron_running && echo "cron=1" || echo "cron=0"
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
@@ -1499,20 +1500,8 @@ health)
 			echo "${d}_hs_age=-1"
 		fi
 	done
-	need_probe=0
-	if [ -f "$PROBE_FILE" ]; then
-		mtime=$(date -r "$PROBE_FILE" +%s 2>/dev/null || echo 0)
-		age=$((now - mtime))
-		if [ "$age" -lt 0 ] || [ "$age" -gt "$PROBE_MAX_AGE" ]; then
-			need_probe=1
-		fi
-	else
-		need_probe=1
-	fi
-	if [ "$need_probe" -eq 1 ]; then
-		run_probe
-		now=$(date +%s)
-	fi
+	# Do not run the probe here. BusyBox sh waits for a background job before
+	# this SSH session can close, which blows the 15 second health budget.
 	if [ -f "$PROBE_FILE" ]; then
 		mtime=$(date -r "$PROBE_FILE" +%s 2>/dev/null || echo 0)
 		age=$((now - mtime))
