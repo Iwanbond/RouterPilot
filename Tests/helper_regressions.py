@@ -829,6 +829,66 @@ class HelperTests(unittest.TestCase):
         self.assertIn('wan_state=ok\n', probe_text)
         self.assertIn('probe_ru_addr=77.88.8.88\n', probe_text)
 
+    def test_apply_key_without_uci_dns_uses_fallback_and_reports_unknown_when_missing(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.bin / 'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'awg').chmod(0o755)
+
+        # 1) Config in secrets with DNS = 198.51.100.50
+        path = self.router / 'secrets' / 'awg0.conf'
+        path.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.0.2/32\n'
+            'Jc = 4\n'
+            'Endpoint = vpn.example:443\n'
+            'DNS = 198.51.100.50\n'
+        )
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1 198.51.100.50'
+        self.run_helper('apply-key', 'awg0', str(path))
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg0.dns', db)
+
+        status_out = self.run_helper('status').stdout
+        self.assertIn('probe_awg0_ok=1\n', status_out)
+        self.assertIn('awg0_probe=1\n', status_out)
+        awg_pings = [args[-1] for args in self.logged_commands('ping') if '-I' in args and 'awg0' in args]
+        self.assertIn('198.51.100.50', awg_pings)
+
+        # 2) Fallback to dns.conf when secret has no DNS line
+        path.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.0.2/32\n'
+            'Jc = 4\n'
+            'Endpoint = vpn.example:443\n'
+        )
+        (self.router / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.60"\n')
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1 198.51.100.60'
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        status_out = self.run_helper('status').stdout
+        self.assertIn('probe_awg0_ok=1\n', status_out)
+        self.assertIn('awg0_probe=1\n', status_out)
+        awg_pings = [args[-1] for args in self.logged_commands('ping') if '-I' in args and 'awg0' in args]
+        self.assertIn('198.51.100.60', awg_pings)
+
+        # 3) When DNS is nowhere, status and probe output probe_<if>=unknown and do not ping
+        (self.router / 'dns.conf').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        status_out = self.run_helper('status').stdout
+        self.assertIn('probe_awg0=unknown\n', status_out)
+        self.assertIn('probe_awg0_ok=unknown\n', status_out)
+        self.assertIn('awg0_probe=unknown\n', status_out)
+        awg_pings = [args[-1] for args in self.logged_commands('ping') if '-I' in args and 'awg0' in args]
+        self.assertEqual(awg_pings, [])
+
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('probe_awg0=unknown\n', probe_text)
+        self.assertIn('probe_awg0_ok=unknown\n', probe_text)
+        self.assertIn('awg0_probe=unknown\n', probe_text)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

@@ -885,8 +885,10 @@ sync_zapret() {
 tunnel_dns() {
 	_if=$1
 	valid_ifname "$_if" || return 1
+
+	# 1) network.<if>.dns in UCI
 	_raw=$(uci -q get "network.${_if}.dns" 2>/dev/null)
-	for _ip in $_raw; do
+	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
 		_ip=${_ip%%/*}
 		_ip=${_ip%%#*}
 		if valid_ipv4 "$_ip"; then
@@ -894,6 +896,56 @@ tunnel_dns() {
 			return 0
 		fi
 	done
+
+	# 2) Tunnel or peer config: network.<if>_peer.dns in UCI, or /etc/vpnsplit/secrets/${_if}.conf
+	_raw=$(uci -q get "network.${_if}_peer.dns" 2>/dev/null)
+	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
+		_ip=${_ip%%/*}
+		_ip=${_ip%%#*}
+		if valid_ipv4 "$_ip"; then
+			printf '%s\n' "$_ip"
+			return 0
+		fi
+	done
+
+	if [ -f "/etc/vpnsplit/secrets/${_if}.conf" ]; then
+		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/${_if}.conf" 2>/dev/null)
+		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+			_ip=${_ip%%/*}
+			_ip=${_ip%%#*}
+			if valid_ipv4 "$_ip"; then
+				printf '%s\n' "$_ip"
+				return 0
+			fi
+		done
+	fi
+	for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
+		[ -f "$_sc" ] || continue
+		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
+		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+			_ip=${_ip%%/*}
+			_ip=${_ip%%#*}
+			if valid_ipv4 "$_ip"; then
+				printf '%s\n' "$_ip"
+				return 0
+			fi
+		done
+	done
+
+	# 3) User DNS from /etc/vpnsplit/dns.conf (GLOBAL_DNS, then RU_DNS)
+	if [ -f /etc/vpnsplit/dns.conf ]; then
+		_gl=$(sed -n -e 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
+		_ru=$(sed -n -e 's/^[[:space:]]*RU_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
+		for _ip in $(echo "$_gl $_ru" | tr -d "\"'" | tr ',' ' '); do
+			_ip=${_ip%%/*}
+			_ip=${_ip%%#*}
+			if valid_ipv4 "$_ip"; then
+				printf '%s\n' "$_ip"
+				return 0
+			fi
+		done
+	fi
+
 	return 1
 }
 
@@ -1389,10 +1441,20 @@ run_probe() {
 			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
 				t_target=$(tunnel_dns "$d" 2>/dev/null || true)
 				if [ -z "$t_target" ]; then
+					per_tun_lines="${per_tun_lines}probe_${d}=unknown
+probe_${d}_ok=unknown
+${d}_probe=unknown
+"
+					if [ "$dev" = "$d" ]; then
+						tun="$d"; tok="unknown"
+					elif [ -z "$tun" ]; then
+						tun="$d"; tok="unknown"
+					fi
 					continue
 				fi
 				ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1 && p_ok=1 || p_ok=0
-				per_tun_lines="${per_tun_lines}probe_${d}_ok=${p_ok}
+				per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
+probe_${d}_ok=${p_ok}
 "
 				if [ "$dev" = "$d" ]; then
 					tun="$d"; tok="$p_ok"
@@ -1531,6 +1593,7 @@ probe)
 	# Tunnel probes and WAN probe via ifstatus wan / user DNS / fallback.
 	# SSH does not wait for this; cron runs it every 20 seconds.
 	run_probe
+	[ "$PILOT_CLIENT" != "cron" ] && [ -f "$PROBE_FILE" ] && cat "$PROBE_FILE"
 	;;
 
 status)
@@ -1582,6 +1645,18 @@ status)
 	for d in $tuns; do
 		t_target=$(tunnel_dns "$d" 2>/dev/null || true)
 		if [ -z "$t_target" ]; then
+			echo "${d}_probe=unknown"
+			echo "probe_${d}=unknown"
+			echo "probe_${d}_ok=unknown"
+			per_tun_lines="${per_tun_lines}probe_${d}=unknown
+probe_${d}_ok=unknown
+${d}_probe=unknown
+"
+			if [ "$dev" = "$d" ]; then
+				p_tun="$d"; p_tok="unknown"
+			elif [ -z "$p_tun" ]; then
+				p_tun="$d"; p_tok="unknown"
+			fi
 			continue
 		fi
 		t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
@@ -1593,7 +1668,8 @@ status)
 			p_ok=0
 			echo "${d}_probe=0"
 		fi
-		per_tun_lines="${per_tun_lines}probe_${d}_ok=${p_ok}
+		per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
+probe_${d}_ok=${p_ok}
 "
 		if [ "$dev" = "$d" ]; then
 			p_tun="$d"; p_tok="$p_ok"
