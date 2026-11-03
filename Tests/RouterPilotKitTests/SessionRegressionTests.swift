@@ -1662,8 +1662,8 @@ final class SessionRegressionTests: XCTestCase {
     func testPinPresentedKeepsTheOldPinWhenTheWriteFails() {
         let host = "pin-fail-\(UUID().uuidString).invalid"
         defer {
-            Keychain.forgetHostKey(for: host)
             Keychain.resetTestingOverrides()
+            Keychain.forgetHostKey(for: host)
         }
         let oldKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldPinMustStay11111111111111"
         let newKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewPinMustNotReplace222222222"
