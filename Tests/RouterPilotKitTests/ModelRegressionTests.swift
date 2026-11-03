@@ -1,9 +1,10 @@
 import Foundation
 import XCTest
 @testable import RouterPilotKit
+@testable import RouterPilotSSH
 
 final class ModelRegressionTests: XCTestCase {
-    private let base = "PrivateKey = test-private\nPublicKey = test-public\nAddress = 10.0.0.2/32\nJc = 4\n"
+    private let base = "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\n"
 
     func testEndpointValidationAndParserAgreement() {
         for endpoint in ["192.0.2.1:51820", "vpn.example.com:443", "vpn.example.:443", "localhost:1", "vpn-1.example:65535"] {
@@ -22,9 +23,9 @@ final class ModelRegressionTests: XCTestCase {
     }
 
     func testOpaqueOptionalValuesRoundTrip() {
-        let cfg = AWGConfig.parse(base + "Endpoint=host:443\nI1 = <b 0x1234> = opaque\n# комментарий\n")
+        let cfg = AWGConfig.parse(base + "Endpoint=host:443\nI1 = <b 0x1234> <rd 4>\n# комментарий\n")
         XCTAssertTrue(cfg.isComplete)
-        XCTAssertTrue(cfg.raw.contains("I1 = <b 0x1234> = opaque"))
+        XCTAssertTrue(cfg.raw.contains("I1 = <b 0x1234> <rd 4>"))
         XCTAssertEqual(AWGConfig.parse(cfg.raw).raw, cfg.raw)
         let portable = "[Interface]\n" + base + "MTU=1280\n# комментарий\n[Peer]\nEndpoint=host:443\nAllowedIPs=0.0.0.0/0\n"
         XCTAssertEqual(AWGConfig.parse(portable).raw, portable)
@@ -60,9 +61,564 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.limits[rule.mac]?.usedMinutes, 5)
     }
 
+    func testEmptyWatchdogPathIsUnknown() {
+        let status = RouterStatus.parse("state=\ndefault_dev=\n")
+        XCTAssertEqual(status.activePath, "")
+        XCTAssertEqual(status.pathTitle, "путь неизвестен")
+        XCTAssertEqual(status.glanceHeadline, "путь неизвестен")
+        if case .unknown = status.reading.shown {} else { XCTFail("empty watchdog became \(status.reading.shown)") }
+        let device = LANDevice(ip: "192.0.2.8", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: false, online: true)
+        XCTAssertEqual(DevicePath.sentence(device: device, status: status, modeApply: .none), "путь неизвестен")
+    }
+
+    func testDevicePathRules() {
+        var device = LANDevice(ip: "192.0.2.8", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: true, online: true)
+        let full = RouterStatus.parse("state=awg0\nfull=1\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "интернета нет")
+        device = LANDevice(ip: device.ip, mac: device.mac, bypass: true, blocked: false, online: true)
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "напрямую, исключение устройства")
+        device = LANDevice(ip: device.ip, mac: device.mac, bypass: false, blocked: false, online: true)
+        XCTAssertEqual(
+            DevicePath.sentence(device: device, status: full, modeApply: .none),
+            "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств"
+        )
+        let direct = RouterStatus.parse("state=wan\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .applying), "применяю режим")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedTunnelIdle), "режим записан, туннель не активен")
+        let dead = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=400\nawg0_probe=0\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: dead, modeApply: .none), "туннель не отвечает")
+        let pending = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: pending, modeApply: .none), "туннель выбран, зонд ещё не обновлён")
+        let staleAnswer = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\nprobe_mtime=10\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertFalse(staleAnswer.tunnels[0].alive)
+        XCTAssertFalse(staleAnswer.tunnelAlive("awg0"))
+        XCTAssertTrue(staleAnswer.tunnelProbePending("awg0"))
+        let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertEqual(
+            DevicePath.sentence(device: device, status: split, modeApply: .none),
+            "через VPN, кроме сайтов РФ, почты и списка „Напрямую“"
+        )
+        let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
+        XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
+
+        let freshHandshakeOldFailedProbe = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=5\nprobe_age=18\nprobe_tunnel=awg0\nprobe_tunnel_ok=0\n")
+        XCTAssertFalse(freshHandshakeOldFailedProbe.tunnelAlive("awg0"))
+        XCTAssertTrue(freshHandshakeOldFailedProbe.tunnelProbePending("awg0"))
+        XCTAssertEqual(freshHandshakeOldFailedProbe.glanceHeadline, "зонд ещё не обновлён")
+
+        let wanNoZapret = RouterStatus.parse("state=wan\nzapret=0\n")
+        XCTAssertEqual(wanNoZapret.pathTitle, "Напрямую (zapret выключен)")
+        let wanWithZapret = RouterStatus.parse("state=wan\nzapret=1\n")
+        XCTAssertEqual(wanWithZapret.pathTitle, "Напрямую + zapret")
+    }
+
+    func testUsageWindowKeepsDirectUploadThatLifetimeClampDrops() {
+        var report = UsageReport()
+        let first = Date(timeIntervalSince1970: 1_700_000_000)
+        let second = Date(timeIntervalSince1970: 1_700_086_400)
+        report.daily["wan"] = [
+            UsagePeriod(date: first, rx: 100, tx: 80),
+            UsagePeriod(date: second, rx: 10, tx: 5)
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: first, rx: 40, tx: 20),
+            UsagePeriod(date: second, rx: 10, tx: 90)
+        ]
+        report.totals["wan"] = (rx: 110, tx: 85)
+        report.totals["awg0"] = (rx: 50, tx: 110)
+        let days = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(days.directTx, 60)
+        XCTAssertEqual(days.directRx, 60)
+        XCTAssertEqual(days.vpnTx, 110)
+        XCTAssertEqual(days.wanTx, 85)
+        report.monthly["wan"] = [UsagePeriod(date: first, rx: 1_000, tx: 400)]
+        report.monthly["awg0"] = [UsagePeriod(date: first, rx: 700, tx: 100)]
+        let months = report.window(provider: "wan", byMonth: true)
+        XCTAssertEqual(months.directTx, 300)
+        XCTAssertEqual(months.vpnRx, 700)
+        XCTAssertNotEqual(days.wanRx, months.wanRx)
+    }
+
+    func testWidgetSnapshotKeepsTheStatusTime() {
+        let then = Date(timeIntervalSince1970: 1_700_000_000)
+        let status = RouterStatus.parse("hostname=home\nstate=awg0\n")
+        let snap = WidgetSnapshot.make(
+            status: status,
+            updatedAt: then,
+            model: "Router AX6000",
+            firmware: "OpenWrt 24.10",
+            country: "страна неизвестна",
+            onlineText: "—",
+            busyWiFi: nil,
+            fromCache: true
+        )
+        XCTAssertEqual(snap.updatedAt, then)
+        XCTAssertNotEqual(snap.updatedAt, Date())
+        XCTAssertEqual(snap.vpnHeadline, status.glanceHeadline)
+        XCTAssertNil(snap.busyWiFi)
+        XCTAssertEqual(snap.onlineText, "—")
+    }
+
+    func testDeviceArtAndIdentityForNonAppleAndSmartHomeServices() {
+        var androidPhone = DeviceIdentity()
+        androidPhone.manufacturer = "Samsung"
+        androidPhone.kind = .phone
+        XCTAssertNil(DeviceArt.image(for: androidPhone))
+
+        var unknownPhone = DeviceIdentity()
+        unknownPhone.kind = .phone
+        XCTAssertNil(DeviceArt.image(for: unknownPhone))
+
+        var applePhone = DeviceIdentity()
+        applePhone.manufacturer = "Apple"
+        applePhone.kind = .phone
+        XCTAssertNotNil(DeviceArt.image(for: applePhone))
+
+        let dev = LANDevice(ip: "192.0.2.15", mac: "02:00:00:00:00:01", bypass: false, blocked: false, online: true)
+        let miioLight = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, model: "yeelink-light-color4", services: ["miio"]))
+        XCTAssertEqual(miioLight.kind, .light)
+        XCTAssertEqual(miioLight.manufacturer, "Xiaomi")
+
+        let esphome = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, model: "esp32", services: ["esphomelib"]))
+        XCTAssertEqual(esphome.kind, .smartHome)
+        XCTAssertEqual(esphome.manufacturer, "ESPHome")
+
+        let matter = DeviceIdentity.resolve(dev, info: DeviceInfo(mac: dev.mac, services: ["matter"]))
+        XCTAssertEqual(matter.kind, .smartHome)
+
+        let staticIPhone = LANDevice(ip: "192.168.1.199", mac: "c8:1f:e8:55:55:d5", hostname: "", staticName: "iPhone", bypass: true, blocked: false, online: true)
+        let resolvedStaticIPhone = DeviceIdentity.resolve(staticIPhone, info: DeviceInfo(mac: staticIPhone.mac, model: "Mac16,10"))
+        XCTAssertEqual(resolvedStaticIPhone.kind, .phone)
+        XCTAssertEqual(resolvedStaticIPhone.manufacturer, "Apple")
+        XCTAssertEqual(resolvedStaticIPhone.model, "iPhone")
+        XCTAssertNotNil(DeviceArt.image(for: resolvedStaticIPhone))
+
+        let parsedInfo = DeviceInfo.parse("ae:a5:4b:84:54:94|iPhone17,1|||||||\nip:192.168.1.219||Samsung TV|||Samsung|QN90|MediaRenderer|\nvendor_hook=1\n")
+        XCTAssertEqual(parsedInfo.devices["ae:a5:4b:84:54:94"]?.model, "iPhone17,1")
+        XCTAssertEqual(parsedInfo.devices["ip:192.168.1.219"]?.upnpVendor, "Samsung")
+        XCTAssertNotNil(DeviceArt.image(named: "iPhone17,1"))
+    }
+
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {
         let suffix = UUID().uuidString
         XCTAssertEqual(SavedKey(file: "my-vpn-\(suffix).conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
         XCTAssertEqual(SavedKey(file: "my-vpn.conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")
+    }
+
+    func testSettledModeUsesReadingShownInsteadOfWatchdogState() {
+        var status = RouterStatus()
+        status.activePath = "awg0"
+        status.defaultDevice = "wan" // Watchdog and default route disagree: route wins, reading.shown is .direct("wan")
+        status.fullTunnel = true
+        status.forcedMode = ""
+
+        // Tunnel is alive:
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertTrue(status.anyTunnelAlive)
+        XCTAssertEqual(status.reading.shown, .direct("wan"))
+
+        // While reading.shown is .direct("wan") and tunnel is alive:
+        // .full must be false because reading.shown is not .tunnel("awg0") or .tunnel("awg1")
+        XCTAssertFalse(status.settled(for: .full))
+        // .auto must be false because tunnel is alive and reading.shown is not a tunnel
+        status.fullTunnel = false
+        XCTAssertFalse(status.settled(for: .auto))
+        // Point modes: awg0 must be false despite activePath == "awg0".
+        // Direct and wan depend on zapretRunning:
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        status.zapretRunning = false
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertTrue(status.settled(for: .direct))
+        status.zapretRunning = true
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // All tunnels dead:
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertFalse(status.anyTunnelAlive)
+        XCTAssertTrue(status.isDirect)
+
+        // For .auto with dead tunnels and direct route, fellBack is true -> settled is true:
+        XCTAssertTrue(status.settled(for: .auto))
+        // For .full, dead tunnels on direct route still do not satisfy full tunnel requirement:
+        status.fullTunnel = true
+        XCTAssertFalse(status.settled(for: .full))
+
+        // When reading.shown actually switches to awg0:
+        status.defaultDevice = "awg0"
+        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertTrue(status.settled(for: .full))
+        status.fullTunnel = false
+        XCTAssertTrue(status.settled(for: .auto))
+        XCTAssertTrue(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+    }
+
+    func testSettledPointModesDependOnEffectiveRoute() {
+        var status = RouterStatus()
+        // Watchdog says wan, but default route is awg1:
+        status.activePath = "wan"
+        status.defaultDevice = "awg1"
+        XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertTrue(status.settled(for: .awg1))
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+
+        // Watchdog says awg0, but default route is direct:
+        status.activePath = "awg0"
+        status.defaultDevice = "direct"
+        XCTAssertEqual(status.reading.shown, .direct("direct"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertFalse(status.settled(for: .awg1))
+        status.zapretRunning = false
+        XCTAssertFalse(status.settled(for: .wan))
+        XCTAssertTrue(status.settled(for: .direct))
+        status.zapretRunning = true
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertFalse(status.settled(for: .direct))
+    }
+
+    func testAWGConfigRejectsCommandSubstitution() {
+        let evilPk = base.replacingOccurrences(of: "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=", with: "PrivateKey = $(reboot)") + "Endpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilPk).isComplete)
+
+        let evilI1 = base + "Endpoint=host:443\nI1 = $(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilI1).isComplete)
+
+        let evilHpk = base + "Endpoint=host:443\nHeaderProtectionKey = $(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilHpk).isComplete)
+
+        let evilJc = base.replacingOccurrences(of: "Jc = 4", with: "Jc = $(reboot)") + "Endpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilJc).isComplete)
+    }
+
+    func testRealAmneziaWGConfigWithRangesAndBase64HPK() {
+        let realConfig = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.0.0.2/32
+        Jc = 4
+        Jmin = 40-50
+        Jmax = 70-100
+        S1 = 15-30
+        S2 = 20-40
+        H1 = 1-10
+        HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=
+        I1 = <b 0x1234><rd 4><b 0xabcd>
+
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 192.0.2.1:51820
+        AllowedIPs = 0.0.0.0/0
+        PersistentKeepalive = 25
+        """
+        let parsed = AWGConfig.parse(realConfig)
+        XCTAssertTrue(parsed.isComplete)
+        XCTAssertEqual(parsed.endpoint, "192.0.2.1:51820")
+        XCTAssertEqual(parsed.jc, "4")
+        XCTAssertTrue(parsed.hasHeaderKey)
+
+        // Also test with spaces in I1
+        let spacedI1Config = realConfig.replacingOccurrences(of: "<b 0x1234><rd 4><b 0xabcd>", with: "<b 0x1234> <rd 4> <b 0xabcd>")
+        let parsedSpaced = AWGConfig.parse(spacedI1Config)
+        XCTAssertTrue(parsedSpaced.isComplete)
+    }
+
+    func testWiFiValidatorSpecialCharactersAndNewlines() {
+        // Accepts $, ", and ' in SSID and password
+        XCTAssertNil(WiFiValidator.problem(ssid: "My$Net'\"Work", key: "P@$$w0rd'\"123"))
+
+        // Rejects newlines in SSID
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\nNetwork", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\rNetwork", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+
+        // Rejects ASCII control characters in SSID
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\u{0007}Network", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+        XCTAssertEqual(
+            WiFiValidator.problem(ssid: "My\u{007F}Network", key: "validPass123"),
+            "Название сети не может содержать управляющие символы и переводы строк."
+        )
+    }
+
+    func testLegacyURLTraversalProtection() {
+        XCTAssertNil(Keychain.legacyURL(for: ".."))
+        XCTAssertNil(Keychain.legacyURL(for: "."))
+        XCTAssertNil(Keychain.legacyURL(for: "../etc/passwd"))
+        XCTAssertNil(Keychain.legacyURL(for: "../../secret"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "192.168.1.1"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "router.lan"))
+        XCTAssertNotNil(Keychain.legacyURL(for: "192.168.1.1:22"))
+    }
+
+    func testPinPresentedReturnsFalseWhenNoHostKeyPresented() {
+        let host = "audit-unpresented-\(UUID().uuidString).invalid"
+        UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+        Keychain.deletePinnedHostKey(for: host)
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
+
+        // Even if a host key is already pinned in Keychain, pinPresented must return false if no key was presented
+        Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedKeyForTestOnlyAAAA", for: host)
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
+    }
+
+    func testInternetStateGradationsAndStaleProbeUnknown() {
+        // 1. Stale file (> 120s) -> .unknown ("неизвестно")
+        let stale = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=180\nprobe_ru=1\nwan_state=ok\n")
+        XCTAssertEqual(stale.internetState, .unknown)
+        XCTAssertEqual(stale.internetState.title, "неизвестно")
+        XCTAssertFalse(stale.ruReachable)
+        XCTAssertNil(stale.probeRUOK)
+
+        // Missing probe file (probe_age=-1) -> .unknown ("неизвестно")
+        let missing = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=-1\n")
+        XCTAssertEqual(missing.internetState, .unknown)
+        XCTAssertEqual(missing.internetState.title, "неизвестно")
+        XCTAssertFalse(missing.ruReachable)
+
+        // 2. At least one target answered (wan_state=ok) -> .ok ("есть")
+        let ok = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=1\nprobe_gw=1\nwan_state=ok\nprobe_ru_addr=195.208.4.1\n")
+        XCTAssertEqual(ok.internetState, .ok)
+        XCTAssertEqual(ok.internetState.title, "есть")
+        XCTAssertTrue(ok.ruReachable)
+        XCTAssertEqual(ok.probeRUOK, true)
+        XCTAssertEqual(ok.probeRUAddress, "195.208.4.1")
+
+        // 3. Gateway answers, DNS silent (wan_state=isp_only) -> .ispOnly ("провайдер есть, внешка молчит")
+        let ispOnly = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=0\nprobe_gw=1\nwan_state=isp_only\nprobe_ru_addr=195.208.4.1\n")
+        XCTAssertEqual(ispOnly.internetState, .ispOnly)
+        XCTAssertEqual(ispOnly.internetState.title, "провайдер есть, внешка молчит")
+        XCTAssertFalse(ispOnly.ruReachable)
+        XCTAssertTrue(ispOnly.internetState.isDown)
+
+        // 4. Gateway silent (wan_state=no_isp) -> .noISP ("нет связи с провайдером")
+        let noISP = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=5\nprobe_ru=0\nprobe_gw=0\nwan_state=no_isp\nprobe_ru_addr=100.64.0.1\n")
+        XCTAssertEqual(noISP.internetState, .noISP)
+        XCTAssertEqual(noISP.internetState.title, "нет связи с провайдером")
+        XCTAssertFalse(noISP.ruReachable)
+        XCTAssertTrue(noISP.internetState.isDown)
+
+        // 5. WAN down (wan_state=down) -> .down ("нет интернета")
+        let down = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nprobe_age=0\nprobe_ru=0\nprobe_gw=0\nwan_state=down\n")
+        XCTAssertEqual(down.internetState, .down)
+        XCTAssertEqual(down.internetState.title, "нет интернета")
+        XCTAssertFalse(down.ruReachable)
+        XCTAssertTrue(down.internetState.isDown)
+
+        // 6. Dynamic tunnel discovery in RouterStatus.parse
+        let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
+        XCTAssertEqual(dyn.tunnels.map(\.id), ["awg0", "awg1", "wg0"])
+        XCTAssertEqual(dyn.reading.shown, .tunnel("wg0"))
+        XCTAssertTrue(dyn.tunnelAlive("wg0"))
+    }
+
+    func testWidgetSnapshotDecodesLegacySchemasWithoutReturningEmpty() throws {
+        // Legacy v1 JSON payload with vpnPath, downMbit, upMbit, watchdogRunning, zapretRunning, ruReachable, connected
+        // and missing model, firmware, country, onlineText, fromCache
+        let legacyV1JSON = """
+        {
+            "updatedAt": 1000000,
+            "hostname": "legacy-router",
+            "vpnPath": "Раздельно · основной",
+            "downMbit": 42.5,
+            "upMbit": 12.1,
+            "watchdogRunning": true,
+            "zapretRunning": false,
+            "ruReachable": true,
+            "connected": true
+        }
+        """.data(using: .utf8)!
+
+        let decodedV1 = try JSONDecoder().decode(WidgetSnapshot.self, from: legacyV1JSON)
+        XCTAssertNotEqual(decodedV1, .empty)
+        XCTAssertEqual(decodedV1.hostname, "legacy-router")
+        XCTAssertEqual(decodedV1.vpnHeadline, "Раздельно · основной")
+        XCTAssertEqual(decodedV1.model, "")
+        XCTAssertEqual(decodedV1.firmware, "")
+        XCTAssertEqual(decodedV1.country, "страна неизвестна")
+        XCTAssertEqual(decodedV1.onlineText, "—")
+        XCTAssertFalse(decodedV1.fromCache)
+
+        // Partial v2 JSON payload with vpnHeadline present and new optional fields missing
+        let partialV2JSON = """
+        {
+            "updatedAt": 2000000,
+            "hostname": "v2-router",
+            "vpnHeadline": "VPN включён"
+        }
+        """.data(using: .utf8)!
+
+        let decodedV2 = try JSONDecoder().decode(WidgetSnapshot.self, from: partialV2JSON)
+        XCTAssertNotEqual(decodedV2, .empty)
+        XCTAssertEqual(decodedV2.hostname, "v2-router")
+        XCTAssertEqual(decodedV2.vpnHeadline, "VPN включён")
+        XCTAssertEqual(decodedV2.country, "страна неизвестна")
+        XCTAssertEqual(decodedV2.onlineText, "—")
+    }
+
+    func testDynamicTunnelsIncludedInUsageWindow() {
+        let dailyJSON = """
+        {
+            "interfaces": [
+                {
+                    "name": "wan",
+                    "traffic": {
+                        "total": { "rx": 1000, "tx": 500 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 1000, "tx": 500 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wg0",
+                    "traffic": {
+                        "total": { "rx": 600, "tx": 200 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 600, "tx": 200 }
+                        ]
+                    }
+                },
+                {
+                    "name": "awg2",
+                    "traffic": {
+                        "total": { "rx": 150, "tx": 50 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 150, "tx": 50 }
+                        ]
+                    }
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+        let report = UsageReport.parse(daily: dailyJSON, monthly: Data("{}".utf8))
+        let win = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(win.wanRx, 1000)
+        XCTAssertEqual(win.wanTx, 500)
+        XCTAssertEqual(win.vpnRx, 750)
+        XCTAssertEqual(win.vpnTx, 250)
+        XCTAssertEqual(win.directRx, 250)
+        XCTAssertEqual(win.directTx, 250)
+    }
+
+    func testUsageReportExcludesWiFiAndNonTunnelInterfaces() {
+        let dailyJSON = """
+        {
+            "interfaces": [
+                {
+                    "name": "wan",
+                    "traffic": {
+                        "total": { "rx": 1000, "tx": 500 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 1000, "tx": 500 }
+                        ]
+                    }
+                },
+                {
+                    "name": "phy0-ap0",
+                    "traffic": {
+                        "total": { "rx": 800, "tx": 400 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 800, "tx": 400 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wlan0",
+                    "traffic": {
+                        "total": { "rx": 300, "tx": 150 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 300, "tx": 150 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wg0",
+                    "traffic": {
+                        "total": { "rx": 400, "tx": 200 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 400, "tx": 200 }
+                        ]
+                    }
+                },
+                {
+                    "name": "customvpn",
+                    "traffic": {
+                        "total": { "rx": 100, "tx": 50 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 100, "tx": 50 }
+                        ]
+                    }
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+        let report = UsageReport.parse(daily: dailyJSON, monthly: Data("{}".utf8))
+
+        // Without knownTunnels, only wg0 (matching isTunnelInterface) is included;
+        // non-tunnel interfaces like phy0-ap0 and wlan0 are excluded from VPN totals.
+        let seriesDefault = report.tunnelSeries(provider: "wan", byMonth: false)
+        XCTAssertEqual(seriesDefault.count, 1)
+
+        let winDefault = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(winDefault.wanRx, 1000)
+        XCTAssertEqual(winDefault.wanTx, 500)
+        XCTAssertEqual(winDefault.vpnRx, 400)
+        XCTAssertEqual(winDefault.vpnTx, 200)
+        XCTAssertEqual(winDefault.directRx, 600)
+        XCTAssertEqual(winDefault.directTx, 300)
+
+        // With knownTunnels, customvpn is included along with wg0;
+        // phy0-ap0 and wlan0 still remain excluded.
+        let seriesWithKnown = report.tunnelSeries(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        XCTAssertEqual(seriesWithKnown.count, 2)
+
+        let winWithKnown = report.window(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        XCTAssertEqual(winWithKnown.wanRx, 1000)
+        XCTAssertEqual(winWithKnown.wanTx, 500)
+        XCTAssertEqual(winWithKnown.vpnRx, 500)
+        XCTAssertEqual(winWithKnown.vpnTx, 250)
+        XCTAssertEqual(winWithKnown.directRx, 500)
+        XCTAssertEqual(winWithKnown.directTx, 250)
+    }
+
+    func testFullModeSettlementWhenNoTunnelsExist() {
+        var status = RouterStatus()
+        status.tunnels = []
+        status.activePath = "wan"
+        status.defaultDevice = "wan"
+        status.fullTunnel = false
+
+        // Before router confirms fullTunnel, mode is not settled and modeApply reports recordedTunnelIdle
+        XCTAssertFalse(status.settled(for: .full))
+        XCTAssertEqual(status.modeApply(for: .full), .recordedTunnelIdle)
+
+        // Point tunnel modes when no tunnels exist also report recordedTunnelIdle
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertEqual(status.modeApply(for: .awg0), .recordedTunnelIdle)
+
+        // When router confirms fullTunnel == true with no tunnels configured:
+        // full mode is settled because fullTunnel && tunnels.isEmpty, and modeApply is .none
+        status.fullTunnel = true
+        XCTAssertTrue(status.settled(for: .full))
+        XCTAssertEqual(status.modeApply(for: .full), .none)
     }
 }

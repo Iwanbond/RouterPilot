@@ -23,9 +23,7 @@ enum SSHError: LocalizedError {
 
 /// Runs commands on the router as root. The router runs Dropbear.
 ///
-/// Authentication: with no password the router must let root in with a blank
-/// password; with one, password authentication is used. The same code path
-/// works whether or not the router has a password set.
+/// Authentication requires a non-empty administrator password.
 ///
 /// The connection is kept open and reused: the first call opens the TCP/SSH
 /// session, every following call rides on it and completes in tens of
@@ -41,20 +39,20 @@ struct SSHClient {
     var commandRunner: ((String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
     @MainActor
-    func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true) async throws -> SSHResult {
+    func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
         try Task.checkCancellation()
         try validateSession?()
         do {
             var r: SSHResult
             if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
-            else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout) }
+            else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
             try Task.checkCancellation()
             try validateSession?()
             if r.code == 255, retry, Self.isTransient(r.err), commandRunner == nil {
                 dropMaster()
                 try await Task.sleep(for: .milliseconds(400))
                 try validateSession?()
-                r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout)
+                r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
                 try Task.checkCancellation()
                 try validateSession?()
             }
@@ -68,13 +66,13 @@ struct SSHClient {
     /// Runs a helper subcommand and returns stdout, or throws with stderr.
     /// Each argument reaches the helper as one word, whatever it contains.
     @MainActor
-    func helper(_ args: String..., stdin: Data? = nil) async throws -> String {
-        try await helper(args, stdin: stdin)
+    func helper(_ args: String..., stdin: Data? = nil, timeout: Int = 90, lane: String = "main") async throws -> String {
+        try await helper(args, stdin: stdin, timeout: timeout, lane: lane)
     }
 
     @MainActor
-    func helper(_ args: [String], stdin: Data? = nil) async throws -> String {
-        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin)
+    func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main") async throws -> String {
+        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
@@ -122,16 +120,22 @@ extension SSHClient {
         SSHSessionPool.forgetHostKey(host: host)
     }
 
+    static func hasKnownHostKey(_ host: String) -> Bool {
+        SSHSessionPool.hasKnownHostKey(host: host)
+    }
+
     /// Transport failures come back as exit code 255 with an OpenSSH-style
     /// message so RouterService can handle them consistently.
-    private func runOnce(_ command: String, stdin: Data?, connectTimeout: Int) async throws -> SSHResult {
+    private func runOnce(_ command: String, stdin: Data?, connectTimeout: Int, timeout: Int, lane: String) async throws -> SSHResult {
         do {
             let r = try await SSHSessionPool.shared.run(
                 host: host,
                 password: password,
                 command: command,
                 stdin: stdin,
-                connectTimeout: connectTimeout
+                connectTimeout: connectTimeout,
+                timeout: timeout,
+                lane: lane
             )
             return SSHResult(
                 code: r.exitCode,
@@ -139,7 +143,18 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
-            return SSHResult(code: 255, out: "", err: error.localizedDescription)
+            return SSHResult(code: 255, out: "", err: Self.transportMessage(error))
         }
+    }
+
+    /// Keeps "Host key verification failed" visible when NIO wraps the transport error.
+    private static func transportMessage(_ error: Error) -> String {
+        if let transport = error as? SSHTransportError { return transport.message }
+        let ns = error as NSError
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error {
+            let inner = transportMessage(underlying)
+            if inner.contains("Host key verification failed") { return inner }
+        }
+        return error.localizedDescription
     }
 }

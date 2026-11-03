@@ -20,8 +20,17 @@ import datetime,json,os,sys,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
-    if '-r' in args: print('0'); sys.exit(0)
     now=datetime.datetime.fromisoformat(os.environ.get('TEST_NOW','2026-10-23T12:00:00+00:00'))
+    if '-r' in args:
+        r_idx=args.index('-r')
+        target_file=Path(args[r_idx+1]) if r_idx+1<len(args) else None
+        if 'TEST_PROBE_MTIME' in os.environ:
+            print(os.environ['TEST_PROBE_MTIME'])
+        elif target_file and target_file.exists():
+            print(int(now.timestamp()))
+        else:
+            print('0')
+        sys.exit(0)
     tz=os.environ.get('TZ') or (root/'TZ').read_text().strip()
     if tz.startswith((':','/')):
         with open(tz.removeprefix(':'),'rb') as f: zone=zoneinfo.ZoneInfo.from_file(f)
@@ -39,6 +48,37 @@ if name == 'uci':
         key,val=args[1].split('=',1); db[key]=val; dbfile.write_text(json.dumps(db))
     elif args[0]=='delete': db.pop(args[1],None); dbfile.write_text(json.dumps(db))
     elif args[0]=='export': print(json.dumps(db))
+    elif args[0]=='show':
+        prefix=(args[1]+'.') if len(args)>1 else ''
+        for k,v in db.items():
+            if not prefix or k.startswith(prefix) or k==args[1]:
+                print(f"{k}='{v}'")
+elif name=='ifstatus':
+    f=root/'ifstatus.json'
+    if f.exists():
+        sys.stdout.write(f.read_text())
+    elif os.environ.get('TEST_IFSTATUS'):
+        print(os.environ['TEST_IFSTATUS'])
+    sys.exit(0)
+elif name=='ping':
+    target=args[-1] if args else ''
+    ok_targets=set(os.environ.get('PING_OK','').split())
+    if target in ok_targets:
+        print(f'64 bytes from {target}: seq=0 ttl=56 time=12.3 ms')
+        sys.exit(0)
+    sys.exit(1)
+elif name=='pidof':
+    proc=args[-1] if args else ''
+    alive=set(os.environ.get('PIDOF_ALIVE','crond').split())
+    if proc=='crond' and (root/'crond-restarted').exists():
+        sys.exit(0)
+    sys.exit(0 if proc in alive else 1)
+elif name=='ps':
+    if os.environ.get('PS_OUTPUT'):
+        print(os.environ['PS_OUTPUT'])
+    elif 'crond' in set(os.environ.get('PIDOF_ALIVE','crond').split()) or (root/'crond-restarted').exists():
+        print('100 root crond -f')
+    sys.exit(0)
 elif name=='nft':
     if os.environ.get('TEST_FULL'):
         chain=root/'full-chain'
@@ -54,18 +94,58 @@ elif name=='nft':
     if args[:5]==['list','chain','netdev','pilot_ctl','up']:
         print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
     if args==['-f','-']: sys.stdin.read()
-elif name=='ip' and args[:2]==['route','show']: print('default via 192.0.2.254 dev wan')
+elif name=='ifup':
+    if os.environ.get('IFUP_FAIL'):
+        sys.stderr.write('ifup failed\\n'); sys.exit(1)
+    iface=args[0] if args else ''
+    if iface: (root/'sys-net'/iface).mkdir(parents=True, exist_ok=True)
+    sys.exit(0)
+elif name=='ip':
+    if args[:2]==['route','show']:
+        print('default via 192.0.2.254 dev wan'); sys.exit(0)
+    if args[:2]==['rule','add']:
+        if os.environ.get('IP_RULE_FAIL'):
+            sys.stderr.write('ip rule refused\\n'); sys.exit(1)
+        if os.environ.get('IP_RULE_EXISTS'):
+            sys.stderr.write('RTNETLINK answers: File exists\\n'); sys.exit(1)
+        rules=root/'ip-rules'
+        rules.write_text((rules.read_text() if rules.exists() else '')+' '.join(args)+'\\n')
+        sys.exit(0)
+    if args[:2]==['rule','show']:
+        text=(root/'ip-rules').read_text() if (root/'ip-rules').exists() else ''
+        for line in text.splitlines():
+            parts=line.split()
+            if 'from' in parts:
+                addr=parts[parts.index('from')+1]
+                if os.environ.get('RULE_BARE') and addr.endswith('/32'): addr=addr[:-3]
+                print('from %s lookup 200'%addr)
+        sys.exit(0)
+    if 'neigh' in args:
+        neigh=root/'ip-neigh'
+        if neigh.exists(): sys.stdout.write(neigh.read_text())
+        sys.exit(0)
+    if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
+        sys.exit(0)
+elif name=='sysupgrade':
+    if '-b' in args:
+        idx=args.index('-b')
+        tar_path=Path(args[idx+1])
+        mode=tar_path.stat().st_mode & 0o777
+        (root/'backup_mode.txt').write_text(oct(mode))
+        tar_path.write_bytes(b'dummy-backup-archive-content')
+        sys.exit(0)
 '''
 
 
 class HelperTests(unittest.TestCase):
     def setUp(self):
+        if WORK: os.makedirs(WORK, exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=WORK)
         self.root = Path(self.temp.name)
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -74,14 +154,20 @@ class HelperTests(unittest.TestCase):
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
         for name in ('cron','system','vpnfailover'):
-            p=services/name; p.write_text('#!/bin/sh\nexit 0\n'); p.chmod(0o755)
+            p=services/name
+            if name == 'cron':
+                p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
+            else:
+                p.write_text('#!/bin/sh\nexit 0\n')
+            p.chmod(0o755)
         source=(ROOT/'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
         helper=source.split('static let text = #"""\n',1)[1].rsplit('\n"""#',1)[0]
         replacements={'/etc/vpnsplit':str(self.router),'/root/pilot-backups':str(self.root/'backups'),
                       '/opt/zapret2':str(self.root/'zapret'),'/etc/nftables.d':str(self.root/'nftables'),
                       '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
                       '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
-                      '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active')}
+                      '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active'),
+                      '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -118,7 +204,12 @@ class HelperTests(unittest.TestCase):
         self.assertIn('mode=full',result.stdout)
         self.assertIn('state=awg0',result.stdout)
         self.assertTrue(config.exists())
-        self.assertIn('meta mark set 0x0',(self.root/'full-chain').read_text())
+        body=(self.root/'full-chain').read_text()
+        self.assertIn('meta mark set 0x0',body)
+        self.assertNotIn('@direct4',body)
+        self.assertIn('143, 465, 587, 993, 995',body)
+        saved=config.read_text()
+        self.assertNotIn('@direct4',saved)
         self.run_helper('set-mode','auto')
         self.assertFalse(config.exists())
         self.assertFalse((self.root/'full-chain').exists())
@@ -134,7 +225,7 @@ class HelperTests(unittest.TestCase):
 
     def config(self,endpoint='vpn.example:443',extra=''):
         path=self.router/'secrets'/'test.conf'
-        path.write_text('PrivateKey = test-private\nPublicKey = test-public\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = '+endpoint+'\n'+extra)
+        path.write_text('PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = '+endpoint+'\n'+extra)
         return path
 
     def test_malicious_endpoints_rejected_before_mutation(self):
@@ -151,6 +242,18 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root/'uci.json').read_text()),{})
         self.assertFalse((self.root/'commands.jsonl').exists())
 
+    def test_apply_key_path_traversal_rejected(self):
+        evil_paths = [
+            str(self.root / 'other.conf'),
+            str(self.router / 'secrets' / '..' / 'secrets' / 'test.conf'),
+            '/etc/passwd',
+            '/tmp/test.conf',
+        ]
+        for path in evil_paths:
+            with self.subTest(path=path):
+                res = self.run_helper('apply-key', 'awg0', path, ok=False)
+                self.assertTrue('config must be in' in res.stderr or 'path traversal detected' in res.stderr)
+
     def test_duplicates_rejected_and_prefix_cannot_mask_endpoint(self):
         self.run_helper('apply-key','awg0',str(self.config(extra=' Endpoint = evil.example:1\n')),ok=False)
         path=self.config(extra='EndpointExtra = fake.example:1\n')
@@ -161,7 +264,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn("PRIMARY_EP='vpn.example'",self.routes.read_text())
 
     def test_optional_fields_export_and_reapply(self):
-        fields={'ContentPaddingAddition':'11','RekeyAfterTime':'120','RekeyTimeout':'7','RejectAfterTime':'240','KeepaliveTimeout':'30','MaxHandshakeAttempts':'12','I1':'<b 0x1234> = opaque'}
+        fields={'ContentPaddingAddition':'11','RekeyAfterTime':'120','RekeyTimeout':'7','RejectAfterTime':'240','KeepaliveTimeout':'30','MaxHandshakeAttempts':'12','I1':'<b 0x1234> <rd 4>'}
         self.run_helper('apply-key','awg0',str(self.config(extra=''.join(k+' = '+v+'\n' for k,v in fields.items()))))
         before=json.loads((self.root/'uci.json').read_text())
         self.run_helper('export-key','awg0','recovery')
@@ -219,9 +322,356 @@ class HelperTests(unittest.TestCase):
         self.env['TEST_NOW']='2026-10-23T19:30:00+00:00'
         self.assertIn('|cutoff|-|MSK-3',self.run_helper('ctl-list').stdout)
 
+    def assert_no_success(self, result):
+        self.assertNotEqual(result.returncode, 0)
+        text=result.stdout
+        self.assertNotIn('ok', text)
+        self.assertNotIn('bypass=', text)
+        self.assertNotIn('watchdog=1', text)
+        self.assertNotIn('handshake=1', text)
+
+    def test_missing_bypass_file_is_not_success(self):
+        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
+        self.assert_no_success(result)
+        self.assertIn('bypass file missing', result.stderr)
+
+    def bypass_file(self):
+        path=self.root/'hotplug'/'iface'
+        path.mkdir(parents=True, exist_ok=True)
+        f=path/'30-pc-bypass'
+        if not f.exists(): f.write_text('BYPASS_IPS=""\n')
+        return f
+
+    def test_ip_rule_refusal_is_not_success(self):
+        f = self.bypass_file()
+        before = f.read_text()
+        self.env['IP_RULE_FAIL']='1'
+        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
+        self.assert_no_success(result)
+        self.assertEqual(f.read_text(), before)
+        self.assertNotIn('192.0.2.50', f.read_text())
+
+    def test_host_route_without_prefix_counts_as_the_rule(self):
+        f = self.bypass_file()
+        self.env['RULE_BARE']='1'
+        result=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', result.stdout)
+        self.assertIn('192.0.2.50', f.read_text())
+        self.env['IP_RULE_EXISTS']='1'
+        again=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', again.stdout)
+        kept=self.run_helper('set-bypass','192.0.2.50','off', ok=False)
+        self.assert_no_success(kept)
+        self.assertIn('ip rule still present', kept.stderr)
+        self.assertIn('192.0.2.50', f.read_text())
+
+    def test_watchdog_init_refusal_is_not_success(self):
+        (self.root/'services'/'vpnfailover').write_text('#!/bin/sh\nexit 1\n')
+        result=self.run_helper('set-watchdog','on',ok=False)
+        self.assert_no_success(result)
+
+    def test_ifup_nonzero_is_not_success(self):
+        self.env['IFUP_FAIL']='1'
+        result=self.run_helper('restart-tunnel','awg0',ok=False)
+        self.assert_no_success(result)
+        self.assertIn('ifup', result.stderr)
+
+    def test_device_list_lan_prefix_wider_than_24(self):
+        (self.root/'uci.json').write_text(json.dumps({'network.lan.ipaddr': '10.10.0.1/16'}))
+        (self.router/'blocked-ips').write_text('10.10.1.20\n10.8.0.2\n')
+        (self.root/'ip-neigh').write_text(
+            '10.10.1.20 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+            '10.10.0.1 lladdr aa:bb:cc:dd:ee:00 REACHABLE\n'
+            '10.10.255.255 lladdr aa:bb:cc:dd:ee:fe REACHABLE\n'
+            '10.8.0.2 lladdr aa:bb:cc:dd:ee:02 REACHABLE\n'
+            '8.8.8.8 lladdr aa:bb:cc:dd:ee:03 REACHABLE\n'
+        )
+        result = self.run_helper('devices')
+        self.assertIn('10.10.1.20|aa:bb:cc:dd:ee:01||0|1|1|||||||ip||', result.stdout)
+        self.assertNotIn('10.10.0.1|', result.stdout)
+        self.assertNotIn('10.10.255.255', result.stdout)
+        self.assertNotIn('10.8.0.2', result.stdout)
+        self.assertNotIn('8.8.8.8', result.stdout)
+
+        # Netmask defined separately from ipaddr
+        (self.root/'uci.json').write_text(json.dumps({
+            'network.lan.ipaddr': '10.10.0.1',
+            'network.lan.netmask': '255.255.0.0',
+        }))
+        result2 = self.run_helper('devices')
+        self.assertIn('10.10.1.20|aa:bb:cc:dd:ee:01||0|1|1|||||||ip||', result2.stdout)
+        self.assertNotIn('10.10.0.1|', result2.stdout)
+        self.assertNotIn('10.10.255.255', result2.stdout)
+        self.assertNotIn('10.8.0.2', result2.stdout)
+        self.assertNotIn('8.8.8.8', result2.stdout)
+
+    def test_set_wifi_accepts_64_hex_psk_and_rejects_invalid(self):
+        (self.root / 'uci.json').write_text(json.dumps({'wireless.radio0': 'wifi-device'}))
+
+        # 64-hex string accepted
+        hex_64 = "0123456789abcdef" * 4
+        res = self.run_helper('set-wifi', '0', stdin=f"key={hex_64}\n")
+        self.assertIn('ok', res.stdout)
+
+        # Standard 8-63 passphrase accepted
+        res = self.run_helper('set-wifi', '0', stdin="key=ValidPassphrase123\n")
+        self.assertIn('ok', res.stdout)
+
+        # 64-char non-hex string rejected
+        res = self.run_helper('set-wifi', '0', stdin=f"key={'g' * 64}\n", ok=False)
+        self.assertIn("64-character key must be hexadecimal", res.stderr)
+
+        # < 8 char string rejected
+        res = self.run_helper('set-wifi', '0', stdin="key=short\n", ok=False)
+        self.assertIn("password shorter than 8 characters", res.stderr)
+
+        # > 64 char string rejected
+        res = self.run_helper('set-wifi', '0', stdin=f"key={'a' * 65}\n", ok=False)
+        self.assertIn("password longer than 63 characters", res.stderr)
+
+    def test_apply_key_rejects_command_substitution_and_invalid_formats(self):
+        p1 = self.router / 'secrets' / 'evil_pk.conf'
+        p1.write_text('PrivateKey = $(reboot)\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = vpn.example:443\n')
+        self.run_helper('apply-key', 'awg0', str(p1), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p2 = self.config(extra='I1 = $(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p2), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p3 = self.config(extra='HeaderProtectionKey = $(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p3), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p4 = self.router / 'secrets' / 'evil_jc.conf'
+        p4.write_text('PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = $(reboot)\nEndpoint = vpn.example:443\n')
+        self.run_helper('apply-key', 'awg0', str(p4), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+    def test_real_amnezia_wg_config_accepted(self):
+        real_conf = (
+            "[Interface]\n"
+            "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n"
+            "Address = 10.0.0.2/32\n"
+            "Jc = 4\n"
+            "Jmin = 40-50\n"
+            "Jmax = 70-100\n"
+            "S1 = 15-30\n"
+            "S2 = 20-40\n"
+            "H1 = 1-10\n"
+            "HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=\n"
+            "I1 = <b 0x1234><rd 4><b 0xabcd>\n"
+            "\n"
+            "[Peer]\n"
+            "PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n"
+            "Endpoint = 192.0.2.1:51820\n"
+            "AllowedIPs = 0.0.0.0/0\n"
+            "PersistentKeepalive = 25\n"
+        )
+        p = self.router / 'secrets' / 'real.conf'
+        p.write_text(real_conf)
+        res = self.run_helper('apply-key', 'awg0', str(p))
+        self.assertIn('address=10.0.0.2/32', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('network.awg0.awg_jmin'), '40-50')
+        self.assertEqual(data.get('network.awg0.awg_s1'), '15-30')
+        self.assertEqual(data.get('network.awg0.awg_header_protection_key'), 'aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=')
+        self.assertEqual(data.get('network.awg0.awg_i1'), '<b 0x1234><rd 4><b 0xabcd>')
+
+    def test_wifi_special_characters_stored_safely(self):
+        (self.root / 'uci.json').write_text(json.dumps({'wireless.radio0': 'wifi-device'}))
+        special_ssid = "My$Net'\"Work"
+        special_key = "P@$$w0rd'\"123"
+        res = self.run_helper('set-wifi', '0', stdin=f"ssid={special_ssid}\nkey={special_key}\n")
+        self.assertIn('ok', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('wireless.default_radio0.ssid'), special_ssid)
+        self.assertEqual(data.get('wireless.default_radio0.key'), special_key)
+
+    def test_set_block_rejects_invalid_ipv4(self):
+        touch_target = self.root / 'pwned_id'
+        cmd_injection = f'1.2.3.$(touch {touch_target})'
+        res = self.run_helper('set-block', cmd_injection, '-', 'on', ok=False)
+        self.assertIn('bad ip', res.stderr)
+        self.assertFalse(touch_target.exists())
+
+        for bad_ip in ('999.999.999.999', '....', '1.2.3.4.5', '1.2.3', '1.2..3', '.1.2.3', '1.2.3.', ''):
+            with self.subTest(bad_ip=bad_ip):
+                res = self.run_helper('set-block', bad_ip, '-', 'on', ok=False)
+                self.assertIn('bad ip', res.stderr)
+
+    def test_backup_creates_archive_with_0600_permissions(self):
+        res = self.run_helper('backup')
+        self.assertTrue((self.root / 'backup_mode.txt').exists())
+        mode_str = (self.root / 'backup_mode.txt').read_text().strip()
+        self.assertEqual(mode_str, '0o600')
+        content = base64.b64decode(res.stdout.strip())
+        self.assertEqual(content, b'dummy-backup-archive-content')
+
+    def write_wan_ifstatus(self, up=True, l3_device='pppoe-wan', address='100.64.0.10', nexthop='100.64.0.1', dns=None):
+        payload = {
+            'up': up,
+            'l3_device': l3_device,
+            'device': 'eth1',
+            'ipv4-address': [{'address': address, 'mask': 24}] if address else [],
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': nexthop}] if nexthop else [],
+            'dns-server': dns if dns is not None else ['195.208.4.1', '195.208.5.1'],
+            'inactive': {
+                'ipv4-address': [{'address': '192.0.2.99', 'mask': 24}],
+                'dns-server': ['192.0.2.53']
+            }
+        }
+        (self.root / 'ifstatus.json').write_text(json.dumps(payload, indent=2))
+
+    def logged_commands(self, cmd_name=None):
+        f = self.root / 'commands.jsonl'
+        if not f.exists():
+            return []
+        items = [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+        if cmd_name:
+            return [args for name, args in items if name == cmd_name]
+        return items
+
+    def test_probe_wan_down_skips_ping_and_reports_down(self):
+        self.write_wan_ifstatus(up=False, l3_device='', address='')
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=down\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertEqual(self.logged_commands('ping'), [])
+
+    def test_probe_wan_any_target_answering_reports_ok_via_wan_interface(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='pppoe-wan',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        (self.root / 'uci.json').write_text(json.dumps({
+            'dhcp.@dnsmasq[0].server': '/ru/77.88.8.1 1.1.1.1'
+        }))
+        self.env['PING_OK'] = '100.64.0.1 77.88.8.1'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', probe_text)
+        self.assertIn('probe_ru=1\n', probe_text)
+        self.assertIn('probe_ru_addr=77.88.8.1\n', probe_text)
+        self.assertIn('probe_gw=1\n', probe_text)
+        self.assertIn('wan_dev=pppoe-wan\n', probe_text)
+        pings = self.logged_commands('ping')
+        self.assertTrue(len(pings) >= 2)
+        for p_args in pings:
+            self.assertIn('-I', p_args)
+            idx = p_args.index('-I')
+            self.assertEqual(p_args[idx + 1], 'pppoe-wan')
+
+    def test_probe_wan_gateway_answers_all_dns_silent_reports_isp_only(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = '100.64.0.1'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=isp_only\n', probe_text)
+        self.assertIn('probe_gw=1\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertIn('probe_ru_addr=195.208.4.1\n', probe_text)
+
+    def test_probe_wan_gateway_silent_and_dns_silent_reports_no_isp(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = ''
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=no_isp\n', probe_text)
+        self.assertIn('probe_gw=0\n', probe_text)
+        self.assertIn('probe_ru=0\n', probe_text)
+        self.assertIn('probe_ru_addr=100.64.0.1\n', probe_text)
+
+    def test_health_restarts_dead_cron_and_refreshes_stale_probe_on_the_spot(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        # Pre-populate cron entries so only dead crond triggers cron restart
+        (self.root / 'cron').write_text('* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe\n')
+        # Pre-populate stale probe file
+        (self.root / 'pilot-probe').write_text('probe_ru=0\nwan_state=no_isp\n')
+        self.env['PIDOF_ALIVE'] = ''
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+
+        # Make date -r return stale mtime on first check, then fresh mtime after run_probe rewrites pilot-probe
+        date_script = self.bin / 'date'
+        date_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "root = Path(os.environ['FIXTURE_ROOT'])\n"
+            "args = sys.argv[1:]\n"
+            "if '-r' in args:\n"
+            "    probe = root / 'pilot-probe'\n"
+            "    if probe.exists() and 'wan_state=ok' in probe.read_text():\n"
+            "        print('1000')\n"
+            "    else:\n"
+            "        print('500')\n"
+            "    sys.exit(0)\n"
+            "print('1000')\n"
+        )
+        date_script.chmod(0o755)
+
+        out = self.run_helper('health').stdout
+        self.assertTrue((self.root / 'crond-restarted').exists())
+        self.assertIn('cron=1\n', out)
+        self.assertIn('probe_age=0\n', out)
+        self.assertIn('wan_state=ok\n', out)
+        self.assertIn('probe_ru=1\n', out)
+
+    def test_dynamic_tunnel_discovery_in_health_and_status(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0.proto': 'wireguard',
+            'network.awg2.proto': 'amneziawg'
+        }))
+        wg0_stats = self.root / 'sys-net' / 'wg0' / 'statistics'
+        wg0_stats.mkdir(parents=True, exist_ok=True)
+        (wg0_stats / 'rx_bytes').write_text('123456\n')
+        (wg0_stats / 'tx_bytes').write_text('654321\n')
+        out = self.run_helper('health').stdout
+        self.assertIn('tunnels=wg0 awg2\n', out)
+        self.assertIn('wg0_present=1\n', out)
+        self.assertIn('awg2_present=0\n', out)
+
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('if_wg0_rx=123456\n', stats_out)
+        self.assertIn('if_wg0_tx=654321\n', stats_out)
+
+    def test_dns_conf_targets_used_by_probe(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
+        (self.router / 'dns.conf').write_text('RU_DNS="77.88.8.88"\nGLOBAL_DNS="1.0.0.1"\n')
+        self.env['PING_OK'] = '100.64.0.1 77.88.8.88'
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', probe_text)
+        self.assertIn('probe_ru_addr=77.88.8.88\n', probe_text)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir
+    if WORK: os.makedirs(WORK, exist_ok=True)
     if args.source_root: ROOT=Path(args.source_root)
     unittest.main(argv=[__file__,*remaining],verbosity=2)

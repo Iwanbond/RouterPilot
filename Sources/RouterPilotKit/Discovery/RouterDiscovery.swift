@@ -9,9 +9,9 @@ struct DiscoveredRouter: Identifiable, Hashable {
     let sshOpen: Bool
 }
 
-/// Finds OpenWrt boxes on the LAN. Candidates are the default gateways
-/// plus a few addresses routers usually take. Port 22 is probed first, then
-/// the box is asked who it is over ssh.
+/// Finds SSH-reachable routers on the LAN. Candidates are the default gateways
+/// plus a few addresses routers usually take. Only TCP port 22 is probed;
+/// no unauthenticated SSH login is attempted.
 enum RouterDiscovery {
     /// Guess the gateway from the first IPv4 address of each Wi-Fi subnet.
     /// This works in the macOS sandbox without spawning an external process.
@@ -65,25 +65,27 @@ enum RouterDiscovery {
         }
     }
 
-    static func scan(extra: [String]) async -> [DiscoveredRouter] {
-        var candidates = gateways()
-        for h in extra + ["192.168.1.1", "192.168.0.1", "192.168.31.1", "10.0.0.1"] {
-            if isIPv4(h), !candidates.contains(h) { candidates.append(h) }
+    static func scanCandidates(extra: [String]) -> [String] {
+        let cleanedExtra = extra.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let fallbacks = ["192.168.1.1", "192.168.0.1", "192.168.31.1", "10.0.0.1"]
+        var candidates: [String] = []
+        for raw in gateways() + cleanedExtra + fallbacks {
+            let h = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !h.isEmpty, isIPv4(h) else { continue }
+            if !candidates.contains(h) {
+                candidates.append(h)
+            }
         }
+        return candidates
+    }
 
+    static func scan(extra: [String]) async -> [DiscoveredRouter] {
+        let candidates = scanCandidates(extra: extra)
         return await withTaskGroup(of: DiscoveredRouter?.self) { group in
             for host in candidates {
                 group.addTask {
                     guard await portOpen(host) else { return nil }
-                    let ssh = SSHClient(host: host)
-                    let r = try? await ssh.run(
-                        "uci -q get system.@system[0].hostname; . /etc/openwrt_release 2>/dev/null && echo \"$DISTRIB_DESCRIPTION\"",
-                        connectTimeout: 4
-                    )
-                    let lines = (r?.out ?? "").split(separator: "\n").map(String.init)
-                    let isOW = (r?.ok ?? false) && lines.count >= 2
-                    let label = isOW ? "\(lines[0]) · \(lines[1])" : "SSH открыт, вход без пароля не удался"
-                    return DiscoveredRouter(host: host, label: label, isOpenWrt: isOW, sshOpen: true)
+                    return DiscoveredRouter(host: host, label: "SSH открыт (порт 22)", isOpenWrt: false, sshOpen: true)
                 }
             }
             var out: [DiscoveredRouter] = []

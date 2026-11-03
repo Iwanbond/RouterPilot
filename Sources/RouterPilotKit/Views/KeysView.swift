@@ -114,11 +114,13 @@ struct KeysView: View {
 
     private func tunnelCard(_ t: TunnelStatus) -> some View {
         let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
+        let alive = service.status?.tunnelAlive(t.id) ?? t.alive
+        let pending = service.status?.tunnelProbePending(t.id) == true
         return Card(title: "\(t.role) туннель", trailing: t.id) {
             if t.present {
                 HStack(spacing: 8) {
-                    StatusDot(ok: t.alive)
-                    Text(t.alive ? "Живой" : "Не отвечает").fontWeight(.medium)
+                    StatusDot(ok: alive, neutral: pending)
+                    Text(alive ? "Живой" : (pending ? "Проверяется" : "Не отвечает")).fontWeight(.medium)
                     Spacer()
                 }
                 row("Конфигурация", current?.title ?? "не из сохранённых")
@@ -272,7 +274,7 @@ struct KeysView: View {
 
     private var placeholderTunnels: [TunnelStatus] {
         [("awg0", "Основной"), ("awg1", "Запасной")].map {
-            TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, pingMs: nil, rx: "", tx: "")
+            TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
         }
     }
 }

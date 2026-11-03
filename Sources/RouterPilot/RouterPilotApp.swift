@@ -1,14 +1,16 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 import RouterPilotKit
+import RouterPilotSSH
 
 @main
 struct RouterPilotApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @State private var service = RouterService()
+    @State private var service = RouterService.shared
 
     var body: some Scene {
-        WindowGroup("RouterPilot") {
+        WindowGroup(id: "main") {
             ContentView()
                 .environment(service)
                 .frame(minWidth: 980, minHeight: 560)
@@ -32,18 +34,45 @@ struct RouterPilotApp: App {
                 }
             }
         }
+
+        MenuBarExtra("RouterPilot", systemImage: "wifi.router") {
+            MenuBarStatus(loginNote: LoginItem.note)
+                .environment(service)
+                .task { await service.start() }
+        }
+        .menuBarExtraStyle(.window)
     }
 
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
+enum LoginItem {
+    static var note: String?
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Keychain.migrateAndPurgeLegacyFiles()
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
+        Task { @MainActor in
+            await RouterService.shared.start()
+        }
+        let path = Bundle.main.bundleURL.path
+        guard path.hasPrefix("/Applications/") else {
+            LoginItem.note = "Автозапуск доступен, когда приложение лежит в /Applications."
+            return
+        }
+        do {
+            if SMAppService.mainApp.status == .notRegistered {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            LoginItem.note = "Автозапуск не включился. Положите приложение в /Applications."
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
 }

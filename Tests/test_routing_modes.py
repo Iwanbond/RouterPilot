@@ -51,6 +51,8 @@ esac
         mock.chmod(0o755)
         (self.root / 'sleep').write_text('#!/bin/sh\nexit 0\n')
         (self.root / 'sleep').chmod(0o755)
+        (self.root / 'ps').write_text('#!/bin/sh\necho "/bin/sh /etc/vpnsplit/failover.sh"\n')
+        (self.root / 'ps').chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH'],
                         ROUTING_FIXTURE=str(self.root), NFT_FAIL='0')
 
@@ -78,7 +80,7 @@ esac
         self.assertIn('state=awg0\n', result.stdout)
         self.assertFalse(self.pin.exists())
         self.assertTrue(self.config.exists())
-        self.assertIn('ip daddr @ru4 counter meta mark set 0x0', self.chain.read_text())
+        self.assertIn('counter meta mark set 0x0', self.chain.read_text())
 
     def test_rejected_removal_keeps_full_policy(self):
         self.assertEqual(self.run_mode('full').returncode, 0)

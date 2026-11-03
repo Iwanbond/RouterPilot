@@ -178,6 +178,23 @@ struct DesktopDevices: View {
                         groupTitle("Не в сети · \(offline.count)")
                         ForEach(offline) { row($0) }
                     }
+                } else if source == .wired {
+                    let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
+                    ForEach(sections) { section in
+                        groupTitle("\(section.port.title) · \(section.port.speedLabel)")
+                        if section.devices.isEmpty {
+                            Text("На порту никого нет")
+                                .foregroundStyle(.secondary)
+                                .selectionDisabled()
+                        }
+                        ForEach(section.devices) { row($0) }
+                        if section.id == sections.last?.id {
+                            Text("роутер не видит порты свитча за этим кабелем")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .selectionDisabled()
+                        }
+                    }
                 } else {
                     ForEach(shown) { row($0) }
                 }
@@ -187,7 +204,7 @@ struct DesktopDevices: View {
             .overlay {
                 if service.devices.isEmpty {
                     PagePlaceholder(icon: Page.devices.icon)
-                } else if shown.isEmpty {
+                } else if shown.isEmpty && !(source == .wired && !service.lanPorts.isEmpty) {
                     if filter.isEmpty {
                         ContentUnavailableView(emptyTitle, systemImage: "tray")
                     } else {
@@ -195,7 +212,7 @@ struct DesktopDevices: View {
                     }
                 }
             }
-            Text("Зелёная точка — в сети. Оранжевая стрелка — VPN выключен; красный знак — интернет выключен.")
+            Text("Зелёная точка — в сети. Оранжевая стрелка — исключение «Всегда напрямую»; красный знак — интернет выключен.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +251,7 @@ struct DesktopDevices: View {
         case .unknown:
             VStack(alignment: .leading, spacing: 2) {
                 Text("Подключение не определено").font(.headline)
-                Text("Роутер видит их в сети, но не знает порт или диапазон: например, они за другим коммутатором или точкой доступа.")
+                Text("Живое устройство, которому мост не назвал порт, отличный от Wi‑Fi.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -281,35 +298,55 @@ struct DesktopDevices: View {
     }
 
     private func row(_ d: LANDevice) -> some View {
-        HStack(spacing: 8) {
+        let id = service.identity(for: d)
+        let title: String = {
+            if !d.name.isEmpty || d.ip.isEmpty { return d.displayName }
+            if let announced = id.announcedName, !announced.isEmpty { return announced }
+            return "Без имени · \(d.ip)"
+        }()
+        return HStack(spacing: 8) {
             Circle()
                 .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 7, height: 7)
-            Text(d.displayName)
-                .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                if id.kind != .unknown || id.manufacturer != nil {
+                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
             Spacer(minLength: 6)
+            if !d.staticName.isEmpty {
+                Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
+            }
             if d.blocked {
                 Image(systemName: "nosign").foregroundStyle(.red).help("Интернет выключен")
             } else if d.bypass {
-                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("VPN выключен")
+                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("исключение")
             }
         }
         .padding(.vertical, 2)
-        .tag(d.ip)
+        .tag(d.id)
+        .selectionDisabled(d.ip.isEmpty)
         .contextMenu {
-            Toggle("VPN", isOn: Binding(
-                get: { !d.bypass },
-                set: { on in Task { await service.setBypass(d, on: !on) } }
-            ))
-            Toggle("Доступ в интернет", isOn: Binding(
-                get: { !d.blocked },
-                set: { on in Task { await service.setBlocked(d, on: !on) } }
-            ))
+            if !d.ip.isEmpty {
+                Toggle("Всегда напрямую", isOn: Binding(
+                    get: { d.bypass },
+                    set: { on in Task { await service.setBypass(d, on: on) } }
+                ))
+                .disabled(service.isBusy)
+                Toggle("Доступ в интернет", isOn: Binding(
+                    get: { !d.blocked },
+                    set: { on in Task { await service.setBlocked(d, on: !on) } }
+                ))
+                .disabled(service.isBusy)
+            }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(d.displayName)
-        .accessibilityIdentifier("device.\(d.ip)")
+        .accessibilityLabel(title)
+        .accessibilityValue(DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply))
+        .accessibilityIdentifier("device.\(d.ip.isEmpty ? d.id : d.ip)")
     }
 
     /// Named devices alphabetically, then the nameless ones by address.
@@ -327,7 +364,7 @@ struct DesktopDevices: View {
     // MARK: Detail
 
     @ViewBuilder private var detail: some View {
-        if let ip = selection, let d = service.devices.first(where: { $0.ip == ip }) {
+        if let id = selection, let d = service.devices.first(where: { $0.id == id }), !d.ip.isEmpty {
             DesktopDeviceDetail(device: d)
                 .id(d.ip)
         } else {
@@ -445,9 +482,9 @@ struct DesktopDeviceDetail: View {
 
     private var statusLine: String {
         guard d.online else { return "Не в сети" }
-        var s = ["В сети"]
+        var s = [DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply)]
         if let l = d.linkTitle { s.append(l) }
-        if d.blocked { s.append("интернет выключен") } else if d.bypass { s.append("VPN выкл") }
+        if !d.staticName.isEmpty { s.append("адрес закреплён") }
         return s.joined(separator: " · ")
     }
 
@@ -520,7 +557,7 @@ struct DesktopDeviceDetail: View {
                 InfoRow("Сигнал", "\(sig) дБм · \(Self.signalWord(sig))")
             }
             if d.online, let rate = d.rateMbps, rate > 0 {
-                InfoRow(d.isWired ? "Скорость порта" : "Скорость связи", Self.rateText(rate))
+                InfoRow(d.isWired ? "скорость соединения порта" : "Скорость связи", Self.rateText(rate))
             }
             monoRow("IP-адрес", d.ip)
             monoRow("MAC-адрес", d.mac.isEmpty ? "неизвестен" : d.mac)
@@ -562,12 +599,16 @@ struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: "Интернет") {
-            switchRow("VPN", "Вкл — через туннель; выкл — напрямую через провайдера.", tint: .orange, id: "device.bypass",
-                      isOn: Binding(get: { !d.bypass }, set: { on in Task { await service.setBypass(d, on: !on) } }))
+            switchRow("Всегда напрямую", "Исключение устройства: мимо VPN, даже если дом в режиме «Всё через VPN».", tint: .orange, id: "device.bypass",
+                      isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
             switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
                       isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
             Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
                 .font(.caption).foregroundStyle(.secondary)
+            if !d.blocked {
+                Text("Расход этого устройства роутер по дням не ведёт. График на странице трафика — весь дом.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if d.blocked, d.blockedBy == "ip" {
                 Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств.")
                     .font(.caption).foregroundStyle(.orange)
@@ -588,6 +629,7 @@ struct DesktopDeviceDetail: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .tint(tint)
+                .disabled(service.isBusy)
                 .accessibilityIdentifier(id)
         }
     }

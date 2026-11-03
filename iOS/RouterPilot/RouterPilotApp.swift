@@ -1,15 +1,42 @@
 import SwiftUI
+import BackgroundTasks
 import RouterPilotKit
 
 @main
 struct RouterPilotApp: App {
-    @State private var service = RouterService()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var service = RouterService.shared
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environment(service)
-                .task { await service.start() }
+                .task {
+                    await service.start()
+                }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: HealthRefresh.taskID, using: nil) { task in
+            guard let refresh = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            let work = Task { @MainActor in
+                let reached = await RouterService.shared.runBackgroundHealth()
+                // The system consumes this request. The next one has to be submitted here,
+                // or background health runs only once until the app is opened again.
+                LocalAlerts.schedule()
+                refresh.setTaskCompleted(success: reached)
+            }
+            refresh.expirationHandler = {
+                work.cancel()
+                Task { @MainActor in LocalAlerts.schedule() }
+            }
+        }
+        return true
     }
 }
