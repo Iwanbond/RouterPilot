@@ -211,6 +211,8 @@ public final class RouterService {
     }
     @ObservationIgnored var commandRunner: ((String, String, Data?) async throws -> SSHResult)?
     @ObservationIgnored var probeHostKeyRunner: ((String) async -> String?)?
+    /// Closes pooled SSH sessions before a host-key probe. Tests replace this.
+    @ObservationIgnored var dropHostSessions: (String) -> Void = { SSHSessionPool.shared.drop(host: $0) }
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
         let destination = host
@@ -471,6 +473,10 @@ public final class RouterService {
         }
 
         self.host = h
+        // An open session never presents its key again. Drop it or the probe
+        // rides the old handshake, the new key is not recorded, and the
+        // password field stays disabled.
+        dropHostSessions(h)
         if let probeHostKeyRunner {
             if let presentedKey = await probeHostKeyRunner(h) {
                 recordPresentedHostKey(presentedKey, for: h)

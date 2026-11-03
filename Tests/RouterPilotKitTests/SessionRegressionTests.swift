@@ -1654,6 +1654,28 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testProbeHostKeyDropsSessionsBeforeTheHandshake() async {
+        let service = RouterService()
+        let host = "probe-drop-\(UUID().uuidString).invalid"
+        defer { service.forgetHostKey(for: host) }
+        var dropped: [String] = []
+        service.dropHostSessions = { dropped.append($0) }
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeDropKeyMaterial1234567890"
+        var commandRanAfterDrop = false
+        service.commandRunner = { target, cmd, _ in
+            if cmd == "exit 0" {
+                commandRanAfterDrop = dropped == [target]
+                _ = service.recordPresentedHostKey(key, for: target)
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.probeHostKey(for: host, force: true)
+        XCTAssertEqual(dropped, [host])
+        XCTAssertTrue(commandRanAfterDrop)
+        XCTAssertEqual(service.presentedHostKey(for: host), key)
+    }
+
+    @MainActor
     func testProbeHostKeyDetectsKeyChangeImmediately() async {
         let suiteName = "test-probe-detect-\(UUID().uuidString)"
         guard let customDefaults = UserDefaults(suiteName: suiteName) else {
