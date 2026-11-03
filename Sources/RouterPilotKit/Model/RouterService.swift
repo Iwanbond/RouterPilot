@@ -877,6 +877,9 @@ public final class RouterService {
             directDown: max(0, wanDown - vpnDown), directUp: max(0, wanUp - vpnUp),
             cpuPercent: cpu, memUsedPercent: mem, load1: s.load1, tempC: s.tempC, conns: s.conns
         ))
+        if !speedKnown {
+            chartSegment += 1
+        }
         previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
     }

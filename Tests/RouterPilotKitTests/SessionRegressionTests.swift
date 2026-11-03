@@ -2193,4 +2193,58 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(rate.directDown, 20.0, accuracy: 0.01)
         XCTAssertEqual(rate.directUp, 10.0, accuracy: 0.01)
     }
+
+    @MainActor
+    func testSpeedChartSegmentIncrementsOnUnknownSpeedPoint() async {
+        let suiteName = "RouterPilotTests-speedhole-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var sampleStep = 0
+        let service = RouterService(defaults: customDefaults)
+        service.status = RouterStatus.parse("hostname=openwrt\nstate=wan\ndefault_dev=wan\n")
+        service.commandRunner = { _, command, _ in
+            if command.contains("stats") {
+                sampleStep += 1
+                switch sampleStep {
+                case 1:
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1000\nload=0.10 0.10 0.10\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=0\nif_wan_tx=0\nstate=wan\n",
+                        err: ""
+                    )
+                case 2:
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1001\nload=0.10 0.10 0.10\ncpu_busy=120\ncpu_idle=980\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=1000000\nif_wan_tx=500000\nstate=wan\n",
+                        err: ""
+                    )
+                case 3:
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1002\nload=0.10 0.10 0.10\ncpu_busy=140\ncpu_idle=1060\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=unknown_wan\nif_wan_rx=2000000\nif_wan_tx=1000000\nstate=wan\n",
+                        err: ""
+                    )
+                default:
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1003\nload=0.10 0.10 0.10\ncpu_busy=160\ncpu_idle=1140\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=3000000\nif_wan_tx=1500000\nstate=wan\n",
+                        err: ""
+                    )
+                }
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 3)
+        XCTAssertEqual(service.rates[0].speedKnown, true)
+        XCTAssertEqual(service.rates[1].speedKnown, false)
+        XCTAssertEqual(service.rates[2].speedKnown, true)
+        XCTAssertNotEqual(service.rates[0].segment, service.rates[2].segment)
+    }
 }
