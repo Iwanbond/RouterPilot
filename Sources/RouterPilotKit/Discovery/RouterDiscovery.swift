@@ -13,9 +13,40 @@ struct DiscoveredRouter: Identifiable, Hashable {
 /// plus a few addresses routers usually take. Only TCP port 22 is probed;
 /// no unauthenticated SSH login is attempted.
 enum RouterDiscovery {
-    /// Guess the gateway from the first IPv4 address of each Wi-Fi subnet.
-    /// This works in the macOS sandbox without spawning an external process.
+    /// `route -n get default` line `gateway: 192.168.1.1`.
+    static func parseDefaultGateway(fromRouteOutput text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard parts.count >= 2 else { continue }
+            let label = parts[0].trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            if label == "gateway", isIPv4(parts[1]) { return parts[1] }
+        }
+        return nil
+    }
+
+    #if os(macOS)
+    /// The routing table's default gateway. The first address of the subnet is not that.
+    static func macDefaultGateway() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/sbin/route")
+        process.arguments = ["-n", "get", "default"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        do { try process.run() } catch { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return parseDefaultGateway(fromRouteOutput: text)
+    }
+    #endif
+
+    /// On macOS, the default gateway from the routing table. Otherwise the
+    /// first address of each Wi-Fi subnet, which is only a guess.
     static func gateways() -> [String] {
+        #if os(macOS)
+        if let gateway = macDefaultGateway() { return [gateway] }
+        #endif
         var found: [String] = []
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return [] }

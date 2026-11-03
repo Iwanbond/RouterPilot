@@ -626,6 +626,18 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(winWithKnown.directTx, 250)
     }
 
+    func testRouteOutputParserReadsTheDefaultGateway() {
+        let text = """
+           route to: default
+        destination: default
+            gateway: 192.168.8.1
+          interface: en0
+        """
+        XCTAssertEqual(RouterDiscovery.parseDefaultGateway(fromRouteOutput: text), "192.168.8.1")
+        XCTAssertNil(RouterDiscovery.parseDefaultGateway(fromRouteOutput: "gateway: not-an-ip\n"))
+        XCTAssertNil(RouterDiscovery.parseDefaultGateway(fromRouteOutput: "interface: en0\n"))
+    }
+
     func testFullModeSettlementWhenNoTunnelsExist() {
         var status = RouterStatus()
         status.tunnels = []
