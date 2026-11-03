@@ -645,15 +645,16 @@ final class ModelRegressionTests: XCTestCase {
         status.defaultDevice = "wan"
         status.fullTunnel = false
 
-        // Before router confirms fullTunnel, mode is not settled and modeApply reports recordedTunnelIdle
+        // When no tunnels exist, full mode cannot be applied and reports noTunnels
         XCTAssertFalse(status.settled(for: .full))
-        XCTAssertEqual(status.modeApply(for: .full), .recordedTunnelIdle)
+        XCTAssertEqual(status.modeApply(for: .full), .noTunnels)
+        XCTAssertEqual(status.cardHeadline(modeApply: .noTunnels), "режим не применён: туннелей нет")
 
-        // Point tunnel modes when no tunnels exist also report recordedTunnelIdle
+        // Point tunnel modes when no tunnels exist report recordedTunnelIdle
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertEqual(status.modeApply(for: .awg0), .recordedTunnelIdle)
 
-        // A full-VPN flag with an empty tunnel list is not applied.
+        // A full-VPN flag with an empty tunnel list is still not applied.
         status.fullTunnel = true
         XCTAssertFalse(status.settled(for: .full))
         XCTAssertEqual(status.modeApply(for: .full), .noTunnels)

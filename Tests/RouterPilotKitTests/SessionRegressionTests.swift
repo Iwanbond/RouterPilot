@@ -136,7 +136,7 @@ final class SessionRegressionTests: XCTestCase {
     @MainActor
     func testFullModeLaggingStateIsNotAnError() async {
         let service = RouterService()
-        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nstate=wan\n", err: "") }
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nstate=wan\ntunnels=awg0\nawg0_present=1\n", err: "") }
         await service.setMode(.full)
         XCTAssertNil(service.lastError)
         XCTAssertNil(service.lastSuccess)
@@ -144,20 +144,20 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testFullModeSettlesWhenNoTunnelsExist() async {
+    func testFullModeRefusedWhenNoTunnelsExist() async {
         let service = RouterService()
         service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=1\ntunnels=\nstate=wan\n", err: "") }
         await service.setMode(.full)
-        XCTAssertNil(service.lastError)
-        XCTAssertEqual(service.lastSuccess, "Режим: Всё через VPN")
-        XCTAssertEqual(service.modeApply, .none)
+        XCTAssertEqual(service.lastError, "Режим «Всё через VPN» не применён: туннелей нет.")
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertEqual(service.modeApply, .noTunnels)
     }
 
     @MainActor
-    func testFullModeRecordedTunnelIdleWhenTunnelsEmptyBeforeFullConfirmed() async {
+    func testPointTunnelModeRecordedTunnelIdleWhenTunnelsEmpty() async {
         let service = RouterService()
-        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=0\ntunnels=\nstate=wan\n", err: "") }
-        await service.setMode(.full)
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=awg0\nfull=0\ntunnels=\nstate=wan\n", err: "") }
+        await service.setMode(.awg0)
         XCTAssertNil(service.lastError)
         XCTAssertNil(service.lastSuccess)
         XCTAssertEqual(service.modeApply, .recordedTunnelIdle)
@@ -1572,14 +1572,19 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.knownHosts.count, 10)
         XCTAssertEqual(service.knownHosts.first, "192.168.15.1")
 
-        // Removing a host also cleans up discovered and resets host if active
+        // Removing a host also cleans up discovered and switches to next host or resets if none remain
         service.discovered = [DiscoveredRouter(host: "192.168.15.1", label: "OpenWrt", isOpenWrt: true, sshOpen: true)]
         service.host = "192.168.15.1"
         service.removeKnownHost("192.168.15.1")
         XCTAssertEqual(service.knownHosts.count, 9)
         XCTAssertFalse(service.knownHosts.contains("192.168.15.1"))
         XCTAssertFalse(service.discovered.contains(where: { $0.host == "192.168.15.1" }))
+        XCTAssertEqual(service.host, "192.168.14.1")
+
+        // When all remaining hosts are removed, host becomes empty
+        for h in service.knownHosts { service.removeKnownHost(h) }
         XCTAssertEqual(service.host, "")
+        XCTAssertTrue(service.knownHosts.isEmpty)
 
         // selectRouter trims whitespace, updates host and increments revision
         let revBefore = service.hostKeyProbeRevision
