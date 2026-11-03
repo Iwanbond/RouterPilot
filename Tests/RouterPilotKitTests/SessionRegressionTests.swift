@@ -1975,4 +1975,47 @@ final class SessionRegressionTests: XCTestCase {
         service.mergeHealth(healthRuProbe)
         XCTAssertEqual(service.status?.ruReachable, true)
     }
+
+    @MainActor
+    func testSampleStatsIncludesDynamicTunnelsInSpeedTotals() async {
+        let suiteName = "RouterPilotTests-dynstats-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var sampleStep = 0
+        let service = RouterService(defaults: customDefaults)
+        service.status = RouterStatus.parse(
+            "hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=10\nprobe_age=5\nprobe_wg0_ok=1\n"
+        )
+        service.commandRunner = { _, command, _ in
+            if command.contains("stats") {
+                sampleStep += 1
+                if sampleStep == 1 {
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1000\nload=0.10 0.10 0.10\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=0\nif_wan_tx=0\nif_wg0_rx=0\nif_wg0_tx=0\nstate=wg0\n",
+                        err: ""
+                    )
+                } else {
+                    // 1 second later: wan rx +10_000_000 bytes (80 Mbit/s), wg0 rx +7_500_000 bytes (60 Mbit/s) -> direct 20 Mbit/s
+                    return SSHResult(
+                        code: 0,
+                        out: "ts=1001\nload=0.10 0.10 0.10\ncpu_busy=120\ncpu_idle=980\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=10000000\nif_wan_tx=5000000\nif_wg0_rx=7500000\nif_wg0_tx=3750000\nstate=wg0\n",
+                        err: ""
+                    )
+                }
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 1)
+        let rate = service.rates[0]
+        XCTAssertEqual(rate.vpnDown, 60.0, accuracy: 0.01)
+        XCTAssertEqual(rate.vpnUp, 30.0, accuracy: 0.01)
+        XCTAssertEqual(rate.directDown, 20.0, accuracy: 0.01)
+        XCTAssertEqual(rate.directUp, 10.0, accuracy: 0.01)
+    }
 }

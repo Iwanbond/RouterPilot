@@ -474,4 +474,48 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(decodedV2.country, "страна неизвестна")
         XCTAssertEqual(decodedV2.onlineText, "—")
     }
+
+    func testDynamicTunnelsIncludedInUsageWindow() {
+        let dailyJSON = """
+        {
+            "interfaces": [
+                {
+                    "name": "wan",
+                    "traffic": {
+                        "total": { "rx": 1000, "tx": 500 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 1000, "tx": 500 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wg0",
+                    "traffic": {
+                        "total": { "rx": 600, "tx": 200 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 600, "tx": 200 }
+                        ]
+                    }
+                },
+                {
+                    "name": "awg2",
+                    "traffic": {
+                        "total": { "rx": 150, "tx": 50 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 150, "tx": 50 }
+                        ]
+                    }
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+        let report = UsageReport.parse(daily: dailyJSON, monthly: Data("{}".utf8))
+        let win = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(win.wanRx, 1000)
+        XCTAssertEqual(win.wanTx, 500)
+        XCTAssertEqual(win.vpnRx, 750)
+        XCTAssertEqual(win.vpnTx, 250)
+        XCTAssertEqual(win.directRx, 250)
+        XCTAssertEqual(win.directTx, 250)
+    }
 }

@@ -646,11 +646,18 @@ class HelperTests(unittest.TestCase):
             'network.wg0.proto': 'wireguard',
             'network.awg2.proto': 'amneziawg'
         }))
-        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        wg0_stats = self.root / 'sys-net' / 'wg0' / 'statistics'
+        wg0_stats.mkdir(parents=True, exist_ok=True)
+        (wg0_stats / 'rx_bytes').write_text('123456\n')
+        (wg0_stats / 'tx_bytes').write_text('654321\n')
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=awg0 awg1 wg0 awg2\n', out)
+        self.assertIn('tunnels=wg0 awg2\n', out)
         self.assertIn('wg0_present=1\n', out)
         self.assertIn('awg2_present=0\n', out)
+
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('if_wg0_rx=123456\n', stats_out)
+        self.assertIn('if_wg0_tx=654321\n', stats_out)
 
     def test_dns_conf_targets_used_by_probe(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])

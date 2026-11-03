@@ -868,15 +868,16 @@ wait_tunnel_up() {
 	done
 	[ -d /sys/class/net/"$t_if" ] || return 1
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
-	if [ "$t_if" = "awg0" ]; then
-		ping -c 1 -W 1 -I awg0 9.9.9.9 >/dev/null 2>&1 &
-	else
-		ping -c 1 -W 1 -I awg1 9.9.9.10 >/dev/null 2>&1 &
-	fi
+	t_tgt="$PROBE_TUNNEL_FALLBACK"
+	[ "$t_if" = "awg1" ] && t_tgt="$PROBE_TUNNEL_FALLBACK_ALT"
+	ping -c 1 -W 1 -I "$t_if" "$t_tgt" >/dev/null 2>&1 &
 	t_i=0
 	while [ $t_i -lt 8 ]; do
 		t_now=$(date +%s)
 		t_hs=$(awg show "$t_if" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		if [ -z "$t_hs" ] || [ "$t_hs" -eq 0 ] 2>/dev/null; then
+			t_hs=$(wg show "$t_if" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+		fi
 		if [ -n "$t_hs" ] && [ "$t_hs" -gt 0 ] && [ $((t_now - t_hs)) -lt 180 ]; then
 			break
 		fi
@@ -1053,19 +1054,19 @@ root_has_password() {
 }
 
 list_tunnels() {
-	_tuns="awg0 awg1"
+	_tuns=""
 	for _cand in \
-		$(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "wan" && $2 != "wan6" && $2 != "lan" && (($3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/) || ($2 ~ /^(awg|wg)[0-9]+$/)) {print $2}') \
-		$(for _p in /sys/class/net/awg* /sys/class/net/wg*; do [ -e "$_p" ] && echo "${_p##*/}"; done) \
+		$(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "wan" && $2 != "wan6" && $2 != "lan" && (($3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/) || ($2 ~ /^(awg|wg|tun)[0-9]+$/)) {print $2}') \
+		$(for _p in /sys/class/net/awg* /sys/class/net/wg* /sys/class/net/tun*; do [ -e "$_p" ] && echo "${_p##*/}"; done) \
 		$(cat /tmp/vpnsplit.active 2>/dev/null) \
 		$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \n')
 	do
 		case "$_cand" in
-			""|wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*) continue ;;
+			""|wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*) continue ;;
 		esac
 		case " $_tuns " in
 			*" $_cand "*) ;;
-			*) _tuns="$_tuns $_cand" ;;
+			*) _tuns="${_tuns:+$_tuns }$_cand" ;;
 		esac
 	done
 	echo "$_tuns"
@@ -1262,6 +1263,9 @@ run_probe() {
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			fi
 			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
 				t_target="$tun_dns"
 				if [ -z "$t_target" ]; then
@@ -1304,27 +1308,31 @@ case "$CMD" in
 stats)
 	# Cheap counters for the live charts; safe to call every few seconds.
 	echo "ts=$(date +%s)"
-	read l1 l5 l15 rest < /proc/loadavg
+	read l1 l5 l15 rest < /proc/loadavg 2>/dev/null || true
 	echo "load=$l1 $l5 $l15"
-	awk '/^cpu /{print "cpu_busy=" $2+$3+$4+$7+$8; print "cpu_idle=" $5+$6}' /proc/stat
-	awk '/MemTotal/{print "mem_total_kb=" $2} /MemAvailable/{print "mem_avail_kb=" $2}' /proc/meminfo
+	awk '/^cpu /{print "cpu_busy=" $2+$3+$4+$7+$8; print "cpu_idle=" $5+$6}' /proc/stat 2>/dev/null
+	awk '/MemTotal/{print "mem_total_kb=" $2} /MemAvailable/{print "mem_avail_kb=" $2}' /proc/meminfo 2>/dev/null
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "conns=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"
 	# The default route is the tunnel while the house is on VPN. "Direct"
-	# speed is the ISP interface in table main, never awg0/awg1. vnstat
+	# speed is the ISP interface in table main, never a tunnel. vnstat
 	# keeps that traffic under the name "wan".
-	wan_dev=$(ip route show table main 2>/dev/null | awk '
+	tuns=$(list_tunnels)
+	wan_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
 		$1=="default" {
 			dev=""
 			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
-			if (dev != "" && dev != "awg0" && dev != "awg1") { print dev; exit }
+			if (dev != "" && index(tuns, " " dev " ") == 0) { print dev; exit }
 		}')
 	[ -n "$wan_dev" ] || wan_dev=wan
 	echo "wan_dev=$wan_dev"
 	extra_wan=""
 	[ "$wan_dev" != "wan" ] && extra_wan="$wan_dev"
-	for i in wan awg0 awg1 br-lan $extra_wan; do
+	seen_if=""
+	for i in wan br-lan $tuns $extra_wan; do
 		[ -n "$i" ] || continue
+		case " $seen_if " in *" $i "*) continue ;; esac
+		seen_if="$seen_if $i"
 		[ -d /sys/class/net/$i ] || continue
 		echo "if_${i}_rx=$(cat /sys/class/net/$i/statistics/rx_bytes)"
 		echo "if_${i}_tx=$(cat /sys/class/net/$i/statistics/tx_bytes)"
@@ -1378,6 +1386,9 @@ health)
 		if [ -d /sys/class/net/$d ]; then
 			echo "${d}_present=1"
 			hs=$(awg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+				hs=$(wg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			fi
 			if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then echo "${d}_hs_age=$((now - hs))"; else echo "${d}_hs_age=-1"; fi
 		else
 			echo "${d}_present=0"
@@ -1438,12 +1449,18 @@ status)
 			echo "${d}_endpoint=$(uci -q get network.${d}_peer.endpoint_host):$(uci -q get network.${d}_peer.endpoint_port)"
 			echo "${d}_addr=$(uci -q get network.$d.addresses)"
 			hs=$(awg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+				hs=$(wg show $d latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+			fi
 			if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then
 				echo "${d}_hs_age=$((now - hs))"
 			else
 				echo "${d}_hs_age=-1"
 			fi
 			t=$(awg show $d transfer 2>/dev/null | awk '{print $2, $3; exit}')
+			if [ -z "$t" ]; then
+				t=$(wg show $d transfer 2>/dev/null | awk '{print $2, $3; exit}')
+			fi
 			echo "${d}_rx=${t% *}"
 			echo "${d}_tx=${t#* }"
 		else
@@ -2387,7 +2404,7 @@ delete-key)
 
 restart-tunnel)
 	IF=$1
-	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	case "$IF" in *[!A-Za-z0-9_-]*|"") echo "bad interface" >&2; exit 1 ;; esac
 	ifdown $IF
 	sleep 1
 	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
@@ -2395,6 +2412,9 @@ restart-tunnel)
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+		hs=$(wg show $IF latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	fi
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
 	echo "hs_age=$age"
 	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
@@ -2725,10 +2745,10 @@ set-adblock)
 	;;
 
 diag)
-	# diag ping|trace|lookup|path <host> [awg0|awg1|wan]
+	# diag ping|trace|lookup|path <host> [interface]
 	kind=$1; host=$2; via=$3
 	case "$host" in *[!A-Za-z0-9.:-]*|""|-*) echo "bad host" >&2; exit 1 ;; esac
-	case "$via" in ""|awg0|awg1|wan) ;; *) echo "bad interface" >&2; exit 1 ;; esac
+	case "$via" in *[!A-Za-z0-9_.-]*|-*) echo "bad interface" >&2; exit 1 ;; esac
 	case "$kind" in
 	ping)
 		ping -c 4 -W 2 ${via:+-I $via} "$host" 2>&1
@@ -2901,17 +2921,28 @@ set-mode)
 	case "$m" in
 		wan|direct|awg0) target_state="$m" ;;
 		auto|full)
-			case "$cur_state" in
-				awg0|awg1) target_state="$cur_state" ;;
+			all_tuns=$(list_tunnels)
+			case " $all_tuns " in
+				*" $cur_state "*) target_state="$cur_state" ;;
 				*)
-					hs0=$(awg show awg0 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-					hs1=$(awg show awg1 latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-					if [ -n "$hs0" ] && [ "$hs0" -gt 0 ] && [ $((now - hs0)) -lt 180 ]; then
-						target_state="awg0"
-					elif [ -n "$hs1" ] && [ "$hs1" -gt 0 ] && [ $((now - hs1)) -lt 180 ]; then
-						target_state="awg1"
-					elif [ -d /sys/class/net/awg0 ]; then
-						target_state="awg0"
+					target_state=""
+					for _t in $all_tuns; do
+						_hs=$(awg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+						if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
+							_hs=$(wg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+						fi
+						if [ -n "$_hs" ] && [ "$_hs" -gt 0 ] && [ $((now - _hs)) -lt 180 ]; then
+							target_state="$_t"
+							break
+						fi
+					done
+					if [ -z "$target_state" ]; then
+						for _t in $all_tuns; do
+							if [ -d "/sys/class/net/$_t" ]; then
+								target_state="$_t"
+								break
+							fi
+						done
 					fi
 					;;
 			esac

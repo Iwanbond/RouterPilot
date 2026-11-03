@@ -143,9 +143,10 @@ struct RouterStatus {
 
     var pathTitle: String {
         switch reading.shown {
-        case .tunnel("awg0"): return fullTunnel ? "Всё через VPN · основной" : "Раздельно · основной туннель"
-        case .tunnel("awg1"): return fullTunnel ? "Всё через VPN · запасной" : "Раздельно · запасной туннель"
-        case .tunnel(let name): return name
+        case .tunnel(let name):
+            let role = tunnels.first { $0.id == name }?.role.lowercased()
+            let suffix = role != nil ? " · \(role!)" : " · \(name)"
+            return fullTunnel ? "Всё через VPN\(suffix)" : "Раздельно\(suffix)"
         case .direct("wan"): return zapretRunning ? "Напрямую + zapret" : "Напрямую (zapret выключен)"
         case .direct("direct"): return "Напрямую, без VPN"
         case .direct(let name): return name
@@ -313,13 +314,13 @@ struct RouterStatus {
         if let ok1 = kv["probe_awg1_ok"], !ok1.isEmpty { s.probeAwg1OK = ok1 == "1" }
 
         let tunnelIDs: [String] = {
-            if let list = kv["tunnels"], !list.trimmingCharacters(in: .whitespaces).isEmpty {
+            if let list = kv["tunnels"] {
                 var seen = Set<String>()
                 var out: [String] = []
                 for raw in list.split(separator: " ").map(String.init) where !raw.isEmpty {
                     if seen.insert(raw).inserted { out.append(raw) }
                 }
-                if !out.isEmpty { return out }
+                return out
             }
             return ["awg0", "awg1"]
         }()
@@ -714,7 +715,7 @@ struct RatePoint: Identifiable {
     let segment: Int
     /// False when the provider interface had no byte counters. Those points are not a speed.
     let speedKnown: Bool
-    let vpnDown: Double      // Mbit/s through tunnels (awg0 + awg1)
+    let vpnDown: Double      // Mbit/s through tunnels
     let vpnUp: Double
     let directDown: Double   // Mbit/s on the provider interface that was not tunnel traffic
     let directUp: Double
@@ -771,21 +772,39 @@ struct UsageReport {
         return out
     }
 
+    /// Tunnel interfaces present in vnstat (everything except the provider, `wan`, and `br-lan`).
+    func tunnelSeries(provider: String, byMonth: Bool) -> [[UsagePeriod]] {
+        let dict = byMonth ? monthly : daily
+        return dict.compactMap { key, periods in
+            guard key != provider, key != "wan", key != "br-lan",
+                  !key.hasPrefix("eth"), !key.hasPrefix("wlan") else { return nil }
+            return periods
+        }
+    }
+
+    func isTunnelInterface(_ name: String) -> Bool {
+        name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("tun") || name.hasPrefix("tap")
+    }
+
     /// VPN, direct, and provider sums for the periods drawn on the usage chart.
     /// Direct is the per-period remainder. A lifetime subtraction hides upload
     /// when the tunnel's all-time total exceeds the provider on that direction.
     func window(provider: String, byMonth: Bool) -> UsageWindow {
         let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
-        let a0 = (byMonth ? monthly["awg0"] : daily["awg0"]) ?? []
-        let a1 = (byMonth ? monthly["awg1"] : daily["awg1"]) ?? []
+        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth)
         let keep = byMonth ? 12 : 30
         var window = UsageWindow()
         for period in wan.suffix(keep) {
-            let t0 = a0.first { $0.date == period.date }
-            let t1 = a1.first { $0.date == period.date }
-            let counted = t0 != nil || t1 != nil
-            let vpnRx = (t0?.rx ?? 0) + (t1?.rx ?? 0)
-            let vpnTx = (t0?.tx ?? 0) + (t1?.tx ?? 0)
+            var counted = false
+            var vpnRx = 0
+            var vpnTx = 0
+            for t in tunnels {
+                if let match = t.first(where: { $0.date == period.date }) {
+                    counted = true
+                    vpnRx += match.rx
+                    vpnTx += match.tx
+                }
+            }
             window.wanRx += period.rx
             window.wanTx += period.tx
             guard counted else { continue }

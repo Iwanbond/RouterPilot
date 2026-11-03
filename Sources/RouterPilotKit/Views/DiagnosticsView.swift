@@ -187,8 +187,16 @@ private struct NetToolsCard: View {
     private var viaPicker: some View {
         Picker("Через", selection: $via) {
             Text("Как обычно").tag("")
-            Text("Основной туннель").tag("awg0")
-            Text("Запасной туннель").tag("awg1")
+            let tunnels = service.status?.tunnels ?? []
+            if tunnels.isEmpty {
+                Text("Основной туннель").tag("awg0")
+                Text("Запасной туннель").tag("awg1")
+            } else {
+                ForEach(tunnels) { tunnel in
+                    let label = tunnel.role.localizedCaseInsensitiveContains("туннель") ? tunnel.role : "\(tunnel.role) туннель"
+                    Text("\(label) (\(tunnel.id))").tag(tunnel.id)
+                }
+            }
             Text("Напрямую").tag("wan")
         }
     }

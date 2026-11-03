@@ -275,7 +275,8 @@ struct UsageChart: View {
     /// while the house is on VPN, and that name has no "direct" remainder.
     private func accountedProvider(_ u: UsageReport) -> String {
         let name = service.providerInterface
-        let tunnel = name == "awg0" || name == "awg1"
+        let tunnelIDs = Set(service.status?.tunnels.map(\.id) ?? [])
+        let tunnel = tunnelIDs.contains(name) || u.isTunnelInterface(name)
         if !tunnel, u.daily[name] != nil || u.monthly[name] != nil || u.totals[name] != nil {
             return name
         }
@@ -385,15 +386,20 @@ struct UsageChart: View {
         let monthly = range == 2
         let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
-        let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
-        let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly)
         let keep = monthly ? 12 : 30
         let periods = wan.suffix(keep)
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         var out: [Row] = []
         for p in periods {
-            let counted = a0.contains { $0.date == p.date } || a1.contains { $0.date == p.date }
-            let vpn = (a0.first { $0.date == p.date }?.total ?? 0) + (a1.first { $0.date == p.date }?.total ?? 0)
+            var counted = false
+            var vpn = 0
+            for t in tunnels {
+                if let match = t.first(where: { $0.date == p.date }) {
+                    counted = true
+                    vpn += match.total
+                }
+            }
             let direct = counted ? max(0, p.total - vpn) : 0
             let label = f.string(from: p.date)
             out.append(Row(id: label + "v", label: label, kind: "VPN", bytes: counted ? vpn : 0))
@@ -415,16 +421,19 @@ struct UsageChart: View {
         let monthly = range == 2
         let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
-        let a0 = (monthly ? u.monthly["awg0"] : u.daily["awg0"]) ?? []
-        let a1 = (monthly ? u.monthly["awg1"] : u.daily["awg1"]) ?? []
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly)
         let keep = monthly ? 12 : 30
         let periods = Array(wan.suffix(keep))
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         guard let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) else { return nil }
-        let a0row = a0.first { $0.date == p.date }
-        let a1row = a1.first { $0.date == p.date }
-        let tunnelCounted = a0row != nil || a1row != nil
-        let vpn = (a0row?.total ?? 0) + (a1row?.total ?? 0)
+        var tunnelCounted = false
+        var vpn = 0
+        for t in tunnels {
+            if let match = t.first(where: { $0.date == p.date }) {
+                tunnelCounted = true
+                vpn += match.total
+            }
+        }
         return DayPick(label: sel, tunnelCounted: tunnelCounted, vpn: vpn, direct: max(0, p.total - vpn), sum: p.total)
     }
 

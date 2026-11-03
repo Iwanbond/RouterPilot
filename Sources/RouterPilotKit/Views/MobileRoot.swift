@@ -443,7 +443,7 @@ private struct VPNHome: View {
     }
 
     private var tunnelsSummary: String {
-        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации awg0 и awg1" }
+        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации туннелей" }
         return s.tunnels.map { t in
             let state: String
             if !t.present {

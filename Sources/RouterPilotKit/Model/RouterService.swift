@@ -775,7 +775,7 @@ public final class RouterService {
         }
     }
 
-    private func sampleStats() async {
+    func sampleStats() async {
         let out: String
         do {
             out = try await ssh.helper("stats", timeout: 4, lane: "stats")
@@ -795,10 +795,14 @@ public final class RouterService {
         }
         // A tunnel as the default route is not the ISP. vnstat accounts the
         // provider under "wan" (or another physical name from table main).
-        if !s.wanDevice.isEmpty, s.wanDevice != "awg0", s.wanDevice != "awg1" {
+        var tunnelIDs = Set(status?.tunnels.map(\.id) ?? [])
+        for key in Set(s.rx.keys).union(s.tx.keys) where key.hasPrefix("awg") || key.hasPrefix("wg") || key.hasPrefix("tun") || key.hasPrefix("tap") {
+            tunnelIDs.insert(key)
+        }
+        if !s.wanDevice.isEmpty, !tunnelIDs.contains(s.wanDevice) {
             providerInterface = s.wanDevice
         }
-        let wan = (s.wanDevice.isEmpty || s.wanDevice == "awg0" || s.wanDevice == "awg1") ? "wan" : s.wanDevice
+        let wan = (s.wanDevice.isEmpty || tunnelIDs.contains(s.wanDevice)) ? "wan" : s.wanDevice
         if s.rx[wan] == nil {
             missingInterfaceCounter = wan
         } else {
@@ -831,12 +835,16 @@ public final class RouterService {
             return mbps(now, then)
         }
         let directMode = s.state == "wan" || s.state == "direct"
-        let awg0Up = !directMode && ((status?.tunnels.first { $0.id == "awg0" }?.handshakeAge ?? 0) < 180)
-        let awg1Up = !directMode && ((status?.tunnels.first { $0.id == "awg1" }?.handshakeAge ?? 0) < 180)
-        let vpnDown = (awg0Up ? ifaceMbps(s.rx["awg0"], p.rx["awg0"]) : 0)
-            + (awg1Up ? ifaceMbps(s.rx["awg1"], p.rx["awg1"]) : 0)
-        let vpnUp = (awg0Up ? ifaceMbps(s.tx["awg0"], p.tx["awg0"]) : 0)
-            + (awg1Up ? ifaceMbps(s.tx["awg1"], p.tx["awg1"]) : 0)
+        let tunnelsByID = Dictionary(uniqueKeysWithValues: (status?.tunnels ?? []).map { ($0.id, $0) })
+        var vpnDown = 0.0
+        var vpnUp = 0.0
+        if !directMode {
+            for id in tunnelIDs {
+                if let age = tunnelsByID[id]?.handshakeAge, age >= TunnelStatus.maxHandshakeAge { continue }
+                vpnDown += ifaceMbps(s.rx[id], p.rx[id])
+                vpnUp += ifaceMbps(s.tx[id], p.tx[id])
+            }
+        }
         let wanDown = ifaceMbps(s.rx[wan], p.rx[wan])
         let wanUp = ifaceMbps(s.tx[wan], p.tx[wan])
         let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
