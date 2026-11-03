@@ -1700,7 +1700,7 @@ public final class RouterService {
             if let status {
                 modeApply = status.modeApply(for: mode)
                 if modeApply == .noTunnels {
-                    settings?.mode = previousMode
+                    if let previousMode { settings?.mode = previousMode }
                     pendingMode = nil
                     throw SSHError.failed("Режим «\(mode.title)» не применён: туннелей нет.")
                 }

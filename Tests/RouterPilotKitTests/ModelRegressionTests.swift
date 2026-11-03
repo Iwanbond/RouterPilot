@@ -440,10 +440,10 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(RouterStatus.isValidTunnelName("awg0"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
 
-        let missing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
-        XCTAssertTrue(missing.tunnels.isEmpty)
-        XCTAssertTrue(missing.tunnelsMissing)
-        XCTAssertEqual(missing.tunnelsMissingTitle, "туннели не найдены")
+        let tunnelsMissing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
+        XCTAssertTrue(tunnelsMissing.tunnels.isEmpty)
+        XCTAssertTrue(tunnelsMissing.tunnelsMissing)
+        XCTAssertEqual(tunnelsMissing.tunnelsMissingTitle, "туннели не найдены")
 
         let onlyNamed = RouterStatus.parse("state=wg0\ndefault_dev=wg0\nwg0_present=1\n")
         XCTAssertEqual(onlyNamed.tunnels.map(\.id), ["wg0"])
