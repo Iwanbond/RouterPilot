@@ -518,4 +518,107 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(win.directRx, 250)
         XCTAssertEqual(win.directTx, 250)
     }
+
+    func testUsageReportExcludesWiFiAndNonTunnelInterfaces() {
+        let dailyJSON = """
+        {
+            "interfaces": [
+                {
+                    "name": "wan",
+                    "traffic": {
+                        "total": { "rx": 1000, "tx": 500 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 1000, "tx": 500 }
+                        ]
+                    }
+                },
+                {
+                    "name": "phy0-ap0",
+                    "traffic": {
+                        "total": { "rx": 800, "tx": 400 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 800, "tx": 400 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wlan0",
+                    "traffic": {
+                        "total": { "rx": 300, "tx": 150 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 300, "tx": 150 }
+                        ]
+                    }
+                },
+                {
+                    "name": "wg0",
+                    "traffic": {
+                        "total": { "rx": 400, "tx": 200 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 400, "tx": 200 }
+                        ]
+                    }
+                },
+                {
+                    "name": "customvpn",
+                    "traffic": {
+                        "total": { "rx": 100, "tx": 50 },
+                        "day": [
+                            { "date": { "year": 2026, "month": 10, "day": 23 }, "rx": 100, "tx": 50 }
+                        ]
+                    }
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+        let report = UsageReport.parse(daily: dailyJSON, monthly: Data("{}".utf8))
+
+        // Without knownTunnels, only wg0 (matching isTunnelInterface) is included;
+        // non-tunnel interfaces like phy0-ap0 and wlan0 are excluded from VPN totals.
+        let seriesDefault = report.tunnelSeries(provider: "wan", byMonth: false)
+        XCTAssertEqual(seriesDefault.count, 1)
+
+        let winDefault = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(winDefault.wanRx, 1000)
+        XCTAssertEqual(winDefault.wanTx, 500)
+        XCTAssertEqual(winDefault.vpnRx, 400)
+        XCTAssertEqual(winDefault.vpnTx, 200)
+        XCTAssertEqual(winDefault.directRx, 600)
+        XCTAssertEqual(winDefault.directTx, 300)
+
+        // With knownTunnels, customvpn is included along with wg0;
+        // phy0-ap0 and wlan0 still remain excluded.
+        let seriesWithKnown = report.tunnelSeries(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        XCTAssertEqual(seriesWithKnown.count, 2)
+
+        let winWithKnown = report.window(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        XCTAssertEqual(winWithKnown.wanRx, 1000)
+        XCTAssertEqual(winWithKnown.wanTx, 500)
+        XCTAssertEqual(winWithKnown.vpnRx, 500)
+        XCTAssertEqual(winWithKnown.vpnTx, 250)
+        XCTAssertEqual(winWithKnown.directRx, 500)
+        XCTAssertEqual(winWithKnown.directTx, 250)
+    }
+
+    func testFullModeSettlementWhenNoTunnelsExist() {
+        var status = RouterStatus()
+        status.tunnels = []
+        status.activePath = "wan"
+        status.defaultDevice = "wan"
+        status.fullTunnel = false
+
+        // Before router confirms fullTunnel, mode is not settled and modeApply reports recordedTunnelIdle
+        XCTAssertFalse(status.settled(for: .full))
+        XCTAssertEqual(status.modeApply(for: .full), .recordedTunnelIdle)
+
+        // Point tunnel modes when no tunnels exist also report recordedTunnelIdle
+        XCTAssertFalse(status.settled(for: .awg0))
+        XCTAssertEqual(status.modeApply(for: .awg0), .recordedTunnelIdle)
+
+        // When router confirms fullTunnel == true with no tunnels configured:
+        // full mode is settled because fullTunnel && tunnels.isEmpty, and modeApply is .none
+        status.fullTunnel = true
+        XCTAssertTrue(status.settled(for: .full))
+        XCTAssertEqual(status.modeApply(for: .full), .none)
+    }
 }

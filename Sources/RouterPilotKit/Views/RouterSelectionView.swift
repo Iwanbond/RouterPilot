@@ -37,41 +37,59 @@ public struct RouterSelectionView: View {
                     }
 
                     ForEach(service.discovered) { r in
-                        NavigationLink(destination: ConnectView(initialHost: r.host)) {
-                            HStack(spacing: 12) {
-                                Image(systemName: r.isOpenWrt ? "wifi.router.fill" : "network")
-                                    .font(.title2)
-                                    .foregroundStyle(r.isOpenWrt ? Color.accentColor : .secondary)
-                                    .frame(width: 32)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(r.host)
-                                            .font(.body.weight(.semibold).monospaced())
-                                            .foregroundStyle(.primary)
-                                        if r.isOpenWrt {
-                                            Text("OpenWrt")
-                                                .font(.caption2.weight(.bold))
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Color.green.opacity(0.15), in: Capsule())
-                                                .foregroundStyle(.green)
+                        HStack(spacing: 8) {
+                            NavigationLink(destination: ConnectView(initialHost: r.host)) {
+                                HStack(spacing: 12) {
+                                    Image(systemName: r.isOpenWrt ? "wifi.router.fill" : "network")
+                                        .font(.title2)
+                                        .foregroundStyle(r.isOpenWrt ? Color.accentColor : .secondary)
+                                        .frame(width: 32)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(r.host)
+                                                .font(.body.weight(.semibold).monospaced())
+                                                .foregroundStyle(.primary)
+                                            if r.isOpenWrt {
+                                                Text("OpenWrt")
+                                                    .font(.caption2.weight(.bold))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.green.opacity(0.15), in: Capsule())
+                                                    .foregroundStyle(.green)
+                                            }
                                         }
+                                        Text(r.label)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                    Text(r.label)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+                                .padding(.vertical, 6)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.vertical, 6)
+                            .simultaneousGesture(TapGesture().onEnded {
+                                service.selectRouter(r.host)
+                            })
+                            .buttonStyle(.plain)
+
+                            Button(role: .destructive) {
+                                withAnimation {
+                                    service.removeKnownHost(r.host)
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .padding(8)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Удалить из списка")
+                            .accessibilityIdentifier("routerSelection.removeDiscoveredHost.\(r.host)")
                         }
-                        .simultaneousGesture(TapGesture().onEnded {
-                            service.selectRouter(r.host)
-                        })
-                        .buttonStyle(.plain)
                         Divider()
                     }
                 }
@@ -130,11 +148,15 @@ public struct RouterSelectionView: View {
                                 .buttonStyle(.plain)
 
                                 Button(role: .destructive) {
-                                    service.removeKnownHost(h)
+                                    withAnimation {
+                                        service.removeKnownHost(h)
+                                    }
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
+                                        .padding(8)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.borderless)
                                 .help("Удалить из истории")

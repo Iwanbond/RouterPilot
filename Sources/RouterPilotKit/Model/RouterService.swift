@@ -51,9 +51,10 @@ public final class RouterService {
             defaults.set(host, forKey: "routerHost")
         }
     }
-    public var knownHosts: [String] {
-        get { defaults.stringArray(forKey: "knownRouterHosts") ?? [] }
-        set { defaults.set(newValue, forKey: "knownRouterHosts") }
+    public var knownHosts: [String] = [] {
+        didSet {
+            defaults.set(knownHosts, forKey: "knownRouterHosts")
+        }
     }
     #if os(macOS)
     public var localNetworkAccessGranted: Bool {
@@ -88,9 +89,17 @@ public final class RouterService {
 
     public func removeKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
-        var list = knownHosts
-        list.removeAll { $0 == trimmed || $0 == h }
-        knownHosts = list
+        guard !trimmed.isEmpty else { return }
+        knownHosts.removeAll { $0 == trimmed || $0 == h }
+        discovered.removeAll { $0.host == trimmed || $0.host == h }
+        SSHSessionPool.shared.drop(host: trimmed)
+        SSHSessionPool.forgetHostKey(host: trimmed)
+        Keychain.delete(for: trimmed)
+        if host == trimmed || host == h {
+            host = ""
+            password = nil
+            clearRouterData()
+        }
     }
 
     public func isProbingHostKey(for targetHost: String? = nil) -> Bool {
@@ -229,6 +238,7 @@ public final class RouterService {
 
     public init(defaults: UserDefaults = RouterService.defaultDefaults) {
         self.defaults = defaults
+        self.knownHosts = defaults.stringArray(forKey: "knownRouterHosts") ?? []
         self.host = defaults.string(forKey: "routerHost") ?? "192.168.1.1"
         self.rememberPassword = defaults.object(forKey: "rememberPassword") as? Bool ?? true
         #if !targetEnvironment(simulator)
@@ -968,7 +978,7 @@ public final class RouterService {
             remember("status", out)
             if let mode = pendingMode, let status {
                 modeApply = status.modeApply(for: mode)
-                if modeApply == .none { pendingMode = nil }
+                if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
             }
             refreshCountry(status?.exitIP ?? "")
             if connection != .connected {
@@ -1095,7 +1105,7 @@ public final class RouterService {
         }
         if let mode = pendingMode, let status {
             modeApply = status.modeApply(for: mode)
-            if modeApply == .none { pendingMode = nil }
+            if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
         }
         noteProbeStreaks()
     }
@@ -1665,7 +1675,7 @@ public final class RouterService {
             if let status {
                 modeApply = status.modeApply(for: mode)
                 settled = modeApply == .none
-                if settled { pendingMode = nil }
+                if modeApply == .none || modeApply == .recordedTunnelIdle { pendingMode = nil }
             }
         }
         guard ok else { return }

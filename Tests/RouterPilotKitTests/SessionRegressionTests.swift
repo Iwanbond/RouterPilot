@@ -144,6 +144,26 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testFullModeSettlesWhenNoTunnelsExist() async {
+        let service = RouterService()
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=1\ntunnels=\nstate=wan\n", err: "") }
+        await service.setMode(.full)
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.lastSuccess, "Режим: Всё через VPN")
+        XCTAssertEqual(service.modeApply, .none)
+    }
+
+    @MainActor
+    func testFullModeRecordedTunnelIdleWhenTunnelsEmptyBeforeFullConfirmed() async {
+        let service = RouterService()
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=0\ntunnels=\nstate=wan\n", err: "") }
+        await service.setMode(.full)
+        XCTAssertNil(service.lastError)
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertEqual(service.modeApply, .recordedTunnelIdle)
+    }
+
+    @MainActor
     func testFullModePropagatesRouterRuleFailure() async {
         let service = RouterService()
         service.commandRunner = { _, _, _ in SSHResult(code: 1, out: "", err: "nft rejected transaction") }
@@ -1550,10 +1570,14 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.knownHosts.count, 10)
         XCTAssertEqual(service.knownHosts.first, "192.168.15.1")
 
-        // Removing a host
+        // Removing a host also cleans up discovered and resets host if active
+        service.discovered = [DiscoveredRouter(host: "192.168.15.1", label: "OpenWrt", isOpenWrt: true, sshOpen: true)]
+        service.host = "192.168.15.1"
         service.removeKnownHost("192.168.15.1")
         XCTAssertEqual(service.knownHosts.count, 9)
         XCTAssertFalse(service.knownHosts.contains("192.168.15.1"))
+        XCTAssertFalse(service.discovered.contains(where: { $0.host == "192.168.15.1" }))
+        XCTAssertEqual(service.host, "")
 
         // selectRouter trims whitespace, updates host and increments revision
         let revBefore = service.hostKeyProbeRevision

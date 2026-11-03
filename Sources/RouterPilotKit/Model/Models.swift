@@ -221,7 +221,7 @@ struct RouterStatus {
         }()
         switch mode {
         case .full:
-            return fullTunnel && onAnyTunnel
+            return fullTunnel && (onAnyTunnel || tunnels.isEmpty)
         case .auto:
             let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onAnyTunnel || fellBack)
@@ -235,7 +235,7 @@ struct RouterStatus {
     func modeApply(for mode: PathMode) -> ModeApply {
         if settled(for: mode) { return .none }
         let wantsTunnel = mode == .auto || mode == .full || mode == .awg0 || mode == .awg1
-        if wantsTunnel && !anyTunnelAlive && tunnels.contains(where: { ($0.handshakeAge ?? 0) >= TunnelStatus.maxHandshakeAge || ($0.probeAnswered && !$0.probeOK) }) {
+        if wantsTunnel && !anyTunnelAlive && (tunnels.isEmpty || tunnels.contains(where: { ($0.handshakeAge ?? 0) >= TunnelStatus.maxHandshakeAge || ($0.probeAnswered && !$0.probeOK) })) {
             return .recordedTunnelIdle
         }
         return .applying
@@ -772,12 +772,11 @@ struct UsageReport {
         return out
     }
 
-    /// Tunnel interfaces present in vnstat (everything except the provider, `wan`, and `br-lan`).
-    func tunnelSeries(provider: String, byMonth: Bool) -> [[UsagePeriod]] {
+    /// Tunnel interfaces present in vnstat.
+    func tunnelSeries(provider: String, byMonth: Bool, knownTunnels: Set<String> = []) -> [[UsagePeriod]] {
         let dict = byMonth ? monthly : daily
         return dict.compactMap { key, periods in
-            guard key != provider, key != "wan", key != "br-lan",
-                  !key.hasPrefix("eth"), !key.hasPrefix("wlan") else { return nil }
+            guard key != provider, (isTunnelInterface(key) || knownTunnels.contains(key)) else { return nil }
             return periods
         }
     }
@@ -789,9 +788,9 @@ struct UsageReport {
     /// VPN, direct, and provider sums for the periods drawn on the usage chart.
     /// Direct is the per-period remainder. A lifetime subtraction hides upload
     /// when the tunnel's all-time total exceeds the provider on that direction.
-    func window(provider: String, byMonth: Bool) -> UsageWindow {
+    func window(provider: String, byMonth: Bool, knownTunnels: Set<String> = []) -> UsageWindow {
         let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
-        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth)
+        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
         let keep = byMonth ? 12 : 30
         var window = UsageWindow()
         for period in wan.suffix(keep) {

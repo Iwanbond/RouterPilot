@@ -271,11 +271,14 @@ struct UsageChart: View {
 
     private struct Row { let id: String; let label: String; let kind: String; let bytes: Int }
 
+    private var tunnelIDs: Set<String> {
+        Set(service.status?.tunnels.map(\.id) ?? [])
+    }
+
     /// vnstat name of the ISP interface. The live default route is a tunnel
     /// while the house is on VPN, and that name has no "direct" remainder.
     private func accountedProvider(_ u: UsageReport) -> String {
         let name = service.providerInterface
-        let tunnelIDs = Set(service.status?.tunnels.map(\.id) ?? [])
         let tunnel = tunnelIDs.contains(name) || u.isTunnelInterface(name)
         if !tunnel, u.daily[name] != nil || u.monthly[name] != nil || u.totals[name] != nil {
             return name
@@ -386,7 +389,7 @@ struct UsageChart: View {
         let monthly = range == 2
         let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
-        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly)
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly, knownTunnels: tunnelIDs)
         let keep = monthly ? 12 : 30
         let periods = wan.suffix(keep)
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
@@ -421,7 +424,7 @@ struct UsageChart: View {
         let monthly = range == 2
         let wanName = accountedProvider(u)
         let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
-        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly)
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly, knownTunnels: tunnelIDs)
         let keep = monthly ? 12 : 30
         let periods = Array(wan.suffix(keep))
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
@@ -470,7 +473,7 @@ struct UsageChart: View {
 
     private func totals(_ u: UsageReport) -> some View {
         let monthly = range == 2
-        let slice = u.window(provider: accountedProvider(u), byMonth: monthly)
+        let slice = u.window(provider: accountedProvider(u), byMonth: monthly, knownTunnels: tunnelIDs)
         let columns = HStack(alignment: .top, spacing: 24) {
             total("Через VPN", slice.vpnRx, slice.vpnTx, .green)
             total("Напрямую", slice.directRx, slice.directTx, .orange)
