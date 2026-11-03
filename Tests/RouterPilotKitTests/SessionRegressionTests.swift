@@ -867,7 +867,8 @@ final class SessionRegressionTests: XCTestCase {
                 // Poll 2: 2 bad probes -> triggers linkNote and alert
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=12\nprobe_mtime=1002\nprobe_ru=0\nprobe_gw=1\nwan_state=isp_only\nprobe_ru_addr=195.208.4.1\n", err: "")
             } else if pollCount == 3 {
-                // Poll 3: stale probe (probe_age > 120s -> unknown) -> streak cleared, linkNote removed, alert reset & recovery sent
+                // Poll 3: stale probe (probe_age > 120s) with a known path.
+                // Internet state is unknown. Neither "down" nor "back" may be sent.
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=180\nprobe_mtime=1003\nprobe_ru=0\nprobe_ru_addr=195.208.4.1\n", err: "")
             } else if pollCount == 4 {
                 // Poll 4: 1st new outage probe
@@ -894,27 +895,28 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
 
-        // Poll 3: Stale probe (> 120s -> .unknown) -> linkNote cleared, alert reset and recovery sent
+        // Poll 3: stale probe + known path (state=awg0). Do not announce recovery or a new outage.
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .unknown)
+        XCTAssertEqual(service.status?.reading.shown, .tunnel("awg0"))
         XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
-        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok", "Alert state must reset on unknown/stale probe")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
+        XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet", "Stored outage must stay while the probe is unknown")
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
 
-        // Poll 4 & 5: Outage occurs again -> alert fires
+        // Poll 4 & 5: the outage is still the same incident, so it is not announced again
         await service.pollHealth()
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
-        XCTAssertEqual(postedAlerts.count, 3)
+        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
 
-        // Poll 6: Fresh probe with recovery -> recovery alert is delivered and state is ok
+        // Poll 6: a fresh probe that really sees the internet sends recovery
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .ok)
         XCTAssertNil(service.linkNote)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok")
         XCTAssertEqual(postedAlerts.last, "Интернет роутера снова есть")
-        XCTAssertEqual(postedAlerts.count, 4)
+        XCTAssertEqual(postedAlerts.count, 2)
     }
 
     @MainActor

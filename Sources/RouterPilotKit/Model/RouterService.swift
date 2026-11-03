@@ -1164,7 +1164,9 @@ public final class RouterService {
         if healthFailures < 2 {
             guard status != nil else { return }
         }
-        let unknown = status?.reading.shown == HousePath.unknown
+        // A stale probe makes internetState unknown while the watchdog path
+        // is still a known tunnel. That is not a recovery and not a new outage.
+        let unknown = status?.reading.shown == HousePath.unknown || status?.internetState == .unknown
         LocalAlerts.shared.consider(
             host: host,
             hostKey: SSHSessionPool.pinnedHostKey(host: host),
