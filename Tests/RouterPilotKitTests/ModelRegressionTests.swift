@@ -823,4 +823,48 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertEqual(status.modeApply(for: wgMode), .applying)
     }
+
+    func testDirectModeAgreementWithPhysicalWANRoute() {
+        var status = RouterStatus()
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+
+        // 1. When router is in "Без VPN" (activePath = "direct") and default route is on WAN (defaultDevice = "wan"):
+        status.activePath = "direct"
+        status.defaultDevice = "wan"
+        status.zapretRunning = false
+
+        // Both agree traffic is direct via WAN -> no mismatch note:
+        XCTAssertEqual(status.reading.shown, .direct("direct"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+        XCTAssertTrue(status.settled(for: .direct))
+        XCTAssertEqual(status.modeApply(for: .direct), .none)
+        XCTAssertEqual(status.pathTitle, "Напрямую, без VPN")
+
+        // 2. With physical WAN device (pppoe-wan):
+        status.defaultDevice = "pppoe-wan"
+        XCTAssertEqual(status.reading.shown, .direct("direct"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+        XCTAssertTrue(status.settled(for: .direct))
+        XCTAssertEqual(status.modeApply(for: .direct), .none)
+
+        // 3. When router is in "Только zapret" (activePath = "wan") and default route is pppoe-wan:
+        status.activePath = "wan"
+        status.zapretRunning = true
+        XCTAssertEqual(status.reading.shown, .direct("wan"))
+        XCTAssertTrue(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+        XCTAssertTrue(status.settled(for: .wan))
+        XCTAssertEqual(status.modeApply(for: .wan), .none)
+        XCTAssertEqual(status.pathTitle, "Напрямую + zapret")
+
+        // 4. If zapret is running in direct mode, direct is not yet settled:
+        status.activePath = "direct"
+        status.zapretRunning = true
+        XCTAssertFalse(status.settled(for: .direct))
+        XCTAssertEqual(status.modeApply(for: .direct), .applying)
+    }
 }

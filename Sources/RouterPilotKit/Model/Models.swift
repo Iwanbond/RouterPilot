@@ -148,8 +148,16 @@ struct RouterStatus {
     var reading: (shown: HousePath, mismatchNote: String?) {
         let watch = Self.named(activePath, tunnels: tunnels, isRoute: false)
         let route = Self.named(defaultDevice, tunnels: tunnels, isRoute: true)
-        if let watch, let route, watch != route {
-            return (Self.house(route), "сторож и маршрут не совпали")
+        if let watch, let route {
+            let watchDirect = watch == "wan" || watch == "direct"
+            let routeDirect = route == "wan" || route == "direct"
+            if watchDirect && routeDirect {
+                return (Self.house(watch), nil)
+            }
+            if watch != route {
+                return (Self.house(route), "сторож и маршрут не совпали")
+            }
+            return (Self.house(route), nil)
         }
         if let route { return (Self.house(route), nil) }
         if let watch { return (Self.house(watch), nil) }
