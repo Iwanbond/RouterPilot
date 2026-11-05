@@ -771,4 +771,56 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(status.modeApply(for: .full), .noTunnels)
         XCTAssertEqual(status.cardHeadline(modeApply: .noTunnels), "режим не применён: туннелей нет")
     }
+
+    func testDynamicPathModesSettledAndModeApply() {
+        let wgMode = PathMode.tunnel("wg-home")
+        XCTAssertTrue(wgMode.isManual)
+        XCTAssertTrue(wgMode.isTunnel)
+        XCTAssertEqual(wgMode.rawValue, "wg-home")
+        XCTAssertEqual(wgMode.title, "Только туннель wg-home")
+
+        // Standard modes
+        XCTAssertFalse(PathMode.auto.isManual)
+        XCTAssertFalse(PathMode.auto.isTunnel)
+        XCTAssertFalse(PathMode.full.isManual)
+        XCTAssertFalse(PathMode.full.isTunnel)
+        XCTAssertTrue(PathMode.wan.isManual)
+        XCTAssertFalse(PathMode.wan.isTunnel)
+        XCTAssertTrue(PathMode.direct.isManual)
+        XCTAssertFalse(PathMode.direct.isTunnel)
+
+        // availableModes
+        let tunnels = [
+            TunnelStatus(id: "wg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
+            TunnelStatus(id: "wg-home", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        let modes = PathMode.availableModes(tunnels: tunnels, current: .auto)
+        XCTAssertEqual(modes.map(\.rawValue), ["auto", "full", "wg0", "wg-home", "wan", "direct"])
+
+        var status = RouterStatus()
+        status.tunnels = tunnels
+        status.activePath = "wg-home"
+        status.defaultDevice = "wg-home"
+
+        // settled for dynamic tunnel
+        XCTAssertTrue(status.settled(for: wgMode))
+        XCTAssertFalse(status.settled(for: PathMode.tunnel("wg0")))
+        XCTAssertEqual(status.modeApply(for: wgMode), .none)
+
+        // modeApply wantsTunnel logic on dynamic tunnel when dead
+        status.activePath = "wan"
+        status.defaultDevice = "wan"
+        status.tunnels = [
+            TunnelStatus(id: "wg-home", role: "Туннель", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertFalse(status.settled(for: wgMode))
+        // wantsTunnel is true for dynamic tunnel, and tunnel is dead -> recordedTunnelIdle
+        XCTAssertEqual(status.modeApply(for: wgMode), .recordedTunnelIdle)
+
+        // when applying to a valid tunnel
+        status.tunnels = [
+            TunnelStatus(id: "wg-home", role: "Туннель", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(status.modeApply(for: wgMode), .applying)
+    }
 }

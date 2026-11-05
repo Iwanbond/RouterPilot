@@ -243,21 +243,26 @@ struct RouterStatus {
         case .auto:
             let fellBack = isDirect && !anyTunnelAlive
             return !fullTunnel && forcedMode.isEmpty && (onAnyTunnel || fellBack)
-        case .awg0:
-            guard let id = tunnels.first?.id else { return false }
-            return reading.shown == .tunnel(id)
-        case .awg1:
-            guard tunnels.count > 1 else { return false }
-            return reading.shown == .tunnel(tunnels[1].id)
         case .wan: return isDirect && zapretRunning
         case .direct: return isDirect && !zapretRunning
+        default:
+            if mode == .awg0, let id = tunnels.first?.id {
+                return reading.shown == .tunnel(id)
+            }
+            if mode == .awg1, tunnels.count > 1 {
+                return reading.shown == .tunnel(tunnels[1].id)
+            }
+            if mode.isTunnel {
+                return reading.shown == .tunnel(mode.rawValue)
+            }
+            return false
         }
     }
 
     func modeApply(for mode: PathMode) -> ModeApply {
         if mode == .full && tunnels.isEmpty { return .noTunnels }
         if settled(for: mode) { return .none }
-        let wantsTunnel = mode == .auto || mode == .full || mode == .awg0 || mode == .awg1
+        let wantsTunnel = mode == .auto || mode == .full || mode.isTunnel
         if wantsTunnel && !anyTunnelAlive && (tunnels.isEmpty || tunnels.contains(where: { ($0.handshakeAge ?? 0) >= TunnelStatus.maxHandshakeAge || ($0.probeAnswered && !$0.probeOK) })) {
             return .recordedTunnelIdle
         }
@@ -638,18 +643,63 @@ struct PortSection: Identifiable, Hashable {
 
 /// Routing policy (split / full / pinned path). Independent of the watchdog
 /// program: `auto` means **split tunneling**, not “let the watchdog decide”.
-enum PathMode: String, CaseIterable, Identifiable {
-    case auto, full, awg0, wan, direct
-    /// Pinned backup tunnel. No longer offered; shown only if the router was
-    /// left in it by an older version of the app.
-    case awg1
+struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendable, ExpressibleByStringLiteral {
+    let rawValue: String
+
+    init?(rawValue: String) {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        self.rawValue = trimmed
+    }
+
+    init(stringLiteral value: String) {
+        self.rawValue = value
+    }
+
+    private init(valid: String) {
+        self.rawValue = valid
+    }
+
     var id: String { rawValue }
 
+    static let auto = PathMode(valid: "auto")
+    static let full = PathMode(valid: "full")
+    static let direct = PathMode(valid: "direct")
+    static let wan = PathMode(valid: "wan")
+
+    /// Pinned primary tunnel fallback (used if a router uses awg0).
+    static let awg0 = PathMode(valid: "awg0")
+    /// Pinned backup tunnel (awg1). Kept for backward compatibility.
+    static let awg1 = PathMode(valid: "awg1")
+
+    static func tunnel(_ id: String) -> PathMode {
+        PathMode(rawValue: id) ?? .auto
+    }
+
     static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
+
+    static func availableModes(tunnels: [TunnelStatus], current: PathMode? = nil) -> [PathMode] {
+        var modes: [PathMode] = [.auto, .full]
+        for t in tunnels {
+            let m = PathMode(valid: t.id)
+            if !modes.contains(m) {
+                modes.append(m)
+            }
+        }
+        if !modes.contains(.wan) { modes.append(.wan) }
+        if !modes.contains(.direct) { modes.append(.direct) }
+        if let current, !modes.contains(current) {
+            modes.append(current)
+        }
+        return modes
+    }
 
     /// Path is pinned with a force file; the watchdog will not change tunnels
     /// until the pin is cleared (`auto` / `full`).
     var isManual: Bool { self != .auto && self != .full }
+
+    /// Mode pins traffic to a specific tunnel interface.
+    var isTunnel: Bool { isManual && self != .wan && self != .direct }
 
     var title: String {
         switch self {
@@ -659,6 +709,8 @@ enum PathMode: String, CaseIterable, Identifiable {
         case .awg1: return "Только запасной туннель (старый режим)"
         case .direct: return "Без VPN"
         case .wan: return "Только zapret"
+        default:
+            return "Только туннель \(rawValue)"
         }
     }
 
@@ -676,6 +728,8 @@ enum PathMode: String, CaseIterable, Identifiable {
             return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
         case .wan:
             return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
+        default:
+            return "Закрепить туннель \(rawValue). Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера. Пока путь закреплён, сторож не переключает путь."
         }
     }
 }

@@ -410,8 +410,9 @@ private struct VPNHome: View {
 
     private var modeMenu: some View {
         let current = service.settings?.mode
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: current)
         return Menu {
-            ForEach(PathMode.allCases) { m in
+            ForEach(modes) { m in
                 Button {
                     if m == .auto {
                         Task { await service.setMode(.auto) }

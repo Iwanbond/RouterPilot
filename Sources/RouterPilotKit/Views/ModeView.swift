@@ -38,11 +38,12 @@ struct ModeView: View {
     // MARK: Routing (PathMode) — not the watchdog
 
     private func modeCard(_ s: RouterSettings) -> some View {
-        Card(title: "Куда пускать трафик") {
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: s.mode)
+        return Card(title: "Куда пускать трафик") {
             Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через VPN или ручное закрепление пути. Сторож — отдельный блок ниже: он меняет туннель только если текущий недоступен, и только в режимах «Автоматически» и «Всё через VPN».")
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(PathMode.allCases + (s.mode == .awg1 ? [.awg1] : [])) { m in
+                ForEach(modes) { m in
                     modeRow(m, selected: s.mode == m)
                 }
             }
@@ -177,14 +178,14 @@ private struct WatchdogStatusCard: View {
 extension PathMode {
     /// Live state of the tunnel this mode pins, if it pins one.
     func tunnelHint(_ status: RouterStatus?) -> String? {
-        guard let st = status else { return nil }
-        switch self {
-        case .awg0, .awg1:
-            guard let t = st.tunnels.first(where: { $0.id == rawValue }) else { return nil }
-            return t.alive ? "сейчас живой" : "сейчас не отвечает"
-        default:
-            return nil
-        }
+        guard let st = status, isTunnel else { return nil }
+        let targetID: String = {
+            if self == .awg0 { return st.tunnels.first?.id ?? rawValue }
+            if self == .awg1 { return st.tunnels.count > 1 ? st.tunnels[1].id : rawValue }
+            return rawValue
+        }()
+        guard let t = st.tunnels.first(where: { $0.id == targetID }) else { return nil }
+        return t.alive ? "сейчас живой" : "сейчас не отвечает"
     }
 
     /// What the confirmation before switching to this mode warns about.
@@ -197,13 +198,14 @@ extension PathMode {
             return "VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим."
         case .full:
             return "Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Напрямую» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути. (Сторож — отдельная программа: если включён, может сменить живой туннель.)"
-        case .awg1 where dead:
-            return "Запасной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
-        case .awg0 where dead:
-            return "Основной туннель сейчас не отвечает. Зарубежные сайты перестанут открываться, пока он не оживёт или вы не смените режим."
-        case .awg0, .awg1:
-            return "Путь будет закреплён вручную. Это не выключение сторожа: программа может остаться включённой, но путь не переключит. Если этот туннель упадёт, зарубежный интернет пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь."
         default:
+            if isTunnel {
+                let tunnelName = (self == .awg0 ? "Основной туннель" : "Туннель \(rawValue)")
+                if dead {
+                    return "\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим."
+                }
+                return "Путь будет закреплён вручную на туннель \(rawValue). Это не выключение сторожа: программа может остаться включённой, но путь не переключит. Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь."
+            }
             return ""
         }
     }
