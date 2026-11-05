@@ -88,7 +88,7 @@ valid_mac() {
 
 # Tunnel and diag interface names. Anything else is not interpolated.
 valid_ifname() {
-	echo "$1" | grep -qE '^[A-Za-z0-9_]{1,15}$'
+	echo "$1" | grep -qE '^[A-Za-z0-9_.-]{1,15}$'
 }
 
 skip_bad_ifname() {

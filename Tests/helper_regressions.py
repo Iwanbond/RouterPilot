@@ -1057,6 +1057,65 @@ class HelperTests(unittest.TestCase):
         self.assertIn('ok', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
 
+    def test_hyphenated_tunnel_names_accepted_in_helper(self):
+        self.env['TEST_FULL'] = '1'
+        self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
+        (self.root / 'nftables').mkdir(exist_ok=True)
+        (self.root / 'active').write_text('')
+
+        # Create sys-net directory wg-home
+        (self.root / 'sys-net' / 'wg-home').mkdir(parents=True, exist_ok=True)
+
+        priv_key = 'd2ctaG9tZS1wcml2YXRlLWtleS0xMjM0NTY3ODkwMQ=='
+        pub_key = 'd2ctaG9tZS1wdWJsaWMta2V5LTEyMzQ1Njc4OTAxMg=='
+        db = {
+            'network.wg-home.proto': 'wireguard',
+            'network.wg-home.private_key': priv_key,
+            'network.wg-home.addresses': '10.20.0.2/32',
+            'network.wg-home_peer.public_key': pub_key,
+            'network.wg-home_peer.endpoint_host': 'home.example.com',
+            'network.wg-home_peer.endpoint_port': '51820',
+        }
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        # Run health: verify wg-home is listed in tunnels= and wg-home_present=1
+        health_out = self.run_helper('health').stdout
+        tunnels_line = next(line for line in health_out.splitlines() if line.startswith('tunnels='))
+        self.assertIn('wg-home', tunnels_line.split('=')[1].split())
+        self.assertIn('wg-home_present=1\n', health_out)
+
+        # Run set-mode wg-home: verify success, mode=wg-home\n, and /etc/vpnsplit/force contains wg-home
+        set_mode_res = self.run_helper('set-mode', 'wg-home')
+        self.assertIn('mode=wg-home\n', set_mode_res.stdout)
+        self.assertEqual((self.router / 'force').read_text().strip(), 'wg-home')
+
+        # Run export-key wg-home home-backup: verify success and backup .conf file is created
+        export_res = self.run_helper('export-key', 'wg-home', 'home-backup')
+        self.assertIn('home-backup.conf', export_res.stdout)
+        exported_file = self.router / 'secrets' / 'home-backup.conf'
+        self.assertTrue(exported_file.exists())
+        self.assertIn(f'PrivateKey = {priv_key}', exported_file.read_text())
+        self.assertIn('Endpoint = home.example.com:51820', exported_file.read_text())
+
+        # Verify invalid names like wg-home;echo or wg-home) or wg-home 1 are still rejected
+        bad_names = ['wg-home;echo', 'wg-home)', 'wg-home 1']
+        for bad in bad_names:
+            with self.subTest(bad=bad):
+                (self.router / 'force').write_text('wg-home\n')
+                res_mode = self.run_helper('set-mode', bad, ok=False)
+                self.assertIn('mode must be auto, full, a tunnel, wan or direct', res_mode.stderr)
+                self.assertNotIn('mode=', res_mode.stdout)
+                self.assertEqual((self.router / 'force').read_text().strip(), 'wg-home')
+
+                res_export = self.run_helper('export-key', bad, 'home-backup', ok=False)
+                self.assertIn(f'unknown tunnel interface: {bad}', res_export.stderr)
+
+                (self.root / 'active').write_text(bad + '\n')
+                (self.router / 'force').write_text(bad + '\n')
+                h_out = self.run_helper('health').stdout
+                t_line = next(line for line in h_out.splitlines() if line.startswith('tunnels='))
+                self.assertNotIn(bad, t_line)
+
     def test_no_hardcoded_public_resolvers_in_helper(self):
         source = (ROOT / 'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
         helper = source.split('static let text = #"""\n', 1)[1].rsplit('\n"""#', 1)[0]
