@@ -3186,7 +3186,7 @@ set-mode)
 	# Routing policy (not the watchdog program itself):
 	# auto  split tunneling: VPN plus the saved direct list; clears force pin
 	# full  split tunneling off (RU and the saved list via VPN); list files stay; clears force pin
-	# awg0 | wan | direct  path pinned by hand; watchdog will not switch while pinned
+	# <tunnel> | wan | direct  path pinned by hand; watchdog will not switch while pinned
 	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
 	# is still honoured until another mode is picked.)
 	# Failover between tunnels is the separate custom watchdog (failover.sh).
