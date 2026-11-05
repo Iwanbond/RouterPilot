@@ -8,7 +8,7 @@ struct KeysView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
-    @State private var importMode: ImportMode = .apply("awg1")
+    @State private var importMode: ImportMode = .store
     @State private var pending: (config: AWGConfig, name: String)?
     @State private var readError: String?
     @State private var confirmUse: (key: SavedKey, iface: String)?
@@ -24,8 +24,16 @@ struct KeysView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AdaptiveStack {
-                    ForEach(service.status?.tunnels ?? placeholderTunnels) { t in
-                        tunnelCard(t)
+                    let tunnels = service.status?.tunnels ?? []
+                    if tunnels.isEmpty {
+                        Card(title: "Туннели") {
+                            Text(service.status?.tunnelsMissingTitle ?? "Туннели не настроены")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        ForEach(tunnels) { t in
+                            tunnelCard(t)
+                        }
                     }
                 }
 
@@ -69,14 +77,14 @@ struct KeysView: View {
                 switch importMode {
                 case .apply(let iface):
                     ConfirmKeySheet(title: "Поставить эту конфигурацию на \(ifaceName(iface)) туннель?",
-                                    rows: rows(for: p.config, file: p.name), iface: iface, action: "Поставить") {
+                                    rows: rows(for: p.config, file: p.name), isPrimary: isPrimary(iface), action: "Поставить") {
                         let cfg = p.config, name = p.name
                         pending = nil
                         Task { await service.applyKey(cfg, to: iface, originalName: name) }
                     } cancel: { pending = nil }
                 case .store:
                     ConfirmKeySheet(title: "Сохранить конфигурацию на роутере?",
-                                    rows: rows(for: p.config, file: p.name), iface: nil, action: "Сохранить") {
+                                    rows: rows(for: p.config, file: p.name), isPrimary: false, action: "Сохранить") {
                         let cfg = p.config, name = p.name
                         pending = nil
                         Task { await service.saveKeyOnly(cfg, originalName: name) }
@@ -88,7 +96,7 @@ struct KeysView: View {
             if let c = confirmUse {
                 ConfirmKeySheet(title: "Переключить \(ifaceName(c.iface)) туннель на «\(c.key.title)»?",
                                 rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
-                                iface: c.iface, action: "Переключить") {
+                                isPrimary: isPrimary(c.iface), action: "Переключить") {
                     let k = c.key, i = c.iface
                     confirmUse = nil
                     Task { await service.useKey(k, on: i) }
@@ -151,7 +159,7 @@ struct KeysView: View {
 
     private var savedCard: some View {
         Card(title: "Сохранённые конфигурации", trailing: "на роутере, /etc/vpnsplit/secrets") {
-            Text("Любую из них можно поставить на основной или запасной туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
+            Text("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
                 Text(loaded ? "Пока ничего не сохранено." : "Загружаю…").foregroundStyle(.secondary)
@@ -200,7 +208,7 @@ struct KeysView: View {
             HStack(spacing: 6) {
                 Text(k.title).fontWeight(.medium)
                 ForEach(k.activeOn, id: \.self) { i in
-                    Text(i == "awg0" ? "основной" : "запасной")
+                    Text(ifaceName(i))
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Color.green.opacity(0.18), in: Capsule())
@@ -219,10 +227,11 @@ struct KeysView: View {
 
     @ViewBuilder
     private func keyActions(_ k: SavedKey) -> some View {
-        Button("→ основной") { confirmUse = (k, "awg0") }
-            .disabled(k.activeOn.contains("awg0"))
-        Button("→ запасной") { confirmUse = (k, "awg1") }
-            .disabled(k.activeOn.contains("awg1"))
+        let tunnels = service.status?.tunnels ?? []
+        ForEach(tunnels) { t in
+            Button("→ \(t.role.lowercased())") { confirmUse = (k, t.id) }
+                .disabled(k.activeOn.contains(t.id))
+        }
         Button {
             confirmDelete = k
         } label: {
@@ -234,6 +243,11 @@ struct KeysView: View {
     }
 
     // MARK: Helpers
+
+    private func isPrimary(_ iface: String?) -> Bool {
+        guard let iface else { return false }
+        return service.status?.tunnels.first?.id == iface
+    }
 
     private func readConfig(_ url: URL) {
         readError = nil
@@ -261,7 +275,12 @@ struct KeysView: View {
         ]
     }
 
-    private func ifaceName(_ i: String) -> String { i == "awg0" ? "основной" : "запасной" }
+    private func ifaceName(_ i: String) -> String {
+        if let t = service.status?.tunnels.first(where: { $0.id == i }) {
+            return t.role.lowercased()
+        }
+        return i
+    }
 
     private func row(_ k: String, _ v: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
@@ -271,21 +290,24 @@ struct KeysView: View {
         }
         .font(.callout)
     }
-
-    private var placeholderTunnels: [TunnelStatus] {
-        [("awg0", "Основной"), ("awg1", "Запасной")].map {
-            TunnelStatus(id: $0.0, role: $0.1, present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
-        }
-    }
 }
 
 struct ConfirmKeySheet: View {
     let title: String
     let rows: [(String, String)]
-    let iface: String?
+    let isPrimary: Bool
     let action: String
     let confirm: () -> Void
     let cancel: () -> Void
+
+    init(title: String, rows: [(String, String)], isPrimary: Bool = false, action: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
+        self.title = title
+        self.rows = rows
+        self.isPrimary = isPrimary
+        self.action = action
+        self.confirm = confirm
+        self.cancel = cancel
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -298,7 +320,7 @@ struct ConfirmKeySheet: View {
                     }
                 }
             }
-            if iface == "awg0" {
+            if isPrimary {
                 Label("Основной туннель перезапустится, интернет пропадёт на несколько секунд.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
             }
