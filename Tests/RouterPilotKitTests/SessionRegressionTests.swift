@@ -1762,6 +1762,46 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testPinPresentedFailsAndRestoresOldPinWhenApprovalWriteFails() {
+        let host = "pin-approval-fail-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.forgetHostKey(for: host)
+        }
+        let oldKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOldPinMustStay11111111111111"
+        let newKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINewPinMustNotReplace222222222"
+        XCTAssertTrue(Keychain.savePinnedHostKey(oldKey, for: host))
+        XCTAssertTrue(Keychain.setHostKeyApproved(true, for: host))
+        _ = SSHSessionPool.recordPresentedHostKey(newKey, host: host)
+
+        Keychain.secItemUpdateOverride = { query, update in
+            let nsDict = query as NSDictionary
+            if let service = nsDict[kSecAttrService as String] as? String,
+               service == Keychain.hostKeyApprovedService || service.contains("host-key-approved") || service.contains("hostKeyApproved") {
+                return errSecAuthFailed
+            }
+            return MockKeychainStorage.shared.secItemUpdate(query, update)
+        }
+        Keychain.secItemAddOverride = { dict in
+            let nsDict = dict as NSDictionary
+            if let service = nsDict[kSecAttrService as String] as? String,
+               service == Keychain.hostKeyApprovedService || service.contains("host-key-approved") || service.contains("hostKeyApproved") {
+                return errSecAuthFailed
+            }
+            return MockKeychainStorage.shared.secItemAdd(dict)
+        }
+
+        XCTAssertFalse(SSHSessionPool.pinPresented(host: host))
+        XCTAssertEqual(Keychain.pinnedHostKey(for: host), oldKey)
+
+        let service = RouterService()
+        service.recordPresentedHostKey(newKey, for: host)
+        service.trustPresentedHostKey(for: host)
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(Keychain.pinnedHostKey(for: host), oldKey)
+    }
+
+    @MainActor
     func testProbeHostKeyDropsSessionsBeforeTheHandshake() async {
         let service = RouterService()
         let host = "probe-drop-\(UUID().uuidString).invalid"

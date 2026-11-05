@@ -141,13 +141,17 @@ public enum Keychain {
         return val == "true"
     }
 
-    public static func setHostKeyApproved(_ approved: Bool, for host: String) {
+    @discardableResult
+    public static func setHostKeyApproved(_ approved: Bool, for host: String) -> Bool {
+        let ok: Bool
         if approved {
-            set("true", service: hostKeyApprovedService, account: host)
+            ok = set("true", service: hostKeyApprovedService, account: host)
         } else {
             remove(service: hostKeyApprovedService, account: host)
+            ok = true
         }
         UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+        return ok
     }
 
     public static func forgetHostKey(for host: String) {
