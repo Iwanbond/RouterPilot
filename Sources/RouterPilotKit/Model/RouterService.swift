@@ -1370,7 +1370,7 @@ public final class RouterService {
 
     func saveDNS(ru: [String], global: [String]) async {
         let body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
-        _ = await busy("DNS: российские \(ru.count), глобальные \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
+        _ = await busy("DNS: через провайдера \(ru.count), через туннель \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
             _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
             await loadDNS()
             await refresh()

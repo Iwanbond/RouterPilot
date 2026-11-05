@@ -21,7 +21,7 @@ struct DNSView: View {
     }
 }
 
-/// Upstream resolvers: Russian zones go to the RU list through the ISP,
+/// Upstream resolvers: direct zones go to the provider list through the ISP,
 /// everything else to the global list through the tunnel.
 private struct DNSCard: View {
     @Environment(RouterService.self) private var service
@@ -33,17 +33,17 @@ private struct DNSCard: View {
     @State private var seeded = false
 
     var body: some View {
-        Card(title: "DNS-серверы", trailing: service.dns.map { $0.mode == "direct" ? "сейчас: всё через российские" : "сейчас: раздельно" }) {
+        Card(title: "DNS-серверы", trailing: service.dns.map { $0.mode == "direct" ? "сейчас: всё через провайдера" : "сейчас: раздельно" }) {
             if service.dns == nil {
                 HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
-                    list(title: "Российские зоны (.ru, .su, .рф) — напрямую через провайдера",
+                    list(title: "Прямые зоны (.ru, .su, .рф) — напрямую через провайдера",
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
                     list(title: "Остальные имена — через туннель, параллельно несколько служб",
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
-                Text("Несколько адресов в каждом списке — страховка: если один резолвер умрёт, остальные ответят, и программа-сторож не примет это за мёртвый VPN. Когда оба туннеля лежат, все имена временно идут через российский список.")
+                Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
                     .font(.caption).foregroundStyle(.secondary)
                 ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
                     Button("Отменить") { seed() }.disabled(!dirty)

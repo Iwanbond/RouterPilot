@@ -97,7 +97,7 @@ final class ModelRegressionTests: XCTestCase {
         let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: split, modeApply: .none),
-            "через VPN, кроме сайтов РФ, почты и списка „Напрямую“"
+            "через VPN, кроме прямого доступа, почты и списка „Напрямую“"
         )
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
         XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")

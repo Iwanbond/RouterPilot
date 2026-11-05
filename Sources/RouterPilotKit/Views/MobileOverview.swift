@@ -110,7 +110,7 @@ struct MobileOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
-            InfoRow("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
+            InfoRow("Прямой доступ", ru.isEmpty ? "—" : "через провайдера")
             VStack(alignment: .leading, spacing: 2) {
                 Text("Остальное").foregroundStyle(.secondary)
                 Text(global.isEmpty ? "—" : global.joined(separator: ", "))

@@ -85,7 +85,7 @@ struct DesktopOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
-            InfoRow("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
+            InfoRow("Прямой доступ", ru.isEmpty ? "—" : "через провайдера")
             InfoRow("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
             Button("DNS и блокировка рекламы…") { page = .dns }
                 .buttonStyle(.link).font(.callout)
