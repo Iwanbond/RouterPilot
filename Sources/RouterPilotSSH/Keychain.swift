@@ -99,10 +99,30 @@ public enum Keychain {
             ?? SecItemUpdate(query as CFDictionary, update)
         if status == errSecSuccess {
             UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
+            #endif
             return true
         }
+
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed {
+            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+        }
+        #endif
+
         // Anything other than "not there yet" must not delete the current pin.
-        guard status == errSecItemNotFound else { return false }
+        guard status == errSecItemNotFound else {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+            #else
+            return false
+            #endif
+        }
 
         var add = query
         add[kSecValueData as String] = data
@@ -111,16 +131,18 @@ public enum Keychain {
             ?? SecItemAdd(add as CFDictionary, nil)
         if addStatus == errSecSuccess {
             UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
+            #endif
             return true
         }
         #if targetEnvironment(simulator)
-        if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable || addStatus == errSecAuthFailed {
-            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
-            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
-            return true
-        }
-        #endif
+        UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+        UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+        return true
+        #else
         return false
+        #endif
     }
 
     public static func deletePinnedHostKey(for host: String) {
@@ -181,9 +203,6 @@ public enum Keychain {
         }
 
         #if targetEnvironment(simulator)
-        if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed || status == errSecItemNotFound {
-            return UserDefaults.standard.string(forKey: fallbackKey(service: service, account: account))
-        }
         return UserDefaults.standard.string(forKey: fallbackKey(service: service, account: account))
         #else
         return nil
@@ -206,6 +225,13 @@ public enum Keychain {
             return true
         }
 
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed {
+            UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
+            return true
+        }
+        #endif
+
         _ = secItemDeleteOverride?(query as CFDictionary)
             ?? SecItemDelete(query as CFDictionary)
 
@@ -222,13 +248,11 @@ public enum Keychain {
         }
 
         #if targetEnvironment(simulator)
-        if addStatus == errSecMissingEntitlement || addStatus == errSecNotAvailable || addStatus == errSecAuthFailed {
-            UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
-            return true
-        }
-        #endif
-
+        UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
+        return true
+        #else
         return false
+        #endif
     }
 
     public static func remove(service: String, account: String) {
