@@ -3262,14 +3262,26 @@ set-mode)
 	if [ "$m" = "full" ] && command -v uci >/dev/null 2>&1; then
 		GLOBAL_DNS=""
 		[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns "$target_state")
 		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
-		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
-		for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server="$ns" 2>/dev/null || true; done
-		uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || true
-		uci set dhcp.@dnsmasq[0].strictorder='0' 2>/dev/null || true
-		uci commit dhcp 2>/dev/null || true
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-		[ -d /etc/dnsmasq.d ] && echo "full" > /tmp/vpnsplit.dns-mode
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(wan_dns)
+		if [ -n "$GLOBAL_DNS" ]; then
+			uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+			for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server="$ns" 2>/dev/null || true; done
+			uci set dhcp.@dnsmasq[0].noresolv='1' 2>/dev/null || true
+			uci set dhcp.@dnsmasq[0].strictorder='0' 2>/dev/null || true
+			uci commit dhcp 2>/dev/null || true
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+			[ -d /etc/dnsmasq.d ] && echo "full" > /tmp/vpnsplit.dns-mode
+		else
+			_existing=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null)
+			if [ -z "$_existing" ]; then
+				uci -q set dhcp.@dnsmasq[0].noresolv='0' 2>/dev/null || true
+				uci commit dhcp 2>/dev/null || true
+			fi
+			/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+			[ -d /etc/dnsmasq.d ] && echo "full" > /tmp/vpnsplit.dns-mode
+		fi
 	elif [ -x /etc/vpnsplit/dns-mode.sh ]; then
 		case "$target_state" in
 			wan|direct) /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true ;;

@@ -43,16 +43,28 @@ if name == 'uci':
     args=[x for x in args if x!='-q']; dbfile=root/'uci.json'; db=json.loads(dbfile.read_text())
     if args[0]=='get':
         if args[1] not in db: sys.exit(1)
-        print(db[args[1]])
+        val=db[args[1]]
+        if isinstance(val,list): print(' '.join(str(x) for x in val))
+        else: print(val)
     elif args[0]=='set':
         key,val=args[1].split('=',1); db[key]=val; dbfile.write_text(json.dumps(db))
+    elif args[0]=='add_list':
+        key,val=args[1].split('=',1)
+        cur=db.get(key)
+        if isinstance(cur,list): cur.append(val)
+        elif cur is not None: db[key]=[cur,val]
+        else: db[key]=[val]
+        dbfile.write_text(json.dumps(db))
     elif args[0]=='delete': db.pop(args[1],None); dbfile.write_text(json.dumps(db))
     elif args[0]=='export': print(json.dumps(db))
     elif args[0]=='show':
         prefix=(args[1]+'.') if len(args)>1 else ''
         for k,v in db.items():
             if not prefix or k.startswith(prefix) or k==args[1]:
-                print(f"{k}='{v}'")
+                if isinstance(v,list):
+                    for item in v: print(f"{k}='{item}'")
+                else:
+                    print(f"{k}='{v}'")
 elif name=='ifstatus':
     f=root/'ifstatus.json'
     if f.exists():
@@ -162,7 +174,7 @@ class HelperTests(unittest.TestCase):
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
-        for name in ('cron','system','vpnfailover'):
+        for name in ('cron','system','vpnfailover','dnsmasq'):
             p=services/name
             if name == 'cron':
                 p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
@@ -307,6 +319,43 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(config.exists())
         self.assertTrue((self.root/'full-chain').exists())
         self.assertFalse((self.router/'force').exists())
+
+    def test_full_mode_preserves_usable_dns_when_no_global_dns(self):
+        # 1. When dns.conf and tunnel configs have no DNS, verify fallback to wan_dns.
+        self.setup_full()
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.router / 'dns.conf').unlink(missing_ok=True)
+        res = self.run_helper('set-mode', 'full')
+        self.assertIn('mode=full', res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('dhcp.@dnsmasq[0].server'), ['195.208.4.1'])
+        self.assertEqual(db.get('dhcp.@dnsmasq[0].noresolv'), '1')
+
+        # 2. When no DNS anywhere but existing dhcp.@dnsmasq[0].server exists, verify it is NOT deleted.
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['dhcp.@dnsmasq[0].server'] = ['1.1.1.1']
+        db['dhcp.@dnsmasq[0].noresolv'] = '1'
+        db.pop('network.wan.dns', None)
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        res = self.run_helper('set-mode', 'full')
+        self.assertIn('mode=full', res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('dhcp.@dnsmasq[0].server'), ['1.1.1.1'])
+
+        # 3. When no DNS anywhere and server is empty, verify noresolv is not '1'.
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
+        db = json.loads((self.root / 'uci.json').read_text())
+        db.pop('dhcp.@dnsmasq[0].server', None)
+        db['dhcp.@dnsmasq[0].noresolv'] = '1'
+        db.pop('network.wan.dns', None)
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        res = self.run_helper('set-mode', 'full')
+        self.assertIn('mode=full', res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotEqual(db.get('dhcp.@dnsmasq[0].noresolv'), '1')
+        self.assertEqual(db.get('dhcp.@dnsmasq[0].noresolv'), '0')
+        self.assertNotIn('dhcp.@dnsmasq[0].server', db)
 
     def config(self,endpoint='vpn.example:443',extra=''):
         path=self.router/'secrets'/'test.conf'
