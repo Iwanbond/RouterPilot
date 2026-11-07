@@ -328,6 +328,10 @@ public final class RouterService {
             lastRefresh = cache.times["status"]
             statusFromCache = true
         }
+        if let t = cache["iface-list"], let data = t.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
+            status?.interfaces = decoded
+        }
         if let t = cache["devices"] {
             let at = cache.times["devices"] ?? Date()
             devices = LANDevice.parse(t, at: at)
@@ -1001,6 +1005,9 @@ public final class RouterService {
                 note(.info, "Связь с роутером есть", "")
             }
             connection = .connected
+            if status != nil {
+                await loadInterfaces()
+            }
             pollFailures = 0
             healthFailures = 0
             if linkNote == Self.unreachableNote { linkNote = nil }
@@ -2126,6 +2133,89 @@ public final class RouterService {
         await loadSettings(force: true)
         guard generation == sessionID else { return }
         await loadLeases()
+    }
+
+    // MARK: - Interface Passwords
+
+    @discardableResult
+    public func saveInterfacePassword(_ password: String, interface: String) -> Bool {
+        guard !host.isEmpty else { return false }
+        return Keychain.saveInterfacePassword(password, host: host, interface: interface)
+    }
+
+    public func interfacePassword(interface: String) -> String? {
+        guard !host.isEmpty else { return nil }
+        return Keychain.interfacePassword(host: host, interface: interface)
+    }
+
+    public func interfacePassword(_ interface: String) -> String? {
+        interfacePassword(interface: interface)
+    }
+
+    public func removeInterfacePassword(interface: String) {
+        guard !host.isEmpty else { return }
+        Keychain.removeInterfacePassword(host: host, interface: interface)
+    }
+
+    public func removeInterfacePassword(_ interface: String) {
+        removeInterfacePassword(interface: interface)
+    }
+
+    // MARK: - Network Interfaces
+
+    public func loadInterfaces() async {
+        guard let out = try? await ssh.helper("iface-list") else { return }
+        guard let data = out.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) else {
+            return
+        }
+        status?.interfaces = decoded
+        remember("iface-list", out)
+    }
+
+    @discardableResult
+    public func ifaceUp(_ name: String) async -> Bool {
+        let ok = await guarded(["network"], "Подъём интерфейса \(name)", "Поднимаю интерфейс \(name)…") {
+            _ = try await ssh.helper(["iface-up", name])
+        }
+        await loadInterfaces()
+        await refresh()
+        return ok
+    }
+
+    @discardableResult
+    public func ifaceDown(_ name: String) async -> Bool {
+        let ok = await guarded(["network"], "Остановка интерфейса \(name)", "Останавливаю интерфейс \(name)…") {
+            _ = try await ssh.helper(["iface-down", name])
+        }
+        await loadInterfaces()
+        await refresh()
+        return ok
+    }
+
+    @discardableResult
+    public func ifaceDelete(_ name: String) async -> Bool {
+        let ok = await guarded(["network", "firewall"], "Удаление интерфейса \(name)", "Удаляю интерфейс \(name)…") {
+            _ = try await ssh.helper(["iface-delete", name])
+        }
+        removeInterfacePassword(interface: name)
+        await loadInterfaces()
+        await refresh()
+        return ok
+    }
+
+    @discardableResult
+    public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
+        let stdinText = params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined(separator: "\n") + "\n"
+        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
+            _ = try await ssh.helper(["iface-set", name], stdin: Data(stdinText.utf8))
+        }
+        if let pw = params["password"], !pw.isEmpty {
+            saveInterfacePassword(pw, interface: name)
+        }
+        await loadInterfaces()
+        await refresh()
+        return ok
     }
 
     // MARK: Helpers

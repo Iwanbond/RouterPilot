@@ -1,9 +1,10 @@
 import Foundation
+import CryptoKit
 
 /// The same LF/CRLF, ASCII-key grammar is enforced by parse_awg on the router.
 /// Preserve the original portable file (sections, comments and other options);
 /// the helper snapshots and validates consumed fields before applying them.
-struct AWGConfig {
+public struct AWGConfig {
     static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
     private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey", "HeaderProtectionKey"]
     private static let numberFields: Set<String> = [
@@ -148,5 +149,16 @@ struct AWGConfig {
             func alnum(_ c: UInt8) -> Bool { (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) }
             return !b.isEmpty && b.count <= 63 && alnum(b[0]) && alnum(b[b.count - 1]) && b.allSatisfy { alnum($0) || $0 == 45 }
         }
+    }
+
+    public static func derivePublicKey(fromPrivateKeyBase64 privateKey: String) -> String? {
+        let trimmed = privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
+            return nil
+        }
+        guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data) else {
+            return nil
+        }
+        return key.publicKey.rawRepresentation.base64EncodedString()
     }
 }

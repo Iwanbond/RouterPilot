@@ -2367,4 +2367,147 @@ final class SessionRegressionTests: XCTestCase {
         await pending.value
         XCTAssertTrue(service.deviceInfo.isEmpty)
     }
+
+    @MainActor
+    func testInterfacePasswordKeychainStorage() {
+        let host1 = "192.168.1.1"
+        let host2 = "192.168.2.1"
+        let iface1 = "wan"
+        let iface2 = "wan6"
+
+        // Clean initial state
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface1))
+
+        // Save password
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan_1", host: host1, interface: iface1))
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface1), "secret_wan_1")
+
+        // Isolation across interfaces and hosts
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface2))
+        XCTAssertNil(Keychain.interfacePassword(host: host2, interface: iface1))
+
+        // Save password on different interface and host
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan_2", host: host2, interface: iface1))
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan6_1", host: host1, interface: iface2))
+        XCTAssertEqual(Keychain.interfacePassword(host: host2, interface: iface1), "secret_wan_2")
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface2), "secret_wan6_1")
+
+        // Overwrite password
+        XCTAssertTrue(Keychain.saveInterfacePassword("new_secret_wan_1", host: host1, interface: iface1))
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface1), "new_secret_wan_1")
+
+        // Remove password
+        Keychain.removeInterfacePassword(host: host1, interface: iface1)
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface1))
+        // Others remain intact
+        XCTAssertEqual(Keychain.interfacePassword(host: host2, interface: iface1), "secret_wan_2")
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface2), "secret_wan6_1")
+
+        // RouterService wrappers
+        let service = RouterService()
+        service.host = host1
+        XCTAssertNil(service.interfacePassword(interface: iface1))
+        XCTAssertTrue(service.saveInterfacePassword("service_pw", interface: iface1))
+        XCTAssertEqual(service.interfacePassword(interface: iface1), "service_pw")
+        XCTAssertEqual(service.interfacePassword(iface1), "service_pw")
+        service.removeInterfacePassword(interface: iface1)
+        XCTAssertNil(service.interfacePassword(interface: iface1))
+        XCTAssertNil(service.interfacePassword(iface1))
+    }
+
+    @MainActor
+    func testInterfaceMutationsAndRefresh() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("mode=auto\nstate=wan\n")
+
+        let ifaceListJSON = """
+        [
+          {
+            "name": "wan",
+            "device": "eth0",
+            "isUp": true,
+            "proto": "pppoe",
+            "ipAddress": "198.51.100.2",
+            "protection": { "canDelete": false, "canDown": true, "isDefaultGateway": true }
+          },
+          {
+            "name": "lan",
+            "device": "br-lan",
+            "isUp": true,
+            "proto": "static",
+            "ipAddress": "192.168.1.1",
+            "protection": { "canDelete": false, "canDown": false, "isActiveSession": true }
+          }
+        ]
+        """
+
+        var executedCommands: [(command: String, stdin: String)] = []
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: ifaceListJSON, err: "")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Test loadInterfaces directly
+        await service.loadInterfaces()
+        XCTAssertEqual(service.status?.interfaces.count, 2)
+        XCTAssertEqual(service.status?.interfaces.first?.name, "wan")
+        XCTAssertEqual(service.status?.interfaces.first?.proto, "pppoe")
+        XCTAssertEqual(service.status?.interfaces.first?.ipAddress, "198.51.100.2")
+
+        // Test refresh() calls loadInterfaces()
+        service.status?.interfaces = []
+        await service.refresh()
+        XCTAssertEqual(service.status?.interfaces.count, 2)
+
+        // Test ifaceUp
+        executedCommands.removeAll()
+        let upResult = await service.ifaceUp("wan")
+        XCTAssertTrue(upResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-up wan") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") })
+
+        // Test ifaceDown
+        executedCommands.removeAll()
+        let downResult = await service.ifaceDown("wan")
+        XCTAssertTrue(downResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-down wan") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") })
+
+        // Test ifaceSet with password
+        executedCommands.removeAll()
+        let setResult = await service.ifaceSet("wan", params: [
+            "proto": "pppoe",
+            "username": "alice",
+            "password": "alice-pppoe-secret"
+        ])
+        XCTAssertTrue(setResult)
+        XCTAssertTrue(executedCommands.contains { entry in
+            entry.command.contains("iface-set wan") &&
+            entry.stdin.contains("password=alice-pppoe-secret") &&
+            entry.stdin.contains("proto=pppoe") &&
+            entry.stdin.contains("username=alice")
+        })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") && $0.command.contains("firewall") })
+        // Password saved in Keychain
+        XCTAssertEqual(service.interfacePassword(interface: "wan"), "alice-pppoe-secret")
+
+        // Test ifaceDelete
+        executedCommands.removeAll()
+        let deleteResult = await service.ifaceDelete("wan")
+        XCTAssertTrue(deleteResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-delete wan") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") && $0.command.contains("firewall") })
+        // Password removed from Keychain on delete
+        XCTAssertNil(service.interfacePassword(interface: "wan"))
+    }
 }

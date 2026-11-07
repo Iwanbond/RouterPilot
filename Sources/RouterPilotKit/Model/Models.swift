@@ -778,6 +778,16 @@ public struct InterfaceProtection: Codable, Sendable, Equatable {
         self.canDelete = canDelete
         self.reasons = reasons
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isActiveSession = (try? container.decode(Bool.self, forKey: .isActiveSession)) ?? false
+        self.isDefaultGateway = (try? container.decode(Bool.self, forKey: .isDefaultGateway)) ?? false
+        self.isSystemCore = (try? container.decode(Bool.self, forKey: .isSystemCore)) ?? false
+        self.canDown = (try? container.decode(Bool.self, forKey: .canDown)) ?? true
+        self.canDelete = (try? container.decode(Bool.self, forKey: .canDelete)) ?? true
+        self.reasons = (try? container.decode([ProtectionReason].self, forKey: .reasons)) ?? []
+    }
 }
 
 public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
@@ -812,6 +822,24 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.txBytes = txBytes
         self.uptime = uptime
         self.protection = protection
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.device = try? container.decodeIfPresent(String.self, forKey: .device)
+        self.isUp = (try? container.decode(Bool.self, forKey: .isUp)) ?? true
+        self.proto = (try? container.decode(String.self, forKey: .proto)) ?? "dhcp"
+        self.ipAddress = try? container.decodeIfPresent(String.self, forKey: .ipAddress)
+        self.netmask = try? container.decodeIfPresent(String.self, forKey: .netmask)
+        self.gateway = try? container.decodeIfPresent(String.self, forKey: .gateway)
+        self.dnsServers = (try? container.decode([String].self, forKey: .dnsServers)) ?? []
+        self.zone = try? container.decodeIfPresent(String.self, forKey: .zone)
+        self.isVPN = (try? container.decode(Bool.self, forKey: .isVPN)) ?? false
+        self.rxBytes = try? container.decodeIfPresent(UInt64.self, forKey: .rxBytes)
+        self.txBytes = try? container.decodeIfPresent(UInt64.self, forKey: .txBytes)
+        self.uptime = try? container.decodeIfPresent(TimeInterval.self, forKey: .uptime)
+        self.protection = (try? container.decode(InterfaceProtection.self, forKey: .protection)) ?? InterfaceProtection()
     }
 
     public var kind: InterfaceKind {

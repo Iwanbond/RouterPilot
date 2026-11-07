@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import XCTest
 @testable import RouterPilotKit
 @testable import RouterPilotSSH
@@ -535,6 +536,38 @@ final class ModelRegressionTests: XCTestCase {
         )
         XCTAssertEqual(emptyCfg.paramsSummary, "")
         XCTAssertEqual(emptyCfg.keysSummary, "нет ключей")
+    }
+
+    func testAWGConfigCurve25519PublicKeyDerivation() {
+        let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
+        let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+
+        let derived = AWGConfig.derivePublicKey(fromPrivateKeyBase64: privBase64)
+        XCTAssertEqual(derived, expectedPubBase64)
+
+        // With leading/trailing whitespace and newlines
+        let derivedSpaced = AWGConfig.derivePublicKey(fromPrivateKeyBase64: " \n\(privBase64)\r\n ")
+        XCTAssertEqual(derivedSpaced, expectedPubBase64)
+
+        // Dynamic key generation matches Curve25519.KeyAgreement.PrivateKey
+        let key = Curve25519.KeyAgreement.PrivateKey()
+        let dynPriv = key.rawRepresentation.base64EncodedString()
+        let dynPub = key.publicKey.rawRepresentation.base64EncodedString()
+        XCTAssertEqual(AWGConfig.derivePublicKey(fromPrivateKeyBase64: dynPriv), dynPub)
+
+        // Invalid / non-32-byte keys return nil
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: ""))
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "not-base64!"))
+        // 16 bytes decoded
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "AQIDBAUGBwgJCgsMDQ4PEA=="))
+        // 31 bytes decoded
+        let data31 = Data(repeating: 1, count: 31).base64EncodedString()
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: data31))
+        // 33 bytes decoded
+        let data33 = Data(repeating: 1, count: 33).base64EncodedString()
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: data33))
+        // Non-base64 string
+        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "$(reboot)"))
     }
 
     func testWiFiValidatorSpecialCharactersAndNewlines() {

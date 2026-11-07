@@ -66,7 +66,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 ### Source files: what each one owns
 **RouterPilotSSH**
 - `SSHSessionPool.swift`: in-process SSH client. One authenticated connection per host+password, separate "lanes" (main/stats/…) so a slow health read doesn't block stats, a session channel per command. Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints) and `drop(host:)` / `dropAll()`.
-- `Keychain.swift`: Keychain storage for router passwords, pinned host keys and approval verdicts. `savePinnedHostKey` returns a Bool and keeps the old pin on failure. UserDefaults fallback is simulator-only. Has test overrides `secItem*Override`.
+- `Keychain.swift`: Keychain storage for router passwords, interface credentials (PPPoE), pinned host keys and approval verdicts. `savePinnedHostKey` returns a Bool and keeps the old pin on failure. UserDefaults fallback is simulator-only. Has test overrides `secItem*Override`.
 
 **RouterPilotKit/SSH**
 - `SSHClient.swift`: thin wrapper over the pool. `run()` retries transient failures once, `helper(args…)` runs `PILOT_CLIENT=mac|ios sh /etc/vpnsplit/pilot.sh <args>` with each arg shell-quoted (`quote`), and `SSHResult` / `SSHError`. `commandRunner` is the test hook.
@@ -79,6 +79,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
   - polling (`startPolling`, `pollHealth`, `refresh`, `mergeHealth`);
   - probe streaks and alerts (`noteProbeStreaks`, `updateLinkNote`, `deliverAlerts` → `LocalAlerts`);
   - live stats and charts (`sampleStats` → `rates`/`RatePoint`, `chartSegment`), `loadUsage`;
+  - network interface operations (`loadInterfaces`, `ifaceUp`, `ifaceDown`, `ifaceDelete`, `ifaceSet`, interface credentials);
   - every mutating action (`setMode` + `modeArgument`, `applyKey`/`useKey`/`deleteKey`, `saveDNS`, `saveWiFi`, limits, blocks, leases, adblock, LEDs, reboot schedule, backup, diag);
   - safe-apply rollback (`setPending`/`confirmPending`/`revertPending`);
   - `RouterCache` and `publishWidgetSnapshot`.
@@ -99,7 +100,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `DeviceLimits.swift`: per-device speed, daily time and schedule (`ctl-list` / `ctl-set`).
 - `ScheduleClock.swift`: timezone semantics for schedules (phone wall-clock + IANA zone) and legacy-rule migration.
 - `WiFiAir.swift`: parser for `wifi-air` (channels, utilisation, neighbours) and recommendations.
-- `AWGConfig.swift`: AmneziaWG `.conf` parse/preserve. Same grammar as `parse_awg` in the helper.
+- `AWGConfig.swift`: AmneziaWG `.conf` parse/preserve. Same grammar as `parse_awg` in the helper. Curve25519 public key derivation (`derivePublicKey`).
 - `ExitCountry.swift`: exit-IP → country. The app calls a geo-IP service itself and caches per address.
 - `AppBuildInfo.swift`: build/version info.
 
