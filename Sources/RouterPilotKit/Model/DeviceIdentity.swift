@@ -29,8 +29,9 @@ struct DeviceInfo: Equatable {
         var hook = false
         for line in text.split(whereSeparator: \.isNewline) {
             if line.hasPrefix("vendor_hook=") { hook = line.hasSuffix("=1"); continue }
-            let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-            guard f.count >= 9, f[0].count == 17 else { continue }
+            var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 8, (f[0].count == 17 || f[0].hasPrefix("ip:")) else { continue }
+            if f.count < 9 { f += Array(repeating: "", count: 9 - f.count) }
             let mac = f[0].lowercased()
             out[mac] = DeviceInfo(mac: mac, model: f[1], name: f[2],
                                   services: Set(f[3].split(separator: ",").map(String.init)),
@@ -135,7 +136,10 @@ struct DeviceIdentity: Equatable {
 
     static func resolve(_ device: LANDevice, info: DeviceInfo?) -> DeviceIdentity {
         var id = DeviceIdentity()
-        let host = device.hostname
+        let names = [device.hostname, device.staticName, device.mdnsName, device.alias, info?.name ?? ""]
+            .filter { !$0.isEmpty && $0 != "*" }
+        let nameGuessed = names.lazy.compactMap { Self.fromHostname($0) }.first
+        let isNamedAppleMobile = nameGuessed?.maker == "Apple" && (nameGuessed?.kind == .phone || nameGuessed?.kind == .tablet)
         let services = info?.services ?? []
 
         func set(_ kind: DeviceKind, _ source: Source, symbol: String? = nil) {
@@ -150,8 +154,10 @@ struct DeviceIdentity: Equatable {
             if !n.isEmpty { id.announcedName = n }
         }
 
-        // 1. Apple product id: exact model and kind.
-        if let code = info?.model, let apple = AppleModels.lookup(code) {
+        // 1. Apple product id: exact model and kind (never put a desktop/Mac
+        // model onto a device whose name explicitly says iPhone or iPad).
+        if let code = info?.model, let apple = AppleModels.lookup(code),
+           !(isNamedAppleMobile && apple.kind != .phone && apple.kind != .tablet) {
             id.manufacturer = "Apple"
             id.model = apple.name
             id.modelCode = apple.code
@@ -168,12 +174,28 @@ struct DeviceIdentity: Equatable {
             if services.contains("androidtvremote2") { set(.tv, .mdns); id.model = id.model ?? "Android TV" }
             if services.contains("apple-mobdev2") || services.contains("remotepairing") {
                 id.manufacturer = "Apple"
-                let tablet = host.localizedCaseInsensitiveContains("ipad")
+                let tablet = names.contains { $0.localizedCaseInsensitiveContains("ipad") || $0.localizedCaseInsensitiveContains("айпад") }
                 set(tablet ? .tablet : .phone, .mdns, symbol: tablet ? "ipad" : "iphone")
                 id.model = id.model ?? (tablet ? "iPad" : "iPhone")
             }
             if !services.isDisjoint(with: ["ipp", "ipps", "printer", "pdl-datastream"]) { set(.printer, .mdns) }
             if services.contains("aqara") { set(.hub, .mdns); id.manufacturer = id.manufacturer ?? "Aqara" }
+            if services.contains("miio") {
+                id.manufacturer = id.manufacturer ?? "Xiaomi"
+                if let k = Self.fromHostname(info.model) ?? Self.fromHostname(info.name) {
+                    set(k.kind, .mdns, symbol: k.symbol)
+                    if let maker = k.maker { id.manufacturer = maker }
+                } else {
+                    set(.smartHome, .mdns)
+                }
+            }
+            if services.contains("esphomelib") {
+                set(.smartHome, .mdns)
+                id.manufacturer = id.manufacturer ?? "ESPHome"
+            }
+            if services.contains("matter") {
+                set(.smartHome, .mdns)
+            }
             if !services.isDisjoint(with: ["spotify-connect", "sonos"]) { set(.speaker, .mdns) }
             if services.contains("raop"), !services.contains("companion-link") { set(.speaker, .mdns) }
             if services.contains("adisk") { set(.storage, .mdns) }
@@ -204,11 +226,26 @@ struct DeviceIdentity: Equatable {
             }
         }
 
-        // 5. The name it asked DHCP for.
-        if let k = Self.fromHostname(host) {
-            set(k.kind, .hostname, symbol: k.symbol)
-            if id.manufacturer == nil { id.manufacturer = k.maker }
-            if id.model == nil, let m = Self.modelFromHostname(host) { id.model = m }
+        // 5. The name from DHCP, static reservation, mDNS or user alias.
+        for candidate in names {
+            if let k = Self.fromHostname(candidate) {
+                set(k.kind, .hostname, symbol: k.symbol)
+                if id.manufacturer == nil { id.manufacturer = k.maker }
+                if id.model == nil, let m = Self.modelFromHostname(candidate) { id.model = m }
+                break
+            }
+        }
+        if id.model == nil {
+            for candidate in names {
+                if let m = Self.modelFromHostname(candidate) { id.model = m; break }
+            }
+        }
+        if id.manufacturer == "Apple", id.model == nil {
+            switch id.kind {
+            case .phone: id.model = "iPhone"; id.symbol = "iphone"
+            case .tablet: id.model = "iPad"; id.symbol = "ipad"
+            default: break
+            }
         }
 
         // 6. Maker of the network card; private addresses tell nothing.
@@ -250,19 +287,22 @@ struct DeviceIdentity: Equatable {
     ]
 
     private static let hostRules: [(pattern: String, kind: DeviceKind, symbol: String?, maker: String?)] = [
-        (#"^iphone"#, .phone, "iphone", "Apple"), (#"^ipad"#, .tablet, "ipad", "Apple"),
-        (#"^macbook"#, .laptop, "laptopcomputer", "Apple"), (#"^imac"#, .desktop, "desktopcomputer", "Apple"),
-        (#"^mac-?mini"#, .desktop, "macmini", "Apple"), (#"^apple-?tv"#, .streamer, "appletv", "Apple"),
+        (#"(^|[^a-zа-яё])(iphone|айфон)"#, .phone, "iphone", "Apple"),
+        (#"(^|[^a-zа-яё])(ipad|айпад)"#, .tablet, "ipad", "Apple"),
+        (#"(^|[^a-zа-яё])macbook"#, .laptop, "laptopcomputer", "Apple"),
+        (#"(^|[^a-zа-яё])imac"#, .desktop, "desktopcomputer", "Apple"),
+        (#"(^|[^a-zа-яё])mac-?mini"#, .desktop, "macmini", "Apple"),
+        (#"(^|[^a-zа-яё])apple-?tv"#, .streamer, "appletv", "Apple"),
         (#"^(galaxy|sm-[a-z]\d)"#, .phone, nil, "Samsung"), (#"^(redmi|poco|mi-?\d|xiaomi)"#, .phone, nil, "Xiaomi"),
         (#"^(huawei|honor)"#, .phone, nil, nil), (#"^(oneplus|oppo|vivo|realme|pixel|moto)"#, .phone, nil, nil),
         (#"^android"#, .phone, nil, nil),
-        (#"^(mitv|mibox|lgwebostv|lg-?webos|\[tv\]|samsung-?tv|tv-|.*-tv$|androidtv|bravia|chromecast)"#, .tv, nil, nil),
+        (#"^(mitv|mibox|lgwebostv|lg-?webos|\[tv\]|samsung-?tv|tv-|.*-tv$|androidtv|bravia|chromecast|телевизор|тв)"#, .tv, nil, nil),
         (#"^(ps[345]|playstation)"#, .console, nil, "Sony"), (#"^(nintendo|switch)"#, .console, nil, "Nintendo"),
         (#"^xbox"#, .console, nil, "Microsoft"),
         (#"^(yeelink|yeelight|philips-hue|wiz_)"#, .light, nil, nil),
         (#"^(lumi-gateway|aqara)"#, .hub, nil, "Aqara"),
         (#"^(zhimi-air|.*purifier|.*humidifier)"#, .climate, nil, nil),
-        (#"^(roborock|dreame|viomi|.*vacuum)"#, .vacuum, nil, nil),
+        (#"^(roborock|dreame|viomi|.*vacuum|пылесос)"#, .vacuum, nil, nil),
         (#"^(chuangmi|isa-camera|.*camera|ipcam|ezviz|hikvision)"#, .camera, nil, nil),
         (#"^(tasmota|shelly|sonoff|.*-plug|.*socket)"#, .plug, nil, nil),
         (#"^(esp[_-]|espressif)"#, .smartHome, nil, "Espressif"),
@@ -270,7 +310,7 @@ struct DeviceIdentity: Equatable {
         (#"^(desktop-|win-|.*-pc$)"#, .computer, nil, nil), (#"^laptop-"#, .laptop, nil, nil),
         (#"^(raspberrypi|ubuntu|debian|fedora)"#, .computer, "cpu", nil),
         (#"^(kindle)"#, .tablet, nil, "Amazon"), (#"^(echo|alexa)"#, .speaker, nil, "Amazon"),
-        (#"^(yandex|station)"#, .speaker, nil, "Yandex"),
+        (#"^(yandex|station|яндекс|станция|колонка)"#, .speaker, nil, "Yandex"),
         (#"^(synology|diskstation|nas)"#, .storage, nil, nil),
     ]
 
@@ -333,8 +373,18 @@ extension DeviceIdentity {
 /// Maker of a network card by the first three bytes of its MAC, from the
 /// IEEE registry bundled with the app (scripts/make-oui.py).
 enum OUI {
+    private static let bundle: Bundle? = {
+        let name = "RouterPilot_RouterPilotKit.bundle"
+        let bases = [Bundle.main.resourceURL, Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
+        for base in bases.compactMap({ $0 }) {
+            if let b = Bundle(url: base.appendingPathComponent(name)) { return b }
+        }
+        return Bundle.module
+    }()
+
     private static let table: [UInt32: String] = {
-        guard let url = Bundle.module.url(forResource: "oui", withExtension: "txt"),
+        guard let url = bundle?.url(forResource: "oui", withExtension: "txt")
+                ?? Bundle.module.url(forResource: "oui", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
         var t: [UInt32: String] = [:]
         t.reserveCapacity(41_000)

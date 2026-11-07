@@ -10,9 +10,14 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
+                    if s.tunnels.isEmpty {
+                        Text(s.tunnelsMissingTitle)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                     AdaptiveStack {
                         ForEach(s.tunnels) { t in
-                            tunnelCard(t, active: s.activePath == t.id)
+                            tunnelCard(t, active: s.shownTunnel?.id == t.id)
                         }
                     }
                     AdaptiveStack {
@@ -43,9 +48,20 @@ struct StatusView: View {
                     .font(.system(size: compact ? 28 : 34))
                     .foregroundStyle(s.isDirect ? .orange : .green)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(s.pathTitle).font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
-                    Text(Self.pathDetail(s)).foregroundStyle(.secondary)
+                    Text(s.cardHeadline(modeApply: service.modeApply))
+                        .font(compact ? .title3.weight(.semibold) : .title2.weight(.semibold))
+                    Text(s.cardPathLine(modeApply: service.modeApply)).foregroundStyle(.secondary)
                         .font(compact ? .callout : .body)
+                    if service.modeApply == .none {
+                        Text(Self.pathDetail(s)).foregroundStyle(.secondary)
+                            .font(compact ? .callout : .body)
+                    }
+                    if service.statusFromCache {
+                        Text("из кэша, роутер ещё не подтвердил").font(.caption).foregroundStyle(.orange)
+                    }
+                    if let note = service.linkNote {
+                        Text(note).font(.caption).foregroundStyle(.orange)
+                    }
                 }
                 Spacer(minLength: 0)
                 if !compact {
@@ -79,17 +95,21 @@ struct StatusView: View {
     }
 
     static func pathDetail(_ s: RouterStatus) -> String {
+        if case .unknown = s.reading.shown {
+            return "Файл сторожа пуст и маршрут по умолчанию не называет путь."
+        }
+        let shown = s.reading.shown.name
         if !s.forcedMode.isEmpty {
-            switch s.activePath {
+            switch shown {
             case "wan": return "Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret" + (s.zapretRunning ? "." : " (zapret ещё запускается).")
-            case "direct": return "Режим «Без VPN»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются."
+            case "direct": return "Режим «Без туннеля»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются."
             case "awg1": return "Запасной туннель закреплён вручную."
             default: return "Основной туннель закреплён вручную."
             }
         }
-        switch s.activePath {
+        switch shown {
         case "direct":
-            return "Всё идёт напрямую через провайдера, без VPN и без zapret."
+            return "Всё идёт напрямую через провайдера, без туннеля и без zapret."
         case "wan":
             return s.zapretRunning
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
@@ -98,25 +118,33 @@ struct StatusView: View {
             return "Основной туннель упал, работает запасной. Программа-сторож вернёт основной, когда тот оживёт (это не смена режима «Автоматически»)."
         default:
             return s.fullTunnel
-                ? "Всё через туннель, российские сайты тоже. Напрямую только почта и сайты из списка «Напрямую»."
-                : "Раздельное туннелирование: российские сайты напрямую, остальное через туннель. Почта напрямую."
+                ? "Всё через туннель, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств."
+                : "Раздельное туннелирование: прямой доступ через провайдера, остальное через туннель. Почта напрямую."
         }
     }
 
     private func tunnelCard(_ t: TunnelStatus, active: Bool) -> some View {
-        Card(title: "\(t.role) · \(t.id)", trailing: active ? "активен" : nil) {
+        let alive = service.status?.tunnelAlive(t.id) ?? t.alive
+        let pending = service.status?.tunnelProbePending(t.id) == true
+        let trailing: String? = {
+            guard active else { return nil }
+            if alive { return "активен" }
+            if t.probeAnswered && !t.probeOK { return "не отвечает" }
+            return "выбран"
+        }()
+        return Card(title: "\(t.role) · \(t.id)", trailing: trailing) {
             if !t.present {
                 Text("Интерфейс не поднят").foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    StatusDot(ok: t.alive)
-                    Text(t.alive ? "Живой" : "Не отвечает").fontWeight(.medium)
+                    StatusDot(ok: alive, neutral: pending || !t.probeAnswered)
+                    Text(alive ? "Живой" : (pending ? "Проверяется" : (t.probeAnswered && !t.probeOK ? "Не отвечает" : "Неизвестно"))).fontWeight(.medium)
                     Spacer()
                 }
                 row("Сервер", t.endpoint)
                 row("Адрес", t.address)
                 row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
-                row("Зонд", t.probeOK ? "отвечает" : "молчит")
+                row("Зонд", probeText(t))
                 row("Трафик", "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
             }
         }
@@ -150,10 +178,10 @@ struct StatusView: View {
                 Text(s.zapretRunning ? "включён" : "выключен").foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                StatusDot(ok: s.ruReachable)
-                Text("Российский интернет")
+                StatusDot(ok: s.internetState == .ok, neutral: s.internetState == .unknown)
+                Text("Интернет")
                 Spacer()
-                Text(s.ruReachable ? "доступен" : "недоступен").foregroundStyle(.secondary)
+                Text(s.internetState.title).foregroundStyle(.secondary)
             }
         }
     }
@@ -162,7 +190,7 @@ struct StatusView: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
-            row("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
+            row("Прямой доступ", ru.isEmpty ? "—" : "через провайдера")
             row("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
             Button("Настроить DNS и блокировку рекламы…") { page = .dns }
                 .buttonStyle(.link).font(.callout)
@@ -174,12 +202,17 @@ struct StatusView: View {
             let last = service.rates.last
             row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
             row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
-            row("Устройств в сети", service.latestStats.map { "\($0.clients), по Wi‑Fi \($0.wifiClients)" } ?? "—")
+            row("в сети", service.onlineCountText)
             #if os(macOS)
             Button("Графики и потребление…") { page = .traffic }
                 .buttonStyle(.link).font(.callout)
             #endif
         }
+    }
+
+    private func probeText(_ t: TunnelStatus) -> String {
+        if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered { return "зонд ещё не обновлён" }
+        return t.probeOK ? "отвечает" : "молчит"
     }
 
     private func row(_ k: String, _ v: String) -> some View {
@@ -192,7 +225,11 @@ struct StatusView: View {
     }
 
     private var refreshedText: String? {
-        guard let d = service.lastRefresh else { return nil }
-        return "обновлено " + d.formatted(date: .omitted, time: .standard)
+        var parts: [String] = []
+        if service.statusFromCache { parts.append("из кэша, роутер ещё не подтвердил") }
+        if let d = service.lastRefresh {
+            parts.append("обновлено " + d.formatted(date: .omitted, time: .standard))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }

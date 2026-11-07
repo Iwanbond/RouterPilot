@@ -4,7 +4,7 @@ enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case traffic = "Трафик"
     case mode = "Режим работы"
-    case tunnels = "VPN-туннели"
+    case tunnels = "Туннели"
     case rules = "Сайты и правила"
     case dns = "DNS и реклама"
     case devices = "Устройства"
@@ -57,7 +57,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и VPN"
+    case internet = "Интернет и туннели"
     case home = "Домашняя сеть"
     case router = "Роутер"
 
@@ -68,7 +68,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
         case .overview: return [.status, .traffic]
         case .internet: return [.mode, .tunnels, .rules, .dns]
         case .home: return [.devices, .wifi, .lan]
-        case .router: return [.system, .diagnostics, .journal, .connection]
+        case .router: return [.system, .diagnostics, .journal]
         }
     }
 }
@@ -95,7 +95,10 @@ private struct DesktopRoot: View {
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 
     private var page: Page {
-        get { Page(rawValue: pageRaw) ?? .status }
+        get {
+            let p = Page(rawValue: pageRaw) ?? .status
+            return p == .connection ? .status : p
+        }
         nonmutating set { pageRaw = newValue.rawValue }
     }
 
@@ -103,7 +106,33 @@ private struct DesktopRoot: View {
         Binding(get: { page }, set: { page = $0 })
     }
 
+    private var isConnected: Bool {
+        service.connection == .connected
+    }
+
     var body: some View {
+        Group {
+            if isConnected {
+                connectedWorkspace
+            } else {
+                NavigationStack {
+                    RouterSelectionView()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollContentBackground(.hidden)
+                .overlay(alignment: .bottom) { BusyBanner() }
+            }
+        }
+        .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
+        .background(WindowChrome())
+        .onAppear {
+            if pageRaw == Page.connection.rawValue {
+                pageRaw = Page.status.rawValue
+            }
+        }
+    }
+
+    private var connectedWorkspace: some View {
         HStack(spacing: 0) {
             Sidebar(page: pageBinding)
                 .frame(width: 208)
@@ -125,22 +154,13 @@ private struct DesktopRoot: View {
                 case .system: SystemView()
                 case .diagnostics: DiagnosticsView()
                 case .journal: JournalView()
-                case .connection: ConnectView()
+                case .connection: DesktopOverview(page: pageBinding)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scrollContentBackground(.hidden)
             .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
             .overlay(alignment: .bottom) { BusyBanner() }
-        }
-        .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
-        .background(WindowChrome())
-        .onChange(of: service.connection) { _, new in
-            // Only the very first failure (nothing loaded yet) sends the user
-            // to the connection page. A hiccup mid-session stays where it is.
-            if case .failed = new, page != .connection, service.status == nil {
-                page = .connection
-            }
         }
     }
 }
@@ -168,11 +188,12 @@ private struct Sidebar: View {
                 .padding(.bottom, 8)
             }
             .scrollIndicators(.never)
+            Rectangle()
+                .fill(Color.primary.opacity(0.06))
+                .frame(height: 0.5)
             ConnectionBadge()
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-                .onTapGesture { page = .connection }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
         }
     }
 
@@ -188,9 +209,6 @@ private struct Sidebar: View {
                 Text(p.rawValue)
                     .font(.system(size: 13, weight: page == p ? .medium : .regular))
                 Spacer(minLength: 0)
-                if p == .connection, case .failed = service.connection {
-                    Circle().fill(.red).frame(width: 6, height: 6)
-                }
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
@@ -225,6 +243,7 @@ private struct PageRefresh: View {
             .buttonStyle(.plain)
             .disabled(service.connection != .connected)
             .help("Обновить")
+            .keyboardShortcut("r", modifiers: .command)
             .padding(.top, 6)
             .padding(.trailing, 14)
         }
@@ -245,15 +264,37 @@ extension ConnectionState {
 
 struct ConnectionBadge: View {
     @Environment(RouterService.self) private var service
+    @State private var hoveringDisconnect = false
 
     var body: some View {
         HStack(spacing: 8) {
             Circle().fill(service.connection.color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(service.connection.title).font(.caption.weight(.medium))
-                Text(service.host).font(.caption2).foregroundStyle(.secondary)
+                Text(service.host.isEmpty ? "Роутер" : service.host)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Text(service.connection.title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: 4)
+            Button {
+                service.disconnect()
+            } label: {
+                Image(systemName: "rectangle.portrait.and.arrow.right")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hoveringDisconnect ? .red : .secondary)
+                    .frame(width: 24, height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(hoveringDisconnect ? Color.red.opacity(0.12) : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringDisconnect = $0 }
+            .help("Завершить сессию")
+            .accessibilityIdentifier("router.disconnect")
         }
     }
 }

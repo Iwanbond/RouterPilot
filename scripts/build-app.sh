@@ -35,6 +35,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/RouterPilot "$APP/Contents/MacOS/RouterPilot"
 # Package resources (router pictures) live in their own bundle.
 cp -R .build/release/RouterPilot_RouterPilotKit.bundle "$APP/Contents/Resources/"
+cp Resources/container-migration.plist "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -84,8 +85,8 @@ rm -f "$WIDGET_LOG"
 
 # App Group so the Mac app shares the widget snapshot with the extension.
 if [ -f Resources/RouterPilot.entitlements ]; then
-	codesign --force --sign - --entitlements Resources/RouterPilot.entitlements "$APP" >/dev/null 2>&1 || true
+	codesign --force --sign - --entitlements Resources/RouterPilot.entitlements "$APP"
 else
-	codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+	codesign --force --sign - "$APP"
 fi
 echo "built: $APP"

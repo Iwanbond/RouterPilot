@@ -1,0 +1,179 @@
+# AGENTS.md — RouterPilot
+
+## Git rules (strict)
+- Work only in the branch named in the task. Never commit to, merge into, rebase or force-push `main`.
+- Never change the default branch, repo visibility or permissions.
+- Do not resolve merge conflicts on your own — stop and report.
+- One commit per task item, clear message. No force-push, no history rewrite.
+- Before every push, scan the diff for secrets (passwords, keys, tokens, real configs). Never commit them.
+
+## Workflow
+- Read "Project structure & architecture" below first and go straight to the right file instead of searching.
+- Use subagents for independent items.
+- Do exactly what the task says. No scope creep — note extra findings in the report instead.
+- Finish with `swift build`, `swift test`, `python3 Tests/helper_regressions.py --work-dir <tmp>`, `python3 Tests/test_routing_modes.py` — all green.
+- Never weaken, skip or delete assertions to make tests pass. If a test fails for a real reason, fix the code.
+- Write unit tests only. Do not test on a live router or the test VM — the owner does that.
+- Keep this file current. If the project changes — architecture, data flow, helper subcommands, folder layout, ownership of a module, or product rules — update the matching section of `AGENTS.md` in the same commit. You may edit this file for that; do not leave it stale.
+- Report: per item — commit SHA, tests added, anything left undone.
+
+## Product rules
+- No hardcoded internet-check targets (IPs, public DNS). Use the router's own config: WAN gateway, ISP DNS, user-set DNS. If nothing is available, report `unknown`, never invent an address.
+- Unknown is not down. Stale or missing data must show as unknown, never as a false failure or a false recovery.
+- Tunnel names are dynamic (any valid name), never hardcode `awg0`/`awg1`. Validate names with `^[A-Za-z0-9_.-]{1,15}$` and quote every shell substitution. Tunnels are identified by UCI configuration (proto `amneziawg|wireguard|openvpn|wg|tun`, peer, private_key) and kernel characteristics (`awg show`, `wg show`, `tun_flags`), supporting names without digits (`awg`) or custom names (`antizapret`).
+- The watchdog is optional and may be absent. `set-mode` does not require `/etc/init.d/vpnfailover` to apply routing. The route, nftables rules and active state are the sources of truth for the active connection. In `auto` (split routing), default route via WAN is normal for non-VPN domains and does not conflict with active split tunnels.
+- Three independent concepts must remain separate: provider internet reachability, VPN tunnel reachability, and tunnel usage by routing. VPN status changes must not trigger internet outage/recovery alerts.
+- Unified terminology: use «туннель» instead of «VPN» across UI copy, headlines, statuses and notifications («Туннель работает», «Туннель отключён», «Туннель не отвечает», «Всё через туннель», «Без туннеля»). Active routing tag («активен») is only shown when the selected tunnel is alive; an unresponsive tunnel shows «не отвечает», avoiding false active states.
+- Never show or log passwords, keys or secrets (router, Wi-Fi, VPN, SSH) in UI, logs or tests.
+- UI wording: neutral, no geographic references («Через провайдера», «Через туннель», «Прямой доступ»).
+- PR descriptions in English: bug → fix → expected result → test.
+
+## UI work (screens, navigation, layout)
+- Change an existing app, not generate one. Never regenerate the whole UI or a whole view file from a chat prompt or a screenshot.
+- Before changing UI, work in this order and stop if a later step would need something the earlier ones do not define:
+  1. Screens and navigation: which screens and transitions are affected and what each screen is for.
+  2. Data, states and actions: where the data comes from, which states it can be in, what the user can do.
+  3. Layout: structure of the screen, built on the agreed requirements.
+  4. Implementation: targeted edits in the existing views, then verify real navigation and every state.
+- Keep fetching, interpretation and display separate. The UI reflects app state; it does not define it.
+- Unknown, missing and confirmed failure are different states. Never collapse them in the UI.
+- Do not invent data, status fields or routes to match a picture. Navigation must use real routes, not placeholder comments.
+- Visual materials (mockups, screenshots, design files) are optional references. They do not define behaviour, data or navigation unless the task explicitly states agreed requirements.
+- A visual task does not cover the helper, probes, SSH or Keychain. Change those only when the task names them. Agreed architectural changes are allowed; keep this file updated per Workflow.
+
+## Project structure & architecture
+
+RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router over SSH. All router-side logic lives in one embedded BusyBox-ash helper. The app uploads it on every connect, calls its subcommands, and parses their `key=value` output.
+
+### Top-level layout
+| Path | What it is |
+|---|---|
+| `Package.swift` | SwiftPM, tools 6.4, macOS 14 / iOS 27. Targets: `RouterPilotSSH` (Citadel + swift-nio-ssh fork, NIO, DequeModule), `RouterPilotKit` (library product, resources `Sources/RouterPilotKit/Resources`), `RouterPilot` (macOS executable), test target `RouterPilotKitTests`. |
+| `Sources/RouterPilot/RouterPilotApp.swift` | macOS app entry: `WindowGroup(id: "main")` with `ContentView` plus a `MenuBarExtra`. |
+| `Sources/RouterPilotSSH/` | Transport layer: `SSHSessionPool.swift`, `Keychain.swift`. |
+| `Sources/RouterPilotKit/` | Everything else: `Model/`, `SSH/SSHClient.swift`, `Discovery/`, `Views/`, `Resources/oui.txt`. |
+| `iOS/RouterPilot.xcodeproj`, `iOS/RouterPilot/` | iOS app target (`RouterPilotApp.swift` → `ContentView`), Info.plist, entitlements. `iOS/build_number`. |
+| `iOS/RouterPilotWidget/` | WidgetKit extension: `RouterPilotStatusWidget.swift`, `RouterPilotWidgetBundle.swift`. Reads `WidgetSnapshot` only, no SSH. |
+| `Mac/RouterPilotWidget.xcodeproj`, `Mac/RouterPilotWidget/` | macOS widget extension. Its two `.swift` files are **symlinks** to the iOS widget sources. Edit the iOS ones. |
+| `Resources/` | `AppIcon.icns`, `RouterPilot.entitlements` (App Group), `container-migration.plist`. Used by `build-app.sh`. |
+| `scripts/build-app.sh` | `swift build -c release`, then assembles `dist/RouterPilot.app`, builds and embeds the Mac widget via xcodebuild, ad-hoc codesigns. |
+| `scripts/make-oui.py` | Regenerates `Sources/RouterPilotKit/Resources/oui.txt`. |
+| `scripts/make-icon.swift`, `scripts/export-device-art.swift` | Icon and device-art generators. |
+| `Tests/RouterPilotKitTests/` | Swift XCTest: `ModelRegressionTests.swift`, `SessionRegressionTests.swift`. |
+| `Tests/helper_regressions.py`, `Tests/test_routing_modes.py` | Offline Python tests of the helper shell script. |
+| `README.md` | User-facing readme. PR notes go in PR descriptions, not here. |
+
+### Source files: what each one owns
+**RouterPilotSSH**
+- `SSHSessionPool.swift`: in-process SSH client. One authenticated connection per host+password, separate "lanes" (main/stats/…) so a slow health read doesn't block stats, a session channel per command. Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints) and `drop(host:)` / `dropAll()`.
+- `Keychain.swift`: Keychain storage for router passwords, pinned host keys and approval verdicts. `savePinnedHostKey` returns a Bool and keeps the old pin on failure. UserDefaults fallback is simulator-only. Has test overrides `secItem*Override`.
+
+**RouterPilotKit/SSH**
+- `SSHClient.swift`: thin wrapper over the pool. `run()` retries transient failures once, `helper(args…)` runs `PILOT_CLIENT=mac|ios sh /etc/vpnsplit/pilot.sh <args>` with each arg shell-quoted (`quote`), and `SSHResult` / `SSHError`. `commandRunner` is the test hook.
+
+**RouterPilotKit/Model**
+- `RouterService.swift`: the `@Observable` app brain, one per app. It owns:
+  - router selection and known hosts (`selectRouter`, `removeKnownHost`, `host` didSet resets the session);
+  - connect, which uploads the helper over stdin;
+  - host-key UI flow (`probeHostKey`, `trustPresentedHostKey`);
+  - polling (`startPolling`, `pollHealth`, `refresh`, `mergeHealth`);
+  - probe streaks and alerts (`noteProbeStreaks`, `updateLinkNote`, `deliverAlerts` → `LocalAlerts`);
+  - live stats and charts (`sampleStats` → `rates`/`RatePoint`, `chartSegment`), `loadUsage`;
+  - every mutating action (`setMode` + `modeArgument`, `applyKey`/`useKey`/`deleteKey`, `saveDNS`, `saveWiFi`, limits, blocks, leases, adblock, LEDs, reboot schedule, backup, diag);
+  - safe-apply rollback (`setPending`/`confirmPending`/`revertPending`);
+  - `RouterCache` and `publishWidgetSnapshot`.
+- `Models.swift`: parsed router state and pure logic:
+  - `InternetState`, `TunnelStatus` (alive = fresh handshake + answering probe), `HousePath`, `ModeApply` (incl. `.noTunnels`);
+  - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness;
+  - `reading` (watchdog vs default route, via `named()`), `settled(for:)`, `modeApply(for:)`, card/path headlines;
+  - also `DevicePath` and `PathMode`.
+- `RouterHelperScript.swift`: `static let text` holds the entire router helper (BusyBox ash). Also `path` `/etc/vpnsplit/pilot.sh` and `version` (FNV-1a of the text, invalidates `RouterCache`).
+- `LocalAlerts.swift`: local notifications for internet/VPN loss and recovery. `consider(...)` state machine, 15-min de-dupe, quiet while the reading is cache/unknown. `HealthRefresh` lives here too. Test hooks are `onPost` and `resetTestingState`.
+- `WidgetSnapshot.swift`: `WidgetSnapshot` (Codable glance: model, VPN headline, country, online devices, busiest Wi-Fi, `fromCache`) and `WidgetSnapshotStore` (App Group read/write).
+- `RouterCache.swift`: last raw helper answers per router address, restored on launch. Dropped when the helper version changes. Wi-Fi keys are never cached.
+- `DeviceIdentity.swift`: `DeviceInfo` / `DeviceKind`, maker/model/picture from mDNS, UPnP, DHCP vendor and OUI. All local, no internet lookups.
+- `DeviceLimits.swift`: per-device speed, daily time and schedule (`ctl-list` / `ctl-set`).
+- `ScheduleClock.swift`: timezone semantics for schedules (phone wall-clock + IANA zone) and legacy-rule migration.
+- `WiFiAir.swift`: parser for `wifi-air` (channels, utilisation, neighbours) and recommendations.
+- `AWGConfig.swift`: AmneziaWG `.conf` parse/preserve. Same grammar as `parse_awg` in the helper.
+- `ExitCountry.swift`: exit-IP → country. The app calls a geo-IP service itself and caches per address.
+- `AppBuildInfo.swift`: build/version info.
+
+**RouterPilotKit/Discovery**
+- `RouterDiscovery.swift`: LAN router discovery (TCP 22 probe only). On macOS the gateway comes from `/sbin/route -n get default` (`parseDefaultGateway`); otherwise it guesses the first address of each subnet.
+
+**RouterPilotKit/Views** (Mac pages listed in the `Page` enum in `ContentView.swift`; iOS tabs in `MobileRoot.swift`)
+- `ContentView.swift`: `Page` enum, the per-page loader (which `service.load*` each page calls), desktop sidebar root.
+- `MobileRoot.swift`: phone/iPad tabs (`MobileTab`, `MobileRoute`). Maps the Mac pages onto 4 tabs.
+- `StatusView`, `DesktopOverview`, `MobileOverview`: router/tunnel cards (desktop and mobile overview).
+- `ModeView`: routing modes. `RulesView`: split domains. `DNSView`: DNS + adblock. `KeysView`: AWG keys/tunnels.
+- `DesktopDevices`, `MobileDevices`, `DeviceArt`, `DeviceLimitsEditor`: devices and limits.
+- `WiFiView`, `WiFiAirView`: Wi-Fi. `LANView`: DHCP/leases. `SystemView`: system settings.
+- `DiagnosticsView`: ping/trace/lookup/path. `JournalView`: command log.
+- `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
+- `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
+- `MenuBarStatus`: macOS menu-bar item. `SafeApplyBanner`: rollback countdown banner.
+- Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
+
+### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)
+Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`.
+
+| Subcommand | Purpose |
+|---|---|
+| `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, tunnels + handshakes, cached probe file. Never runs the probe itself. |
+| `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
+| `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`). |
+| `stats` | Cheap counters for live charts (interfaces, CPU, mem, Wi-Fi leader). |
+| `settings` / `caps` | Current mode/watchdog/settings / hardware capabilities. |
+| `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. |
+| `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |
+| `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |
+| `domains`, `set-domains`, `set-bypass` | Split-tunnel domain lists. |
+| `devices`, `device-info`, `set-self-model`, `set-vendor-hook`, `set-name`, `set-alias`, `forget-device`, `set-block`, `migrate-block` | LAN devices, names (`device-names`), blocks (`35-pilot-block.nft`). |
+| `ctl-list`, `ctl-set`, `ctl-tick` (cron), `ctl-clear` | Per-device limits (`device-rules`, `/tmp/pilot-ctl`, `37-pilot-ctl.nft`). |
+| `leases`, `delete-lease`, `set-dhcp`, `set-upnp` | DHCP/UPnP. |
+| `wifi-air`, `wifi-scan`, `set-wifi`, `restart-wifi` | Wi-Fi air, scan, SSID/key (key only via stdin). |
+| `adblock`, `set-adblock` | Ad blocking. |
+| `set-password`, `set-hostname`, `set-timezone`, `set-leds`, `set-reboot-schedule`, `reboot`, `backup`, `update-zapret` | System. |
+| `set-watchdog`, `set-watchdog-params`, `restart-watchdog` | Optional failover watchdog (`/etc/vpnsplit/failover.sh`). May be absent. |
+| `usage` | vnstat totals. |
+| `diag ping\|trace\|lookup\|path <host> [if]` | Diagnostics. The interface name is whitelisted. |
+| `safe-arm`, `safe-timer`, `safe-confirm`, `safe-rollback`, `safe-status` | Snapshot + auto-rollback of risky config changes (`/tmp/pilot-safe`). |
+| `cmdlog`, `cmdlog-clear` | Command journal `/tmp/pilot-cmdlog`. Secret-carrying commands log args as `(hidden)`. |
+
+**Router files the helper owns**
+- `/tmp`: `pilot-probe`, `pilot-probe.lock` (mkdir lock, stale after 30 s), `vpnsplit.active`, `pilot-exitip`, `pilot-cmdlog`, `pilot-ctl`, `pilot-safe/`, `pilot-mdns`, `pilot-devinfo`, `pilot-dhcp-vendor`, `pilot-wifi-*`.
+- `/etc/vpnsplit/`: `pilot.sh`, `force`, `dns.conf`, `dns-mode.sh`, `tunnel-routes.sh`, `failover.sh`, `zapret-lastresort.sh`, `secrets/`, `device-names`, `device-models`, `device-rules`, `blocked-ips`, `blocked-macs`, `timezones`.
+- `/etc/nftables.d/35-pilot-block.nft`, `36-pilot-fullvpn.nft`.
+- `/etc/crontabs/root` (lines tagged `# pilot-probe`, `# pilot-ctl`).
+- `/root/pilot-backups/`.
+
+### Data flow
+1. Connect: `RouterService.connect` → `SSHSessionPool`, which checks the host-key pin (see `HostKeyPin`). The helper text is uploaded via stdin to `/etc/vpnsplit/pilot.sh`.
+2. Router side: cron runs `pilot.sh probe` every 20 s, which writes `/tmp/pilot-probe`. `health` and `status` only read that file plus live counters.
+3. App polls: `pollHealth` → `helper health`; `refresh` → `helper status`; `sampleStats` → `helper stats` (lane `stats`).
+4. stdout is `key=value` lines → `RouterStatus.parse` / `StatsSample.parse` / other parsers in `Model/`.
+5. `RouterService` state (`status`, `modeApply`, `rates`, `badInternet`/`badVPN`, `linkNote`) feeds SwiftUI views, `LocalAlerts.consider` (notifications) and `publishWidgetSnapshot` (App Group snapshot read by the widget extension).
+6. Actions: `ssh.helper("set-…", args)`. Arguments are quoted by `SSHClient.quote`, and secrets go via stdin only.
+
+### Where to change X
+| Change | Go to |
+|---|---|
+| Internet check (targets, WAN detection, lock) | Helper: `wan_if_name`, `wan_ifstatus`, `user_dns_list`, `probe_wan`/`probe_wan_unlocked`, `acquire_probe_lock`, `run_probe`, `ensure_probe_cron`. App: `InternetState`, `isProbeFresh` in `Models.swift`. No hardcoded IPs/DNS for checks. |
+| Tunnel discovery/list | Helper: `list_tunnels`, `remember_tunnel`, `valid_ifname`, `tunnel_dns`. App: `RouterStatus.parse`, `discoveredTunnelIDs`. |
+| Tunnel probe targets | Helper: `tunnel_dns_candidates` (tunnel UCI DNS → peer DNS → saved `.conf` DNS → `dns.conf`; skips loopback/link-local/multicast and the router's own `network.*.ipaddr`). `run_probe` pings every present tunnel; idle tunnels (stale handshake) get 2 packets so the ping itself starts the handshake. |
+| Routing modes | Helper: `set-mode`, `settings`, `full_on`/`full_off`. App: `PathMode`, `settled(for:)`, `modeApply(for:)`, `named()` in `Models.swift`; `RouterService.setMode` / `modeArgument`; `ModeView.swift`. |
+| Host key / trust | `SSHSessionPool.swift` (`HostKeyPin`), `Keychain.swift`, `RouterService.probeHostKey` / `trustPresentedHostKey`, `ConnectView.swift`. |
+| Alerts | `RouterService.noteProbeStreaks` / `updateLinkNote` / `deliverAlerts`, `LocalAlerts.swift`. |
+| Charts | Data: `RouterService.sampleStats` (`RatePoint`, `chartSegment`). UI: `ChartsView.swift`, `SpeedFilter.swift`. |
+| Widget | `WidgetSnapshot.swift` (data), `RouterService.publishWidgetSnapshot`, `iOS/RouterPilotWidget/RouterPilotStatusWidget.swift` (UI, shared with Mac via symlink). |
+| UI strings (Russian, inline) | Card/path headlines in `Models.swift`; errors in `RouterService.swift` (`friendly`, `lastError`); everything else in the views. Helper stderr text reaches the UI as an error. |
+| Discovery | `RouterDiscovery.swift`, `RouterSelectionView.swift`. |
+| Pages/navigation | `ContentView.swift` (`Page`), `MobileRoot.swift`. |
+
+### Tests
+- `Tests/RouterPilotKitTests/ModelRegressionTests.swift`: pure parsing/logic. Covers `RouterStatus.parse`, tunnel names, `reading`/`settled`/`modeApply` (incl. no-tunnels), `parseDefaultGateway`, stats/usage parsing.
+- `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling.
+- Run Swift tests: `swift test` (needs Xcode on the Mac).
+- `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.
+- `Tests/test_routing_modes.py`: `set-mode` full/pin/rollback transactions, same extraction approach.

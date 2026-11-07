@@ -1,0 +1,357 @@
+import Foundation
+import Security
+
+/// Secure storage in the Apple Keychain for router credentials, pinned SSH host keys,
+/// and approval verdicts.
+///
+/// Falls back to UserDefaults ONLY in the simulator when Keychain is not accessible.
+/// On physical devices and macOS, plain-text fallback in UserDefaults is strictly forbidden.
+public enum Keychain {
+    public static let passwordService = "RouterPilot.router-password"
+    public static let hostKeyService = "RouterPilot.ssh-host-key"
+    public static let hostKeyApprovedService = "RouterPilot.ssh-host-key-approved"
+
+    // MARK: - Testing Hooks
+    nonisolated(unsafe) public static var secItemAddOverride: (@Sendable (CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemCopyMatchingOverride: (@Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemUpdateOverride: (@Sendable (CFDictionary, CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var secItemDeleteOverride: (@Sendable (CFDictionary) -> OSStatus)?
+    nonisolated(unsafe) public static var legacyPasswordsDirOverride: URL?
+    public static var legacyDir: URL {
+        legacyPasswordsDirOverride ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RouterPilot", isDirectory: true)
+            .appendingPathComponent("passwords", isDirectory: true)
+    }
+
+    public static func resetTestingOverrides() {
+        secItemAddOverride = nil
+        secItemCopyMatchingOverride = nil
+        secItemUpdateOverride = nil
+        secItemDeleteOverride = nil
+        legacyPasswordsDirOverride = nil
+    }
+
+    // MARK: - Passwords
+
+    public static func password(for host: String) -> String? {
+        cleanSimStorage(service: passwordService, account: host)
+        if let pw = get(service: passwordService, account: host) {
+            #if os(macOS)
+            removeLegacyFile(for: host)
+            #endif
+            return pw
+        }
+        #if os(macOS)
+        guard let legacy = legacyURL(for: host) else { return nil }
+        guard let data = try? Data(contentsOf: legacy), !data.isEmpty,
+              let password = String(data: data, encoding: .utf8) else { return nil }
+        save(password, for: host)
+        return password
+        #else
+        return nil
+        #endif
+    }
+
+    @discardableResult
+    public static func savePassword(_ password: String, for host: String) -> Bool {
+        let ok = set(password, service: passwordService, account: host)
+        #if os(macOS)
+        if ok {
+            removeLegacyFile(for: host)
+        }
+        #endif
+        return ok
+    }
+
+    @discardableResult
+    public static func save(_ password: String, for host: String) -> Bool {
+        savePassword(password, for: host)
+    }
+
+    public static func delete(for host: String) {
+        remove(service: passwordService, account: host)
+        #if os(macOS)
+        removeLegacyFile(for: host)
+        #endif
+    }
+
+    // MARK: - Host Keys
+
+    public static func pinnedHostKey(for host: String) -> String? {
+        if let key = get(service: hostKeyService, account: host), !key.isEmpty {
+            return key
+        }
+        if let legacy = UserDefaults.standard.string(forKey: "sshHostKey.\(host)"), !legacy.isEmpty {
+            return legacy
+        }
+        return nil
+    }
+
+    /// Writes the pin. On failure the previous pin, including the legacy
+    /// UserDefaults copy, is left in place.
+    @discardableResult
+    public static func savePinnedHostKey(_ key: String, for host: String) -> Bool {
+        cleanSimStorage(service: hostKeyService, account: host)
+        let data = Data(key.utf8)
+        let query = baseQuery(service: hostKeyService, account: host)
+        let update = [kSecValueData as String: data] as CFDictionary
+        let status = secItemUpdateOverride?(query as CFDictionary, update)
+            ?? SecItemUpdate(query as CFDictionary, update)
+        if status == errSecSuccess {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
+            #endif
+            return true
+        }
+
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed {
+            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+        }
+        #endif
+
+        // Anything other than "not there yet" must not delete the current pin.
+        guard status == errSecItemNotFound else {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return true
+            #else
+            return false
+            #endif
+        }
+
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = secItemAddOverride?(add as CFDictionary)
+            ?? SecItemAdd(add as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
+            #endif
+            return true
+        }
+        #if targetEnvironment(simulator)
+        UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
+        UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public static func deletePinnedHostKey(for host: String) {
+        remove(service: hostKeyService, account: host)
+        UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+    }
+
+    // MARK: - Host Key Approvals
+
+    public static func isHostKeyApproved(for host: String) -> Bool {
+        let legacyKey = "sshHostKeyApproved.\(host)"
+        if UserDefaults.standard.object(forKey: legacyKey) != nil {
+            UserDefaults.standard.removeObject(forKey: legacyKey)
+        }
+        guard let val = get(service: hostKeyApprovedService, account: host) else {
+            return false
+        }
+        return val == "true"
+    }
+
+    @discardableResult
+    public static func setHostKeyApproved(_ approved: Bool, for host: String) -> Bool {
+        let ok: Bool
+        if approved {
+            ok = set("true", service: hostKeyApprovedService, account: host)
+        } else {
+            remove(service: hostKeyApprovedService, account: host)
+            ok = true
+        }
+        UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+        return ok
+    }
+
+    public static func forgetHostKey(for host: String) {
+        deletePinnedHostKey(for: host)
+        setHostKeyApproved(false, for: host)
+        UserDefaults.standard.removeObject(forKey: "sshPresentedHostKey.\(host)")
+        UserDefaults.standard.removeObject(forKey: "sshApproveNextHostKey.\(host)")
+        UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+        UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+    }
+
+    // MARK: - Generic Keychain Primitives
+
+    public static func get(service: String, account: String) -> String? {
+        cleanSimStorage(service: service, account: account)
+
+        var query = baseQuery(service: service, account: account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = secItemCopyMatchingOverride?(query as CFDictionary, &item)
+            ?? SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess,
+           let data = item as? Data, !data.isEmpty,
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+
+        #if targetEnvironment(simulator)
+        return UserDefaults.standard.string(forKey: fallbackKey(service: service, account: account))
+        #else
+        return nil
+        #endif
+    }
+
+    @discardableResult
+    public static func set(_ value: String, service: String, account: String) -> Bool {
+        cleanSimStorage(service: service, account: account)
+
+        let data = Data(value.utf8)
+        let query = baseQuery(service: service, account: account)
+        let update = [kSecValueData as String: data] as CFDictionary
+        let status = secItemUpdateOverride?(query as CFDictionary, update)
+            ?? SecItemUpdate(query as CFDictionary, update)
+        if status == errSecSuccess {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
+            #endif
+            return true
+        }
+
+        #if targetEnvironment(simulator)
+        if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed {
+            UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
+            return true
+        }
+        #endif
+
+        _ = secItemDeleteOverride?(query as CFDictionary)
+            ?? SecItemDelete(query as CFDictionary)
+
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let addStatus = secItemAddOverride?(add as CFDictionary)
+            ?? SecItemAdd(add as CFDictionary, nil)
+        if addStatus == errSecSuccess {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
+            #endif
+            return true
+        }
+
+        #if targetEnvironment(simulator)
+        UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public static func remove(service: String, account: String) {
+        _ = secItemDeleteOverride?(baseQuery(service: service, account: account) as CFDictionary)
+            ?? SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
+        cleanSimStorage(service: service, account: account)
+        #if targetEnvironment(simulator)
+        UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
+        if service == passwordService {
+            UserDefaults.standard.removeObject(forKey: "simKeychain.\(account)")
+        }
+        #endif
+    }
+
+    public static func purgeLegacySimStorage() {
+        #if !targetEnvironment(simulator)
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("simKeychain.") {
+            defaults.removeObject(forKey: key)
+        }
+        #endif
+    }
+
+    public static func migrateAndPurgeLegacyFiles() {
+        #if os(macOS)
+        let dir = legacyDir
+        guard FileManager.default.fileExists(atPath: dir.path),
+              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) else {
+            return
+        }
+        for fileURL in files {
+            let host = fileURL.lastPathComponent
+            if get(service: passwordService, account: host) == nil {
+                guard let data = try? Data(contentsOf: fileURL), !data.isEmpty,
+                      let password = String(data: data, encoding: .utf8) else {
+                    // Corrupted or empty file, remove it
+                    try? FileManager.default.removeItem(at: fileURL)
+                    continue
+                }
+                guard savePassword(password, for: host) else {
+                    NSLog("RouterPilot: Keychain write failed for %@, retaining legacy file", host)
+                    continue
+                }
+            }
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                do {
+                    try FileManager.default.removeItem(at: fileURL)
+                } catch {
+                    NSLog("RouterPilot: Failed to remove legacy password file at %@: %@", fileURL.path, error.localizedDescription)
+                }
+            }
+        }
+        #endif
+    }
+
+    private static func cleanSimStorage(service: String, account: String) {
+        #if !targetEnvironment(simulator)
+        let simKey = fallbackKey(service: service, account: account)
+        UserDefaults.standard.removeObject(forKey: simKey)
+        if service == passwordService {
+            UserDefaults.standard.removeObject(forKey: "simKeychain.\(account)")
+        }
+        #endif
+    }
+
+    private static func fallbackKey(service: String, account: String) -> String {
+        if service == passwordService {
+            return "simKeychain.\(account)"
+        }
+        return "simKeychain.\(service).\(account)"
+    }
+
+    private static func baseQuery(service: String, account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+    }
+
+    public static func legacyURL(for host: String) -> URL? {
+        guard !host.contains("/"), !host.contains("\\") else { return nil }
+        let filtered = host.filter { c in
+            c.isASCII && (c.isLetter || c.isNumber || c == "." || c == ":" || c == "_" || c == "-")
+        }
+        guard !filtered.isEmpty, filtered != ".", filtered != "..", !filtered.contains("..") else { return nil }
+        guard filtered == host else { return nil }
+        return legacyDir.appendingPathComponent(filtered)
+    }
+
+    #if os(macOS)
+    private static func removeLegacyFile(for host: String) {
+        guard let fileURL = legacyURL(for: host) else { return }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try FileManager.default.removeItem(at: fileURL)
+        } catch {
+            NSLog("RouterPilot: Failed to remove legacy password file at %@: %@", fileURL.path, error.localizedDescription)
+        }
+    }
+    #endif
+}

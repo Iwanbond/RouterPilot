@@ -20,8 +20,9 @@ let codes: [String] = [
     "MacBookPro17,1", "Mac14,9", "Mac15,6", "Mac16,1", "Mac16,7",
     // iMac / Studio / Pro
     "iMac21,1", "Mac15,4", "Mac16,2", "Mac13,1", "Mac14,13", "Mac16,9", "Mac14,8",
-    // iPhone (generic recent)
-    "iPhone14,5", "iPhone15,4", "iPhone16,1", "iPhone17,3", "iPhone18,3",
+    // iPhone (generic recent + Pro models)
+    "iPhone14,5", "iPhone15,2", "iPhone15,3", "iPhone15,4", "iPhone16,1", "iPhone16,2",
+    "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone18,1", "iPhone18,2", "iPhone18,3",
     // iPad stand-ins (family only in lookup; export a couple if UTType knows them)
     "iPad13,18", "iPad14,1",
     // Apple TV / HomePod

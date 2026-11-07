@@ -72,11 +72,12 @@ enum DeviceArt {
                 if id.model?.hasPrefix("iMac") == true { return "imac" }
             }
         }
+        guard id.manufacturer == "Apple" else { return nil }
         switch id.kind {
         case .phone: return "iphone"
         case .tablet: return "ipad"
         case .watch: return "applewatch"
-        case .streamer: return id.manufacturer == "Apple" ? "appletv" : nil
+        case .streamer: return "appletv"
         case .speaker: return id.model?.localizedCaseInsensitiveContains("mini") == true ? "homepodmini" : "homepod"
         case .laptop: return "macbookpro"
         case .desktop: return id.model?.hasPrefix("Mac mini") == true ? "macmini" : nil

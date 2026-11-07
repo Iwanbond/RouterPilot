@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Speed / daily / cutoff / schedule editor.
-/// Draft times are the **user’s wall-clock** (phone TZ). On save, `ScheduleClock`
-/// writes the equivalent router-local numbers so the same moments open/close.
+/// Rules retain the editing device's timezone. Router-local conversions below
+/// are previews and migration of old rules, not the persisted rule format.
 struct DeviceLimitsEditor: View {
     @Environment(RouterService.self) private var service
     @Binding var draft: DeviceLimits
@@ -13,7 +13,7 @@ struct DeviceLimitsEditor: View {
 
     enum Style { case list, card }
 
-    private var phoneTZ: TimeZone { .current }
+    private var phoneTZ: TimeZone { draft.timeZoneID.flatMap(TimeZone.init(identifier:)) ?? .current }
     private var routerTZ: TimeZone {
         ScheduleClock.routerTimeZone(
             zonename: service.settings?.zonename ?? "",
@@ -62,23 +62,26 @@ struct DeviceLimitsEditor: View {
 
     /// Call when seeding draft from ctl-list (router-local → phone-local).
     static func phoneDraft(from router: DeviceLimits, service: RouterService) -> DeviceLimits {
+        if router.timeZoneID != nil { return router }
         let phone = TimeZone.current
         let rTZ = ScheduleClock.routerTimeZone(
-            zonename: service.settings?.zonename ?? "",
-            posix: service.limits.routerTZ
+            zonename: router.legacyTimeZone == nil ? (service.settings?.zonename ?? "") : "",
+            posix: router.legacyTimeZone ?? service.limits.routerTZ
         )
         var d = router
         d.cutoff = ScheduleClock.cutoffToPhone(router.cutoff, phone: phone, router: rTZ)
-        d.schedule = router.schedule.map { ScheduleClock.toPhone($0, phone: phone, router: rTZ) }
+        d.schedule = router.schedule.flatMap { ScheduleClock.toPhone($0, phone: phone, router: rTZ) }
+        d.timeZoneID = phone.identifier
+        d.legacyTimeZone = nil
         return d
     }
 
     private func routerForm(_ phone: DeviceLimits) -> DeviceLimits {
         var d = phone
-        d.cutoff = ScheduleClock.cutoffToRouter(phone.cutoff, phone: phoneTZ, router: routerTZ)
         d.schedule = phone.schedule
             .filter { !$0.days.isEmpty && $0.end > $0.start }
-            .map { ScheduleClock.toRouter($0, phone: phoneTZ, router: routerTZ) }
+        d.timeZoneID = phoneTZ.identifier
+        d.legacyTimeZone = nil
         return d
     }
 
@@ -154,7 +157,7 @@ struct DeviceLimitsEditor: View {
             }
             .font(.callout)
             if let phone = draft.cutoff, let router = ScheduleClock.cutoffToRouter(phone, phone: phoneTZ, router: routerTZ), phone != router {
-                Text("правило на телефоне \(phone) · в файле на роутере \(router)")
+                Text("отбой \(phone) в поясе правила · сейчас \(router) в поясе роутера")
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -164,7 +167,7 @@ struct DeviceLimitsEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Расписание доступа")
                 .font(.subheadline.weight(.semibold))
-            Text("Окна — по часам телефона («с 6 утра» = 6 утра у вас). Роутер хранит сдвинутые цифры своего пояса, чтобы момент совпал; это не «открыть, когда на роутере станет 6:00».")
+            Text("Окна, отбой и начало суток — в поясе устройства при сохранении правила: \(phoneTZ.identifier). Пояс роутера для VPN на них не влияет.")
                 .font(.caption).foregroundStyle(.secondary)
             if draft.schedule.isEmpty {
                 Text("Окон нет — расписание не ограничивает доступ.")
@@ -184,7 +187,7 @@ struct DeviceLimitsEditor: View {
                     Text("Превью").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     ForEach(Array(draft.schedule.enumerated()), id: \.offset) { _, w in
                         let router = ScheduleClock.toRouter(w, phone: phoneTZ, router: routerTZ)
-                        Text(ScheduleClock.previewLine(phone: w, router: router))
+                        Text(router.map { ScheduleClock.previewLine(phone: w, router: $0) }.joined(separator: "; "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -231,8 +234,8 @@ struct DeviceLimitsEditor: View {
             .font(.callout)
             let phone = draft.schedule[index]
             let router = ScheduleClock.toRouter(phone, phone: phoneTZ, router: routerTZ)
-            if ScheduleClock.rangeText(phone) != ScheduleClock.rangeText(router) || phone.days != router.days {
-                Text(ScheduleClock.previewLine(phone: phone, router: router))
+            if phoneTZ.identifier != routerTZ.identifier {
+                Text(router.map { ScheduleClock.previewLine(phone: phone, router: $0) }.joined(separator: "; "))
                     .font(.caption2).foregroundStyle(.tertiary)
             }
         }
@@ -243,7 +246,7 @@ struct DeviceLimitsEditor: View {
 
     private var footer: String {
         var parts: [String] = []
-        parts.append("Расписание и отбой считаются по времени телефона; на роутер пишется перевод в его пояс.")
+        parts.append("Расписание, отбой и суточная квота считаются в сохранённом поясе \(phoneTZ.identifier), включая сезонные переводы часов.")
         let zone = service.settings?.zonename.isEmpty == false
             ? (service.settings?.zonename ?? "")
             : service.limits.routerTZ
@@ -268,8 +271,7 @@ struct DeviceLimitsEditor: View {
 
     private static func parseMbit(_ s: String) -> Int {
         let t = s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-        guard let m = Double(t), m > 0 else { return 0 }
-        return min(Int((m * 1000).rounded()), 1_000_000)
+        return DeviceLimits.parseMbit(t)
     }
 
     private static func minutesText(_ m: Int) -> String {

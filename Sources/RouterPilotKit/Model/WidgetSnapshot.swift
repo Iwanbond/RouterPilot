@@ -9,17 +9,19 @@ import WidgetKit
 public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var updatedAt: Date
     public var hostname: String
-    /// Short VPN line, e.g. "VPN включён" / "VPN выключен" / "VPN не отвечает".
+    /// Short VPN line, the same phrase as the router card.
     public var vpnHeadline: String
-    /// Path detail from `RouterStatus.pathTitle`.
-    public var vpnPath: String
-    public var downMbit: Double?
-    public var upMbit: Double?
-    public var watchdogRunning: Bool
-    public var zapretRunning: Bool
-    public var ruReachable: Bool
-    /// True when the app currently holds an SSH session.
-    public var connected: Bool
+    public var model: String
+    /// First two words of the firmware, as on the router card.
+    public var firmware: String
+    /// Exit country already resolved by the app. Never a country from another address.
+    public var country: String
+    /// Confirmed online devices, or "—" until this session has read the list.
+    public var onlineText: String
+    /// Busiest Wi‑Fi station, only when a real leader was measured.
+    public var busyWiFi: String?
+    /// True while the numbers were restored from disk and the router has not confirmed them.
+    public var fromCache: Bool
 
     public static let kind = "RouterPilotStatus"
     public static let appGroupID = "group.local.vanya.routerpilot"
@@ -29,24 +31,68 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         updatedAt: Date,
         hostname: String,
         vpnHeadline: String,
-        vpnPath: String,
-        downMbit: Double?,
-        upMbit: Double?,
-        watchdogRunning: Bool,
-        zapretRunning: Bool,
-        ruReachable: Bool,
-        connected: Bool
+        model: String,
+        firmware: String,
+        country: String,
+        onlineText: String,
+        busyWiFi: String?,
+        fromCache: Bool
     ) {
         self.updatedAt = updatedAt
         self.hostname = hostname
         self.vpnHeadline = vpnHeadline
-        self.vpnPath = vpnPath
-        self.downMbit = downMbit
-        self.upMbit = upMbit
-        self.watchdogRunning = watchdogRunning
-        self.zapretRunning = zapretRunning
-        self.ruReachable = ruReachable
-        self.connected = connected
+        self.model = model
+        self.firmware = firmware
+        self.country = country
+        self.onlineText = onlineText
+        self.busyWiFi = busyWiFi
+        self.fromCache = fromCache
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case updatedAt
+        case hostname
+        case vpnHeadline
+        case model
+        case firmware
+        case country
+        case onlineText
+        case busyWiFi
+        case fromCache
+        // Legacy key from v1 / v2 schemas:
+        case vpnPath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+        self.hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        if let headline = try c.decodeIfPresent(String.self, forKey: .vpnHeadline), !headline.isEmpty {
+            self.vpnHeadline = headline
+        } else if let legacyPath = try c.decodeIfPresent(String.self, forKey: .vpnPath), !legacyPath.isEmpty {
+            self.vpnHeadline = legacyPath
+        } else {
+            self.vpnHeadline = "Нет данных"
+        }
+        self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        self.firmware = try c.decodeIfPresent(String.self, forKey: .firmware) ?? ""
+        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? "страна неизвестна"
+        self.onlineText = try c.decodeIfPresent(String.self, forKey: .onlineText) ?? "—"
+        self.busyWiFi = try c.decodeIfPresent(String.self, forKey: .busyWiFi)
+        self.fromCache = try c.decodeIfPresent(Bool.self, forKey: .fromCache) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(hostname, forKey: .hostname)
+        try c.encode(vpnHeadline, forKey: .vpnHeadline)
+        try c.encode(model, forKey: .model)
+        try c.encode(firmware, forKey: .firmware)
+        try c.encode(country, forKey: .country)
+        try c.encode(onlineText, forKey: .onlineText)
+        try c.encodeIfPresent(busyWiFi, forKey: .busyWiFi)
+        try c.encode(fromCache, forKey: .fromCache)
     }
 
     public static var empty: WidgetSnapshot {
@@ -54,13 +100,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             updatedAt: .distantPast,
             hostname: "",
             vpnHeadline: "Нет данных",
-            vpnPath: "Откройте RouterPilot",
-            downMbit: nil,
-            upMbit: nil,
-            watchdogRunning: false,
-            zapretRunning: false,
-            ruReachable: false,
-            connected: false
+            model: "",
+            firmware: "",
+            country: "страна неизвестна",
+            onlineText: "—",
+            busyWiFi: nil,
+            fromCache: false
         )
     }
 
@@ -68,70 +113,46 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         WidgetSnapshot(
             updatedAt: Date(),
             hostname: "home-router",
-            vpnHeadline: "VPN включён",
-            vpnPath: "Основной туннель",
-            downMbit: 42.5,
-            upMbit: 8.1,
-            watchdogRunning: true,
-            zapretRunning: true,
-            ruReachable: true,
-            connected: true
+            vpnHeadline: "туннель работает",
+            model: "Router AX6000",
+            firmware: "OpenWrt 24.10",
+            country: "Нидерланды",
+            onlineText: "12",
+            busyWiFi: "Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с",
+            fromCache: false
         )
     }
 
+    /// `updatedAt` is the time of the last live status or health reading.
+    /// Writing the file must not pretend the router answered just now.
     static func make(
         status: RouterStatus?,
-        rate: RatePoint?,
-        connected: Bool,
-        at time: Date = Date()
+        updatedAt: Date,
+        model: String,
+        firmware: String,
+        country: String,
+        onlineText: String,
+        busyWiFi: String?,
+        fromCache: Bool
     ) -> WidgetSnapshot {
-        guard let status else {
-            var empty = Self.empty
-            empty.updatedAt = time
-            return empty
-        }
-        let active = status.tunnels.first { $0.id == status.activePath }
-        let tunnelDown = !status.isDirect && active?.alive == false
-        let headline: String
-        if status.isDirect {
-            headline = "VPN выключен"
-        } else if tunnelDown {
-            headline = "VPN не отвечает"
-        } else {
-            headline = "VPN включён"
-        }
+        guard let status else { return .empty }
         return WidgetSnapshot(
-            updatedAt: time,
+            updatedAt: updatedAt,
             hostname: status.hostname,
-            vpnHeadline: headline,
-            vpnPath: status.pathTitle,
-            downMbit: rate.map { $0.vpnDown + $0.directDown },
-            upMbit: rate.map { $0.vpnUp + $0.directUp },
-            watchdogRunning: status.watchdogRunning,
-            zapretRunning: status.zapretRunning,
-            ruReachable: status.ruReachable,
-            connected: connected
+            vpnHeadline: status.glanceHeadline,
+            model: model,
+            firmware: firmware,
+            country: country,
+            onlineText: onlineText,
+            busyWiFi: busyWiFi,
+            fromCache: fromCache
         )
-    }
-
-    public var downText: String {
-        downMbit.map { Format.mbit($0) } ?? "—"
-    }
-
-    public var upText: String {
-        upMbit.map { Format.mbit($0) } ?? "—"
-    }
-
-    public var protectionLine: String {
-        var parts: [String] = []
-        parts.append(watchdogRunning ? "Сторож ✓" : "Сторож ✗")
-        parts.append(zapretRunning ? "zapret ✓" : "zapret ✗")
-        parts.append(ruReachable ? "RU ✓" : "RU ✗")
-        return parts.joined(separator: " · ")
     }
 }
 
 public enum WidgetSnapshotStore {
+    private static let defaultsKey = "widgetSnapshot.v1"
+
     private static var fileURL: URL? {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: WidgetSnapshot.appGroupID)?
@@ -139,24 +160,48 @@ public enum WidgetSnapshotStore {
     }
 
     public static func load() -> WidgetSnapshot {
-        guard let url = fileURL,
-              let data = try? Data(contentsOf: url),
-              let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
-            return .empty
+        if let url = fileURL,
+           let data = try? Data(contentsOf: url),
+           let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
+            return snap
         }
-        return snap
+        if let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
+           let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
+            return snap
+        }
+        return .empty
     }
 
     static func save(_ snapshot: WidgetSnapshot) {
-        guard let url = fileURL,
-              let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: [.atomic])
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        if let url = fileURL {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: [.atomic])
+        }
+        UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         reloadTimelines()
     }
 
-    static func publish(status: RouterStatus?, rate: RatePoint?, connected: Bool) {
-        save(.make(status: status, rate: rate, connected: connected))
+    static func publish(
+        status: RouterStatus?,
+        updatedAt: Date,
+        model: String,
+        firmware: String,
+        country: String,
+        onlineText: String,
+        busyWiFi: String?,
+        fromCache: Bool
+    ) {
+        save(.make(
+            status: status,
+            updatedAt: updatedAt,
+            model: model,
+            firmware: firmware,
+            country: country,
+            onlineText: onlineText,
+            busyWiFi: busyWiFi,
+            fromCache: fromCache
+        ))
     }
 
     static func clear() {

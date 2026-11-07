@@ -24,7 +24,7 @@ private struct PathCheckCard: View {
 
     var body: some View {
         Card(title: "Как открывается сайт") {
-            Text("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого роутера.")
+            Text("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого роутера.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField("например, youtube.com", text: $host)
@@ -49,7 +49,7 @@ private struct PathCheckCard: View {
                             .font(.title2)
                             .foregroundStyle(direct ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через VPN" : "\(r.host) идёт через VPN"))
+                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через туннель" : "\(r.host) идёт через туннель"))
                                 .fontWeight(.medium)
                             if !direct {
                                 Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
@@ -62,7 +62,7 @@ private struct PathCheckCard: View {
                             Text(h.title).font(.callout).foregroundStyle(.secondary)
                         }
                     }
-                    Text("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта.")
+                    Text("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -70,7 +70,7 @@ private struct PathCheckCard: View {
     }
 
     #if os(iOS)
-    private let rulesPlace = "VPN → Маршруты"
+    private let rulesPlace = "Туннели → Маршруты"
     #else
     private let rulesPlace = "Сайты и правила"
     #endif
@@ -84,11 +84,14 @@ private struct PathCheckCard: View {
     }
 
     private func tunnelNote(_ active: String) -> String {
+        if let tunnel = service.status?.tunnels.first(where: { $0.id == active }) {
+            return "Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id))."
+        }
         switch active {
-        case "awg1": return "Сейчас работает запасной туннель."
-        case "wan": return "Сейчас оба туннеля молчат: такой трафик идёт напрямую через zapret."
-        case "direct": return "Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую."
-        default: return "Сейчас работает основной туннель."
+        case "wan": return "Сейчас туннели молчат: такой трафик идёт напрямую через zapret."
+        case "direct": return "Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую."
+        case "": return "Сейчас путь неизвестен."
+        default: return "Сейчас работает туннель \(active)."
         }
     }
 
@@ -187,8 +190,14 @@ private struct NetToolsCard: View {
     private var viaPicker: some View {
         Picker("Через", selection: $via) {
             Text("Как обычно").tag("")
-            Text("Основной туннель").tag("awg0")
-            Text("Запасной туннель").tag("awg1")
+            let tunnels = service.status?.tunnels ?? []
+            if tunnels.isEmpty {
+                Text(service.status?.tunnelsMissingTitle ?? "туннели не найдены").tag("")
+            } else {
+                ForEach(tunnels) { tunnel in
+                    Text("\(tunnel.role) (\(tunnel.id))").tag(tunnel.id)
+                }
+            }
             Text("Напрямую").tag("wan")
         }
     }
@@ -200,7 +209,7 @@ private struct NetToolsCard: View {
 
     private var hint: String {
         switch tool {
-        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, жив ли VPN, независимо от текущего режима."
+        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима."
         case "trace": return "Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь."
         default: return "Какие адреса роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы)."
         }

@@ -34,16 +34,20 @@ let package = Package(
         .target(
             name: "RouterPilotKit",
             dependencies: [
-                .target(name: "RouterPilotSSH", condition: .when(platforms: [.iOS])),
+                "RouterPilotSSH",
             ],
             path: "Sources/RouterPilotKit",
             resources: [.process("Resources")]
         ),
         .executableTarget(
             name: "RouterPilot",
-            dependencies: ["RouterPilotKit"],
+            dependencies: [
+                "RouterPilotKit",
+                "RouterPilotSSH",
+            ],
             path: "Sources/RouterPilot"
         ),
+        .testTarget(name: "RouterPilotKitTests", dependencies: ["RouterPilotKit"], path: "Tests/RouterPilotKitTests"),
     ],
     swiftLanguageModes: [.v5]
 )

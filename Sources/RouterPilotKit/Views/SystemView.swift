@@ -20,6 +20,7 @@ struct SystemView: View {
                         RouterIdentityCard(settings: s)
                         DeviceInfoCard(settings: s)
                     }
+                    LocalAlertsCard()
                     #if os(macOS)
                     HStack(alignment: .top, spacing: 16) {
                         AdminCard(settings: s)
@@ -43,6 +44,32 @@ struct SystemView: View {
             }
         }
         .loadWhenConnected { await service.loadSettings() }
+    }
+}
+
+/// Local internet and VPN alerts. The iPhone line does not promise background delivery.
+struct LocalAlertsCard: View {
+    @State private var on = LocalAlerts.shared.enabled
+
+    var body: some View {
+        Card(title: "Уведомления") {
+            Toggle("Сообщать об интернете и туннелях", isOn: Binding(
+                get: { on },
+                set: { value in
+                    on = value
+                    LocalAlerts.shared.enabled = value
+                    if value { LocalAlerts.shared.requestOnce() }
+                }
+            ))
+            .accessibilityIdentifier("alerts.enabled")
+            #if os(iOS)
+            Text("iPhone сообщает, только пока приложение открыто или если система сама дала короткий фон. В кармане вне дома уведомления не обещаны.")
+                .font(.caption).foregroundStyle(.secondary)
+            #else
+            Text("Мак сообщает, пока приложение запущено, в том числе из строки меню. Если Мак не видит роутер, текст будет «Мак не видит роутер», а не пропадание интернета.")
+                .font(.caption).foregroundStyle(.secondary)
+            #endif
+        }
     }
 }
 
@@ -212,7 +239,7 @@ struct LEDsCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Светодиоды на корпусе")
                     Text(s.ledsOn
-                         ? "Верхний показывает интернет, нижний — VPN. Мигание оранжевым — что‑то не так."
+                         ? "Верхний показывает интернет, нижний — туннель. Мигание оранжевым — что‑то не так."
                          : "Все индикаторы погашены, в том числе после перезагрузки. Состояние смотрите в приложении.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -348,9 +375,9 @@ struct BackupCard: View {
 
     var body: some View {
         Card(title: "Резервная копия") {
-            Text("Архив всех настроек роутера: сеть, Wi‑Fi, VPN-конфигурации, программа-сторож, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование).")
+            Text("Архив всех настроек роутера: сеть, Wi‑Fi, конфигурации туннелей, программа-сторож, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование).")
                 .font(.callout).foregroundStyle(.secondary)
-            Label("В архиве лежат ключи VPN и пароли. Храните его там же, где пароли, и никому не пересылайте.", systemImage: "key.fill")
+            Label("В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте.", systemImage: "key.fill")
                 .font(.caption).foregroundStyle(.orange)
             #if os(macOS)
             HStack {
@@ -379,6 +406,14 @@ struct BackupCard: View {
             case .success(let url): savedTo = url.lastPathComponent
             case .failure(let error): service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
             }
+        }
+        .onChange(of: archive) { old, new in
+            if let old, old.temporaryURL != new?.temporaryURL {
+                old.cleanup()
+            }
+        }
+        .onDisappear {
+            archive?.cleanup()
         }
         #endif
     }
@@ -441,7 +476,7 @@ struct BackupCard: View {
 /// The downloaded archive, for the Files picker and the share sheet. The
 /// share sheet needs a real file, so a copy goes to the temporary folder
 /// (readable by this app only) and is replaced on the next download.
-struct BackupArchive: FileDocument {
+struct BackupArchive: FileDocument, Equatable {
     static var readableContentTypes: [UTType] { [.gzip] }
     let data: Data
     let filename: String
@@ -450,8 +485,11 @@ struct BackupArchive: FileDocument {
     init(data: Data, filename: String) {
         self.data = data
         self.filename = filename
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        let uniqueDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = uniqueDir.appendingPathComponent(filename)
         do {
+            try FileManager.default.createDirectory(at: uniqueDir, withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             temporaryURL = url
@@ -469,6 +507,16 @@ struct BackupArchive: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
     }
+
+    func cleanup() {
+        guard let temporaryURL else { return }
+        let dir = temporaryURL.deletingLastPathComponent()
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    static func == (lhs: BackupArchive, rhs: BackupArchive) -> Bool {
+        lhs.temporaryURL == rhs.temporaryURL && lhs.data == rhs.data
+    }
 }
 #endif
 
@@ -480,7 +528,6 @@ struct AdminCard: View {
     @State private var pw1 = ""
     @State private var pw2 = ""
     @State private var show = false
-    @State private var confirmClear = false
 
     var body: some View {
         Card(title: "Администратор") {
@@ -490,12 +537,12 @@ struct AdminCard: View {
                     .fontWeight(.medium)
                 Spacer()
             }
-            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. Приложение после смены само перелогинится" + (service.rememberPassword ? " и запомнит пароль." : "."))
+            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. После смены пароля текущая сессия завершится — нужно будет войти с новым паролем.")
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 if settings.passwordSet {
                     FieldLabel("Текущий пароль")
-                    secretField("чтобы сменить или снять", text: $old, kind: .password, showsToggle: true)
+                    secretField("чтобы сменить пароль", text: $old, kind: .password, showsToggle: true)
                     FieldLabel("Новый пароль")
                 } else {
                     FieldLabel("Пароль")
@@ -511,18 +558,6 @@ struct AdminCard: View {
                 HStack { actions; Spacer() }
                 VStack(alignment: .leading, spacing: 10) { actions }
             }
-            .confirmationDialog("Снять пароль с роутера?", isPresented: $confirmClear, titleVisibility: .visible) {
-                Button("Снять", role: .destructive) {
-                    let o = old
-                    Task {
-                        if await service.setRouterPassword("", old: o) {
-                            old = ""; pw1 = ""; pw2 = ""; show = false
-                        }
-                    }
-                }
-            } message: {
-                Text("Вход по SSH и в веб‑интерфейс станет свободным для всех в локальной сети. Нужен текущий пароль — он уже введён в поле выше.")
-            }
         }
     }
 
@@ -537,10 +572,6 @@ struct AdminCard: View {
         }
         .buttonStyle(.borderedProminent)
         .disabled(!canChange || service.isBusy)
-        if settings.passwordSet {
-            Button("Снять пароль", role: .destructive) { confirmClear = true }
-                .disabled(old.isEmpty || service.isBusy)
-        }
     }
 
     private func secretField(_ prompt: String, text: Binding<String>, kind: FieldKind, showsToggle: Bool = false) -> some View {

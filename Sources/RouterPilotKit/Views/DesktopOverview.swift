@@ -18,6 +18,13 @@ struct DesktopOverview: View {
                         protectionCard(s)
                         dnsCard(s)
                     }
+                    if service.statusFromCache {
+                        Text("из кэша, роутер ещё не подтвердил")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    if let note = service.linkNote {
+                        Text(note).font(.caption).foregroundStyle(.orange)
+                    }
                     if let d = service.lastRefresh {
                         Text("Обновлено в " + d.formatted(date: .omitted, time: .standard))
                             .font(.caption)
@@ -43,16 +50,27 @@ struct DesktopOverview: View {
 
     private func tunnelsCard(_ s: RouterStatus) -> some View {
         Card(title: "Туннели") {
+            if s.tunnels.isEmpty {
+                Text(s.tunnelsMissingTitle).font(.callout).foregroundStyle(.secondary)
+            }
             ForEach(s.tunnels) { t in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    StatusDot(ok: t.alive, neutral: !t.present)
+                    StatusDot(ok: t.alive, neutral: !t.present || !t.probeAnswered)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(t.role) · \(t.id)")
                         Text(tunnelDetail(t))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 6)
-                    if s.activePath == t.id { Tag(text: "активен", tint: .green) }
+                    if s.shownTunnel?.id == t.id {
+                        if t.alive {
+                            Tag(text: "активен", tint: .green)
+                        } else if t.probeAnswered && !t.probeOK {
+                            Tag(text: "не отвечает", tint: .red)
+                        } else {
+                            Tag(text: "выбран", tint: .secondary)
+                        }
+                    }
                 }
                 .font(.callout)
             }
@@ -65,7 +83,7 @@ struct DesktopOverview: View {
         Card(title: "Сторож и защита") {
             flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
             flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
-            flag("Российский интернет", s.ruReachable ? "доступен" : "недоступен", ok: s.ruReachable)
+            flag("Интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
             Button("Журнал сторожа…") { page = .journal }
                 .buttonStyle(.link).font(.callout)
         }
@@ -75,7 +93,7 @@ struct DesktopOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
-            InfoRow("Российские зоны", ru.isEmpty ? "—" : "Яндекс, напрямую")
+            InfoRow("Прямой доступ", ru.isEmpty ? "—" : "через провайдера")
             InfoRow("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
             Button("DNS и блокировка рекламы…") { page = .dns }
                 .buttonStyle(.link).font(.callout)
@@ -84,6 +102,9 @@ struct DesktopOverview: View {
 
     private func tunnelDetail(_ t: TunnelStatus) -> String {
         guard t.present else { return "интерфейс не поднят" }
+        if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered {
+            return "\(t.handshakeText), зонд ещё не обновлён"
+        }
         let state = t.alive ? "живой" : "не отвечает"
         if let ping = t.pingText { return "\(state), \(t.handshakeText), пинг \(ping)" }
         return "\(state), \(t.handshakeText)"
@@ -191,11 +212,13 @@ private struct RouterVPNHeroCard: View {
                         Text(pathLine).foregroundStyle(.secondary)
                         pingLine
                         exitLine
-                        Text(StatusView.pathDetail(status))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 2)
+                        if service.modeApply == .none {
+                            Text(StatusView.pathDetail(status))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        }
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
@@ -251,19 +274,22 @@ private struct RouterVPNHeroCard: View {
     }
 
     private var stats: some View {
-        let clients = service.latestStats.map { s in
-            s.wifiClients > 0 ? "\(s.clients), по Wi‑Fi \(s.wifiClients)" : "\(s.clients)"
-        } ?? "—"
-        return HStack(spacing: 22) {
+        HStack(spacing: 22) {
             Stat(title: "Температура", value: status.tempC.map { "\($0) °C" } ?? "—")
             Stat(title: "Свободно памяти", value: status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—")
-            Stat(title: "Устройств в сети", value: clients)
+            Stat(title: "в сети", value: service.onlineCountText)
         }
     }
 
     @ViewBuilder private var pingLine: some View {
-        if status.isDirect {
-            Text("Пинг VPN: не через туннель").font(.callout).foregroundStyle(.secondary)
+        if service.modeApply != .none {
+            EmptyView()
+        } else if case .unknown = status.reading.shown {
+            Text("путь неизвестен").font(.callout).foregroundStyle(.secondary)
+        } else if status.isDirect {
+            Text("Пинг: туннель отключён").font(.callout).foregroundStyle(.secondary)
+        } else if let id = status.shownTunnel?.id, status.tunnelProbePending(id) {
+            Text("зонд ещё не обновлён").font(.callout).foregroundStyle(.secondary)
         } else if let ms = activeTunnel?.pingText {
             Text("Пинг \(ms)").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
         } else if activeTunnel?.probeOK == true {
@@ -289,17 +315,12 @@ private struct RouterVPNHeroCard: View {
         }
     }
 
-    private var activeTunnel: TunnelStatus? { status.tunnels.first { $0.id == status.activePath } }
-    private var tunnelDown: Bool { !status.isDirect && activeTunnel?.alive == false }
+    private var activeTunnel: TunnelStatus? { status.shownTunnel }
+    private var tunnelDown: Bool { service.modeApply == .none && status.glanceHeadline == "туннель не отвечает" }
 
-    private var headline: String {
-        if status.isDirect { return "VPN выключен" }
-        return tunnelDown ? "VPN не отвечает" : "VPN включён"
-    }
+    private var headline: String { status.cardHeadline(modeApply: service.modeApply) }
 
-    private var pathLine: String {
-        status.pathTitle + (status.forcedMode.isEmpty ? "" : " · вручную")
-    }
+    private var pathLine: String { status.cardPathLine(modeApply: service.modeApply) }
 
     private var icon: String {
         if status.isDirect || tunnelDown { return "exclamationmark.shield.fill" }

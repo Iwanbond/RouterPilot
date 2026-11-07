@@ -9,14 +9,44 @@ struct DiscoveredRouter: Identifiable, Hashable {
     let sshOpen: Bool
 }
 
-/// Finds OpenWrt boxes on the LAN. Candidates are the default gateways
-/// plus a few addresses routers usually take. Port 22 is probed first, then
-/// the box is asked who it is over ssh.
+/// Finds SSH-reachable routers on the LAN. Candidates are the default gateways
+/// plus a few addresses routers usually take. Only TCP port 22 is probed;
+/// no unauthenticated SSH login is attempted.
 enum RouterDiscovery {
-    #if os(iOS)
-    /// iOS exposes no routing table to apps. The router is almost always the
-    /// first address of the Wi‑Fi subnet, so that is the guess.
+    /// `route -n get default` line `gateway: 192.168.1.1`.
+    static func parseDefaultGateway(fromRouteOutput text: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard parts.count >= 2 else { continue }
+            let label = parts[0].trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            if label == "gateway", isIPv4(parts[1]) { return parts[1] }
+        }
+        return nil
+    }
+
+    #if os(macOS)
+    /// The routing table's default gateway. The first address of the subnet is not that.
+    static func macDefaultGateway() -> String? {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/sbin/route")
+        process.arguments = ["-n", "get", "default"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        do { try process.run() } catch { return nil }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let text = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        return parseDefaultGateway(fromRouteOutput: text)
+    }
+    #endif
+
+    /// On macOS, the default gateway from the routing table. Otherwise the
+    /// first address of each Wi-Fi subnet, which is only a guess.
     static func gateways() -> [String] {
+        #if os(macOS)
+        if let gateway = macDefaultGateway() { return [gateway] }
+        #endif
         var found: [String] = []
         var head: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&head) == 0 else { return [] }
@@ -37,27 +67,6 @@ enum RouterDiscovery {
         }
         return found
     }
-    #else
-    static func gateways() -> [String] {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
-        p.arguments = ["-rn", "-f", "inet"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = Pipe()
-        guard (try? p.run()) != nil else { return [] }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        var found: [String] = []
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
-            let cols = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard cols.count >= 2, cols[0] == "default" else { continue }
-            let gw = String(cols[1])
-            if isIPv4(gw), !found.contains(gw) { found.append(gw) }
-        }
-        return found
-    }
-    #endif
 
     static func isIPv4(_ s: String) -> Bool {
         let parts = s.split(separator: ".")
@@ -87,25 +96,27 @@ enum RouterDiscovery {
         }
     }
 
-    static func scan(extra: [String]) async -> [DiscoveredRouter] {
-        var candidates = gateways()
-        for h in extra + ["192.168.1.1", "192.168.0.1", "192.168.31.1", "10.0.0.1"] {
-            if isIPv4(h), !candidates.contains(h) { candidates.append(h) }
+    static func scanCandidates(extra: [String]) -> [String] {
+        let cleanedExtra = extra.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let fallbacks = ["192.168.1.1", "192.168.0.1", "192.168.31.1", "10.0.0.1"]
+        var candidates: [String] = []
+        for raw in gateways() + cleanedExtra + fallbacks {
+            let h = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !h.isEmpty, isIPv4(h) else { continue }
+            if !candidates.contains(h) {
+                candidates.append(h)
+            }
         }
+        return candidates
+    }
 
+    static func scan(extra: [String]) async -> [DiscoveredRouter] {
+        let candidates = scanCandidates(extra: extra)
         return await withTaskGroup(of: DiscoveredRouter?.self) { group in
             for host in candidates {
                 group.addTask {
                     guard await portOpen(host) else { return nil }
-                    let ssh = SSHClient(host: host)
-                    let r = try? await ssh.run(
-                        "uci -q get system.@system[0].hostname; . /etc/openwrt_release 2>/dev/null && echo \"$DISTRIB_DESCRIPTION\"",
-                        connectTimeout: 4
-                    )
-                    let lines = (r?.out ?? "").split(separator: "\n").map(String.init)
-                    let isOW = (r?.ok ?? false) && lines.count >= 2
-                    let label = isOW ? "\(lines[0]) · \(lines[1])" : "SSH открыт, вход без пароля не удался"
-                    return DiscoveredRouter(host: host, label: label, isOpenWrt: isOW, sshOpen: true)
+                    return DiscoveredRouter(host: host, label: "SSH открыт (порт 22)", isOpenWrt: false, sshOpen: true)
                 }
             }
             var out: [DiscoveredRouter] = []

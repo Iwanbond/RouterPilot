@@ -11,7 +11,7 @@ enum MobileTab: String, Hashable, CaseIterable {
     var title: String {
         switch self {
         case .overview: return "Роутер"
-        case .vpn: return "VPN"
+        case .vpn: return "Туннели"
         case .network: return "Сеть"
         case .router: return "Настройки"
         }
@@ -72,80 +72,77 @@ struct MobileRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
-    @State private var showConnection = false
+
+    private var isConnected: Bool {
+        service.connection == .connected
+    }
 
     var body: some View {
-        // System TabView only — Liquid Glass bar + selection pill come from
-        // iOS. Custom MobileTabBar was introduced in bc70db8 (Cursor) to get
-        // per-tab accessibility ids; that replaced the native bar and is gone.
-        TabView(selection: $tab) {
-            Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
-                stack(.overview) {
-                    MobileOverview(open: open, select: { tab = $0 })
-                        .mobileScreen(MobileTab.overview.title, root: true, showConnection: $showConnection) {
-                            await service.refresh()
-                            await service.loadSettings()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.overview")
-            Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
-                stack(.vpn) {
-                    VPNHome()
-                        .mobileScreen("VPN", root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.refresh()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.vpn")
-            Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
-                stack(.network) {
-                    NetworkHome()
-                        .mobileScreen("Сеть", root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.loadSplit()
-                        }
-                }
-            }
-            .accessibilityIdentifier("tab.network")
-            Tab(value: .router) {
-                stack(.router) {
-                    RouterHome(showConnection: $showConnection)
-                        .mobileScreen(MobileTab.router.title, root: true, showConnection: $showConnection) {
-                            await service.loadSettings()
-                            await service.refresh()
-                        }
-                }
-            } label: {
-                // Outline `gear.circle` (TabView would otherwise prefer .fill).
-                Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
-                    .environment(\.symbolVariants, .none)
-            }
-            .accessibilityIdentifier("tab.router")
-        }
-        .tabViewStyle(.sidebarAdaptable)
-        // System API: bar recedes so more content stays under Liquid Glass.
-        .tabBarMinimizeBehavior(.onScrollDown)
-        .sheet(isPresented: $showConnection) {
+        if !isConnected {
             NavigationStack {
-                ConnectView()
-                    .pageBackground()
-                    .navigationTitle("Подключение")
-                    .navigationBarTitleDisplayMode(.inline)
+                RouterSelectionView()
             }
-        }
-        .onChange(of: service.connection) { _, new in
-            // Only the very first failure (nothing loaded yet) opens the
-            // connection sheet. A hiccup mid-session stays where it is.
-            if case .failed = new, service.status == nil { showConnection = true }
-            if new == .connected, showConnection, !service.needsPassword { showConnection = false }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background: service.didEnterBackground()
-            case .active: Task { await service.didBecomeActive() }
-            default: break
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: service.didEnterBackground()
+                case .active: Task { await service.didBecomeActive() }
+                default: break
+                }
+            }
+        } else {
+            TabView(selection: $tab) {
+                Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
+                    stack(.overview) {
+                        MobileOverview(open: open, select: { tab = $0 })
+                            .mobileScreen(MobileTab.overview.title, root: true) {
+                                await service.refresh()
+                                await service.loadSettings()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.overview")
+                Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
+                    stack(.vpn) {
+                        VPNHome()
+                            .mobileScreen("Туннели", root: true) {
+                                await service.loadSettings()
+                                await service.refresh()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.vpn")
+                Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
+                    stack(.network) {
+                        NetworkHome()
+                            .mobileScreen("Сеть", root: true) {
+                                await service.loadSettings()
+                                await service.loadSplit()
+                            }
+                    }
+                }
+                .accessibilityIdentifier("tab.network")
+                Tab(value: .router) {
+                    stack(.router) {
+                        RouterHome()
+                            .mobileScreen(MobileTab.router.title, root: true) {
+                                await service.loadSettings()
+                                await service.refresh()
+                            }
+                    }
+                } label: {
+                    Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
+                        .environment(\.symbolVariants, .none)
+                }
+                .accessibilityIdentifier("tab.router")
+            }
+            .tabViewStyle(.sidebarAdaptable)
+            .tabBarMinimizeBehavior(.onScrollDown)
+            .onChange(of: scenePhase) { _, phase in
+                switch phase {
+                case .background: service.didEnterBackground()
+                case .active: Task { await service.didBecomeActive() }
+                default: break
+                }
             }
         }
     }
@@ -162,7 +159,7 @@ struct MobileRoot: View {
 
     /// Jumps to a Mac-style page from a link inside a screen.
     private func open(_ page: Page) {
-        if page == .connection { showConnection = true; return }
+        if page == .connection { service.disconnect(); return }
         let t = page.mobileTab
         paths[t] = page.isMobileTabRoot ? [] : [.page(page)]
         tab = t
@@ -175,7 +172,6 @@ private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
     let title: String
     let root: Bool
-    var showConnection: Binding<Bool>?
     let reload: () async -> Void
 
     func body(content: Content) -> some View {
@@ -187,30 +183,13 @@ private struct MobileScreen: ViewModifier {
             .refreshable { await reload() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(root ? .large : .inline)
-            .toolbar {
-                if root, let showConnection {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showConnection.wrappedValue = true
-                        } label: {
-                            // Status dot only — palette+Color.primary made this a black disc.
-                            Image(systemName: "circle.fill")
-                                .font(.body)
-                                .foregroundStyle(service.connection.color)
-                        }
-                        .accessibilityLabel("Подключение")
-                        .accessibilityValue(service.connection.title)
-                        .accessibilityIdentifier("connectionButton")
-                    }
-                }
-            }
     }
 }
 
 extension View {
-    fileprivate func mobileScreen(_ title: String, root: Bool = false, showConnection: Binding<Bool>? = nil,
+    fileprivate func mobileScreen(_ title: String, root: Bool = false,
                                   reload: @escaping () async -> Void) -> some View {
-        modifier(MobileScreen(title: title, root: root, showConnection: showConnection, reload: reload))
+        modifier(MobileScreen(title: title, root: root, reload: reload))
     }
 }
 
@@ -275,7 +254,7 @@ private struct MobileDestination: View {
         case .system: SystemView()
         case .diagnostics: DiagnosticsView()
         case .journal: JournalView()
-        case .connection: ConnectView()
+        case .connection: RouterSelectionView()
         }
     }
 
@@ -362,7 +341,7 @@ private struct VPNHome: View {
                 HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
                          detail: tunnelsSummary)
                 HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
-                         detail: "Какие сайты идут напрямую, а какие через VPN")
+                         detail: "Какие сайты идут напрямую, а какие через туннель")
                 HomeLink(route: .page(.dns), id: "vpn.dns", title: "DNS и реклама", icon: Page.dns.icon,
                          detail: "Серверы имён и блокировка рекламы")
             }
@@ -400,7 +379,16 @@ private struct VPNHome: View {
                     .foregroundStyle(s.isDirect ? .orange : .green)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.pathTitle).font(.headline)
+                    Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                    Text(s.cardPathLine(modeApply: service.modeApply))
+                        .font(.footnote).foregroundStyle(.secondary)
+                    if service.statusFromCache {
+                        Text("из кэша, роутер ещё не подтвердил")
+                            .font(.footnote).foregroundStyle(.orange)
+                    }
+                    if let note = service.linkNote {
+                        Text(note).font(.footnote).foregroundStyle(.orange)
+                    }
                     Text(exitText(s))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -422,8 +410,9 @@ private struct VPNHome: View {
 
     private var modeMenu: some View {
         let current = service.settings?.mode
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: current)
         return Menu {
-            ForEach(PathMode.allCases) { m in
+            ForEach(modes) { m in
                 Button {
                     if m == .auto {
                         Task { await service.setMode(.auto) }
@@ -455,9 +444,19 @@ private struct VPNHome: View {
     }
 
     private var tunnelsSummary: String {
-        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации awg0 и awg1" }
+        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации туннелей" }
         return s.tunnels.map { t in
-            "\(t.id): " + (!t.present ? "не поднят" : (t.alive ? "живой" : "не отвечает"))
+            let state: String
+            if !t.present {
+                state = "не поднят"
+            } else if s.tunnelAlive(t.id) {
+                state = "живой"
+            } else if s.tunnelProbePending(t.id) {
+                state = "проверяется"
+            } else {
+                state = "не отвечает"
+            }
+            return "\(t.id): \(state)"
         }.joined(separator: " · ")
     }
 }
@@ -520,7 +519,7 @@ private struct NetworkHome: View {
         .listStyle(.insetGrouped)
         .loadWhenConnected {
             await service.loadSettings()
-            if service.devices.isEmpty { await service.loadSplit() }
+            await service.loadSplit()
         }
     }
 
@@ -551,7 +550,6 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
-    @Binding var showConnection: Bool
 
     var body: some View {
         let s = service.settings
@@ -575,12 +573,25 @@ private struct RouterHome: View {
                          detail: "Сторож на роутере и команды приложения")
             }
             Section {
-                Button { showConnection = true } label: {
-                    HomeRow(title: "Подключение", icon: Page.connection.icon,
-                            detail: "\(service.connection.title) · \(service.host)")
+                Button(role: .destructive) {
+                    service.disconnect()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "rectangle.portrait.and.arrow.right")
+                            .font(.body)
+                            .foregroundStyle(.red)
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Отключиться")
+                                .font(.body)
+                                .foregroundStyle(.red)
+                            Text("Завершить сессию · \(service.host)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                .foregroundStyle(.primary)
-                .accessibilityIdentifier("router.connection")
+                .accessibilityIdentifier("router.disconnect")
             }
             Section {
                 LabeledContent("Сборка приложения", value: AppBuildInfo.label)
