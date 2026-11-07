@@ -161,6 +161,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 |---|---|
 | Internet check (targets, WAN detection, lock) | Helper: `wan_if_name`, `wan_ifstatus`, `user_dns_list`, `probe_wan`/`probe_wan_unlocked`, `acquire_probe_lock`, `run_probe`, `ensure_probe_cron`. App: `InternetState`, `isProbeFresh` in `Models.swift`. No hardcoded IPs/DNS for checks. |
 | Tunnel discovery/list | Helper: `list_tunnels`, `remember_tunnel`, `valid_ifname`, `tunnel_dns`. App: `RouterStatus.parse`, `discoveredTunnelIDs`. |
+| Tunnel probe targets | Helper: `tunnel_dns_candidates` (tunnel UCI DNS → peer DNS → saved `.conf` DNS → `dns.conf`; skips loopback/link-local/multicast and the router's own `network.*.ipaddr`). `run_probe` pings every present tunnel; idle tunnels (stale handshake) get 2 packets so the ping itself starts the handshake. |
 | Routing modes | Helper: `set-mode`, `settings`, `full_on`/`full_off`. App: `PathMode`, `settled(for:)`, `modeApply(for:)`, `named()` in `Models.swift`; `RouterService.setMode` / `modeArgument`; `ModeView.swift`. |
 | Host key / trust | `SSHSessionPool.swift` (`HostKeyPin`), `Keychain.swift`, `RouterService.probeHostKey` / `trustPresentedHostKey`, `ConnectView.swift`. |
 | Alerts | `RouterService.noteProbeStreaks` / `updateLinkNote` / `deliverAlerts`, `LocalAlerts.swift`. |

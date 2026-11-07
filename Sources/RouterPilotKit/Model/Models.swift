@@ -46,8 +46,9 @@ struct TunnelStatus: Identifiable {
     let rx: String
     let tx: String
 
-    /// Alive means a fresh handshake and an answering probe — the same test
-    /// the watchdog on the router uses. A stale or missing probe is not alive.
+    /// Alive means a fresh handshake and an answering probe through the tunnel
+    /// (helper `probe`, cron). It does not depend on the optional watchdog.
+    /// A stale or missing probe is not alive.
     var alive: Bool {
         guard let age = handshakeAge else { return false }
         return age < Self.maxHandshakeAge && probeOK && probeAnswered
