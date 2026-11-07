@@ -58,6 +58,13 @@ struct InternetRootView: View {
                     icon: Page.dns.icon,
                     detail: "Серверы имён и блокировка рекламы"
                 )
+                HomeLink(
+                    route: .page(.lan),
+                    id: "internet.dhcp",
+                    title: "DHCP",
+                    icon: Page.lan.icon,
+                    detail: "Сервер и статические привязки"
+                )
             }
         }
         .listStyle(.insetGrouped)

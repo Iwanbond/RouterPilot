@@ -19,6 +19,8 @@ struct RulesView: View {
     @State private var newDirect = ""
     @State private var newVPN = ""
     @State private var showLists = false
+    @State private var showImport = false
+    @State private var importTarget: TargetList = .direct
 
     var body: some View {
         domains
@@ -28,6 +30,31 @@ struct RulesView: View {
                     directDraft = service.domains
                     vpnDraft = service.vpnDomains
                 }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showImport = true
+                    } label: {
+                        Label("Импорт правил…", systemImage: "arrow.down.doc")
+                    }
+                }
+            }
+            .sheet(isPresented: $showImport) {
+                RulesImportSheet(
+                    directCurrent: directDraft,
+                    vpnCurrent: vpnDraft,
+                    initialTarget: importTarget,
+                    onApply: { updatedList, target in
+                        showLists = true
+                        switch target {
+                        case .direct:
+                            directDraft = updatedList
+                        case .vpn:
+                            vpnDraft = updatedList
+                        }
+                    }
+                )
             }
     }
 
@@ -54,6 +81,15 @@ struct RulesView: View {
                 if isRulesEmpty && !showLists {
                     emptyStateCard
                 } else {
+                    HStack {
+                        Spacer()
+                        Button {
+                            showImport = true
+                        } label: {
+                            Label("Импорт правил…", systemImage: "arrow.down.doc")
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     AdaptiveStack {
                         domainList(
                             title: "Список: Через провайдера",
@@ -127,6 +163,10 @@ struct RulesView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    Button("Импорт правил…") {
+                        showImport = true
+                    }
+                    .buttonStyle(.bordered)
                     Button("Добавить правило") {
                         showLists = true
                     }
@@ -136,10 +176,16 @@ struct RulesView: View {
                     Text("Пользовательские правила для отдельных сайтов пока не добавлены")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button("Добавить правило") {
-                        showLists = true
+                    HStack {
+                        Button("Импорт правил…") {
+                            showImport = true
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Добавить правило") {
+                            showLists = true
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
                 }
             }
         }

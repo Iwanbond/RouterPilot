@@ -48,7 +48,7 @@ extension Page {
         case .tunnels: return "Туннели"
         case .rules: return "Маршруты"
         case .devices: return DeviceGroup.all.title
-        case .lan: return "LAN"
+        case .lan: return "DHCP"
         case .journal: return "Журнал"
         default: return rawValue
         }
@@ -57,8 +57,8 @@ extension Page {
     var mobileTab: MobileTab {
         switch self {
         case .status, .traffic: return .overview
-        case .interfaces, .mode, .tunnels, .rules, .dns: return .internet
-        case .devices, .wifi, .lan: return .network
+        case .interfaces, .mode, .tunnels, .rules, .dns, .lan: return .internet
+        case .devices, .wifi: return .network
         case .system, .diagnostics, .journal, .connection: return .router
         }
     }
@@ -353,8 +353,6 @@ private struct NetworkHome: View {
             Section("Кабель") {
                 HomeLink(route: .devices(.wired), id: "network.wired", title: DeviceGroup.wired.title,
                          icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired))
-                HomeLink(route: .page(.lan), id: "network.lan", title: "LAN: адреса и DHCP", icon: Page.lan.icon,
-                         detail: lanSummary)
             }
             Section("Устройства") {
                 if devices.contains(where: DeviceGroup.unknown.contains) {
@@ -405,12 +403,6 @@ private struct NetworkHome: View {
         if m10 == 1, m100 != 11 { return one }
         if (2...4).contains(m10), !(12...14).contains(m100) { return few }
         return many
-    }
-
-    private var lanSummary: String {
-        guard let s = service.settings, !s.lanIP.isEmpty else { return "Раздача адресов, закреплённые адреса, UPnP" }
-        let ip = s.lanIP.split(separator: "/").first.map(String.init) ?? s.lanIP
-        return "Роутер \(ip) · закреплённые адреса, UPnP"
     }
 }
 

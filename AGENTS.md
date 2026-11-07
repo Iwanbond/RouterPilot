@@ -112,7 +112,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `MobileRoot.swift`: phone/iPad tabs (`MobileTab`, `MobileRoute`). Maps the Mac pages onto 4 tabs.
 - `StatusView`, `DesktopOverview`, `MobileOverview`: router/tunnel cards (desktop and mobile overview).
 - `InterfacesListView`: network interfaces (WAN, LAN, tunnels, other). `InterfaceEditView`: network interface editor. `TunnelEditView`: AmneziaWG/WireGuard tunnel editor with auto-derived Curve25519 public key. `InternetRootView`: iOS Internet tab root.
-- `ModeView`: routing modes. `RulesView`: split domains. `DNSView`: DNS + adblock. `KeysView`: AWG keys/tunnels.
+- `ModeView`: routing modes. `RulesView`: split domains. `RulesImportSheet`: safe client-side rules import by HTTPS URL or text with diff calculation and Merge/Replace modes. `DNSView`: DNS + adblock. `KeysView`: AWG keys/tunnels.
 - `DesktopDevices`, `MobileDevices`, `DeviceArt`, `DeviceLimitsEditor`: devices and limits.
 - `WiFiView`, `WiFiAirView`: Wi-Fi. `LANView`: DHCP/leases. `SystemView`: system settings.
 - `DiagnosticsView`: ping/trace/lookup/path. `JournalView`: command log.
@@ -183,6 +183,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 - `Tests/RouterPilotKitTests/InterfacesAndNavigationTests.swift`: interfaces JSON decoding & fallback generation, `Page.interfaces` and `MobileTab.internet` navigation properties.
 - `Tests/RouterPilotKitTests/ChartsAndOverviewTests.swift`: `RatePoint` calculations, `SpeedFilter` modes, `UsageReport` 7-day/30-day/monthly windows and series, independent WAN internet state vs tunnel state.
 - `Tests/RouterPilotKitTests/InterfaceAndTunnelEditTests.swift`: validations for `InterfaceEditView`, Curve25519 public key derivation and copy for `TunnelEditView`, absence of "VPN" in UI strings.
+- `Tests/RouterPilotKitTests/RulesImportAndDNSTests.swift`: rules import (HTTPS-only, 1MB limit, 50k lines, 253 chars, comment stripping, sanitization, diff calculation), DHCP navigation mapping, DNS port 53 redirect, and unified terminology.
 - `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling.
 - Run Swift tests: `swift test` (needs Xcode on the Mac).
 - `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.

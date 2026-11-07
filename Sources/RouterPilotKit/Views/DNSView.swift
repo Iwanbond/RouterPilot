@@ -30,6 +30,7 @@ private struct DNSCard: View {
     @State private var global: [String] = []
     @State private var newRU = ""
     @State private var newGlobal = ""
+    @State private var redirect53 = false
     @State private var seeded = false
 
     var body: some View {
@@ -47,10 +48,22 @@ private struct DNSCard: View {
                 }
                 Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
                     .font(.caption).foregroundStyle(.secondary)
+
+                Divider().padding(.vertical, 4)
+
+                Toggle(isOn: $redirect53) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Перехват DNS-запросов (Port 53 redirect)")
+                        Text("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер роутера, исключая утечки DNS мимо настроенных серверов.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+
                 ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
                     Button("Отменить") { seed() }.disabled(!dirty)
                     Button("Применить") {
-                        Task { await service.saveDNS(ru: ru, global: global) }
+                        Task { await service.saveDNS(ru: ru, global: global, redirect53: redirect53) }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!dirty || ru.isEmpty || global.isEmpty || service.isBusy)
@@ -60,14 +73,18 @@ private struct DNSCard: View {
         .onAppear { if !seeded { seed() } }
         .onChange(of: service.dns?.ru) { _, _ in seed() }
         .onChange(of: service.dns?.global) { _, _ in seed() }
+        .onChange(of: service.dns?.redirect53) { _, _ in seed() }
     }
 
-    private var dirty: Bool { ru != service.dns?.ru ?? [] || global != service.dns?.global ?? [] }
+    private var dirty: Bool {
+        ru != service.dns?.ru ?? [] || global != service.dns?.global ?? [] || redirect53 != (service.dns?.redirect53 ?? false)
+    }
 
     private func seed() {
         guard let d = service.dns else { return }
         ru = d.ru
         global = d.global
+        redirect53 = d.redirect53
         seeded = true
     }
 

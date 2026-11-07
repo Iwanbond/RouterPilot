@@ -147,9 +147,11 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(MobileTab.vpn, .internet)
     }
 
-    // 5. Test PageGroup.internet contains .interfaces
+    // 5. Test PageGroup.internet contains .interfaces and .lan
     func testPageGroupInternetContainsInterfaces() {
         XCTAssertTrue(PageGroup.internet.pages.contains(.interfaces))
-        XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns])
+        XCTAssertTrue(PageGroup.internet.pages.contains(.lan))
+        XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns, .lan])
+        XCTAssertEqual(Page.lan.mobileTab, .internet)
     }
 }

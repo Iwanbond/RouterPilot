@@ -69,8 +69,8 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns]
-        case .home: return [.devices, .wifi, .lan]
+        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns, .lan]
+        case .home: return [.devices, .wifi]
         case .router: return [.system, .diagnostics, .journal]
         }
     }

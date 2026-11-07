@@ -2722,34 +2722,52 @@ set-domains)
 dns)
 	RU_DNS=""
 	GLOBAL_DNS=""
+	REDIRECT53="0"
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
 	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
 	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	echo "ru=$RU_DNS"
 	echo "global=$GLOBAL_DNS"
+	echo "redirect53=${REDIRECT53:-0}"
 	echo "mode=$(cat /tmp/vpnsplit.dns-mode 2>/dev/null)"
 	echo "active=$(uci -q get dhcp.@dnsmasq[0].server)"
 	;;
 
 set-dns)
-	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>
-	RU=""; GL=""
+	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>  [redirect53=0|1]
+	RU=""; GL=""; REDIRECT=""
+	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d '\r')
 		k=${line%%=*}; v=${line#*=}
 		v=$(echo "$v" | tr -s ' ,' '  ' | sed 's/^ *//; s/ *$//')
-		for ip in $v; do
-			valid_ipv4 "$ip" || { echo "bad address: $ip" >&2; exit 1; }
-		done
-		case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
+		case "$k" in
+		redirect53|redirect)
+			case "$v" in 1|true|on) REDIRECT=1 ;; *) REDIRECT=0 ;; esac
+			;;
+		ru|global)
+			for ip in $v; do
+				valid_ipv4 "$ip" || { echo "bad address: $ip" >&2; exit 1; }
+			done
+			case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
+			;;
+		esac
 	done
 	[ -n "$RU" ] || RU=$(wan_dns)
 	[ -n "$GL" ] || GL=$(tunnel_dns)
+	[ -n "$REDIRECT" ] || REDIRECT="${REDIRECT53:-0}"
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
 	mkdir -p /root/pilot-backups
 	[ -f /etc/vpnsplit/dns.conf ] && cp /etc/vpnsplit/dns.conf /root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)
-	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\n' "$RU" "$GL" > /etc/vpnsplit/dns.conf
+	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\nREDIRECT53="%s"\n' "$RU" "$GL" "$REDIRECT" > /etc/vpnsplit/dns.conf
+	if [ "$REDIRECT" = "1" ]; then
+		if [ -d /etc/nftables.d ]; then
+			printf '%s\n' 'chain pilot_dns_redirect { type nat hook prerouting priority dstnat - 5; policy accept; meta l4proto { tcp, udp } th dport 53 redirect; }' > /etc/nftables.d/34-pilot-dns53.nft
+		fi
+	else
+		rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null
+	fi
 	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
 	st=$(read_ifname_file /tmp/vpnsplit.active)

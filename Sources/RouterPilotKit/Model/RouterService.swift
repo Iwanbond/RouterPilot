@@ -1410,8 +1410,11 @@ public final class RouterService {
         }
     }
 
-    func saveDNS(ru: [String], global: [String]) async {
-        let body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
+    func saveDNS(ru: [String], global: [String], redirect53: Bool? = nil) async {
+        var body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
+        if let redirect53 {
+            body += "redirect53=\(redirect53 ? "1" : "0")\n"
+        }
         _ = await busy("DNS: через провайдера \(ru.count), через туннель \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
             _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
             await loadDNS()

@@ -1416,6 +1416,7 @@ struct DNSSettings {
     var global: [String] = []
     var mode = ""        // tunnel | direct | "" (unknown yet)
     var active: [String] = []
+    var redirect53 = false
 
     static func parse(_ text: String) -> DNSSettings {
         var s = DNSSettings()
@@ -1427,6 +1428,8 @@ struct DNSSettings {
             case "global": s.global = v.split(separator: " ").map(String.init)
             case "mode": s.mode = v
             case "active": s.active = v.split(separator: " ").map(String.init)
+            case "redirect53", "redirect", "port53_redirect":
+                s.redirect53 = (v == "1" || v.lowercased() == "true" || v.lowercased() == "on")
             default: break
             }
         }
