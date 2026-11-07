@@ -1,4 +1,3 @@
-#if os(iOS)
 import SwiftUI
 
 /// Device lists of the Network tab that are not a Wi‑Fi band.
@@ -32,6 +31,8 @@ enum DeviceGroup: String, Hashable {
         }
     }
 }
+
+#if os(iOS)
 
 extension RouterService {
     /// Devices on this Wi‑Fi network now. Falls back to the band for a

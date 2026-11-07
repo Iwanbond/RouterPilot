@@ -3,6 +3,7 @@ import SwiftUI
 enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case traffic = "Трафик"
+    case interfaces = "Интерфейсы"
     case mode = "Режим работы"
     case tunnels = "Туннели"
     case rules = "Сайты и правила"
@@ -21,6 +22,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .status: return "gauge.with.dots.needle.33percent"
         case .traffic: return "chart.xyaxis.line"
+        case .interfaces: return "rectangle.stack"
         case .mode: return "point.3.connected.trianglepath.dotted"
         case .tunnels: return "lock.shield"
         case .rules: return "arrow.triangle.branch"
@@ -41,6 +43,7 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .status: await service.refresh()
         case .traffic: await service.loadUsage()
+        case .interfaces: await service.refresh()
         case .mode: await service.loadSettings(); await service.refresh()
         case .tunnels: await service.loadKeys(); await service.refresh()
         case .rules: await service.loadSplit()
@@ -66,7 +69,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.mode, .tunnels, .rules, .dns]
+        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns]
         case .home: return [.devices, .wifi, .lan]
         case .router: return [.system, .diagnostics, .journal]
         }
@@ -144,6 +147,7 @@ private struct DesktopRoot: View {
                 switch page {
                 case .status: DesktopOverview(page: pageBinding)
                 case .traffic: TrafficView()
+                case .interfaces: InterfacesListView()
                 case .mode: ModeView()
                 case .tunnels: KeysView()
                 case .rules: RulesView()

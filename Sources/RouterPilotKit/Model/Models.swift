@@ -361,6 +361,10 @@ struct RouterStatus {
             guard let eq = line.firstIndex(of: "=") else { continue }
             kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
         }
+        return parse(kv)
+    }
+
+    static func parse(_ kv: [String: String]) -> RouterStatus {
         var s = RouterStatus()
         s.hostname = kv["hostname"] ?? ""
         s.uptimeSeconds = Int(kv["uptime_s"] ?? "") ?? 0
@@ -485,6 +489,44 @@ struct RouterStatus {
                 tx: kv["\(dev)_tx"] ?? ""
             ))
         }
+
+        if let jsonString = kv["interfaces_json"], !jsonString.isEmpty,
+           let data = jsonString.data(using: .utf8),
+           let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
+            s.interfaces = decoded
+        }
+
+        if s.interfaces.isEmpty {
+            let wanName = !s.wanDevice.isEmpty ? s.wanDevice : (!s.wanGateway.isEmpty ? "wan" : "")
+            if !wanName.isEmpty {
+                let isUp = (s.internetState != .down && s.internetState != .noISP)
+                s.interfaces.append(
+                    NetworkInterfaceInfo(
+                        name: wanName,
+                        isUp: isUp,
+                        proto: "dhcp",
+                        gateway: s.wanGateway.isEmpty ? nil : s.wanGateway,
+                        dnsServers: s.dnsServers,
+                        zone: "wan",
+                        protection: InterfaceProtection(isDefaultGateway: true, canDelete: false)
+                    )
+                )
+            }
+            for t in s.tunnels {
+                s.interfaces.append(
+                    NetworkInterfaceInfo(
+                        name: t.id,
+                        isUp: t.alive,
+                        proto: "amneziawg",
+                        ipAddress: t.address.isEmpty ? nil : t.address,
+                        zone: "vpn",
+                        isVPN: true,
+                        protection: InterfaceProtection(canDelete: true)
+                    )
+                )
+            }
+        }
+
         return s
     }
 }
@@ -1465,6 +1507,15 @@ public enum Format {
     }
 
     public static func bytes(_ b: Int) -> String {
+        let d = Double(b)
+        if d >= 1_099_511_627_776 { return String(format: "%.2f ТБ", d / 1_099_511_627_776) }
+        if d >= 1_073_741_824 { return String(format: "%.2f ГБ", d / 1_073_741_824) }
+        if d >= 1_048_576 { return String(format: "%.1f МБ", d / 1_048_576) }
+        if d >= 1024 { return String(format: "%.0f КБ", d / 1024) }
+        return "\(b) Б"
+    }
+
+    public static func bytes(_ b: UInt64) -> String {
         let d = Double(b)
         if d >= 1_099_511_627_776 { return String(format: "%.2f ТБ", d / 1_099_511_627_776) }
         if d >= 1_073_741_824 { return String(format: "%.2f ГБ", d / 1_073_741_824) }
