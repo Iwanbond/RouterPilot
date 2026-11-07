@@ -410,7 +410,8 @@ private struct VPNHome: View {
 
     private var modeMenu: some View {
         let current = service.settings?.mode
-        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: current)
+        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretRunning ?? false
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: current)
         return Menu {
             ForEach(modes) { m in
                 Button {

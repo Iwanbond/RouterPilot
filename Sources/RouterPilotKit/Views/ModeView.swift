@@ -38,7 +38,8 @@ struct ModeView: View {
     // MARK: Routing (PathMode) — not the watchdog
 
     private func modeCard(_ s: RouterSettings) -> some View {
-        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: s.mode)
+        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretRunning ?? false
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
         return Card(title: "Куда пускать трафик") {
             Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути. Сторож — отдельный блок ниже: он меняет туннель только если текущий недоступен, и только в режимах «Автоматически» и «Всё через туннель».")
                 .font(.callout).foregroundStyle(.secondary)

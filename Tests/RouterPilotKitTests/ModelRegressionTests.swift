@@ -817,13 +817,29 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(PathMode.direct.isManual)
         XCTAssertFalse(PathMode.direct.isTunnel)
 
-        // availableModes
+        // availableModes: base modes are auto, full, direct
         let tunnels = [
             TunnelStatus(id: "wg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
             TunnelStatus(id: "wg-home", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        let modes = PathMode.availableModes(tunnels: tunnels, current: .auto)
-        XCTAssertEqual(modes.map(\.rawValue), ["auto", "full", "wg0", "wg-home", "wan", "direct"])
+        // 1. By default (zapretInstalled: false / omitted): contains [.auto, .full, .direct]
+        let defaultModes = PathMode.availableModes(tunnels: tunnels, current: .auto)
+        XCTAssertEqual(defaultModes, [.auto, .full, .direct])
+
+        // 2. With zapretInstalled: true: contains .wan
+        let zapretModes = PathMode.availableModes(tunnels: tunnels, zapretInstalled: true, current: .auto)
+        XCTAssertEqual(zapretModes, [.auto, .full, .direct, .wan])
+
+        // 3. Does NOT contain awg0, awg1 or dynamic tunnel names even if tunnels exist or if passed as current
+        for legacyCurrent: PathMode in [.awg0, .awg1, PathMode.tunnel("wg0"), PathMode.tunnel("wg-home"), PathMode.tunnel("custom")] {
+            let modesWithLegacy = PathMode.availableModes(tunnels: tunnels, zapretInstalled: false, current: legacyCurrent)
+            XCTAssertFalse(modesWithLegacy.contains(legacyCurrent))
+            XCTAssertFalse(modesWithLegacy.contains(.awg0))
+            XCTAssertFalse(modesWithLegacy.contains(.awg1))
+            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg0")))
+            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg-home")))
+            XCTAssertEqual(modesWithLegacy, [.auto, .full, .direct])
+        }
 
         var status = RouterStatus()
         status.tunnels = tunnels
@@ -1148,5 +1164,137 @@ final class ModelRegressionTests: XCTestCase {
         }()
         XCTAssertEqual(tagText, "не отвечает")
         XCTAssertNotEqual(tagText, "активен")
+    }
+
+    func testNetworkInterfaceClassificationAndProtection() {
+        // 1. Classification by protocol (case insensitive, whitespace trimmed)
+        let awgIface = NetworkInterfaceInfo(name: "awg0", proto: " amneziawg \n", zone: nil, isVPN: false)
+        XCTAssertEqual(awgIface.kind, .vpn)
+        XCTAssertEqual(awgIface.kind.title, "Туннель")
+
+        let wgIface = NetworkInterfaceInfo(name: "wg-home", proto: "WireGuard", zone: "wan", isVPN: false)
+        XCTAssertEqual(wgIface.kind, .vpn)
+
+        let ovpnIface = NetworkInterfaceInfo(name: "vpn0", proto: "openvpn", zone: "lan", isVPN: false)
+        XCTAssertEqual(ovpnIface.kind, .vpn)
+
+        // 2. Classification by isVPN flag (overrides non-VPN proto and zone)
+        let vpnFlagged = NetworkInterfaceInfo(name: "custom_tun", proto: "static", zone: "lan", isVPN: true)
+        XCTAssertEqual(vpnFlagged.kind, .vpn)
+
+        // 3. Classification by firewall zone
+        let wanIface = NetworkInterfaceInfo(name: "eth1", proto: "dhcp", zone: "wan", isVPN: false)
+        XCTAssertEqual(wanIface.kind, .wan)
+        XCTAssertEqual(wanIface.kind.title, "WAN")
+
+        let wan6Iface = NetworkInterfaceInfo(name: "eth1_6", proto: "dhcpv6", zone: "WAN6", isVPN: false)
+        XCTAssertEqual(wan6Iface.kind, .wan)
+
+        let lanIface = NetworkInterfaceInfo(name: "br-lan", proto: "static", zone: "lan", isVPN: false)
+        XCTAssertEqual(lanIface.kind, .lan)
+        XCTAssertEqual(lanIface.kind.title, "LAN")
+
+        let vpnZoneIface = NetworkInterfaceInfo(name: "anyif", proto: "none", zone: "vpn", isVPN: false)
+        XCTAssertEqual(vpnZoneIface.kind, .vpn)
+
+        let guestIface = NetworkInterfaceInfo(name: "guest_br", proto: "static", zone: "guest", isVPN: false)
+        XCTAssertEqual(guestIface.kind, .other)
+        XCTAssertEqual(guestIface.kind.title, "Другой")
+
+        let noZoneIface = NetworkInterfaceInfo(name: "dummy0", proto: "none", zone: nil, isVPN: false)
+        XCTAssertEqual(noZoneIface.kind, .other)
+
+        let emptyZoneIface = NetworkInterfaceInfo(name: "dummy1", proto: "none", zone: "", isVPN: false)
+        XCTAssertEqual(emptyZoneIface.kind, .other)
+
+        // 4. Strict classification: names with substrings like "lan" or "wan" MUST NOT be heuristic-classified!
+        let wlanIface = NetworkInterfaceInfo(name: "wlan0", proto: "none", zone: nil, isVPN: false)
+        XCTAssertEqual(wlanIface.kind, .other) // NOT .lan, NOT .wan
+
+        let wlanWanZone = NetworkInterfaceInfo(name: "wlan0-sta", proto: "dhcp", zone: "wan", isVPN: false)
+        XCTAssertEqual(wlanWanZone.kind, .wan)
+
+        let wanSubstrLanZone = NetworkInterfaceInfo(name: "wan_backup", proto: "static", zone: "lan", isVPN: false)
+        XCTAssertEqual(wanSubstrLanZone.kind, .lan)
+
+        let lanSubstrOther = NetworkInterfaceInfo(name: "lan_switch", proto: "none", zone: "custom_switch", isVPN: false)
+        XCTAssertEqual(lanSubstrOther.kind, .other)
+
+        // 5. InterfaceProtection defaults and custom values
+        let defaultProt = InterfaceProtection()
+        XCTAssertFalse(defaultProt.isActiveSession)
+        XCTAssertFalse(defaultProt.isDefaultGateway)
+        XCTAssertFalse(defaultProt.isSystemCore)
+        XCTAssertTrue(defaultProt.canDown)
+        XCTAssertTrue(defaultProt.canDelete)
+        XCTAssertTrue(defaultProt.reasons.isEmpty)
+
+        let protected = InterfaceProtection(
+            isActiveSession: true,
+            isDefaultGateway: true,
+            isSystemCore: true,
+            canDown: false,
+            canDelete: false,
+            reasons: [.activeSSHSession, .defaultGateway, .systemCore]
+        )
+        XCTAssertTrue(protected.isActiveSession)
+        XCTAssertTrue(protected.isDefaultGateway)
+        XCTAssertTrue(protected.isSystemCore)
+        XCTAssertFalse(protected.canDown)
+        XCTAssertFalse(protected.canDelete)
+        XCTAssertEqual(protected.reasons, [.activeSSHSession, .defaultGateway, .systemCore])
+        XCTAssertEqual(ProtectionReason.activeSSHSession.rawValue, "active_ssh_session")
+        XCTAssertEqual(ProtectionReason.defaultGateway.rawValue, "default_gateway")
+        XCTAssertEqual(ProtectionReason.systemCore.rawValue, "system_core")
+        XCTAssertEqual(ProtectionReason.dhcpServer.rawValue, "dhcp_server")
+    }
+
+    func testLegacyModeMigrationInRouterStatus() {
+        // 1. force=awg0 -> migratedFrom=awg0 and forcedMode="" (auto)
+        let sAwg0 = RouterStatus.parse("""
+        state=awg0
+        force=awg0
+        default_dev=awg0
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        """)
+        XCTAssertEqual(sAwg0.forcedMode, "")
+        XCTAssertEqual(sAwg0.migratedFrom, "awg0")
+        XCTAssertTrue(sAwg0.settled(for: .auto))
+
+        // 2. force=awg1 -> migratedFrom=awg1 and forcedMode="" (auto)
+        let sAwg1 = RouterStatus.parse("""
+        state=awg1
+        force=awg1
+        """)
+        XCTAssertEqual(sAwg1.forcedMode, "")
+        XCTAssertEqual(sAwg1.migratedFrom, "awg1")
+
+        // 3. force=direct -> remains direct, not migrated
+        let sDirect = RouterStatus.parse("""
+        state=direct
+        force=direct
+        """)
+        XCTAssertEqual(sDirect.forcedMode, "direct")
+        XCTAssertNil(sDirect.migratedFrom)
+
+        // 4. force=wan -> remains wan, not migrated
+        let sWan = RouterStatus.parse("""
+        state=wan
+        force=wan
+        """)
+        XCTAssertEqual(sWan.forcedMode, "wan")
+        XCTAssertNil(sWan.migratedFrom)
+
+        // 5. migrated_from in raw kv
+        let sFromKv = RouterStatus.parse("""
+        migrated_from=awg0
+        state=awg0
+        force=
+        """)
+        XCTAssertEqual(sFromKv.migratedFrom, "awg0")
+        XCTAssertEqual(sFromKv.forcedMode, "")
     }
 }

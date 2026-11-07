@@ -110,6 +110,8 @@ struct RouterStatus {
     var activePath = ""
     /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan | direct).
     var forcedMode = ""
+    /// Records legacy mode when migrated from awg0 / awg1.
+    var migratedFrom: String?
     /// Mode «Всё через VPN»: Russian sites take the tunnel too.
     var fullTunnel = false
     var defaultDevice = ""
@@ -124,6 +126,7 @@ struct RouterStatus {
     var wanGateway = ""
     var probeGWOK: Bool?
     var tunnels: [TunnelStatus] = []
+    var interfaces: [NetworkInterfaceInfo] = []
     /// Age of `/tmp/pilot-probe` in seconds. Nil when this reading had no probe file.
     var probeAge: Int?
     /// mtime of that file. The same stamp must not be counted as a new probe.
@@ -367,6 +370,15 @@ struct RouterStatus {
         s.activePath = kv["state"] ?? ""
         s.forcedMode = kv["force"] ?? ""
         s.fullTunnel = kv["full"] == "1"
+        if let mf = kv["migrated_from"], !mf.isEmpty {
+            s.migratedFrom = mf
+        }
+        if s.forcedMode == "awg0" || s.forcedMode == "awg1" {
+            if s.migratedFrom == nil {
+                s.migratedFrom = s.forcedMode
+            }
+            s.forcedMode = ""
+        }
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
@@ -689,6 +701,93 @@ struct PortSection: Identifiable, Hashable {
     var id: String { port.id }
 }
 
+public enum InterfaceKind: String, Codable, Sendable, CaseIterable {
+    case wan, lan, vpn, other
+    public var title: String {
+        switch self {
+        case .wan: return "WAN"
+        case .lan: return "LAN"
+        case .vpn: return "Туннель"
+        case .other: return "Другой"
+        }
+    }
+}
+
+public enum ProtectionReason: String, Codable, Sendable {
+    case activeSSHSession = "active_ssh_session"
+    case defaultGateway = "default_gateway"
+    case systemCore = "system_core"
+    case dhcpServer = "dhcp_server"
+}
+
+public struct InterfaceProtection: Codable, Sendable, Equatable {
+    public let isActiveSession: Bool
+    public let isDefaultGateway: Bool
+    public let isSystemCore: Bool
+    public let canDown: Bool
+    public let canDelete: Bool
+    public let reasons: [ProtectionReason]
+
+    public init(isActiveSession: Bool = false, isDefaultGateway: Bool = false, isSystemCore: Bool = false, canDown: Bool = true, canDelete: Bool = true, reasons: [ProtectionReason] = []) {
+        self.isActiveSession = isActiveSession
+        self.isDefaultGateway = isDefaultGateway
+        self.isSystemCore = isSystemCore
+        self.canDown = canDown
+        self.canDelete = canDelete
+        self.reasons = reasons
+    }
+}
+
+public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
+    public var id: String { name }
+    public let name: String
+    public let device: String?
+    public let isUp: Bool
+    public let proto: String
+    public let ipAddress: String?
+    public let netmask: String?
+    public let gateway: String?
+    public let dnsServers: [String]
+    public let zone: String?
+    public let isVPN: Bool
+    public let rxBytes: UInt64?
+    public let txBytes: UInt64?
+    public let uptime: TimeInterval?
+    public let protection: InterfaceProtection
+
+    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection()) {
+        self.name = name
+        self.device = device
+        self.isUp = isUp
+        self.proto = proto
+        self.ipAddress = ipAddress
+        self.netmask = netmask
+        self.gateway = gateway
+        self.dnsServers = dnsServers
+        self.zone = zone
+        self.isVPN = isVPN
+        self.rxBytes = rxBytes
+        self.txBytes = txBytes
+        self.uptime = uptime
+        self.protection = protection
+    }
+
+    public var kind: InterfaceKind {
+        let normalizedProto = proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let vpnProtocols: Set<String> = ["amneziawg", "wireguard", "openvpn"]
+
+        if isVPN || vpnProtocols.contains(normalizedProto) { return .vpn }
+        guard let normalizedZone = zone?.lowercased(), !normalizedZone.isEmpty else { return .other }
+
+        switch normalizedZone {
+        case "wan", "wan6": return .wan
+        case "lan": return .lan
+        case "vpn": return .vpn
+        default: return .other
+        }
+    }
+}
+
 /// Routing policy (split / full / pinned path). Independent of the watchdog
 /// program: `auto` means **split tunneling**, not “let the watchdog decide”.
 struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendable, ExpressibleByStringLiteral {
@@ -724,20 +823,16 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
         PathMode(rawValue: id) ?? .auto
     }
 
-    static var allCases: [PathMode] { [.auto, .full, .awg0, .wan, .direct] }
+    static var allCases: [PathMode] { [.auto, .full, .direct, .wan] }
 
-    static func availableModes(tunnels: [TunnelStatus], current: PathMode? = nil) -> [PathMode] {
-        var modes: [PathMode] = [.auto, .full]
-        for t in tunnels {
-            let m = PathMode(valid: t.id)
-            if !modes.contains(m) {
-                modes.append(m)
-            }
-        }
-        if !modes.contains(.wan) { modes.append(.wan) }
-        if !modes.contains(.direct) { modes.append(.direct) }
-        if let current, !modes.contains(current) {
-            modes.append(current)
+    static func availableModes(
+        tunnels: [TunnelStatus] = [],
+        zapretInstalled: Bool = false,
+        current: PathMode? = nil
+    ) -> [PathMode] {
+        var modes: [PathMode] = [.auto, .full, .direct]
+        if zapretInstalled {
+            modes.append(.wan)
         }
         return modes
     }

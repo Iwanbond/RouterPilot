@@ -84,9 +84,10 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
   - `RouterCache` and `publishWidgetSnapshot`.
 - `Models.swift`: parsed router state and pure logic:
   - `InternetState`, `TunnelStatus` (alive = fresh handshake + answering probe), `HousePath`, `ModeApply` (incl. `.noTunnels`);
-  - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness;
+  - `InterfaceKind`, `ProtectionReason`, `InterfaceProtection`, `NetworkInterfaceInfo`;
+  - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness, interfaces, legacy mode migration (`migratedFrom`);
   - `reading` (watchdog vs default route, via `named()`), `settled(for:)`, `modeApply(for:)`, card/path headlines;
-  - also `DevicePath` and `PathMode`.
+  - also `DevicePath` and `PathMode` (`availableModes`).
 - `RouterHelperScript.swift`: `static let text` holds the entire router helper (BusyBox ash). Also `path` `/etc/vpnsplit/pilot.sh` and `version` (FNV-1a of the text, invalidates `RouterCache`).
 - `LocalAlerts.swift`: local notifications for internet/VPN loss and recovery. `consider(...)` state machine, 15-min de-dupe, quiet while the reading is cache/unknown. `HealthRefresh` lives here too. Test hooks are `onPost` and `resetTestingState`.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` (Codable glance: model, VPN headline, country, online devices, busiest Wi-Fi, `fromCache`) and `WidgetSnapshotStore` (App Group read/write).
