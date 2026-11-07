@@ -26,7 +26,8 @@ enum IconURLPolicy {
         let host: String
         if let colon = hostport.firstIndex(of: ":") {
             host = String(hostport[..<colon])
-            guard pathOK(String(rest[colon...])) else { return nil }
+            let tail = String(hostport[colon...]) + path
+            guard pathOK(tail) else { return nil }
         } else {
             host = hostport
             guard pathOK(path) else { return nil }

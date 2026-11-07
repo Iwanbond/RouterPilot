@@ -484,7 +484,7 @@ same_device_http() {
 	{
 		url = $1; ip = $2
 		if (url !~ /^http:\/\//) bad()
-		if (url ~ /[@ \t\r\n\\#]/) bad()
+		if (url ~ /[#@ \t\r\n\\]/) bad()
 		rest = substr(url, 8)
 		if (substr(rest, 1, 1) == "[") {
 			br = index(rest, "]")
@@ -556,9 +556,9 @@ devinfo_refresh() {
 		tag() { echo "$x" | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p" | head -1 | tr -d '|' | cut -c1-60; }
 		raw=$(echo "$x" | sed -n 's:.*<[Ii][Cc][Oo][Nn]>.*<[Uu][Rr][Ll]>\([^<]*\)</[Uu][Rr][Ll]>.*:\1:p' | head -1 | tr -d '|' | cut -c1-200)
 		case "$raw" in
-			/*) raw="http://${ip}${raw}" ;;
-			http://*) ;;
-			*) raw="" ;;
+			(/*) raw="http://${ip}${raw}" ;;
+			(http://*) ;;
+			(*) raw="" ;;
 		esac
 		icon=$(same_device_http "$raw" "$ip")
 		printf 'U\t%s\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')" "$icon"
