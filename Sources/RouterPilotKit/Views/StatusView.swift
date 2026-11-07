@@ -20,10 +20,7 @@ struct StatusView: View {
                             tunnelCard(t, active: s.shownTunnel?.id == t.id)
                         }
                     }
-                    AdaptiveStack {
-                        routerCard(s)
-                        guardsCard(s)
-                    }
+                    routerCard(s)
                     AdaptiveStack {
                         nowCard
                         dnsCard(s)
@@ -157,32 +154,7 @@ struct StatusView: View {
             row("Свободно памяти", Format.megabytes(s.memAvailKB))
             if let t = s.tempC { row("Температура", "\(t) °C") }
             row("Маршрут по умолчанию", s.defaultDevice)
-        }
-    }
-
-    private func guardsCard(_ s: RouterStatus) -> some View {
-        Card(title: "Сторож и защита") {
-            HStack(spacing: 8) {
-                StatusDot(ok: s.watchdogRunning)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Сторож туннелей")
-                    Text("отдельная программа на роутере").font(.caption2).foregroundStyle(.tertiary)
-                }
-                Spacer()
-                Text(s.watchdogRunning ? "работает" : "остановлен").foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                StatusDot(ok: !s.zapretRunning, neutral: !s.zapretRunning)
-                Text("zapret")
-                Spacer()
-                Text(s.zapretRunning ? "включён" : "выключен").foregroundStyle(.secondary)
-            }
-            HStack(spacing: 8) {
-                StatusDot(ok: s.internetState == .ok, neutral: s.internetState == .unknown)
-                Text("Интернет")
-                Spacer()
-                Text(s.internetState.title).foregroundStyle(.secondary)
-            }
+            row("Интернет", s.internetState.title)
         }
     }
 
@@ -200,8 +172,8 @@ struct StatusView: View {
     private var nowCard: some View {
         Card(title: "Сейчас") {
             let last = service.rates.last
-            row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
-            row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
+            row("Приём", last.map { Format.mbit($0.wanDown) } ?? "—")
+            row("Отдача", last.map { Format.mbit($0.wanUp) } ?? "—")
             row("в сети", service.onlineCountText)
             #if os(macOS)
             Button("Графики и потребление…") { page = .traffic }

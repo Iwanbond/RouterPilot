@@ -1019,6 +1019,9 @@ struct RatePoint: Identifiable {
     let load1: Double
     let tempC: Int?
     let conns: Int
+
+    var wanUp: Double { vpnUp + directUp }
+    var wanDown: Double { vpnDown + directDown }
 }
 
 /// Per-interface traffic for a calendar period, from vnstat on the router.
@@ -1080,13 +1083,40 @@ struct UsageReport {
         name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("tun") || name.hasPrefix("tap")
     }
 
+    struct SeriesItem: Identifiable, Equatable {
+        let date: Date
+        let vpnBytes: Int
+        let directBytes: Int
+        let totalBytes: Int
+        var id: Date { date }
+    }
+
+    /// Tunnel and direct traffic series for the chart.
+    func series(provider: String, byMonth: Bool, limit: Int? = nil, knownTunnels: Set<String> = []) -> [SeriesItem] {
+        let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
+        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
+        let keep = limit ?? (byMonth ? 12 : 30)
+        return wan.suffix(keep).map { period in
+            var vpn = 0
+            var counted = false
+            for t in tunnels {
+                if let match = t.first(where: { $0.date == period.date }) {
+                    counted = true
+                    vpn += match.total
+                }
+            }
+            let direct = counted ? max(0, period.total - vpn) : 0
+            return SeriesItem(date: period.date, vpnBytes: counted ? vpn : 0, directBytes: direct, totalBytes: period.total)
+        }
+    }
+
     /// VPN, direct, and provider sums for the periods drawn on the usage chart.
     /// Direct is the per-period remainder. A lifetime subtraction hides upload
     /// when the tunnel's all-time total exceeds the provider on that direction.
-    func window(provider: String, byMonth: Bool, knownTunnels: Set<String> = []) -> UsageWindow {
+    func window(provider: String, byMonth: Bool, limit: Int? = nil, knownTunnels: Set<String> = []) -> UsageWindow {
         let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
         let tunnels = tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
-        let keep = byMonth ? 12 : 30
+        let keep = limit ?? (byMonth ? 12 : 30)
         var window = UsageWindow()
         for period in wan.suffix(keep) {
             var counted = false

@@ -1,0 +1,233 @@
+import XCTest
+@testable import RouterPilotKit
+
+final class ChartsAndOverviewTests: XCTestCase {
+    func testRatePointWanCalculations() {
+        let p = RatePoint(
+            time: Date(),
+            segment: 0,
+            speedKnown: true,
+            vpnDown: 24.5,
+            vpnUp: 6.2,
+            directDown: 35.5,
+            directUp: 13.8,
+            cpuPercent: 15.0,
+            memUsedPercent: 40.0,
+            load1: 0.35,
+            tempC: 48,
+            conns: 150
+        )
+
+        XCTAssertEqual(p.wanUp, 6.2 + 13.8, accuracy: 0.0001)
+        XCTAssertEqual(p.wanDown, 24.5 + 35.5, accuracy: 0.0001)
+    }
+
+    func testSpeedFilterDownUpAndNowText() {
+        let p = RatePoint(
+            time: Date(),
+            segment: 1,
+            speedKnown: true,
+            vpnDown: 20.0,
+            vpnUp: 5.0,
+            directDown: 30.0,
+            directUp: 10.0,
+            cpuPercent: 10.0,
+            memUsedPercent: 50.0,
+            load1: 0.2,
+            tempC: nil,
+            conns: 80
+        )
+
+        // 1. .vpn: download through tunnel only, no upload graph
+        XCTAssertEqual(SpeedFilter.vpn.down(p), 20.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.vpn.up(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.vpn.nowText(p), "↓ \(Format.mbit(20.0))")
+
+        // 2. .direct: direct download only, no upload graph
+        XCTAssertEqual(SpeedFilter.direct.down(p), 30.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.up(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.nowText(p), "↓ \(Format.mbit(30.0))")
+
+        // 3. .upload: overall provider upload only (wanUp), no download graph
+        XCTAssertEqual(SpeedFilter.upload.down(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.upload.up(p), 15.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.upload.nowText(p), "↑ \(Format.mbit(15.0))")
+
+        // 4. .all: download shows wanDown (vpnDown + directDown), upload shows wanUp
+        XCTAssertEqual(SpeedFilter.all.down(p), 50.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.up(p), 15.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.nowText(p), "↓ \(Format.mbit(50.0))  ↑ \(Format.mbit(15.0))")
+
+        // When RatePoint is nil
+        for filter in SpeedFilter.allCases {
+            XCTAssertEqual(filter.nowText(nil), "—")
+        }
+    }
+
+    func testUsageReportWindowAndSeries7Days30DaysAndMonthly() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let baseDate = cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+
+        var dailyWan: [UsagePeriod] = []
+        var dailyAwg: [UsagePeriod] = []
+
+        // Create 35 days of daily data
+        for d in 0..<35 {
+            let date = cal.date(byAdding: .day, value: d, to: baseDate)!
+            // Provider: 1000 rx, 500 tx (total 1500)
+            dailyWan.append(UsagePeriod(date: date, rx: 1000, tx: 500))
+            // Tunnel: 400 rx, 200 tx (total 600) -> Direct: 600 rx, 300 tx (total 900)
+            dailyAwg.append(UsagePeriod(date: date, rx: 400, tx: 200))
+        }
+
+        var monthlyWan: [UsagePeriod] = []
+        var monthlyAwg: [UsagePeriod] = []
+
+        // Create 14 months of monthly data
+        for m in 0..<14 {
+            let date = cal.date(byAdding: .month, value: m, to: baseDate)!
+            // Provider: 10_000 rx, 5000 tx (total 15_000)
+            monthlyWan.append(UsagePeriod(date: date, rx: 10_000, tx: 5000))
+            // Tunnel: 4000 rx, 2000 tx (total 6000) -> Direct: 6000 rx, 3000 tx (total 9000)
+            monthlyAwg.append(UsagePeriod(date: date, rx: 4000, tx: 2000))
+        }
+
+        var report = UsageReport()
+        report.daily["wan"] = dailyWan
+        report.daily["awg0"] = dailyAwg
+        report.monthly["wan"] = monthlyWan
+        report.monthly["awg0"] = monthlyAwg
+
+        // --- 7-day range ---
+        let win7 = report.window(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(win7.wanRx, 7 * 1000)
+        XCTAssertEqual(win7.wanTx, 7 * 500)
+        XCTAssertEqual(win7.vpnRx, 7 * 400)
+        XCTAssertEqual(win7.vpnTx, 7 * 200)
+        XCTAssertEqual(win7.directRx, 7 * 600)
+        XCTAssertEqual(win7.directTx, 7 * 300)
+
+        let series7 = report.series(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(series7.count, 7)
+        for item in series7 {
+            XCTAssertEqual(item.vpnBytes, 600)
+            XCTAssertEqual(item.directBytes, 900)
+            XCTAssertEqual(item.totalBytes, 1500)
+        }
+
+        // --- 30-day range ---
+        let win30 = report.window(provider: "wan", byMonth: false, limit: 30)
+        XCTAssertEqual(win30.wanRx, 30 * 1000)
+        XCTAssertEqual(win30.wanTx, 30 * 500)
+        XCTAssertEqual(win30.vpnRx, 30 * 400)
+        XCTAssertEqual(win30.vpnTx, 30 * 200)
+        XCTAssertEqual(win30.directRx, 30 * 600)
+        XCTAssertEqual(win30.directTx, 30 * 300)
+
+        let series30 = report.series(provider: "wan", byMonth: false, limit: 30)
+        XCTAssertEqual(series30.count, 30)
+        for item in series30 {
+            XCTAssertEqual(item.vpnBytes, 600)
+            XCTAssertEqual(item.directBytes, 900)
+            XCTAssertEqual(item.totalBytes, 1500)
+        }
+
+        // Default window/series without limit uses 30 for daily
+        let winDefault = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(winDefault.wanRx, 30 * 1000)
+
+        // --- Monthly range (12 months limit) ---
+        let win12 = report.window(provider: "wan", byMonth: true, limit: 12)
+        XCTAssertEqual(win12.wanRx, 12 * 10_000)
+        XCTAssertEqual(win12.wanTx, 12 * 5000)
+        XCTAssertEqual(win12.vpnRx, 12 * 4000)
+        XCTAssertEqual(win12.vpnTx, 12 * 2000)
+        XCTAssertEqual(win12.directRx, 12 * 6000)
+        XCTAssertEqual(win12.directTx, 12 * 3000)
+
+        let series12 = report.series(provider: "wan", byMonth: true, limit: 12)
+        XCTAssertEqual(series12.count, 12)
+        for item in series12 {
+            XCTAssertEqual(item.vpnBytes, 6000)
+            XCTAssertEqual(item.directBytes, 9000)
+            XCTAssertEqual(item.totalBytes, 15_000)
+        }
+
+        // Default window for monthly uses 12
+        let winMonthDefault = report.window(provider: "wan", byMonth: true)
+        XCTAssertEqual(winMonthDefault.wanRx, 12 * 10_000)
+    }
+
+    func testRouterStatusIndependentWANInternetStateVsTunnelState() {
+        // Case 1: WAN is OK while tunnels are completely absent
+        let noTunnelsStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "ok",
+            "tunnels": ""
+        ])
+        XCTAssertEqual(noTunnelsStatus.internetState, .ok)
+        XCTAssertEqual(noTunnelsStatus.internetState.title, "есть")
+        XCTAssertFalse(noTunnelsStatus.internetState.isDown)
+        XCTAssertTrue(noTunnelsStatus.tunnels.isEmpty)
+
+        // Case 2: WAN is OK while tunnel is unresponsive (probe fails)
+        let brokenTunnelStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "ok",
+            "tunnels": "awg0",
+            "awg0_present": "1",
+            "awg0_hs_age": "100",
+            "probe_awg0_ok": "0",
+            "probe_awg0_ans": "1"
+        ])
+        XCTAssertEqual(brokenTunnelStatus.internetState, .ok)
+        XCTAssertEqual(brokenTunnelStatus.internetState.title, "есть")
+        XCTAssertFalse(brokenTunnelStatus.tunnelAlive("awg0"))
+
+        // Case 3: WAN is confirmed DOWN while tunnel exists and is alive
+        let wanDownStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "down",
+            "tunnels": "awg0",
+            "awg0_present": "1",
+            "awg0_hs_age": "10",
+            "probe_awg0_ok": "1",
+            "probe_awg0_ans": "1"
+        ])
+        XCTAssertEqual(wanDownStatus.internetState, .down)
+        XCTAssertEqual(wanDownStatus.internetState.title, "нет интернета")
+        XCTAssertTrue(wanDownStatus.internetState.isDown)
+        XCTAssertTrue(wanDownStatus.tunnelAlive("awg0"))
+
+        // Case 4: WAN state ISP only and Unknown
+        let ispOnlyStatus = RouterStatus.parse([
+            "probe_age": "5",
+            "wan_state": "isp_only"
+        ])
+        XCTAssertEqual(ispOnlyStatus.internetState, .ispOnly)
+        XCTAssertEqual(ispOnlyStatus.internetState.title, "провайдер есть, внешка молчит")
+        XCTAssertTrue(ispOnlyStatus.internetState.isDown)
+
+        let unknownStatus = RouterStatus.parse([
+            "probe_age": "5",
+            "wan_state": "unknown"
+        ])
+        XCTAssertEqual(unknownStatus.internetState, .unknown)
+        XCTAssertEqual(unknownStatus.internetState.title, "неизвестно")
+        XCTAssertFalse(unknownStatus.internetState.isDown) // unknown is not down per AGENTS.md
+
+        // Stale probe also leads to unknown internet state even if wan_state was ok
+        let staleStatus = RouterStatus.parse([
+            "probe_age": "180",
+            "wan_state": "ok"
+        ])
+        XCTAssertEqual(staleStatus.internetState, .unknown)
+    }
+}

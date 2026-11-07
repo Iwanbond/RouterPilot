@@ -179,6 +179,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 ### Tests
 - `Tests/RouterPilotKitTests/ModelRegressionTests.swift`: pure parsing/logic. Covers `RouterStatus.parse`, tunnel names, `reading`/`settled`/`modeApply` (incl. no-tunnels), `parseDefaultGateway`, stats/usage parsing.
 - `Tests/RouterPilotKitTests/InterfacesAndNavigationTests.swift`: interfaces JSON decoding & fallback generation, `Page.interfaces` and `MobileTab.internet` navigation properties.
+- `Tests/RouterPilotKitTests/ChartsAndOverviewTests.swift`: `RatePoint` calculations, `SpeedFilter` modes, `UsageReport` 7-day/30-day/monthly windows and series, independent WAN internet state vs tunnel state.
 - `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling.
 - Run Swift tests: `swift test` (needs Xcode on the Mac).
 - `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.

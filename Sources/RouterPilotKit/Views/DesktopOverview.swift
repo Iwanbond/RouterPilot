@@ -15,7 +15,6 @@ struct DesktopOverview: View {
                     LoadCard { page = .traffic }
                     AdaptiveStack {
                         tunnelsCard(s)
-                        protectionCard(s)
                         dnsCard(s)
                     }
                     if service.statusFromCache {
@@ -79,16 +78,6 @@ struct DesktopOverview: View {
         }
     }
 
-    private func protectionCard(_ s: RouterStatus) -> some View {
-        Card(title: "Сторож и защита") {
-            flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
-            flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
-            flag("Интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
-            Button("Журнал сторожа…") { page = .journal }
-                .buttonStyle(.link).font(.callout)
-        }
-    }
-
     private func dnsCard(_ s: RouterStatus) -> some View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
@@ -108,16 +97,6 @@ struct DesktopOverview: View {
         let state = t.alive ? "живой" : "не отвечает"
         if let ping = t.pingText { return "\(state), \(t.handshakeText), пинг \(ping)" }
         return "\(state), \(t.handshakeText)"
-    }
-
-    private func flag(_ title: String, _ value: String, ok: Bool, neutral: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            StatusDot(ok: ok, neutral: neutral)
-            Text(title)
-            Spacer(minLength: 6)
-            Text(value).foregroundStyle(.secondary)
-        }
-        .font(.callout)
     }
 }
 
@@ -232,6 +211,24 @@ private struct RouterVPNHeroCard: View {
             .buttonStyle(.plain)
             .help("Режим работы")
             .accessibilityIdentifier("overview.vpnStatus")
+
+            Divider().opacity(0.35)
+
+            HStack(alignment: .center, spacing: 10) {
+                StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Интернет: \(status.internetState.title)")
+                        .font(.callout.weight(.medium))
+                    let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
+                    let gw = status.wanGateway.isEmpty ? "" : " · шлюз \(status.wanGateway)"
+                    Text("\(wan)\(gw)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("overview.internetStatus")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)

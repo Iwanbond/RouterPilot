@@ -19,7 +19,6 @@ struct MobileOverview: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("overview.traffic")
                     tunnelsCard(s)
-                    protectionCard(s)
                     dnsCard(s)
                     freshness
                     if let d = service.lastRefresh {
@@ -106,14 +105,6 @@ struct MobileOverview: View {
         return "\(state), \(t.handshakeText)"
     }
 
-    private func protectionCard(_ s: RouterStatus) -> some View {
-        Card(title: "Сторож и защита") {
-            flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
-            flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
-            flag("Интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
-        }
-    }
-
     private func dnsCard(_ s: RouterStatus) -> some View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
@@ -131,16 +122,6 @@ struct MobileOverview: View {
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.dns")
         }
-    }
-
-    private func flag(_ title: String, _ value: String, ok: Bool, neutral: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            StatusDot(ok: ok, neutral: neutral)
-            Text(title)
-            Spacer(minLength: 8)
-            Text(value).foregroundStyle(.secondary)
-        }
-        .font(.callout)
     }
 }
 
@@ -202,6 +183,24 @@ private struct RouterVPNCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("overview.vpnStatus")
+
+            Divider().opacity(0.35)
+
+            HStack(alignment: .center, spacing: 10) {
+                StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Интернет: \(status.internetState.title)")
+                        .font(.subheadline)
+                    let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
+                    let gw = status.wanGateway.isEmpty ? "" : " · шлюз \(status.wanGateway)"
+                    Text("\(wan)\(gw)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("overview.internetStatus")
         }
         .cardPadding()
         .glassCard()
