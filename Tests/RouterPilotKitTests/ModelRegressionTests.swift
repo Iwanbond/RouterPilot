@@ -467,6 +467,74 @@ final class ModelRegressionTests: XCTestCase {
         let spacedI1Config = realConfig.replacingOccurrences(of: "<b 0x1234><rd 4><b 0xabcd>", with: "<b 0x1234> <rd 4> <b 0xabcd>")
         let parsedSpaced = AWGConfig.parse(spacedI1Config)
         XCTAssertTrue(parsedSpaced.isComplete)
+        XCTAssertEqual(parsed.paramsSummary, "Jc 4 · Jmin 40-50 · Jmax 70-100 · S1 15-30 · S2 20-40 · H1 1-10")
+        XCTAssertEqual(parsed.keysSummary, "приватный и публичный есть")
+    }
+
+    func testAWGConfigParamsSummary() {
+        let text1 = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.10.0.2/32
+        Jc = 4
+        Jmin = 40
+        Jmax = 70
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 203.0.113.41:51820
+        """
+        let cfg1 = AWGConfig.parse(text1)
+        XCTAssertTrue(cfg1.isComplete)
+        XCTAssertEqual(cfg1.paramsSummary, "Jc 4 · Jmin 40 · Jmax 70")
+        XCTAssertEqual(cfg1.keysSummary, "приватный и публичный есть")
+
+        let text2 = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.10.0.2/32
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 203.0.113.41:51820
+        """
+        let cfg2 = AWGConfig.parse(text2)
+        XCTAssertEqual(cfg2.paramsSummary, "Jc 4")
+
+        let text3 = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.10.0.2/32
+        Jc = 4
+        Jmin = 40
+        Jmax = 71
+        S1 = 15
+        S2 = 20
+        H1 = 1
+        H2 = 2
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 203.0.113.41:51820
+        """
+        let cfg3 = AWGConfig.parse(text3)
+        XCTAssertEqual(cfg3.paramsSummary, "Jc 4 · Jmin 40 · Jmax 71 · S1 15 · S2 20 · H1 1 · H2 2")
+
+        let textWithPsk = text1 + "\nPresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=\n"
+        let cfgPsk = AWGConfig.parse(textWithPsk)
+        XCTAssertEqual(cfgPsk.keysSummary, "приватный, публичный и preshared есть")
+
+        let emptyCfg = AWGConfig(
+            address: "",
+            endpoint: "",
+            jc: "",
+            hasPrivateKey: false,
+            hasPublicKey: false,
+            hasPresharedKey: false,
+            hasHeaderKey: false,
+            raw: "",
+            parseProblems: []
+        )
+        XCTAssertEqual(emptyCfg.paramsSummary, "")
+        XCTAssertEqual(emptyCfg.keysSummary, "нет ключей")
     }
 
     func testWiFiValidatorSpecialCharactersAndNewlines() {

@@ -76,15 +76,25 @@ struct KeysView: View {
             if let p = pending {
                 switch importMode {
                 case .apply(let iface):
-                    ConfirmKeySheet(title: "Поставить эту конфигурацию на \(ifaceName(iface)) туннель?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: isPrimary(iface), action: "Поставить") {
+                    let tunnel = "\(ifaceName(iface)) туннель"
+                    ConfirmKeySheet(
+                        title: "Поставить эту конфигурацию на \(tunnel)?",
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: isPrimary(iface),
+                        tunnelName: tunnel,
+                        action: "Поставить"
+                    ) {
                         let cfg = p.config, name = p.name
                         pending = nil
                         Task { await service.applyKey(cfg, to: iface, originalName: name) }
                     } cancel: { pending = nil }
                 case .store:
-                    ConfirmKeySheet(title: "Сохранить конфигурацию на роутере?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: false, action: "Сохранить") {
+                    ConfirmKeySheet(
+                        title: "Сохранить конфигурацию на роутере?",
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: false,
+                        action: "Сохранить"
+                    ) {
                         let cfg = p.config, name = p.name
                         pending = nil
                         Task { await service.saveKeyOnly(cfg, originalName: name) }
@@ -94,9 +104,14 @@ struct KeysView: View {
         }
         .sheet(isPresented: Binding(get: { confirmUse != nil }, set: { if !$0 { confirmUse = nil } })) {
             if let c = confirmUse {
-                ConfirmKeySheet(title: "Переключить \(ifaceName(c.iface)) туннель на «\(c.key.title)»?",
-                                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
-                                isPrimary: isPrimary(c.iface), action: "Переключить") {
+                let tunnel = "\(ifaceName(c.iface)) туннель"
+                ConfirmKeySheet(
+                    title: "Переключить \(tunnel) на «\(c.key.title)»?",
+                    rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
+                    isPrimary: isPrimary(c.iface),
+                    tunnelName: tunnel,
+                    action: "Переключить"
+                ) {
                     let k = c.key, i = c.iface
                     confirmUse = nil
                     Task { await service.useKey(k, on: i) }
@@ -266,13 +281,16 @@ struct KeysView: View {
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
-        [
+        var r: [(String, String)] = [
             ("Файл", file),
             ("Сервер", c.endpoint),
             ("Адрес в туннеле", c.address),
-            ("Параметры AWG", "Jc \(c.jc)" + (c.hasHeaderKey ? ", защита заголовка" : "")),
-            ("Ключи", c.hasPresharedKey ? "приватный, пира, preshared" : "приватный, пира"),
         ]
+        if !c.paramsSummary.isEmpty {
+            r.append(("Параметры AWG", c.paramsSummary))
+        }
+        r.append(("Ключи", c.keysSummary))
+        return r
     }
 
     private func ifaceName(_ i: String) -> String {
@@ -289,52 +307,5 @@ struct KeysView: View {
             Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
         }
         .font(.callout)
-    }
-}
-
-struct ConfirmKeySheet: View {
-    let title: String
-    let rows: [(String, String)]
-    let isPrimary: Bool
-    let action: String
-    let confirm: () -> Void
-    let cancel: () -> Void
-
-    init(title: String, rows: [(String, String)], isPrimary: Bool = false, action: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
-        self.title = title
-        self.rows = rows
-        self.isPrimary = isPrimary
-        self.action = action
-        self.confirm = confirm
-        self.cancel = cancel
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title3.weight(.semibold))
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                    GridRow {
-                        Text(r.0).foregroundStyle(.secondary)
-                        Text(r.1).monospaced().lineLimit(2).truncationMode(.middle)
-                    }
-                }
-            }
-            if isPrimary {
-                Label("Основной туннель перезапустится, интернет пропадёт на несколько секунд.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            HStack {
-                Spacer()
-                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
-                Button(action, action: confirm).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(22)
-        #if os(macOS)
-        .frame(width: 480)
-        #else
-        .presentationDetents([.medium, .large])
-        #endif
     }
 }

@@ -12,15 +12,56 @@ struct AWGConfig {
         "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "PersistentKeepalive",
         "ContentPaddingAddition"
     ]
+    static let awgParamKeys = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4"]
     let address: String
     let endpoint: String
     let jc: String
+    let paramsSummary: String
     let hasPrivateKey: Bool
     let hasPublicKey: Bool
     let hasPresharedKey: Bool
     let hasHeaderKey: Bool
     let raw: String
     let parseProblems: [String]
+
+    init(
+        address: String,
+        endpoint: String,
+        jc: String,
+        paramsSummary: String = "",
+        hasPrivateKey: Bool,
+        hasPublicKey: Bool,
+        hasPresharedKey: Bool,
+        hasHeaderKey: Bool,
+        raw: String,
+        parseProblems: [String]
+    ) {
+        self.address = address
+        self.endpoint = endpoint
+        self.jc = jc
+        self.paramsSummary = paramsSummary
+        self.hasPrivateKey = hasPrivateKey
+        self.hasPublicKey = hasPublicKey
+        self.hasPresharedKey = hasPresharedKey
+        self.hasHeaderKey = hasHeaderKey
+        self.raw = raw
+        self.parseProblems = parseProblems
+    }
+
+    var keysSummary: String {
+        if hasPrivateKey && hasPublicKey {
+            if hasPresharedKey {
+                return "приватный, публичный и preshared есть"
+            }
+            return "приватный и публичный есть"
+        } else if hasPrivateKey {
+            return "только приватный"
+        } else if hasPublicKey {
+            return "только публичный"
+        } else {
+            return "нет ключей"
+        }
+    }
 
     var isComplete: Bool { problems.isEmpty }
 
@@ -71,10 +112,15 @@ struct AWGConfig {
             if kv[key] != nil { errors.append("повторное поле \(key)") }
             kv[key] = val
         }
+        let summary = awgParamKeys.compactMap { key -> String? in
+            guard let val = kv[key], !val.isEmpty else { return nil }
+            return "\(key) \(val)"
+        }.joined(separator: " · ")
         return AWGConfig(
             address: kv["Address"] ?? "",
             endpoint: kv["Endpoint"] ?? "",
             jc: kv["Jc"] ?? "",
+            paramsSummary: summary,
             hasPrivateKey: !(kv["PrivateKey"] ?? "").isEmpty,
             hasPublicKey: !(kv["PublicKey"] ?? "").isEmpty,
             hasPresharedKey: !(kv["PresharedKey"] ?? "").isEmpty,
