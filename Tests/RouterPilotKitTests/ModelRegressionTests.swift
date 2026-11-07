@@ -1365,4 +1365,78 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(sFromKv.migratedFrom, "awg0")
         XCTAssertEqual(sFromKv.forcedMode, "")
     }
+
+    func testWiFiAirRecommendationAndChannelCalculations() {
+        // Frequency and channel calculations
+        XCTAssertEqual(WiFiAir.frequency(1, band: "2g"), 2412)
+        XCTAssertEqual(WiFiAir.frequency(6, band: "2g"), 2437)
+        XCTAssertEqual(WiFiAir.frequency(11, band: "2g"), 2462)
+        XCTAssertEqual(WiFiAir.frequency(14, band: "2g"), 2484)
+        XCTAssertEqual(WiFiAir.frequency(36, band: "5g"), 5180)
+        XCTAssertEqual(WiFiAir.frequency(40, band: "5g"), 5200)
+        XCTAssertEqual(WiFiAir.frequency(52, band: "5g"), 5260)
+        XCTAssertEqual(WiFiAir.frequency(149, band: "5g"), 5745)
+
+        XCTAssertEqual(WiFiAir.channelNumber(2412), 1)
+        XCTAssertEqual(WiFiAir.channelNumber(2437), 6)
+        XCTAssertEqual(WiFiAir.channelNumber(2484), 14)
+        XCTAssertEqual(WiFiAir.channelNumber(5180), 36)
+        XCTAssertEqual(WiFiAir.channelNumber(5260), 52)
+        XCTAssertEqual(WiFiAir.channelNumber(5745), 149)
+
+        // Radio recommendation when current channel is clean
+        let cleanChannels = [
+            WiFiAir.Channel(number: 36, freq: 5180, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
+            WiFiAir.Channel(number: 40, freq: 5200, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
+            WiFiAir.Channel(number: 44, freq: 5220, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
+            WiFiAir.Channel(number: 48, freq: 5240, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
+            WiFiAir.Channel(number: 52, freq: 5260, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
+        ]
+        let radioClean = WiFiAir.Radio(
+            id: 1, iface: "wlan1", band: "5g", freq: 5180, channel: 36, width: 20,
+            centerFreq: 5180, country: "US", noise: -95, load: nil,
+            channels: cleanChannels, neighbours: [], survey: []
+        )
+        let recClean = radioClean.recommendation()
+        XCTAssertNotNil(recClean)
+        XCTAssertEqual(recClean?.channel, 36)
+        XCTAssertTrue(recClean?.isCurrent == true)
+
+        // Radio recommendation when current channel has heavy neighbor load
+        let crowdedNeighbours = [
+            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:01", ssid: "Neighbor1", freq: 5180, signal: -45, primary: 36, width: 20, center: 36, seenMs: 100),
+            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:02", ssid: "Neighbor2", freq: 5180, signal: -50, primary: 36, width: 20, center: 36, seenMs: 100),
+            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:03", ssid: "Neighbor3", freq: 5200, signal: -55, primary: 40, width: 20, center: 40, seenMs: 100),
+        ]
+        let radioBusy = WiFiAir.Radio(
+            id: 1, iface: "wlan1", band: "5g", freq: 5180, channel: 36, width: 20,
+            centerFreq: 5180, country: "US", noise: -95,
+            load: WiFiAir.Load(busy: 80, rx: 70, tx: 5, windowMs: 1000),
+            channels: cleanChannels, neighbours: crowdedNeighbours, survey: []
+        )
+        let recBusy = radioBusy.recommendation()
+        XCTAssertNotNil(recBusy)
+        XCTAssertFalse(recBusy?.isCurrent == true)
+        // Recommended channel should be one of the free channels (e.g. 44, 48, 52)
+        XCTAssertTrue([44, 48, 52].contains(recBusy?.channel))
+
+        // Chart bars verification
+        let bars = radioBusy.chart()
+        let bar36 = bars.first { $0.channel == 36 }
+        let bar40 = bars.first { $0.channel == 40 }
+        let barRec = bars.first { $0.channel == recBusy?.channel }
+
+        XCTAssertNotNil(bar36)
+        XCTAssertTrue(bar36?.isCurrent == true)
+        XCTAssertFalse(bar36?.isRecommended == true)
+
+        XCTAssertNotNil(bar40)
+        XCTAssertFalse(bar40?.isCurrent == true)
+        XCTAssertFalse(bar40?.isRecommended == true)
+        XCTAssertTrue((bar40?.score ?? 0) > 0 || (bar40?.networks ?? 0) > 0)
+
+        XCTAssertNotNil(barRec)
+        XCTAssertFalse(barRec?.isCurrent == true)
+        XCTAssertTrue(barRec?.isRecommended == true)
+    }
 }
