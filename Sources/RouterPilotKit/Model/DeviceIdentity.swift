@@ -22,6 +22,10 @@ struct DeviceInfo: Equatable {
     var upnpType = ""
     /// DHCP option 60: android-dhcp-14, MSFT 5.0, dhcpcd-…
     var dhcpVendor = ""
+    /// DHCP option 55 list from `clients-json`, comma-separated.
+    var dhcpOptionsFingerprint = ""
+    /// http URL on this device's own address, or empty.
+    var upnpIconURL = ""
 
     /// Devices keyed by MAC, and whether the DHCP vendor hook is on.
     static func parse(_ text: String) -> (devices: [String: DeviceInfo], vendorHook: Bool) {

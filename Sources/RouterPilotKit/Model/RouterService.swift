@@ -340,6 +340,7 @@ public final class RouterService {
         if let t = cache["wifi-air"] { air = WiFiAir.parse(t, at: cache.times["wifi-air"] ?? Date()) }
         deviceInfoAt = nil
         if let t = cache["device-info"] { applyDeviceInfo(t) }
+        if let t = cache["clients-json"] { applyClientsJSON(t) }
         // Cached status is better than an empty widget until SSH answers.
         if status != nil { publishWidgetSnapshot() }
     }
@@ -1260,11 +1261,14 @@ public final class RouterService {
     // MARK: Device model and picture
 
     /// Maker, model, kind and SF Symbol of a device (see DeviceIdentity).
-    func identity(for device: LANDevice) -> DeviceIdentity {
-        let info = deviceInfo[device.mac.lowercased()]
+    func info(for device: LANDevice) -> DeviceInfo? {
+        deviceInfo[device.mac.lowercased()]
             ?? deviceInfo["ip:" + device.ip.lowercased()]
             ?? deviceInfo[device.ip.lowercased()]
-        return DeviceIdentity.resolve(device, info: info)
+    }
+
+    func identity(for device: LANDevice) -> DeviceIdentity {
+        DeviceIdentity.resolve(device, info: info(for: device))
     }
 
     /// Writes this client's `utsname.machine` onto the router, keyed by the
@@ -1280,18 +1284,48 @@ public final class RouterService {
         let generation = sessionID
         if !force, let at = deviceInfoAt, Date().timeIntervalSince(at) < 60 { return }
         deviceInfoAt = Date()
-        guard let out = try? await ssh.helper("device-info") else {
-            if generation == sessionID { deviceInfoAt = nil }
+        async let jsonTask = ssh.helper("clients-json")
+        async let infoTask = ssh.helper("device-info")
+        let jsonOut = try? await jsonTask
+        let infoOut = try? await infoTask
+        guard generation == sessionID else { return }
+        if infoOut == nil && jsonOut == nil {
+            deviceInfoAt = nil
             return
         }
-        applyDeviceInfo(out)
-        remember("device-info", out)
+        if let infoOut {
+            applyDeviceInfo(infoOut)
+            remember("device-info", infoOut)
+        }
+        if let jsonOut {
+            applyClientsJSON(jsonOut)
+            remember("clients-json", jsonOut)
+        }
     }
 
     private func applyDeviceInfo(_ text: String) {
         let parsed = DeviceInfo.parse(text)
         deviceInfo = parsed.devices
         vendorHook = parsed.vendorHook
+    }
+
+    /// Overlay `clients-json` onto the device-info map. A URL that is not http
+    /// on that row's own address is dropped; the SF Symbol stays.
+    private func applyClientsJSON(_ text: String) {
+        guard let parsed = ClientsJSON.parse(text) else { return }
+        for fp in parsed.clients {
+            let mac = fp.mac.lowercased()
+            var info = deviceInfo[mac] ?? DeviceInfo(mac: mac)
+            if info.model.isEmpty, !fp.mdnsModel.isEmpty { info.model = fp.mdnsModel }
+            if info.upnpModel.isEmpty { info.upnpModel = fp.upnpModel }
+            if info.dhcpVendor.isEmpty { info.dhcpVendor = fp.dhcpVendorClass }
+            info.dhcpOptionsFingerprint = fp.dhcpOptionsFingerprint
+            info.upnpIconURL = IconURLPolicy.canonical(fp.upnpIconURL, deviceIP: fp.ip) ?? ""
+            deviceInfo[mac] = info
+            if !info.upnpIconURL.isEmpty {
+                DeviceIconCache.prefetch(info.upnpIconURL, deviceIP: fp.ip)
+            }
+        }
     }
 
     /// Turns the DHCP vendor class hook on or off (a hotplug script in

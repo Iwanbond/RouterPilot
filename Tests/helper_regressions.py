@@ -1209,6 +1209,111 @@ class HelperTests(unittest.TestCase):
         self.assertIn('RU_DNS="195.208.4.1 195.208.5.1"\n', dns_conf2)
         self.assertIn('GLOBAL_DNS="198.51.100.99"\n', dns_conf2)
 
+    def _same_device_http(self, url, ip):
+        helper = self.helper.read_text()
+        start = helper.find('# BEGIN same_device_http\n')
+        end = helper.find('# END same_device_http\n')
+        self.assertGreater(start, 0)
+        self.assertGreater(end, start)
+        body = helper[start:end]
+        script = body + '\nsame_device_http "$1" "$2"\n'
+        result = subprocess.run(['/bin/sh', '-c', script, 'sh', url, ip], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_same_device_http_accepts_only_that_literal_address(self):
+        good = 'http://10.0.0.5/icon.png'
+        self.assertEqual(self._same_device_http(good, '10.0.0.5'), good)
+        self.assertEqual(self._same_device_http('http://10.0.0.5:8080/a.jpg?x=1', '10.0.0.5'), 'http://10.0.0.5:8080/a.jpg?x=1')
+        v6 = 'http://[fe80::1]/icon.png'
+        self.assertEqual(self._same_device_http(v6, 'fe80::1'), v6)
+        rejected = [
+            'http://10.0.0.9/icon.png',
+            'http://evil.example/icon.png',
+            'http://10.0.0.5.evil/icon.png',
+            'http://10.0.0.5@evil.example/icon.png',
+            'https://10.0.0.5/icon.png',
+            'http://010.0.0.5/icon.png',
+            'http://2130706433/icon.png',
+            'http://10.0.0.5',
+            'http://10.0.0.5:99999/icon.png',
+            'http://[::ffff:10.0.0.5]/icon.png',
+            'http://10.0.0.5/icon.png#frag',
+            'http://10.0.0.5\\@evil/icon.png',
+            'http://user:pass@10.0.0.5/icon.png',
+        ]
+        for url in rejected:
+            with self.subTest(url=url):
+                self.assertEqual(self._same_device_http(url, '10.0.0.5'), '')
+        self.assertEqual(self._same_device_http(v6, '10.0.0.5'), '')
+
+    def test_clients_json_keeps_same_device_icon_and_dhcp_fingerprint(self):
+        # 2026-10-23T12:00:00Z, matching the date mock, so devinfo_refresh skips the probe.
+        mac = '00:11:22:33:44:55'
+        now = '1792756800'
+        icon = 'http://10.0.0.5/icon.png'
+        foreign = 'http://192.0.2.9/secret.png'
+        (self.root / 'pilot-devinfo').write_text(
+            f'{mac}\t{now}\t\tSpeaker\t\t\tAcme\tSpeaker 1\tMediaRenderer\t{icon}\n'
+            f'aa:bb:cc:dd:ee:ff\t{now}\t\tOther\t\t\tEvil\tBox\tMediaRenderer\t{foreign}\n'
+        )
+        (self.root / 'pilot-dhcp-vendor').write_text(f'{mac}\tandroid-dhcp-14\t1,3,6,15\n')
+        leases = self.root / 'leases'
+        leases.write_text(f'0 {mac} 10.0.0.5 speaker *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        result = self.run_helper('clients-json')
+        payload = json.loads(result.stdout)
+        by_mac = {row['mac']: row for row in payload['clients']}
+        self.assertEqual(by_mac[mac]['dhcp_vendor_class'], 'android-dhcp-14')
+        self.assertEqual(by_mac[mac]['dhcp_options_fingerprint'], '1,3,6,15')
+        self.assertEqual(by_mac[mac]['upnp_icon_url'], icon)
+        self.assertEqual(by_mac[mac]['upnp_model'], 'Speaker 1')
+        self.assertEqual(by_mac[mac]['ip'], '10.0.0.5')
+        self.assertFalse(by_mac[mac]['is_random_mac'])
+        self.assertEqual(by_mac['aa:bb:cc:dd:ee:ff']['upnp_icon_url'], '')
+        self.assertTrue(by_mac['aa:bb:cc:dd:ee:ff']['is_random_mac'])
+        self.assertNotIn('clients-json', (self.root / 'pilot-cmdlog').read_text() if (self.root / 'pilot-cmdlog').exists() else '')
+
+    def test_device_info_pipe_and_readonly_commands_stay(self):
+        mac = '00:11:22:33:44:55'
+        (self.root / 'pilot-devinfo').write_text(
+            f'{mac}\t1792756800\tMac16,10\tKitchen\tairplay\t\t\t\t\thttp://10.0.0.5/icon.png\n'
+        )
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        result = self.run_helper('device-info')
+        line = next(l for l in result.stdout.splitlines() if l.startswith(mac))
+        self.assertEqual(line.split('|')[1], 'Mac16,10')
+        self.assertEqual(len(line.split('|')), 9)
+        self.assertTrue(result.stdout.strip().endswith('vendor_hook=0'))
+        source = (ROOT / 'Sources/RouterPilotKit/Model/RouterHelperScript.swift').read_text()
+        self.assertIn('status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|', source)
+        hook = self.run_helper('set-vendor-hook', 'on')
+        self.assertIn('ok', hook.stdout)
+        script = (self.root / 'hotplug' / 'dhcp' / '40-pilot-vendor').read_text()
+        self.assertIn('DNSMASQ_REQUESTED_OPTIONS', script)
+        self.assertIn('DNSMASQ_VENDOR_CLASS', script)
+
+    def test_upnp_description_fetch_is_bounded_and_same_host(self):
+        source = self.helper.read_text()
+        fetch = source.split('fetch_upnp_description()', 1)[1].split('\n}', 1)[0]
+        self.assertNotIn(' -L', fetch)
+        self.assertNotIn('--location', fetch)
+        self.assertIn('--max-redirs 0', fetch)
+        self.assertIn('head -c 65536', fetch)
+        self.assertIn('same_device_http', fetch)
+
+    def test_device_toggle_keeps_direct_exception_semantics(self):
+        for rel in (
+            'Sources/RouterPilotKit/Views/DesktopDevices.swift',
+            'Sources/RouterPilotKit/Views/MobileDevices.swift',
+        ):
+            text = (ROOT / rel).read_text()
+            self.assertIn('Всегда напрямую', text)
+            self.assertIn('setBypass(d, on: on)', text)
+            self.assertNotIn('setBypass(d, on: !on)', text)
+            self.assertNotIn('VPN', text)
+
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
