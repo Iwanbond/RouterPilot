@@ -28,11 +28,11 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list)
 			: ;;
 		*)
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|set-wifi) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|set-wifi|iface-set) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -83,7 +83,7 @@ caps_key() {
 }
 
 valid_mac() {
-	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+	echo "$1" | grep -qE '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$'
 }
 
 # Tunnel and diag interface names. Anything else is not interpolated.
@@ -121,6 +121,52 @@ valid_ipv4() {
 		[ "$_o" -le 255 ] 2>/dev/null || return 1
 	done
 	return 0
+}
+
+active_logical_interface() {
+	_cip="${SSH_CLIENT%% *}"
+	[ -z "$_cip" ] && _cip="${SSH_CONNECTION%% *}"
+	[ -z "$_cip" ] && return 0
+	_dev=$(ip route get "$_cip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)
+	[ -z "$_dev" ] && return 0
+	_act=""
+	if command -v ubus >/dev/null 2>&1; then
+		_act=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.l3_device='$_dev'].interface" 2>/dev/null | head -n1)
+		[ -z "$_act" ] && _act=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.device='$_dev'].interface" 2>/dev/null | head -n1)
+	fi
+	if [ -z "$_act" ]; then
+		for _s in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do
+			_idev=$(uci -q get "network.$_s.device" 2>/dev/null || uci -q get "network.$_s.ifname" 2>/dev/null)
+			[ -z "$_idev" ] && _idev="$_s"
+			if [ "$_idev" = "$_dev" ]; then _act="$_s"; break; fi
+		done
+	fi
+	printf '%s\n' "$_act"
+}
+
+cidr_to_netmask() {
+	case "$1" in
+		32) echo "255.255.255.255" ;;
+		31) echo "255.255.255.254" ;;
+		30) echo "255.255.255.252" ;;
+		29) echo "255.255.255.248" ;;
+		28) echo "255.255.255.240" ;;
+		27) echo "255.255.255.224" ;;
+		26) echo "255.255.255.192" ;;
+		25) echo "255.255.255.128" ;;
+		24) echo "255.255.255.0" ;;
+		23) echo "255.255.254.0" ;;
+		22) echo "255.255.252.0" ;;
+		21) echo "255.255.248.0" ;;
+		20) echo "255.255.240.0" ;;
+		19) echo "255.255.224.0" ;;
+		18) echo "255.255.192.0" ;;
+		17) echo "255.255.128.0" ;;
+		16) echo "255.255.0.0" ;;
+		12) echo "255.240.0.0" ;;
+		8)  echo "255.0.0.0" ;;
+		*)  ;;
+	esac
 }
 
 # Unicast mDNS reverse lookup: a one-shot PTR query sent straight to each
@@ -3756,6 +3802,489 @@ safe-status)
 	else
 		echo "armed=0"
 	fi
+	;;
+
+iface-list)
+	_act_iface=$(active_logical_interface)
+	_def_dev=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) | awk '$1=="default" || $1=="0.0.0.0/0" { for (i=1; i<=NF; i++) if ($i=="dev") { print $(i+1); exit } }')
+	[ -z "$_def_dev" ] && _def_dev=$(ip route show 2>/dev/null | grep '^default ' | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)
+
+	_ifaces=""
+	for _line in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do
+		case " $_ifaces " in *" $_line "*) ;; *) _ifaces="${_ifaces:+$_ifaces }$_line" ;; esac
+	done
+	for _t in $(list_tunnels); do
+		case " $_ifaces " in *" $_t "*) ;; *) _ifaces="${_ifaces:+$_ifaces }$_t" ;; esac
+	done
+
+	_first_iface=1
+	printf '['
+	for _name in $_ifaces; do
+		_dev=$(uci -q get "network.$_name.device" 2>/dev/null || uci -q get "network.$_name.ifname" 2>/dev/null)
+		if [ -z "$_dev" ]; then
+			if [ "$_name" = "loopback" ]; then _dev="lo"
+			elif [ -d "/sys/class/net/$_name" ]; then _dev="$_name"
+			fi
+		fi
+
+		_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+		if [ -z "$_proto" ]; then
+			case " $(list_tunnels) " in
+				*" $_name "*)
+					if awg show "$_name" >/dev/null 2>&1; then _proto="amneziawg"
+					else _proto="wireguard"
+					fi
+					;;
+				*) _proto="none" ;;
+			esac
+		fi
+
+		_ip=$(uci -q get "network.$_name.ipaddr" 2>/dev/null)
+		_mask=$(uci -q get "network.$_name.netmask" 2>/dev/null)
+		_gw=$(uci -q get "network.$_name.gateway" 2>/dev/null)
+		_dns_list=$(uci -q get "network.$_name.dns" 2>/dev/null)
+		_uptime="null"
+		_is_up="true"
+
+		_disabled=$(uci -q get "network.$_name.disabled" 2>/dev/null)
+		_enabled=$(uci -q get "network.$_name.enabled" 2>/dev/null)
+		if [ "$_disabled" = "1" ] || [ "$_enabled" = "0" ]; then
+			_is_up="false"
+		fi
+
+		_ifstat=$(ifstatus "$_name" 2>/dev/null)
+		if [ -n "$_ifstat" ]; then
+			if printf '%s\n' "$_ifstat" | grep -q '"up"[[:space:]]*:[[:space:]]*false'; then
+				_is_up="false"
+			elif printf '%s\n' "$_ifstat" | grep -q '"up"[[:space:]]*:[[:space:]]*true'; then
+				_is_up="true"
+			fi
+			if [ -z "$_ip" ]; then
+				_stat_ip=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"address"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+				valid_ipv4 "$_stat_ip" && _ip="$_stat_ip"
+			fi
+			if [ -z "$_mask" ]; then
+				_stat_mask=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"mask"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n1)
+				[ -n "$_stat_mask" ] && _mask=$(cidr_to_netmask "$_stat_mask")
+			fi
+			if [ -z "$_gw" ]; then
+				_stat_gw=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"nexthop"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+				valid_ipv4 "$_stat_gw" && _gw="$_stat_gw"
+			fi
+			if [ -z "$_dns_list" ]; then
+				_stat_dns=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"dns-server"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ,' | xargs)
+				[ -n "$_stat_dns" ] && _dns_list="$_stat_dns"
+			fi
+			_stat_uptime=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"uptime"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n1)
+			[ -n "$_stat_uptime" ] && _uptime="$_stat_uptime"
+		fi
+
+		_sys_dev="${_dev:-$_name}"
+		if [ -n "$_sys_dev" ] && [ -d "/sys/class/net/$_sys_dev" ]; then
+			_opstate=$(cat "/sys/class/net/$_sys_dev/operstate" 2>/dev/null)
+			if [ "$_opstate" = "down" ]; then
+				_is_up="false"
+			fi
+		fi
+
+		valid_ipv4 "$_ip" || _ip=""
+		valid_ipv4 "$_mask" || _mask=""
+		valid_ipv4 "$_gw" || _gw=""
+
+		if [ -z "$_gw" ] && [ -n "$_def_dev" ] && { [ "$_name" = "$_def_dev" ] || [ "$_dev" = "$_def_dev" ]; }; then
+			_rt_gw=$( (ip route show 2>/dev/null) | awk '$1=="default"{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}')
+			valid_ipv4 "$_rt_gw" && _gw="$_rt_gw"
+		fi
+
+		_zone=""
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			for _zn in $(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null); do
+				if [ "$_zn" = "$_name" ]; then
+					_zone="$_zname"
+					break 2
+				fi
+			done
+			_zi=$((_zi + 1))
+		done
+		[ -z "$_zone" ] && _zone=$(uci -q get "network.$_name.zone" 2>/dev/null)
+
+		_is_vpn="false"
+		_p_low=$(echo "$_proto" | tr '[:upper:]' '[:lower:]')
+		_z_low=$(echo "$_zone" | tr '[:upper:]' '[:lower:]')
+		case "$_p_low" in
+			amneziawg|wireguard|openvpn) _is_vpn="true" ;;
+		esac
+		if [ "$_z_low" = "vpn" ]; then _is_vpn="true"; fi
+		case " $(list_tunnels) " in *" $_name "*) _is_vpn="true" ;; esac
+
+		if [ "$_is_vpn" = "true" ] && [ ! -d "/sys/class/net/$_name" ]; then
+			_is_up="false"
+		fi
+
+		_rx_bytes="null"
+		_tx_bytes="null"
+		if [ -n "$_sys_dev" ] && [ -d "/sys/class/net/$_sys_dev/statistics" ]; then
+			_rx=$(cat "/sys/class/net/$_sys_dev/statistics/rx_bytes" 2>/dev/null)
+			_tx=$(cat "/sys/class/net/$_sys_dev/statistics/tx_bytes" 2>/dev/null)
+			case "$_rx" in ""|*[!0-9]*) ;; *) _rx_bytes="$_rx" ;; esac
+			case "$_tx" in ""|*[!0-9]*) ;; *) _tx_bytes="$_tx" ;; esac
+		fi
+
+		_p_active="false"
+		_p_def_gw="false"
+		_p_sys_core="false"
+		_p_can_down="true"
+		_p_can_del="true"
+		_p_reasons=""
+
+		if [ -n "$_act_iface" ] && [ "$_name" = "$_act_iface" ]; then
+			_p_active="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"active_ssh_session\""
+		fi
+
+		if [ -n "$_def_dev" ] && { [ "$_name" = "$_def_dev" ] || [ "$_dev" = "$_def_dev" ]; }; then
+			_p_def_gw="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"default_gateway\""
+		fi
+
+		if [ "$_name" = "loopback" ] || [ "$_name" = "lo" ] || [ "$_name" = "lan" ] || [ "$_dev" = "br-lan" ]; then
+			_p_sys_core="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"system_core\""
+		fi
+
+		_is_dhcp=0
+		_dhcp_if=$(uci -q get "dhcp.$_name.interface" 2>/dev/null)
+		if [ "$_dhcp_if" = "$_name" ] || { [ -n "$(uci -q get "dhcp.$_name.start" 2>/dev/null)" ] && [ "$(uci -q get "dhcp.$_name.ignore" 2>/dev/null)" != "1" ]; }; then
+			_is_dhcp=1
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"dhcp_server\""
+		fi
+
+		if [ "$_p_active" = "true" ] || [ "$_name" = "loopback" ] || [ "$_name" = "lo" ]; then
+			_p_can_down="false"
+		fi
+
+		if [ "$_p_active" = "true" ] || [ "$_p_sys_core" = "true" ] || [ "$_p_def_gw" = "true" ] || [ "$_is_dhcp" -eq 1 ]; then
+			_p_can_del="false"
+		fi
+
+		_dns_json="[]"
+		if [ -n "$_dns_list" ]; then
+			_dj=""
+			for _d in $_dns_list; do
+				if valid_ipv4 "$_d"; then
+					_dj="${_dj:+$_dj,}\"$_d\""
+				fi
+			done
+			[ -n "$_dj" ] && _dns_json="[$_dj]"
+		fi
+
+		[ -n "$_dev" ] && _dev_json="\"$_dev\"" || _dev_json="null"
+		[ -n "$_ip" ] && _ip_json="\"$_ip\"" || _ip_json="null"
+		[ -n "$_mask" ] && _mask_json="\"$_mask\"" || _mask_json="null"
+		[ -n "$_gw" ] && _gw_json="\"$_gw\"" || _gw_json="null"
+		[ -n "$_zone" ] && _zone_json="\"$_zone\"" || _zone_json="null"
+
+		[ "$_first_iface" -eq 0 ] && printf ','
+		_first_iface=0
+
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name" "$_dev_json" "$_is_up" "$_proto" "$_ip_json" "$_mask_json" "$_gw_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" \
+			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
+	done
+	printf ']\n'
+	;;
+
+iface-up)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	ifup "$_name" || { echo "ifup failed" >&2; exit 1; }
+	echo "ok"
+	;;
+
+iface-down)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	_act=$(active_logical_interface)
+	if [ -n "$_act" ] && [ "$_name" = "$_act" ]; then
+		echo "error: cannot disable active connection interface ($_name)" >&2
+		exit 2
+	fi
+	if [ "$_name" = "loopback" ]; then
+		echo "error: cannot disable system interface ($_name)" >&2
+		exit 2
+	fi
+	ifdown "$_name" || { echo "ifdown failed" >&2; exit 1; }
+	echo "ok"
+	;;
+
+iface-delete)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	_act=$(active_logical_interface)
+	if [ -n "$_act" ] && [ "$_name" = "$_act" ]; then
+		echo "error: cannot delete active connection interface ($_name)" >&2
+		exit 2
+	fi
+	if [ "$_name" = "loopback" ] || [ "$_name" = "lan" ]; then
+		echo "error: cannot delete system interface ($_name)" >&2
+		exit 2
+	fi
+	uci -q delete "network.$_name"
+	_zi=0
+	while :; do
+		_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+		[ -z "$_zname" ] && break
+		_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+		case " $_nets " in
+			*" $_name "*)
+				_nnets=""
+				for _n in $_nets; do
+					[ "$_n" != "$_name" ] && _nnets="${_nnets:+$_nnets }$_n"
+				done
+				uci -q set "firewall.@zone[$_zi].network=$_nnets"
+				;;
+		esac
+		_zi=$((_zi + 1))
+	done
+	uci commit network >/dev/null 2>&1 || true
+	uci commit firewall >/dev/null 2>&1 || true
+	echo "ok"
+	;;
+
+iface-set)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+
+	_pairs=""
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line=$(printf '%s' "$_line" | tr -d '\r')
+		[ -z "$_line" ] && continue
+		case "$_line" in
+			*=*) ;;
+			*) echo "bad input" >&2; exit 1 ;;
+		esac
+		_k="${_line%%=*}"
+		_v="${_line#*=}"
+
+		case "$_k" in
+			proto|ipaddr|netmask|gateway|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix) ;;
+			*) echo "bad key: $_k" >&2; exit 1 ;;
+		esac
+
+		case "$_k" in
+			proto)
+				case "$_v" in
+					dhcp|static|pppoe|amneziawg|wireguard) ;;
+					*) echo "bad proto: $_v" >&2; exit 1 ;;
+				esac
+				;;
+			ipaddr|netmask)
+				valid_ipv4 "$_v" || { echo "bad $_k: $_v" >&2; exit 1; }
+				;;
+			gateway)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad gateway: $_v" >&2; exit 1; }
+				fi
+				;;
+			metric)
+				case "$_v" in ""|*[!0-9]*) echo "bad metric: $_v" >&2; exit 1 ;; esac
+				if [ "$_v" -lt 0 ] 2>/dev/null || [ "$_v" -gt 65535 ] 2>/dev/null; then
+					echo "bad metric: $_v" >&2; exit 1
+				fi
+				;;
+			mtu)
+				case "$_v" in ""|*[!0-9]*) echo "bad mtu: $_v" >&2; exit 1 ;; esac
+				if [ "$_v" -lt 576 ] 2>/dev/null || [ "$_v" -gt 9200 ] 2>/dev/null; then
+					echo "bad mtu: $_v" >&2; exit 1
+				fi
+				;;
+			enabled)
+				case "$_v" in
+					0|1) ;;
+					*) echo "bad enabled: $_v" >&2; exit 1 ;;
+				esac
+				;;
+			mssfix)
+				case "$_v" in
+					0|1) ;;
+					*) echo "bad mssfix: $_v" >&2; exit 1 ;;
+				esac
+				;;
+			username)
+				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_.@-]{1,64}$' || { echo "bad username" >&2; exit 1; }
+				;;
+			password)
+				case "$_v" in
+					*[$'\r'$'\n']*) echo "bad password" >&2; exit 1 ;;
+				esac
+				;;
+			macaddr)
+				valid_mac "$_v" || { echo "bad mac: $_v" >&2; exit 1; }
+				;;
+			zone)
+				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_]{1,16}$' || { echo "bad zone" >&2; exit 1; }
+				;;
+			dns)
+				if [ -n "$_v" ]; then
+					for _dip in $_v; do
+						valid_ipv4 "$_dip" || { echo "invalid dns" >&2; exit 1; }
+					done
+				fi
+				;;
+		esac
+
+		_pairs="${_pairs}${_k}=${_v}
+"
+	done
+
+	uci -q get "network.$_name" >/dev/null 2>&1 || uci -q set "network.$_name=interface"
+
+	_zone_val=""
+	_mssfix_val=""
+
+	_saved_ifs=$IFS
+	IFS='
+'
+	for _p in $_pairs; do
+		[ -z "$_p" ] && continue
+		_k="${_p%%=*}"
+		_v="${_p#*=}"
+		case "$_k" in
+			proto)
+				uci -q set "network.$_name.proto=$_v"
+				;;
+			ipaddr)
+				uci -q set "network.$_name.ipaddr=$_v"
+				;;
+			netmask)
+				uci -q set "network.$_name.netmask=$_v"
+				;;
+			gateway)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.gateway=$_v"
+				else
+					uci -q delete "network.$_name.gateway"
+				fi
+				;;
+			metric)
+				uci -q set "network.$_name.metric=$_v"
+				;;
+			mtu)
+				uci -q set "network.$_name.mtu=$_v"
+				;;
+			enabled)
+				if [ "$_v" = "1" ]; then
+					uci -q delete "network.$_name.disabled"
+					uci -q set "network.$_name.enabled=1"
+				else
+					uci -q set "network.$_name.disabled=1"
+					uci -q set "network.$_name.enabled=0"
+				fi
+				;;
+			username)
+				uci -q set "network.$_name.username=$_v"
+				;;
+			password)
+				uci -q set "network.$_name.password=$_v"
+				;;
+			macaddr)
+				uci -q set "network.$_name.macaddr=$_v"
+				;;
+			dns)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.dns=$_v"
+				else
+					uci -q delete "network.$_name.dns"
+				fi
+				;;
+			zone)
+				_zone_val="$_v"
+				;;
+			mssfix)
+				_mssfix_val="$_v"
+				uci -q set "network.$_name.mssfix=$_v"
+				;;
+		esac
+	done
+	IFS=$_saved_ifs
+
+	if [ -n "$_zone_val" ]; then
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*)
+					_nnets=""
+					for _n in $_nets; do
+						[ "$_n" != "$_name" ] && _nnets="${_nnets:+$_nnets }$_n"
+					done
+					uci -q set "firewall.@zone[$_zi].network=$_nnets"
+					;;
+			esac
+			_zi=$((_zi + 1))
+		done
+
+		_zi=0
+		_target_zi=""
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			if [ "$_zname" = "$_zone_val" ]; then
+				_target_zi="$_zi"
+				break
+			fi
+			_zi=$((_zi + 1))
+		done
+		if [ -n "$_target_zi" ]; then
+			_nets=$(uci -q get "firewall.@zone[$_target_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*) ;;
+				*)
+					_nets="${_nets:+$_nets }$_name"
+					uci -q set "firewall.@zone[$_target_zi].network=$_nets"
+					;;
+			esac
+			if [ -n "$_mssfix_val" ]; then
+				uci -q set "firewall.@zone[$_target_zi].mtu_fix=$_mssfix_val"
+			fi
+		fi
+		uci -q set "network.$_name.zone=$_zone_val"
+	elif [ -n "$_mssfix_val" ]; then
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*)
+					uci -q set "firewall.@zone[$_zi].mtu_fix=$_mssfix_val"
+					break
+					;;
+			esac
+			_zi=$((_zi + 1))
+		done
+	fi
+
+	uci commit network >/dev/null 2>&1 || true
+	uci commit firewall >/dev/null 2>&1 || true
+	echo "ok"
 	;;
 
 *)

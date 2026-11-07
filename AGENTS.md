@@ -121,10 +121,11 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
 
 ### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)
-Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `clients-json`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`.
+Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `clients-json`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`, `iface-list`.
 
 | Subcommand | Purpose |
 |---|---|
+| `iface-list`, `iface-up <name>`, `iface-down <name>`, `iface-delete <name>`, `iface-set <name>` | Network interfaces: query list (JSON matching `NetworkInterfaceInfo`), up, down (anti-lockout protected), delete (anti-lockout and system protected), set (strict validation, secrets via stdin). |
 | `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, tunnels + handshakes, cached probe file. Never runs the probe itself. |
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
 | `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`). |

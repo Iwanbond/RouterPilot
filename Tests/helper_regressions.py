@@ -114,7 +114,16 @@ elif name=='ifup':
     iface=args[0] if args else ''
     if iface: (root/'sys-net'/iface).mkdir(parents=True, exist_ok=True)
     sys.exit(0)
+elif name=='ifdown':
+    if os.environ.get('IFDOWN_FAIL'):
+        sys.stderr.write('ifdown failed\\n'); sys.exit(1)
+    iface=args[0] if args else ''
+    sys.exit(0)
 elif name=='ip':
+    if 'get' in args:
+        dev = os.environ.get('IP_ROUTE_GET_DEV', 'eth0')
+        print(f"{args[-1]} dev {dev} src 192.168.1.100")
+        sys.exit(0)
     if 'route' in args and 'show' in args:
         if os.environ.get('NO_DEFAULT_ROUTE') or (root/'no_default_route').exists():
             sys.exit(0)
@@ -1313,6 +1322,195 @@ class HelperTests(unittest.TestCase):
             self.assertIn('setBypass(d, on: on)', text)
             self.assertNotIn('setBypass(d, on: !on)', text)
             self.assertNotIn('VPN', text)
+
+    def test_iface_list_json_output(self):
+        (self.root / 'sys-net' / 'br-lan' / 'statistics').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'br-lan' / 'statistics' / 'rx_bytes').write_text('1048576\n')
+        (self.root / 'sys-net' / 'br-lan' / 'statistics' / 'tx_bytes').write_text('524288\n')
+        uci_config = {
+            "network.loopback": "interface",
+            "network.loopback.proto": "static",
+            "network.loopback.ipaddr": "127.0.0.1",
+            "network.loopback.netmask": "255.0.0.0",
+            "network.loopback.device": "lo",
+            "network.lan": "interface",
+            "network.lan.proto": "static",
+            "network.lan.ipaddr": "192.168.1.1",
+            "network.lan.netmask": "255.255.255.0",
+            "network.lan.device": "br-lan",
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth0",
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"],
+            "firewall.@zone[1].name": "wan",
+            "firewall.@zone[1].network": ["wan"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        result = self.run_helper('iface-list')
+        data = json.loads(result.stdout)
+        self.assertIsInstance(data, list)
+        by_name = {item['name']: item for item in data}
+        self.assertIn('loopback', by_name)
+        self.assertIn('lan', by_name)
+        self.assertIn('wan', by_name)
+
+        wan = by_name['wan']
+        self.assertEqual(wan['proto'], 'dhcp')
+        self.assertEqual(wan['zone'], 'wan')
+        self.assertFalse(wan['isVPN'])
+        self.assertTrue(wan['protection']['isDefaultGateway'])
+        self.assertFalse(wan['protection']['canDelete'])
+        self.assertTrue(wan['protection']['canDown'])
+        self.assertIn('default_gateway', wan['protection']['reasons'])
+
+        lan = by_name['lan']
+        self.assertEqual(lan['proto'], 'static')
+        self.assertEqual(lan['ipAddress'], '192.168.1.1')
+        self.assertEqual(lan['netmask'], '255.255.255.0')
+        self.assertEqual(lan['zone'], 'lan')
+        self.assertEqual(lan['rxBytes'], 1048576)
+        self.assertEqual(lan['txBytes'], 524288)
+        self.assertTrue(lan['protection']['isSystemCore'])
+        self.assertFalse(lan['protection']['canDelete'])
+        self.assertIn('system_core', lan['protection']['reasons'])
+
+        loopback = by_name['loopback']
+        self.assertEqual(loopback['proto'], 'static')
+        self.assertTrue(loopback['protection']['isSystemCore'])
+        self.assertFalse(loopback['protection']['canDown'])
+        self.assertFalse(loopback['protection']['canDelete'])
+
+    def test_iface_up_success_and_invalid_name(self):
+        result = self.run_helper('iface-up', 'wan')
+        self.assertEqual(result.stdout.strip(), 'ok')
+        # Invalid name returns exit code 1
+        res_bad = self.run_helper('iface-up', 'bad;name', ok=False)
+        self.assertEqual(res_bad.returncode, 1)
+        self.assertIn('bad interface name', res_bad.stderr)
+        # Empty name returns exit code 1
+        res_empty = self.run_helper('iface-up', ok=False)
+        self.assertEqual(res_empty.returncode, 1)
+
+    def test_iface_down_active_connection_blocked_with_exit_2(self):
+        self.env['SSH_CLIENT'] = '192.168.1.50 55555 22'
+        self.env['IP_ROUTE_GET_DEV'] = 'br-lan'
+        uci_config = {
+            "network.lan": "interface",
+            "network.lan.device": "br-lan",
+            "network.guest": "interface",
+            "network.guest.device": "eth1"
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        # Active session interface 'lan' must fail with exit code 2
+        res_lan = self.run_helper('iface-down', 'lan', ok=False)
+        self.assertEqual(res_lan.returncode, 2)
+        self.assertIn('error: cannot disable active connection interface (lan)', res_lan.stderr)
+
+        # Loopback must fail with exit code 2
+        res_loop = self.run_helper('iface-down', 'loopback', ok=False)
+        self.assertEqual(res_loop.returncode, 2)
+        self.assertIn('error: cannot disable system interface (loopback)', res_loop.stderr)
+
+        # Non-active interface 'guest' should succeed
+        res_guest = self.run_helper('iface-down', 'guest')
+        self.assertEqual(res_guest.stdout.strip(), 'ok')
+
+    def test_iface_delete_blocked_for_active_and_system(self):
+        self.env['SSH_CLIENT'] = '192.168.1.50 55555 22'
+        self.env['IP_ROUTE_GET_DEV'] = 'br-lan'
+        uci_config = {
+            "network.lan": "interface",
+            "network.lan.device": "br-lan",
+            "network.loopback": "interface",
+            "network.loopback.device": "lo",
+            "network.guest": "interface",
+            "network.guest.device": "eth1",
+            "firewall.@zone[0].name": "guest",
+            "firewall.@zone[0].network": ["guest"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        # Active interface 'lan' cannot be deleted (exit code 2)
+        res_lan = self.run_helper('iface-delete', 'lan', ok=False)
+        self.assertEqual(res_lan.returncode, 2)
+        self.assertIn('error: cannot delete active connection interface (lan)', res_lan.stderr)
+
+        # System interface 'loopback' cannot be deleted (exit code 2)
+        res_loop = self.run_helper('iface-delete', 'loopback', ok=False)
+        self.assertEqual(res_loop.returncode, 2)
+        self.assertIn('error: cannot delete system interface (loopback)', res_loop.stderr)
+
+        # Custom interface 'guest' deletion succeeds
+        res_guest = self.run_helper('iface-delete', 'guest')
+        self.assertEqual(res_guest.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.guest', db)
+
+    def test_iface_set_strict_validation_and_secret_masking(self):
+        uci_config = {
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        # Valid configuration
+        payload = (
+            "proto=static\n"
+            "ipaddr=192.168.2.1\n"
+            "netmask=255.255.255.0\n"
+            "gateway=192.168.2.254\n"
+            "metric=100\n"
+            "mtu=1500\n"
+            "enabled=1\n"
+            "dns=1.1.1.1 8.8.8.8\n"
+            "username=testuser\n"
+            "password=supersecretpassword123\n"
+            "macaddr=aa:bb:cc:dd:ee:ff\n"
+            "zone=lan\n"
+            "mssfix=1\n"
+        )
+        res = self.run_helper('iface-set', 'lan', stdin=payload)
+        self.assertEqual(res.stdout.strip(), 'ok')
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.lan.proto'), 'static')
+        self.assertEqual(db.get('network.lan.ipaddr'), '192.168.2.1')
+        self.assertEqual(db.get('network.lan.netmask'), '255.255.255.0')
+        self.assertEqual(db.get('network.lan.gateway'), '192.168.2.254')
+        self.assertEqual(db.get('network.lan.metric'), '100')
+        self.assertEqual(db.get('network.lan.mtu'), '1500')
+        self.assertEqual(db.get('network.lan.enabled'), '1')
+        self.assertEqual(db.get('network.lan.dns'), '1.1.1.1 8.8.8.8')
+        self.assertEqual(db.get('network.lan.username'), 'testuser')
+        self.assertEqual(db.get('network.lan.password'), 'supersecretpassword123')
+        self.assertEqual(db.get('network.lan.macaddr'), 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(db.get('network.lan.zone'), 'lan')
+        self.assertEqual(db.get('network.lan.mssfix'), '1')
+
+        # Check cmdlog masks args and does not leak password
+        cmdlog_file = self.root / 'pilot-cmdlog'
+        self.assertTrue(cmdlog_file.exists())
+        cmdlog_content = cmdlog_file.read_text()
+        self.assertIn('cmd=iface-set | args=(hidden)', cmdlog_content)
+        self.assertNotIn('supersecretpassword123', cmdlog_content)
+
+        # Invalid proto rejected
+        res_proto = self.run_helper('iface-set', 'lan', stdin="proto=invalidproto\n", ok=False)
+        self.assertEqual(res_proto.returncode, 1)
+
+        # Invalid IP rejected
+        res_ip = self.run_helper('iface-set', 'lan', stdin="ipaddr=999.999.999.999\n", ok=False)
+        self.assertEqual(res_ip.returncode, 1)
+
+        # Invalid metric rejected
+        res_metric = self.run_helper('iface-set', 'lan', stdin="metric=70000\n", ok=False)
+        self.assertEqual(res_metric.returncode, 1)
+
+        # Invalid key rejected
+        res_key = self.run_helper('iface-set', 'lan', stdin="unsupported_key=value\n", ok=False)
+        self.assertEqual(res_key.returncode, 1)
+        self.assertIn('bad key: unsupported_key', res_key.stderr)
 
 
 if __name__=='__main__':
