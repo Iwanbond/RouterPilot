@@ -80,7 +80,7 @@ final class ModelRegressionTests: XCTestCase {
         device = LANDevice(ip: device.ip, mac: device.mac, bypass: false, blocked: false, online: true)
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: full, modeApply: .none),
-            "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств"
+            "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств"
         )
         let direct = RouterStatus.parse("state=wan\n")
         XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")
@@ -97,7 +97,7 @@ final class ModelRegressionTests: XCTestCase {
         let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: split, modeApply: .none),
-            "через VPN, кроме прямого доступа, почты и списка „Напрямую“"
+            "через туннель, кроме прямого доступа, почты и списка «Напрямую»"
         )
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\nfull=1\n")
         XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
@@ -869,7 +869,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNil(status.reading.mismatchNote)
         XCTAssertTrue(status.settled(for: .direct))
         XCTAssertEqual(status.modeApply(for: .direct), .none)
-        XCTAssertEqual(status.pathTitle, "Напрямую, без VPN")
+        XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
 
         // 2. With physical WAN device (pppoe-wan):
         status.defaultDevice = "pppoe-wan"
@@ -910,7 +910,7 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s1.internetState, .ok)
         XCTAssertEqual(s1.internetState.title, "есть")
-        XCTAssertEqual(s1.glanceHeadline, "VPN не отвечает")
+        XCTAssertEqual(s1.glanceHeadline, "туннель не отвечает")
         XCTAssertFalse(s1.tunnelAlive("awg0"))
         XCTAssertTrue(s1.tunnels[0].probeAnswered)
         XCTAssertFalse(s1.tunnels[0].probeOK)
@@ -928,8 +928,8 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s2.internetState, .ok)
         XCTAssertEqual(s2.reading.shown, .direct("direct"))
-        // Не должен показывать ложное "VPN включён", так как маршрутизация не использует туннель:
-        XCTAssertEqual(s2.glanceHeadline, "VPN выключен")
+        // Не должен показывать ложное "туннель работает", так как маршрутизация не использует туннель:
+        XCTAssertEqual(s2.glanceHeadline, "туннель отключён")
         XCTAssertTrue(s2.settled(for: .direct))
 
         // 3. Два живых туннеля, используется только один (state=awg0)
@@ -953,7 +953,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(s3.shownTunnel?.id, "awg0")
         XCTAssertTrue(s3.settled(for: .awg0))
         XCTAssertFalse(s3.settled(for: .awg1))
-        XCTAssertEqual(s3.glanceHeadline, "VPN включён")
+        XCTAssertEqual(s3.glanceHeadline, "туннель работает")
 
         // 4. Интернет через провайдера недоступен
         let s4 = RouterStatus.parse("""
@@ -968,7 +968,7 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s4.internetState, .noISP)
         XCTAssertEqual(s4.internetState.title, "нет связи с провайдером")
-        XCTAssertEqual(s4.glanceHeadline, "VPN включён") // Туннель сам по себе жив, независимость статусов
+        XCTAssertEqual(s4.glanceHeadline, "туннель работает") // Туннель сам по себе жив, независимость статусов
 
         // 5. Зонд ещё не выполнялся, результат устарел или некорректен
         let s5NotRun = RouterStatus.parse("""
@@ -1044,7 +1044,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(s8CustomNames.tunnelAlive("awg"))
         XCTAssertTrue(s8CustomNames.tunnelAlive("antizapret"))
         XCTAssertEqual(s8CustomNames.reading.shown, .tunnel("antizapret"))
-        XCTAssertEqual(s8CustomNames.glanceHeadline, "VPN включён")
+        XCTAssertEqual(s8CustomNames.glanceHeadline, "туннель работает")
         let antizapretMode = PathMode.tunnel("antizapret")
         XCTAssertTrue(s8CustomNames.settled(for: antizapretMode))
 
@@ -1078,7 +1078,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(s9Direct.reading.shown, .direct("direct"))
         XCTAssertNil(s9Direct.reading.mismatchNote)
         XCTAssertTrue(s9Direct.settled(for: .direct))
-        XCTAssertEqual(s9Direct.glanceHeadline, "VPN выключен")
+        XCTAssertEqual(s9Direct.glanceHeadline, "туннель отключён")
 
         // 9c. Full: в режиме full default_dev=wan является несовпадением
         let s9FullMismatch = RouterStatus.parse("""
@@ -1110,5 +1110,43 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNil(s9FullSettled.reading.mismatchNote)
         XCTAssertEqual(s9FullSettled.reading.shown, .tunnel("awg0"))
         XCTAssertTrue(s9FullSettled.settled(for: .full))
+    }
+
+    func testTunnelSelectedButProbeFailedDoesNotContradictActiveState() {
+        let text = """
+        state=awg0
+        default_dev=pppoe-wan
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=15
+        probe_age=10
+        probe_awg0_ok=0
+        wan_state=ok
+        """
+        let status = RouterStatus.parse(text)
+        guard let tunnel = status.shownTunnel else {
+            XCTFail("Expected shown tunnel awg0")
+            return
+        }
+        XCTAssertEqual(tunnel.id, "awg0")
+        XCTAssertFalse(tunnel.alive)
+        XCTAssertTrue(tunnel.probeAnswered)
+        XCTAssertFalse(tunnel.probeOK)
+
+        // Status messages use "туннель" terminology without "VPN"
+        XCTAssertEqual(status.glanceHeadline, "туннель не отвечает")
+        XCTAssertEqual(status.cardHeadline(modeApply: .none), "туннель не отвечает")
+
+        // UI Tag logic must NOT tag it "активен" when the probe failed
+        let tagText: String = {
+            if status.shownTunnel?.id == tunnel.id {
+                if tunnel.alive { return "активен" }
+                if tunnel.probeAnswered && !tunnel.probeOK { return "не отвечает" }
+                return "выбран"
+            }
+            return ""
+        }()
+        XCTAssertEqual(tagText, "не отвечает")
+        XCTAssertNotEqual(tagText, "активен")
     }
 }

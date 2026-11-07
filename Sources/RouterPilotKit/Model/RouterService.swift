@@ -1164,7 +1164,7 @@ public final class RouterService {
             let detail = s.probeRUAddress.isEmpty ? "" : " (молчит \(s.probeRUAddress))"
             linkNote = "Роутер на связи, \(s.internetState.title)\(detail)"
         } else if badVPN >= 2 {
-            linkNote = "Роутер на связи, VPN не отвечает"
+            linkNote = "Роутер на связи, туннель не отвечает"
         } else {
             linkNote = nil
         }
@@ -1350,7 +1350,7 @@ public final class RouterService {
         var body = ""
         for x in d { body += "direct=\(x)\n" }
         for x in v { body += "vpn=\(x)\n" }
-        _ = await busy("Домены: напрямую \(d.count), через VPN \(v.count)", "Сохраняю списки доменов…") {
+        _ = await busy("Домены: напрямую \(d.count), через туннель \(v.count)", "Сохраняю списки доменов…") {
             _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
             domains = d
             vpnDomains = v
@@ -1383,7 +1383,7 @@ public final class RouterService {
         // Flip the switch right away; put it back if the router says no.
         let idx = index(of: device)
         if let idx { devices[idx].bypass = on }
-        let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через VPN"
+        let title = on ? "\(device.displayName) (\(device.ip)) → напрямую" : "\(device.displayName) (\(device.ip)) → через туннель"
         let ok = await busy(title, on ? "Пускаю \(device.ip) напрямую…" : "Возвращаю \(device.ip) в туннель…") {
             let out = try await ssh.helper("set-bypass", device.ip, on ? "on" : "off")
             if let n = out.split(separator: "=").last.flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }), n > 0 {

@@ -9,7 +9,7 @@ struct RouterPilotStatusWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Статус роутера")
-        .description("Модель, VPN и страна, устройства в сети.")
+        .description("Модель, туннель и страна, устройства в сети.")
         .supportedFamilies([.systemMedium])
     }
 }

@@ -102,14 +102,14 @@ struct StatusView: View {
         if !s.forcedMode.isEmpty {
             switch shown {
             case "wan": return "Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret" + (s.zapretRunning ? "." : " (zapret ещё запускается).")
-            case "direct": return "Режим «Без VPN»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются."
+            case "direct": return "Режим «Без туннеля»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются."
             case "awg1": return "Запасной туннель закреплён вручную."
             default: return "Основной туннель закреплён вручную."
             }
         }
         switch shown {
         case "direct":
-            return "Всё идёт напрямую через провайдера, без VPN и без zapret."
+            return "Всё идёт напрямую через провайдера, без туннеля и без zapret."
         case "wan":
             return s.zapretRunning
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
@@ -126,13 +126,19 @@ struct StatusView: View {
     private func tunnelCard(_ t: TunnelStatus, active: Bool) -> some View {
         let alive = service.status?.tunnelAlive(t.id) ?? t.alive
         let pending = service.status?.tunnelProbePending(t.id) == true
-        return Card(title: "\(t.role) · \(t.id)", trailing: active ? "активен" : nil) {
+        let trailing: String? = {
+            guard active else { return nil }
+            if alive { return "активен" }
+            if t.probeAnswered && !t.probeOK { return "не отвечает" }
+            return "выбран"
+        }()
+        return Card(title: "\(t.role) · \(t.id)", trailing: trailing) {
             if !t.present {
                 Text("Интерфейс не поднят").foregroundStyle(.secondary)
             } else {
                 HStack(spacing: 8) {
-                    StatusDot(ok: alive, neutral: pending)
-                    Text(alive ? "Живой" : (pending ? "Проверяется" : "Не отвечает")).fontWeight(.medium)
+                    StatusDot(ok: alive, neutral: pending || !t.probeAnswered)
+                    Text(alive ? "Живой" : (pending ? "Проверяется" : (t.probeAnswered && !t.probeOK ? "Не отвечает" : "Неизвестно"))).fontWeight(.medium)
                     Spacer()
                 }
                 row("Сервер", t.endpoint)

@@ -204,9 +204,9 @@ struct RouterStatus {
         case .tunnel(let name):
             let role = tunnels.first { $0.id == name }?.role.lowercased()
             let suffix = role != nil ? " · \(role!)" : " · \(name)"
-            return fullTunnel ? "Всё через VPN\(suffix)" : "Раздельно\(suffix)"
+            return fullTunnel ? "Всё через туннель\(suffix)" : "Раздельно\(suffix)"
         case .direct("wan"): return zapretRunning ? "Напрямую + zapret" : "Напрямую (zapret выключен)"
-        case .direct("direct"): return "Напрямую, без VPN"
+        case .direct("direct"): return "Напрямую, без туннеля"
         case .direct(let name): return name
         case .unknown: return "путь неизвестен"
         }
@@ -242,16 +242,16 @@ struct RouterStatus {
         return tunnels.first { $0.id == id }
     }
 
-    /// Short VPN line shared by the router card and the widget.
+    /// Short tunnel line shared by the router card and the widget.
     var glanceHeadline: String {
         switch reading.shown {
         case .unknown: return "путь неизвестен"
-        case .direct: return "VPN выключен"
+        case .direct: return "туннель отключён"
         case .tunnel(let id):
-            if tunnelAlive(id) { return "VPN включён" }
+            if tunnelAlive(id) { return "туннель работает" }
             if tunnelProbePending(id) { return "зонд ещё не обновлён" }
-            guard let t = tunnels.first(where: { $0.id == id }) else { return "VPN выключен" }
-            if t.probeAnswered && !t.probeOK { return "VPN не отвечает" }
+            guard let t = tunnels.first(where: { $0.id == id }) else { return "туннель отключён" }
+            if t.probeAnswered && !t.probeOK { return "туннель не отвечает" }
             return "состояние неизвестно"
         }
     }
@@ -496,8 +496,8 @@ enum DevicePath {
         case .tunnel(let id):
             if status.tunnelAlive(id) {
                 return status.fullTunnel
-                    ? "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств"
-                    : "через VPN, кроме прямого доступа, почты и списка „Напрямую“"
+                    ? "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств"
+                    : "через туннель, кроме прямого доступа, почты и списка «Напрямую»"
             }
             if status.tunnelProbePending(id) { return "туннель выбран, зонд ещё не обновлён" }
             return "туннель не отвечает"
@@ -751,10 +751,10 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
     var title: String {
         switch self {
         case .auto: return "Автоматически"
-        case .full: return "Всё через VPN"
+        case .full: return "Всё через туннель"
         case .awg0: return "Только основной туннель"
         case .awg1: return "Только запасной туннель (старый режим)"
-        case .direct: return "Без VPN"
+        case .direct: return "Без туннеля"
         case .wan: return "Только zapret"
         default:
             return "Только туннель \(rawValue)"
@@ -770,9 +770,9 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
         case .awg0:
             return "Закрепить основной туннель. Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера. Пока путь закреплён, сторож не переключает путь."
         case .awg1:
-            return "Этот ручной режим убран. Запасной туннель при падении основного поднимает сторож только если путь не закреплён (Авто / Всё через VPN). Выберите другой режим."
+            return "Этот ручной режим убран. Запасной туннель при падении основного поднимает сторож только если путь не закреплён (Авто / Всё через туннель). Выберите другой режим."
         case .direct:
-            return "Весь трафик напрямую через провайдера, как будто VPN нет вовсе. Заблокированные сайты не откроются."
+            return "Весь трафик напрямую через провайдера, без туннеля. Заблокированные сайты не откроются."
         case .wan:
             return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         default:
@@ -1104,18 +1104,18 @@ struct PathCheck {
     struct Hit: Identifiable {
         let ip: String
         let verdict: String
-        /// Mode «Всё через VPN» was on: Russian addresses take the tunnel.
+        /// Mode «Всё через туннель» was on: Russian addresses take the tunnel.
         var fullTunnel = false
         var id: String { ip }
 
         var title: String {
             switch verdict {
-            case "vpn-list": return "через VPN — сайт в вашем списке «через VPN принудительно»"
-            case "direct-list" where fullTunnel: return "список сохранён, в режиме «Всё через VPN» не действует — через туннель"
+            case "vpn-list": return "через туннель — сайт в вашем списке «через туннель принудительно»"
+            case "direct-list" where fullTunnel: return "список сохранён, в режиме «Всё через туннель» не действует — через туннель"
             case "direct-list": return "напрямую — сайт в списке «напрямую» (ваш или встроенный)"
-            case "ru" where fullTunnel: return "через туннель — прямой адрес, но включён режим «Всё через VPN»"
+            case "ru" where fullTunnel: return "через туннель — прямой адрес, но включён режим «Всё через туннель»"
             case "ru": return "напрямую — прямой доступ через провайдера"
-            default: return "через туннель — доступ через VPN"
+            default: return "через туннель"
             }
         }
 

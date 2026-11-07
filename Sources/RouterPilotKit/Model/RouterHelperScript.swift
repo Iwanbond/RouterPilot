@@ -879,13 +879,71 @@ sync_zapret() {
 }
 
 # DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
+# Returns all candidate DNS IPs configured for the interface.
+tunnel_dns_candidates() {
+	_if=$1
+	valid_ifname "$_if" || return 1
+	_cands=""
+
+	_add_cand() {
+		_cip=$1
+		_cip=${_cip%%/*}
+		_cip=${_cip%%#*}
+		if valid_ipv4 "$_cip"; then
+			case " $_cands " in
+				*" $_cip "*) ;;
+				*) _cands="${_cands:+$_cands }$_cip" ;;
+			esac
+		fi
+	}
+
+	# 1) network.<if>.dns in UCI
+	_raw=$(uci -q get "network.${_if}.dns" 2>/dev/null)
+	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
+		_add_cand "$_ip"
+	done
+
+	# 2) Tunnel or peer config: network.<if>_peer.dns in UCI, or /etc/vpnsplit/secrets/${_if}.conf
+	_raw=$(uci -q get "network.${_if}_peer.dns" 2>/dev/null)
+	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
+		_add_cand "$_ip"
+	done
+
+	if [ -f "/etc/vpnsplit/secrets/${_if}.conf" ]; then
+		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/${_if}.conf" 2>/dev/null)
+		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+			_add_cand "$_ip"
+		done
+	fi
+	for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
+		[ -f "$_sc" ] || continue
+		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
+		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+			_add_cand "$_ip"
+		done
+	done
+
+	# 3) User DNS from /etc/vpnsplit/dns.conf (GLOBAL_DNS, then RU_DNS)
+	if [ -f /etc/vpnsplit/dns.conf ]; then
+		_gl=$(sed -n -e 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
+		_ru=$(sed -n -e 's/^[[:space:]]*RU_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
+		for _ip in $(echo "$_gl $_ru" | tr -d "\"'" | tr ',' ' '); do
+			_add_cand "$_ip"
+		done
+	fi
+
+	printf '%s\n' "$_cands"
+	[ -n "$_cands" ] && return 0 || return 1
+}
+
 # When called without interface name, returns DNS configured across all tunnels.
+# When called with interface name, returns the primary DNS address.
 tunnel_dns() {
 	_if=$1
 	if [ -z "$_if" ]; then
 		_all_tdns=""
 		for _t in $(list_tunnels 2>/dev/null); do
-			for _ip in $(tunnel_dns "$_t" 2>/dev/null); do
+			for _ip in $(tunnel_dns_candidates "$_t" 2>/dev/null); do
 				case " $_all_tdns " in
 					*" $_ip "*) ;;
 					*) _all_tdns="${_all_tdns:+$_all_tdns }$_ip" ;;
@@ -896,67 +954,10 @@ tunnel_dns() {
 		[ -n "$_all_tdns" ] && return 0 || return 1
 	fi
 	valid_ifname "$_if" || return 1
-
-	# 1) network.<if>.dns in UCI
-	_raw=$(uci -q get "network.${_if}.dns" 2>/dev/null)
-	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
-		_ip=${_ip%%/*}
-		_ip=${_ip%%#*}
-		if valid_ipv4 "$_ip"; then
-			printf '%s\n' "$_ip"
-			return 0
-		fi
+	for _first_cand in $(tunnel_dns_candidates "$_if" 2>/dev/null); do
+		printf '%s\n' "$_first_cand"
+		return 0
 	done
-
-	# 2) Tunnel or peer config: network.<if>_peer.dns in UCI, or /etc/vpnsplit/secrets/${_if}.conf
-	_raw=$(uci -q get "network.${_if}_peer.dns" 2>/dev/null)
-	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
-		_ip=${_ip%%/*}
-		_ip=${_ip%%#*}
-		if valid_ipv4 "$_ip"; then
-			printf '%s\n' "$_ip"
-			return 0
-		fi
-	done
-
-	if [ -f "/etc/vpnsplit/secrets/${_if}.conf" ]; then
-		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/${_if}.conf" 2>/dev/null)
-		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
-			_ip=${_ip%%/*}
-			_ip=${_ip%%#*}
-			if valid_ipv4 "$_ip"; then
-				printf '%s\n' "$_ip"
-				return 0
-			fi
-		done
-	fi
-	for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
-		[ -f "$_sc" ] || continue
-		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
-		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
-			_ip=${_ip%%/*}
-			_ip=${_ip%%#*}
-			if valid_ipv4 "$_ip"; then
-				printf '%s\n' "$_ip"
-				return 0
-			fi
-		done
-	done
-
-	# 3) User DNS from /etc/vpnsplit/dns.conf (GLOBAL_DNS, then RU_DNS)
-	if [ -f /etc/vpnsplit/dns.conf ]; then
-		_gl=$(sed -n -e 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
-		_ru=$(sed -n -e 's/^[[:space:]]*RU_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
-		for _ip in $(echo "$_gl $_ru" | tr -d "\"'" | tr ',' ' '); do
-			_ip=${_ip%%/*}
-			_ip=${_ip%%#*}
-			if valid_ipv4 "$_ip"; then
-				printf '%s\n' "$_ip"
-				return 0
-			fi
-		done
-	fi
-
 	return 1
 }
 
@@ -1073,7 +1074,7 @@ full_on() {
 	# a broad firewall reload must not mask a rejected transaction.
 	if ! nft -f "$T"; then
 		rm -f "$P" "$T"
-		echo "Не удалось применить правила режима «Всё через VPN»." >&2
+		echo "Не удалось применить правила режима «Всё через туннель»." >&2
 		return 1
 	fi
 	rm -f "$T"
@@ -1545,8 +1546,8 @@ run_probe() {
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			fi
 			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
-				t_target=$(tunnel_dns "$d" 2>/dev/null || true)
-				if [ -z "$t_target" ]; then
+				t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
+				if [ -z "$t_targets" ]; then
 					per_tun_lines="${per_tun_lines}probe_${d}=unknown
 probe_${d}_ok=unknown
 ${d}_probe=unknown
@@ -1558,7 +1559,13 @@ ${d}_probe=unknown
 					fi
 					continue
 				fi
-				ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1 && p_ok=1 || p_ok=0
+				p_ok=0
+				for t_target in $t_targets; do
+					if ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1; then
+						p_ok=1
+						break
+					fi
+				done
 				per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
 probe_${d}_ok=${p_ok}
 "
@@ -1749,8 +1756,8 @@ status)
 	p_tun=""; p_tok=""
 	per_tun_lines=""
 	for d in $tuns; do
-		t_target=$(tunnel_dns "$d" 2>/dev/null || true)
-		if [ -z "$t_target" ]; then
+		t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
+		if [ -z "$t_targets" ]; then
 			echo "${d}_probe=unknown"
 			echo "probe_${d}=unknown"
 			echo "probe_${d}_ok=unknown"
@@ -1765,13 +1772,19 @@ ${d}_probe=unknown
 			fi
 			continue
 		fi
-		t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
-		if echo "$t_out" | grep -q 'time='; then
-			p_ok=1
+		p_ok=0
+		t_out=""
+		for t_target in $t_targets; do
+			t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
+			if echo "$t_out" | grep -q 'time='; then
+				p_ok=1
+				break
+			fi
+		done
+		if [ "$p_ok" -eq 1 ]; then
 			echo "${d}_probe=1"
 			echo "${d}_ping_ms=$(echo "$t_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
 		else
-			p_ok=0
 			echo "${d}_probe=0"
 		fi
 		per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
@@ -3247,7 +3260,7 @@ set-mode)
 	if [ "$m" = full ]; then
 		_full_tuns=$(list_tunnels)
 		if [ -z "$_full_tuns" ]; then
-			echo "Режим «Всё через VPN» не применён: туннелей нет." >&2
+			echo "Режим «Всё через туннель» не применён: туннелей нет." >&2
 			exit 1
 		fi
 	fi

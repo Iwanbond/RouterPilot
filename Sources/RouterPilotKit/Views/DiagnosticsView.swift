@@ -24,7 +24,7 @@ private struct PathCheckCard: View {
 
     var body: some View {
         Card(title: "Как открывается сайт") {
-            Text("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого роутера.")
+            Text("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого роутера.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField("например, youtube.com", text: $host)
@@ -49,7 +49,7 @@ private struct PathCheckCard: View {
                             .font(.title2)
                             .foregroundStyle(direct ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через VPN" : "\(r.host) идёт через VPN"))
+                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через туннель" : "\(r.host) идёт через туннель"))
                                 .fontWeight(.medium)
                             if !direct {
                                 Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
@@ -62,7 +62,7 @@ private struct PathCheckCard: View {
                             Text(h.title).font(.callout).foregroundStyle(.secondary)
                         }
                     }
-                    Text("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта.")
+                    Text("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -70,7 +70,7 @@ private struct PathCheckCard: View {
     }
 
     #if os(iOS)
-    private let rulesPlace = "VPN → Маршруты"
+    private let rulesPlace = "Туннели → Маршруты"
     #else
     private let rulesPlace = "Сайты и правила"
     #endif
@@ -89,7 +89,7 @@ private struct PathCheckCard: View {
         }
         switch active {
         case "wan": return "Сейчас туннели молчат: такой трафик идёт напрямую через zapret."
-        case "direct": return "Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую."
+        case "direct": return "Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую."
         case "": return "Сейчас путь неизвестен."
         default: return "Сейчас работает туннель \(active)."
         }
@@ -209,7 +209,7 @@ private struct NetToolsCard: View {
 
     private var hint: String {
         switch tool {
-        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, жив ли VPN, независимо от текущего режима."
+        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима."
         case "trace": return "Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь."
         default: return "Какие адреса роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы)."
         }

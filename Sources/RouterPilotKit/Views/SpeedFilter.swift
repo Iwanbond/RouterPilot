@@ -8,7 +8,7 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .vpn: return "VPN"
+        case .vpn: return "Туннель"
         case .direct: return "Напрямую"
         case .upload: return "Отдача"
         case .all: return "Все"

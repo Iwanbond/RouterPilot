@@ -55,14 +55,22 @@ struct DesktopOverview: View {
             }
             ForEach(s.tunnels) { t in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    StatusDot(ok: t.alive, neutral: !t.present)
+                    StatusDot(ok: t.alive, neutral: !t.present || !t.probeAnswered)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(t.role) · \(t.id)")
                         Text(tunnelDetail(t))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 6)
-                    if s.shownTunnel?.id == t.id { Tag(text: "активен", tint: .green) }
+                    if s.shownTunnel?.id == t.id {
+                        if t.alive {
+                            Tag(text: "активен", tint: .green)
+                        } else if t.probeAnswered && !t.probeOK {
+                            Tag(text: "не отвечает", tint: .red)
+                        } else {
+                            Tag(text: "выбран", tint: .secondary)
+                        }
+                    }
                 }
                 .font(.callout)
             }
@@ -279,7 +287,7 @@ private struct RouterVPNHeroCard: View {
         } else if case .unknown = status.reading.shown {
             Text("путь неизвестен").font(.callout).foregroundStyle(.secondary)
         } else if status.isDirect {
-            Text("Пинг VPN: не через туннель").font(.callout).foregroundStyle(.secondary)
+            Text("Пинг: туннель отключён").font(.callout).foregroundStyle(.secondary)
         } else if let id = status.shownTunnel?.id, status.tunnelProbePending(id) {
             Text("зонд ещё не обновлён").font(.callout).foregroundStyle(.secondary)
         } else if let ms = activeTunnel?.pingText {
@@ -308,7 +316,7 @@ private struct RouterVPNHeroCard: View {
     }
 
     private var activeTunnel: TunnelStatus? { status.shownTunnel }
-    private var tunnelDown: Bool { service.modeApply == .none && status.glanceHeadline == "VPN не отвечает" }
+    private var tunnelDown: Bool { service.modeApply == .none && status.glanceHeadline == "туннель не отвечает" }
 
     private var headline: String { status.cardHeadline(modeApply: service.modeApply) }
 

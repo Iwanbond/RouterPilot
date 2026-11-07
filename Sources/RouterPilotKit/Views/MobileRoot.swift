@@ -11,7 +11,7 @@ enum MobileTab: String, Hashable, CaseIterable {
     var title: String {
         switch self {
         case .overview: return "Роутер"
-        case .vpn: return "VPN"
+        case .vpn: return "Туннели"
         case .network: return "Сеть"
         case .router: return "Настройки"
         }
@@ -104,7 +104,7 @@ struct MobileRoot: View {
                 Tab(MobileTab.vpn.title, systemImage: MobileTab.vpn.icon, value: .vpn) {
                     stack(.vpn) {
                         VPNHome()
-                            .mobileScreen("VPN", root: true) {
+                            .mobileScreen("Туннели", root: true) {
                                 await service.loadSettings()
                                 await service.refresh()
                             }
@@ -341,7 +341,7 @@ private struct VPNHome: View {
                 HomeLink(route: .page(.tunnels), id: "vpn.tunnels", title: "Туннели", icon: Page.tunnels.icon,
                          detail: tunnelsSummary)
                 HomeLink(route: .page(.rules), id: "vpn.rules", title: "Маршруты", icon: Page.rules.icon,
-                         detail: "Какие сайты идут напрямую, а какие через VPN")
+                         detail: "Какие сайты идут напрямую, а какие через туннель")
                 HomeLink(route: .page(.dns), id: "vpn.dns", title: "DNS и реклама", icon: Page.dns.icon,
                          detail: "Серверы имён и блокировка рекламы")
             }

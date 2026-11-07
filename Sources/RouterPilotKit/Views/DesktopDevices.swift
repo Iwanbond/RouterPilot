@@ -599,7 +599,7 @@ struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: "Интернет") {
-            switchRow("Всегда напрямую", "Исключение устройства: мимо VPN, даже если дом в режиме «Всё через VPN».", tint: .orange, id: "device.bypass",
+            switchRow("Всегда напрямую", "Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель».", tint: .orange, id: "device.bypass",
                       isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
             switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
                       isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))

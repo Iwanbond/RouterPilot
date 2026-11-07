@@ -25,7 +25,7 @@ struct SpeedChart: View {
                     }
                     speedRow("Отдача", points: service.rates, up: true)
                 }
-                let vpn = legend("VPN", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
+                let vpn = legend("Туннель", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
                 let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
                 let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -305,7 +305,7 @@ struct UsageChart: View {
         }
         .chartXSelection(value: $selected)
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
-        .chartForegroundStyleScale(["VPN": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
+        .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
         .chartYAxis {
             AxisMarks(position: .leading) { v in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
@@ -405,7 +405,7 @@ struct UsageChart: View {
             }
             let direct = counted ? max(0, p.total - vpn) : 0
             let label = f.string(from: p.date)
-            out.append(Row(id: label + "v", label: label, kind: "VPN", bytes: counted ? vpn : 0))
+            out.append(Row(id: label + "v", label: label, kind: "Туннель", bytes: counted ? vpn : 0))
             out.append(Row(id: label + "d", label: label, kind: "Напрямую", bytes: direct))
         }
         return out
@@ -447,7 +447,7 @@ struct UsageChart: View {
                 Text(day.label).font(.caption.weight(.bold)).foregroundStyle(Color.primary)
                 if day.tunnelCounted {
                     HStack(spacing: 6) {
-                        Text("VPN: \(Format.bytes(day.vpn))")
+                        Text("Туннель: \(Format.bytes(day.vpn))")
                             .font(.caption.monospacedDigit().weight(.semibold))
                             .foregroundStyle(Color.green)
                         Text("·")
@@ -475,7 +475,7 @@ struct UsageChart: View {
         let monthly = range == 2
         let slice = u.window(provider: accountedProvider(u), byMonth: monthly, knownTunnels: tunnelIDs)
         let columns = HStack(alignment: .top, spacing: 24) {
-            total("Через VPN", slice.vpnRx, slice.vpnTx, .green)
+            total("Через туннель", slice.vpnRx, slice.vpnTx, .green)
             total("Напрямую", slice.directRx, slice.directTx, .orange)
             total("Всего", slice.wanRx, slice.wanTx, .secondary)
         }

@@ -148,7 +148,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=1\ntunnels=\nstate=wan\n", err: "") }
         await service.setMode(.full)
-        XCTAssertEqual(service.lastError, "Режим «Всё через VPN» не применён: туннелей нет.")
+        XCTAssertEqual(service.lastError, "Режим «Всё через туннель» не применён: туннелей нет.")
         XCTAssertNil(service.lastSuccess)
         XCTAssertEqual(service.modeApply, .noTunnels)
     }
@@ -1104,7 +1104,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["VPN не отвечает"])
+        XCTAssertEqual(posted, ["Туннель не отвечает"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn")
 
         // 2. While pathUnknown == true, even if internetDown/vpnDown/unreachable are false,
@@ -1118,7 +1118,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: true
         )
-        XCTAssertEqual(posted, ["VPN не отвечает"], "Unknown route must not emit a false recovery notification")
+        XCTAssertEqual(posted, ["Туннель не отвечает"], "Unknown route must not emit a false recovery notification")
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn", "Stored incident kind must be preserved while path is unknown")
 
         // 3. Once pathUnknown == false with all-clear flags, recovery IS posted and kind resets to ok
@@ -1131,7 +1131,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
+        XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
     }
 
@@ -1155,7 +1155,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["VPN не отвечает"])
+        XCTAssertEqual(posted, ["Туннель не отвечает"])
         XCTAssertFalse(posted.contains("У роутера нет интернета"))
 
         // 2. VPN recovers
@@ -1168,7 +1168,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
+        XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
         XCTAssertFalse(posted.contains("Интернет роутера снова есть"))
 
         // 3. Internet goes down independently

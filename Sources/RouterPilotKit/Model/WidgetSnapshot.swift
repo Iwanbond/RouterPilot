@@ -113,7 +113,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         WidgetSnapshot(
             updatedAt: Date(),
             hostname: "home-router",
-            vpnHeadline: "VPN включён",
+            vpnHeadline: "туннель работает",
             model: "Router AX6000",
             firmware: "OpenWrt 24.10",
             country: "Нидерланды",

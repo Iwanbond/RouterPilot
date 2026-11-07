@@ -4,7 +4,7 @@ enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case traffic = "Трафик"
     case mode = "Режим работы"
-    case tunnels = "VPN-туннели"
+    case tunnels = "Туннели"
     case rules = "Сайты и правила"
     case dns = "DNS и реклама"
     case devices = "Устройства"
@@ -57,7 +57,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и VPN"
+    case internet = "Интернет и туннели"
     case home = "Домашняя сеть"
     case router = "Роутер"
 
