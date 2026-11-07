@@ -1037,6 +1037,7 @@ public final class RouterService {
                 note(.info, "Связь с роутером есть", "")
             }
             connection = .connected
+            noteProbeStreaks()
             updateLinkNote()
             publishWidgetSnapshot()
             deliverAlerts()
@@ -1092,8 +1093,6 @@ public final class RouterService {
             if !h.probeRUAddress.isEmpty { status?.probeRUAddress = h.probeRUAddress }
             status?.probeTunnel = h.probeTunnel
             status?.probeTunnelOK = h.probeTunnelOK
-            status?.probeAwg0OK = h.probeAwg0OK
-            status?.probeAwg1OK = h.probeAwg1OK
             if !h.hostname.isEmpty { status?.hostname = h.hostname }
             var tunnels = status?.tunnels ?? []
             for t in h.tunnels {
@@ -1150,8 +1149,10 @@ public final class RouterService {
         if s.internetState.isDown { badInternet += 1 }
         switch s.reading.shown {
         case .tunnel(let id):
-            if !s.tunnelProbePending(id) && !s.tunnelAlive(id) {
-                badVPN += 1
+            if let t = s.tunnels.first(where: { $0.id == id }) {
+                if t.probeAnswered && !t.probeOK {
+                    badVPN += 1
+                }
             }
         case .direct, .unknown:
             break

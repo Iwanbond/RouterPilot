@@ -1136,6 +1136,67 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testVPNStatusChangeDoesNotTriggerInternetAlerts() {
+        defer { LocalAlerts.resetTestingState() }
+        LocalAlerts.resetTestingState()
+
+        var posted: [String] = []
+        LocalAlerts.onPost = { posted.append($0) }
+
+        let host = "vpn-isolated-alerts-\(UUID().uuidString).invalid"
+
+        // 1. Internet OK, VPN goes down
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: true,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["VPN не отвечает"])
+        XCTAssertFalse(posted.contains("У роутера нет интернета"))
+
+        // 2. VPN recovers
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
+        XCTAssertFalse(posted.contains("Интернет роутера снова есть"))
+
+        // 3. Internet goes down independently
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: true,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted.last, "У роутера нет интернета")
+
+        // 4. Internet recovers
+        LocalAlerts.shared.consider(
+            host: host,
+            hostKey: nil,
+            internetDown: false,
+            vpnDown: false,
+            unreachable: false,
+            fromCache: false,
+            pathUnknown: false
+        )
+        XCTAssertEqual(posted.last, "Интернет роутера снова есть")
+    }
+
+    @MainActor
     func testStartDoesNotResetActiveConnectedSession() async {
         let service = RouterService()
         let host = "active-connected-\(UUID().uuidString).invalid"

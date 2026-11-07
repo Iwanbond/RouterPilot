@@ -99,9 +99,11 @@ final class ModelRegressionTests: XCTestCase {
             DevicePath.sentence(device: device, status: split, modeApply: .none),
             "через VPN, кроме прямого доступа, почты и списка „Напрямую“"
         )
-        let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
+        let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\nfull=1\n")
         XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
+        let autoSplit = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
+        XCTAssertNil(autoSplit.reading.mismatchNote)
 
         let freshHandshakeOldFailedProbe = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=5\nprobe_age=18\nprobe_tunnel=awg0\nprobe_tunnel_ok=0\n")
         XCTAssertFalse(freshHandshakeOldFailedProbe.tunnelAlive("awg0"))
@@ -224,7 +226,6 @@ final class ModelRegressionTests: XCTestCase {
 
         // While watchdog and default route disagree, settled(for: mode) is false for any mode:
         XCTAssertFalse(status.settled(for: .full))
-        status.fullTunnel = false
         XCTAssertFalse(status.settled(for: .auto))
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
@@ -345,12 +346,13 @@ final class ModelRegressionTests: XCTestCase {
     }
 
     func testPhysicalWANDeviceMismatchWithWatchdogRefusesSettled() {
-        // (б) сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
+        // В режиме full: сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
         // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "сторож и маршрут не совпали",
         // и не «применено» (settled(for: .auto) == false, settled(for: .awg0) == false, settled(for: .direct) == false, modeApply != .none);
         var status = RouterStatus()
         status.activePath = "awg0"
         status.defaultDevice = "pppoe-wan"
+        status.fullTunnel = true
         status.tunnels = [
             TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
@@ -364,7 +366,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNotEqual(status.modeApply(for: .awg0), .none)
         XCTAssertNotEqual(status.modeApply(for: .direct), .none)
 
-        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\n")
+        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nfull=1\ntunnels=awg0\nawg0_present=1\n")
         XCTAssertEqual(parsed.reading.shown, .direct("wan"))
         XCTAssertTrue(parsed.isDirect)
         XCTAssertEqual(parsed.reading.mismatchNote, "сторож и маршрут не совпали")
@@ -374,6 +376,32 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNotEqual(parsed.modeApply(for: .auto), .none)
         XCTAssertNotEqual(parsed.modeApply(for: .awg0), .none)
         XCTAssertNotEqual(parsed.modeApply(for: .direct), .none)
+    }
+
+    func testPhysicalWANDeviceInAutoModeSettlesOnActiveTunnel() {
+        // В auto основной маршрут через WAN сам по себе нормален и не доказывает, что VPN выключен.
+        // Не сравнивай его с именем туннеля как обязательное условие совпадения.
+        var status = RouterStatus()
+        status.activePath = "awg0"
+        status.defaultDevice = "pppoe-wan"
+        status.fullTunnel = false
+        status.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertFalse(status.isDirect)
+        XCTAssertNil(status.reading.mismatchNote)
+        XCTAssertTrue(status.settled(for: .auto))
+        XCTAssertTrue(status.settled(for: .awg0))
+        XCTAssertEqual(status.modeApply(for: .auto), .none)
+
+        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\n")
+        XCTAssertEqual(parsed.reading.shown, .tunnel("awg0"))
+        XCTAssertFalse(parsed.isDirect)
+        XCTAssertNil(parsed.reading.mismatchNote)
+        XCTAssertTrue(parsed.settled(for: .auto))
+        XCTAssertTrue(parsed.settled(for: .awg0))
+        XCTAssertEqual(parsed.modeApply(for: .auto), .none)
     }
 
     func testTunnelDeviceAsRouteWithoutWatchdog() {
@@ -866,5 +894,221 @@ final class ModelRegressionTests: XCTestCase {
         status.zapretRunning = true
         XCTAssertFalse(status.settled(for: .direct))
         XCTAssertEqual(status.modeApply(for: .direct), .applying)
+    }
+
+    func testRegressionScenariosAllNinePoints() {
+        // 1. Интернет есть, VPN не отвечает (подтверждённый отказ зонда туннеля)
+        let s1 = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=0
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertEqual(s1.internetState, .ok)
+        XCTAssertEqual(s1.internetState.title, "есть")
+        XCTAssertEqual(s1.glanceHeadline, "VPN не отвечает")
+        XCTAssertFalse(s1.tunnelAlive("awg0"))
+        XCTAssertTrue(s1.tunnels[0].probeAnswered)
+        XCTAssertFalse(s1.tunnels[0].probeOK)
+
+        // 2. Интернет есть, туннель отвечает, но правила через него не настроены (режим direct)
+        let s2 = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=direct
+        default_dev=pppoe-wan
+        """)
+        XCTAssertEqual(s2.internetState, .ok)
+        XCTAssertEqual(s2.reading.shown, .direct("direct"))
+        // Не должен показывать ложное "VPN включён", так как маршрутизация не использует туннель:
+        XCTAssertEqual(s2.glanceHeadline, "VPN выключен")
+        XCTAssertTrue(s2.settled(for: .direct))
+
+        // 3. Два живых туннеля, используется только один (state=awg0)
+        let s3 = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0 awg1
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        awg1_present=1
+        awg1_hs_age=12
+        probe_awg1_ok=1
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertTrue(s3.tunnelAlive("awg0"))
+        XCTAssertTrue(s3.tunnelAlive("awg1"))
+        // Не назначает случайный живой туннель: строго awg0 из активных правил
+        XCTAssertEqual(s3.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(s3.shownTunnel?.id, "awg0")
+        XCTAssertTrue(s3.settled(for: .awg0))
+        XCTAssertFalse(s3.settled(for: .awg1))
+        XCTAssertEqual(s3.glanceHeadline, "VPN включён")
+
+        // 4. Интернет через провайдера недоступен
+        let s4 = RouterStatus.parse("""
+        wan_state=no_isp
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertEqual(s4.internetState, .noISP)
+        XCTAssertEqual(s4.internetState.title, "нет связи с провайдером")
+        XCTAssertEqual(s4.glanceHeadline, "VPN включён") // Туннель сам по себе жив, независимость статусов
+
+        // 5. Зонд ещё не выполнялся, результат устарел или некорректен
+        let s5NotRun = RouterStatus.parse("""
+        probe_age=-1
+        tunnels=awg0
+        awg0_present=1
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertFalse(s5NotRun.isProbeFresh)
+        XCTAssertEqual(s5NotRun.internetState, .unknown)
+        XCTAssertEqual(s5NotRun.internetState.title, "неизвестно")
+
+        let s5Stale = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=500
+        tunnels=awg0
+        awg0_present=1
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertFalse(s5Stale.isProbeFresh)
+        XCTAssertEqual(s5Stale.internetState, .unknown)
+        XCTAssertEqual(s5Stale.internetState.title, "неизвестно")
+
+        // 6. Простаивающий туннель со старым handshake
+        let s6Idle = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=3600
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertFalse(s6Idle.tunnelAlive("awg0"))
+        // Старый handshake простаивающего туннеля не доказывает отказ:
+        XCTAssertEqual(s6Idle.glanceHeadline, "состояние неизвестно")
+
+        // 7. Сторож отсутствует (watchdog=0, нет vpnfailover)
+        let s7NoWatchdog = RouterStatus.parse("""
+        watchdog=0
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=awg0
+        default_dev=pppoe-wan
+        """)
+        XCTAssertFalse(s7NoWatchdog.watchdogRunning)
+        XCTAssertEqual(s7NoWatchdog.reading.shown, .tunnel("awg0"))
+        XCTAssertNil(s7NoWatchdog.reading.mismatchNote)
+        XCTAssertTrue(s7NoWatchdog.settled(for: .auto))
+        XCTAssertEqual(s7NoWatchdog.modeApply(for: .auto), .none)
+
+        // 8. Интерфейсы awg (без цифры) и antizapret
+        let s8CustomNames = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg antizapret
+        awg_present=1
+        awg_hs_age=10
+        probe_awg_ok=1
+        antizapret_present=1
+        antizapret_hs_age=15
+        probe_antizapret_ok=1
+        state=antizapret
+        default_dev=pppoe-wan
+        """)
+        XCTAssertEqual(s8CustomNames.tunnels.count, 2)
+        XCTAssertTrue(s8CustomNames.tunnelAlive("awg"))
+        XCTAssertTrue(s8CustomNames.tunnelAlive("antizapret"))
+        XCTAssertEqual(s8CustomNames.reading.shown, .tunnel("antizapret"))
+        XCTAssertEqual(s8CustomNames.glanceHeadline, "VPN включён")
+        let antizapretMode = PathMode.tunnel("antizapret")
+        XCTAssertTrue(s8CustomNames.settled(for: antizapretMode))
+
+        // 9. Режимы auto, direct и full
+        // 9a. Auto: default_dev=wan нормален для раздельного туннеля
+        let s9Auto = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=awg0
+        default_dev=wan
+        full=0
+        """)
+        XCTAssertEqual(s9Auto.reading.shown, .tunnel("awg0"))
+        XCTAssertNil(s9Auto.reading.mismatchNote)
+        XCTAssertTrue(s9Auto.settled(for: .auto))
+
+        // 9b. Direct: "Без VPN" согласовано с WAN маршрутом
+        let s9Direct = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        state=direct
+        default_dev=pppoe-wan
+        zapret=0
+        """)
+        XCTAssertEqual(s9Direct.reading.shown, .direct("direct"))
+        XCTAssertNil(s9Direct.reading.mismatchNote)
+        XCTAssertTrue(s9Direct.settled(for: .direct))
+        XCTAssertEqual(s9Direct.glanceHeadline, "VPN выключен")
+
+        // 9c. Full: в режиме full default_dev=wan является несовпадением
+        let s9FullMismatch = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=awg0
+        default_dev=pppoe-wan
+        full=1
+        """)
+        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertFalse(s9FullMismatch.settled(for: .full))
+
+        // 9d. Full согласован: маршрут через awg0
+        let s9FullSettled = RouterStatus.parse("""
+        wan_state=ok
+        probe_age=10
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        probe_awg0_ok=1
+        state=awg0
+        default_dev=awg0
+        full=1
+        """)
+        XCTAssertNil(s9FullSettled.reading.mismatchNote)
+        XCTAssertEqual(s9FullSettled.reading.shown, .tunnel("awg0"))
+        XCTAssertTrue(s9FullSettled.settled(for: .full))
     }
 }

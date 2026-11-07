@@ -1157,11 +1157,38 @@ root_has_password() {
 	return 0
 }
 
+is_tunnel_if() {
+	_dev=$1
+	[ -n "$_dev" ] || return 1
+	case "$_dev" in
+		wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 1 ;;
+	esac
+	valid_ifname "$_dev" || return 1
+
+	# 1. UCI configuration check (proto or peer/private_key)
+	_proto=$(uci -q get "network.${_dev}.proto" 2>/dev/null)
+	case "$_proto" in
+		amneziawg|wireguard|openvpn|wg|tun) return 0 ;;
+	esac
+	if [ -n "$(uci -q get "network.${_dev}_peer" 2>/dev/null)" ] || [ -n "$(uci -q get "network.${_dev}.private_key" 2>/dev/null)" ]; then
+		return 0
+	fi
+
+	# 2. Kernel interface characteristics (AmneziaWG, WireGuard, TUN/TAP driver)
+	if [ -d "/sys/class/net/$_dev" ]; then
+		if awg show "$_dev" >/dev/null 2>&1 || wg show "$_dev" >/dev/null 2>&1 || [ -e "/sys/class/net/$_dev/tun_flags" ]; then
+			return 0
+		fi
+	fi
+
+	return 1
+}
+
 remember_tunnel() {
 	_cand=$1
 	[ -n "$_cand" ] || return 0
 	case "$_cand" in
-		wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*) return 0 ;;
+		wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 0 ;;
 	esac
 	if ! valid_ifname "$_cand"; then
 		skip_bad_ifname "$_cand"
@@ -1178,19 +1205,28 @@ list_tunnels() {
 	_saved_ifs=$IFS
 	IFS='
 '
-	for _cand in $(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "wan" && $2 != "wan6" && $2 != "lan" && (($3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/) || ($2 ~ /^(awg|wg|tun)[0-9]+$/)) {print $2}'); do
+	# Scan UCI network for VPN interfaces (proto or awg/wg/tun name with or without trailing digits)
+	for _cand in $(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "lan" && $3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ {print $2}'); do
 		remember_tunnel "$_cand"
 	done
-	IFS=$_saved_ifs
-	for _p in /sys/class/net/awg* /sys/class/net/wg* /sys/class/net/tun*; do
-		[ -e "$_p" ] || continue
-		remember_tunnel "${_p##*/}"
+	for _cand in $(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "lan" && $2 ~ /^(awg|wg|tun)[0-9]*$/ {print $2}'); do
+		is_tunnel_if "$_cand" && remember_tunnel "$_cand"
 	done
-	# Keep spaces inside the file: word-splitting would hide a bad name.
+	IFS=$_saved_ifs
+
+	# Scan sysfs: verify each candidate with actual interface characteristics (not name or type 65534 alone)
+	for _p in /sys/class/net/*; do
+		[ -e "$_p" ] || continue
+		_cand="${_p##*/}"
+		is_tunnel_if "$_cand" && remember_tunnel "$_cand"
+	done
+
+	# Add validated tunnel names from state and force files
 	_raw=$(sed -n '1{s/\r$//; p;}' /tmp/vpnsplit.active 2>/dev/null)
 	remember_tunnel "$_raw"
 	_raw=$(sed -n '1{s/\r$//; p;}' /etc/vpnsplit/force 2>/dev/null)
 	remember_tunnel "$_raw"
+
 	echo "$_tuns"
 }
 
@@ -3291,9 +3327,11 @@ set-mode)
 	sync_zapret "$target_state"
 	drop_lan_flows
 	if [ "$before" != "$after" ] || [ "$cur_state" != "$target_state" ]; then
-		/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-		n=$(watchdog_count)
-		[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
+		if [ -x /etc/init.d/vpnfailover ]; then
+			/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
+			n=$(watchdog_count)
+			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
+		fi
 	fi
 	if [ "$m" = full ]; then
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 || { echo "full vpn chain missing" >&2; exit 1; }

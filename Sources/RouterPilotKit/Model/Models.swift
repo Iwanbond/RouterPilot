@@ -131,8 +131,6 @@ struct RouterStatus {
     var probeRUAddress = ""
     var probeTunnel = ""
     var probeTunnelOK: Bool?
-    var probeAwg0OK: Bool?
-    var probeAwg1OK: Bool?
     /// The helper looked and found no tunnel interfaces. An empty list is this state, not a quiet success.
     var tunnelsMissing = false
 
@@ -154,12 +152,49 @@ struct RouterStatus {
             if watchDirect && routeDirect {
                 return (Self.house(watch), nil)
             }
+            if !watchDirect && routeDirect {
+                // In full tunnel mode, all traffic must go through VPN; if route is WAN/direct, route wins.
+                if fullTunnel {
+                    return (Self.house(route), "сторож и маршрут не совпали")
+                }
+                // When default route is explicitly "direct" (no-VPN policy), it disagrees with the tunnel.
+                if route == "direct" {
+                    return (Self.house(route), "сторож и маршрут не совпали")
+                }
+                // In split routing (auto), default route on physical WAN is normal for non-VPN traffic.
+                // The watchdog/active path names the active tunnel for split domains.
+                // It is NOT a route mismatch.
+                if forcedMode.isEmpty || forcedMode == watch {
+                    return (Self.house(watch), nil)
+                }
+                return (Self.house(route), "сторож и маршрут не совпали")
+            }
+            if watchDirect && !routeDirect {
+                // Watchdog says direct, but kernel default route points to a tunnel.
+                return (Self.house(route), "сторож и маршрут не совпали")
+            }
             if watch != route {
+                // Two different tunnels.
                 return (Self.house(route), "сторож и маршрут не совпали")
             }
             return (Self.house(route), nil)
         }
-        if let route { return (Self.house(route), nil) }
+        if let route {
+            if let f = Self.named(forcedMode, tunnels: tunnels, isRoute: false) {
+                let fDirect = f == "wan" || f == "direct"
+                let routeDirect = route == "wan" || route == "direct"
+                if !fDirect && routeDirect && fullTunnel {
+                    return (Self.house(route), "сторож и маршрут не совпали")
+                }
+                if !fDirect && routeDirect && !fullTunnel {
+                    return (Self.house(f), nil)
+                }
+                if fDirect && routeDirect {
+                    return (Self.house(f), nil)
+                }
+            }
+            return (Self.house(route), nil)
+        }
         if let watch { return (Self.house(watch), nil) }
         return (.unknown, nil)
     }
@@ -215,7 +250,9 @@ struct RouterStatus {
         case .tunnel(let id):
             if tunnelAlive(id) { return "VPN включён" }
             if tunnelProbePending(id) { return "зонд ещё не обновлён" }
-            return "VPN не отвечает"
+            guard let t = tunnels.first(where: { $0.id == id }) else { return "VPN выключен" }
+            if t.probeAnswered && !t.probeOK { return "VPN не отвечает" }
+            return "состояние неизвестно"
         }
     }
 
@@ -231,8 +268,10 @@ struct RouterStatus {
 
     /// Handshake is young, but the probe is missing or older than a couple of minutes.
     func tunnelProbePending(_ id: String) -> Bool {
-        guard let t = tunnels.first(where: { $0.id == id }), let age = t.handshakeAge, age < TunnelStatus.maxHandshakeAge else { return false }
+        guard let t = tunnels.first(where: { $0.id == id }) else { return false }
         if t.alive { return false }
+        if t.probeAnswered && !t.probeOK { return false }
+        guard let age = t.handshakeAge, age < TunnelStatus.maxHandshakeAge else { return false }
         return !t.probeAnswered
     }
 
@@ -365,9 +404,7 @@ struct RouterStatus {
         s.ruReachable = (s.internetState == .ok)
 
         s.probeTunnel = kv["probe_tunnel"] ?? ""
-        if let ok = kv["probe_tunnel_ok"], !ok.isEmpty { s.probeTunnelOK = ok == "1" }
-        if let ok0 = kv["probe_awg0_ok"], !ok0.isEmpty { s.probeAwg0OK = ok0 == "1" }
-        if let ok1 = kv["probe_awg1_ok"], !ok1.isEmpty { s.probeAwg1OK = ok1 == "1" }
+        if let ok = kv["probe_tunnel_ok"], !ok.isEmpty, ok != "unknown" { s.probeTunnelOK = ok == "1" }
 
         var tunnelIDs: [String] = {
             if let list = kv["tunnels"] {
@@ -409,16 +446,18 @@ struct RouterStatus {
             // status command (`awg0_probe`) still is.
             let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= Self.maxProbeAge } ?? true
             let handshakeNotNewer = (ageRaw >= 0 && s.probeAge != nil) ? (s.probeAge! <= ageRaw + 5) : true
-            let perTunnelRaw = kv["probe_\(dev)_ok"]
+            let probeAnswerRaw = kv["probe_\(dev)_ok"] ?? (s.probeTunnel == dev ? kv["probe_tunnel_ok"] : nil)
             let perTunnelOK: Bool? = {
-                if let perTunnelRaw, !perTunnelRaw.isEmpty { return perTunnelRaw == "1" }
-                if dev == "awg0" { return s.probeAwg0OK ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil) }
-                if dev == "awg1" { return s.probeAwg1OK ?? (s.probeTunnel == dev ? s.probeTunnelOK : nil) }
-                return s.probeTunnel == dev ? s.probeTunnelOK : nil
+                guard let raw = probeAnswerRaw, !raw.isEmpty, raw != "unknown" else { return nil }
+                return raw == "1"
+            }()
+            let directProbeOK: Bool? = {
+                guard let raw = pingKey, !raw.isEmpty, raw != "unknown" else { return nil }
+                return raw == "1"
             }()
             let fileForThis = fileFresh && handshakeNotNewer && perTunnelOK != nil
-            let answered = (pingKey != nil && fileFresh) || fileForThis
-            let ok = fileForThis ? (perTunnelOK == true) : (pingKey == "1")
+            let answered = (directProbeOK != nil && fileFresh) || fileForThis
+            let ok = fileForThis ? (perTunnelOK == true) : (directProbeOK == true)
             s.tunnels.append(TunnelStatus(
                 id: dev,
                 role: role,
