@@ -91,7 +91,10 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `LocalAlerts.swift`: local notifications for internet/VPN loss and recovery. `consider(...)` state machine, 15-min de-dupe, quiet while the reading is cache/unknown. `HealthRefresh` lives here too. Test hooks are `onPost` and `resetTestingState`.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` (Codable glance: model, VPN headline, country, online devices, busiest Wi-Fi, `fromCache`) and `WidgetSnapshotStore` (App Group read/write).
 - `RouterCache.swift`: last raw helper answers per router address, restored on launch. Dropped when the helper version changes. Wi-Fi keys are never cached.
-- `DeviceIdentity.swift`: `DeviceInfo` / `DeviceKind`, maker/model/picture from mDNS, UPnP, DHCP vendor and OUI. All local, no internet lookups.
+- `DeviceIdentity.swift`: `DeviceInfo` / `DeviceKind`, maker/model/picture from mDNS, UPnP, DHCP vendor and OUI. All local, no internet lookups. `dhcpOptionsFingerprint` and `upnpIconURL` come from `clients-json`.
+- `ClientsJSON.swift`: parser for `clients-json`.
+- `IconURLPolicy.swift`: accepts an icon URL only when it is `http` and the host is that device's literal address. `IconImageBytes` accepts only a bounded PNG or JPEG.
+- `DeviceIconCache.swift`: ephemeral `URLSession` fetch (no cookies, no credentials, no redirects) with a byte cap while the body streams. `DeviceIconView.swift` shows the cached image or the existing SF Symbol.
 - `DeviceLimits.swift`: per-device speed, daily time and schedule (`ctl-list` / `ctl-set`).
 - `ScheduleClock.swift`: timezone semantics for schedules (phone wall-clock + IANA zone) and legacy-rule migration.
 - `WiFiAir.swift`: parser for `wifi-air` (channels, utilisation, neighbours) and recommendations.
@@ -116,7 +119,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
 
 ### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)
-Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`.
+Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `clients-json`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`.
 
 | Subcommand | Purpose |
 |---|---|
@@ -129,7 +132,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |
 | `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |
 | `domains`, `set-domains`, `set-bypass` | Split-tunnel domain lists. |
-| `devices`, `device-info`, `set-self-model`, `set-vendor-hook`, `set-name`, `set-alias`, `forget-device`, `set-block`, `migrate-block` | LAN devices, names (`device-names`), blocks (`35-pilot-block.nft`). |
+| `devices`, `device-info`, `clients-json`, `set-self-model`, `set-vendor-hook`, `set-name`, `set-alias`, `forget-device`, `set-block`, `migrate-block` | LAN devices, names (`device-names`), blocks (`35-pilot-block.nft`). `device-info` pipe stays nine fields. `clients-json` adds DHCP option 55 and a same-device icon URL. `set-vendor-hook` records option 60 and option 55. |
 | `ctl-list`, `ctl-set`, `ctl-tick` (cron), `ctl-clear` | Per-device limits (`device-rules`, `/tmp/pilot-ctl`, `37-pilot-ctl.nft`). |
 | `leases`, `delete-lease`, `set-dhcp`, `set-upnp` | DHCP/UPnP. |
 | `wifi-air`, `wifi-scan`, `set-wifi`, `restart-wifi` | Wi-Fi air, scan, SSID/key (key only via stdin). |

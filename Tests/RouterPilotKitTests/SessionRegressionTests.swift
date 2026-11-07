@@ -2348,4 +2348,23 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.rates[2].speedKnown, true)
         XCTAssertNotEqual(service.rates[0].segment, service.rates[2].segment)
     }
+
+    @MainActor
+    func testClientsJSONDoesNotApplyAfterHostChange() async {
+        let held = HeldReply()
+        let service = RouterService()
+        service.host = "audit-original.invalid"
+        let body = "{\"clients\":[{\"mac\":\"00:11:22:33:44:55\",\"ip\":\"10.0.0.5\",\"is_random_mac\":false,\"hostname\":\"\",\"mdns_model\":\"\",\"dhcp_vendor_class\":\"android-dhcp-14\",\"dhcp_options_fingerprint\":\"1,3,6\",\"upnp_model\":\"Speaker\",\"upnp_icon_url\":\"http://10.0.0.5/a.png\",\"oui_vendor\":\"\",\"rssi\":null}]}"
+        service.commandRunner = { _, command, _ in
+            if command.hasSuffix(" device-info") { return await held.wait() }
+            if command.hasSuffix(" clients-json") { return SSHResult(code: 0, out: body, err: "") }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let pending = Task { await service.loadSplit() }
+        while !(await held.started) { await Task.yield() }
+        service.host = "audit-replacement.invalid"
+        await held.finish(SSHResult(code: 0, out: "vendor_hook=0\n", err: ""))
+        await pending.value
+        XCTAssertTrue(service.deviceInfo.isEmpty)
+    }
 }

@@ -305,6 +305,7 @@ struct DesktopDevices: View {
             return "Без имени · \(d.ip)"
         }()
         return HStack(spacing: 8) {
+            DeviceIconView(device: d, identity: id, info: service.info(for: d), size: 22)
             Circle()
                 .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 7, height: 7)

@@ -28,7 +28,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
 			: ;;
 		*)
 			case "$CMD" in
@@ -445,9 +445,87 @@ end
 LUA
 }
 
+# BEGIN same_device_http
+# Print the URL only when it is http (no userinfo, no redirect target) and its
+# host is exactly the device address: literal IPv4, or IPv6 without a zone id.
+# Hostnames, leading zeros, decimal IPs and any other address are rejected.
+same_device_http() {
+	printf '%s\t%s\n' "$1" "$2" | awk -F'\t' '
+	function bad() { exit }
+	function dec_ok(s) {
+		if (s !~ /^[0-9]+$/) return 0
+		if (length(s) > 1 && substr(s, 1, 1) == "0") return 0
+		if (length(s) > 3) return 0
+		return (s + 0) <= 255
+	}
+	function is_v4(s, n, a, i) {
+		if (s ~ /[^0-9.]/) return 0
+		n = split(s, a, ".")
+		if (n != 4) return 0
+		for (i = 1; i <= 4; i++) if (!dec_ok(a[i])) return 0
+		return 1
+	}
+	function is_v6(s) {
+		if (s ~ /%/ || s ~ /[.]/) return 0
+		if (s !~ /^[0-9A-Fa-f:]+$/) return 0
+		if (s !~ /:/) return 0
+		return split(s, a, ":") <= 8
+	}
+	function path_ok(tail, slash, port) {
+		if (substr(tail, 1, 1) == ":") {
+			slash = index(tail, "/")
+			if (slash < 3) bad()
+			port = substr(tail, 2, slash - 2)
+			if (port !~ /^[1-9][0-9]{0,4}$/ || port + 0 > 65535) bad()
+			tail = substr(tail, slash)
+		}
+		if (tail !~ /^\/[A-Za-z0-9._~!$&()*+,;=%\/?-]*$/) bad()
+	}
+	{
+		url = $1; ip = $2
+		if (url !~ /^http:\/\//) bad()
+		if (url ~ /[#@ \t\r\n\\]/) bad()
+		rest = substr(url, 8)
+		if (substr(rest, 1, 1) == "[") {
+			br = index(rest, "]")
+			if (br < 3) bad()
+			inner = substr(rest, 2, br - 2)
+			if (tolower(inner) != tolower(ip) || !is_v6(inner)) bad()
+			path_ok(substr(rest, br + 1))
+		} else {
+			if (ip ~ /:/) bad()
+			slash = index(rest, "/")
+			if (slash < 2) bad()
+			hostport = substr(rest, 1, slash - 1)
+			colon = index(hostport, ":")
+			if (colon > 0) {
+				host = substr(hostport, 1, colon - 1)
+				path_ok(substr(rest, colon))
+			} else {
+				host = hostport
+				path_ok(substr(rest, slash))
+			}
+			if (host != ip || !is_v4(host)) bad()
+		}
+		printf "%s\n", url
+	}'
+}
+# END same_device_http
+
+# Description XML for one SSDP answer. The URL must already be that device
+# literal address. curl is not allowed to follow a redirect; the body is cut
+# off at 64 KiB while it is still streaming.
+fetch_upnp_description() {
+	ip=$1
+	loc=$(same_device_http "$2" "$ip")
+	[ -n "$loc" ] || return 0
+	curl -s -m 2 --max-redirs 0 --proto "=http" --proto-redir "=http" --path-as-is "$loc" 2>/dev/null | head -c 65536 | tr -d "\r\n\t"
+}
+
 # Model and kind of each device, cached in /tmp like the mDNS names:
 #   key <TAB> checked_at <TAB> model <TAB> friendly name <TAB> services <TAB>
 #   homekit category <TAB> upnp manufacturer <TAB> upnp model <TAB> upnp type
+#   <TAB> upnp icon URL (only an http URL on that device address; may be empty)
 # (key is mac when known, or ip:<ip> for IP-only devices).
 # A device is asked again after a day, a silent one after an hour; the UPnP
 # search runs at most every 6 hours.
@@ -471,12 +549,19 @@ devinfo_refresh() {
 	if [ $((now - ${at:-0})) -ge 21600 ]; then ssdp=1; echo $now > /tmp/pilot-ssdp-at; fi
 	[ -n "$due" ] || [ -n "$ssdp" ] || return 0
 	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
-	# UPnP descriptions: only from the device that answered, only on the LAN.
+	# UPnP descriptions: only an http URL whose host is the answering address.
 	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
-		x=$(curl -s -m 2 --max-filesize 65536 "$loc" 2>/dev/null | tr -d '\r\n\t' | head -c 65536)
+		x=$(fetch_upnp_description "$ip" "$loc")
 		[ -n "$x" ] || continue
 		tag() { echo "$x" | sed -n "s:.*<$1>\([^<]*\)</$1>.*:\1:p" | head -1 | tr -d '|' | cut -c1-60; }
-		printf 'U\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')"
+		raw=$(echo "$x" | sed -n 's:.*<[Ii][Cc][Oo][Nn]>.*<[Uu][Rr][Ll]>\([^<]*\)</[Uu][Rr][Ll]>.*:\1:p' | head -1 | tr -d '|' | cut -c1-200)
+		case "$raw" in
+			(/*) raw="http://${ip}${raw}" ;;
+			(http://*) ;;
+			(*) raw="" ;;
+		esac
+		icon=$(same_device_http "$raw" "$ip")
+		printf 'U\t%s\t%s\t%s\t%s\t%s\n' "$ip" "$(tag manufacturer)" "$(tag modelName)" "$(tag deviceType | sed 's/.*:device:\([^:]*\).*/\1/')" "$icon"
 	done)
 	{
 		echo "$due" | awk 'NF==2 {printf "Q\t%s\t%s\n", $1, $2}'
@@ -488,8 +573,8 @@ devinfo_refresh() {
 		$1=="Q" { q[$2]=$3; next }
 		$1=="N" { mac[$2]=$3; next }
 		$1=="D" { d[$2]=$3 OFS $4 OFS $5 OFS $6; next }
-		$1=="U" { u[$2]=$3 OFS $4 OFS $5; next }
-		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10; ts[$2]=$3; next }
+		$1=="U" { u[$2]=$3 OFS $4 OFS $5 OFS $6; next }
+		$1=="C" { old[$2]=$4 OFS $5 OFS $6 OFS $7; oldu[$2]=$8 OFS $9 OFS $10 OFS $11; ts[$2]=$3; next }
 		END {
 			for (ip in u) {
 				k = (ip in mac) ? mac[ip] : ("ip:" ip)
@@ -503,7 +588,7 @@ devinfo_refresh() {
 				ip=q[m]
 				k = (substr(m, 1, 3) == "ip:" && (ip in mac)) ? mac[ip] : m
 				a = (ip in d) ? d[ip] : ((k in old) ? old[k] : ((m in old) ? old[m] : OFS OFS OFS))
-				b = (ip in u) ? u[ip] : ((k in oldu) ? oldu[k] : ((m in oldu) ? oldu[m] : OFS OFS))
+				b = (ip in u) ? u[ip] : ((k in oldu) ? oldu[k] : ((m in oldu) ? oldu[m] : OFS OFS OFS))
 				out_a[k]=a; out_b[k]=b; out_ts[k]=now
 			}
 			for (k in out_a) print k, out_ts[k], out_a[k], out_b[k]
@@ -2035,6 +2120,80 @@ device-info)
 	[ -f $VC_HOOK ] && echo "vendor_hook=1" || echo "vendor_hook=0"
 	;;
 
+clients-json)
+	# Fingerprints for icons. Does not replace device-info. oui_vendor stays
+	# empty; the app fills it from the bundled table. Icon URLs are emitted
+	# only when they are http on that row's own literal address.
+	devinfo_refresh
+	{
+		awk 'NF>=4 {
+			mac=tolower($2); ip=$3; host=$4
+			if (host == "*") host=""
+			print "L\t" mac "\t" ip "\t" host
+		}' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null
+		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" { print "N\t" tolower($3) "\t" $1 }'
+		[ -f $DEVINFO ] && sed 's/^/I\t/' $DEVINFO
+		[ -f $DHCP_VC ] && sed 's/^/V\t/' $DHCP_VC
+		[ -f $SELF_MODELS ] && sed 's/^/S\t/' $SELF_MODELS
+	} 2>/dev/null | awk -F'\t' '
+		function add(m) { if (m == "") return; if (!(m in seen)) { seen[m]=1; o[++n]=m } }
+		function hexbyte(s, i, c, v, d) {
+			v = 0
+			for (i = 1; i <= length(s); i++) {
+				c = tolower(substr(s, i, 1))
+				v *= 16
+				d = index("0123456789abcdef", c)
+				if (d > 0) v += d - 1
+			}
+			return v
+		}
+		function laa(m, hex, b) {
+			hex = tolower(m); gsub(/:/, "", hex)
+			if (length(hex) < 2) return 0
+			b = hexbyte(substr(hex, 1, 2))
+			return int(b / 2) % 2
+		}
+		function nz(s) { return s == "" ? "\034" : s }
+		$1=="L" { add($2); if ($3 != "") ip[$2]=$3; if ($4 != "") host[$2]=$4; next }
+		$1=="N" { add($2); if (!($2 in ip) && $3 != "") ip[$2]=$3; next }
+		$1=="I" { add($2); mdns[$2]=$4; if ($9 != "") upnp_model[$2]=$9; if ($11 != "") upnp_icon[$2]=$11; next }
+		$1=="V" { add($2); dhcp_v[$2]=$3; dhcp_fp[$2]=$4; next }
+		$1=="S" { add($2); self[$2]=$3; next }
+		END {
+			for (i = 1; i <= n; i++) {
+				m = o[i]
+				model = mdns[m]
+				if (model == "" && (m in self)) model = self[m]
+				printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", nz(m), nz(ip[m]), (laa(m) ? 1 : 0), nz(host[m]), nz(model), nz(dhcp_v[m]), nz(dhcp_fp[m]), nz(upnp_model[m]), nz(upnp_icon[m])
+			}
+		}' | while IFS=$(printf '\t') read -r mac ip laa host model vendor fp upnp icon; do
+		[ -n "$mac" ] || continue
+		[ "$icon" = "$(printf '\034')" ] && icon=""
+		[ "$ip" = "$(printf '\034')" ] && ip=""
+		safe=$(same_device_http "$icon" "$ip")
+		[ -n "$safe" ] || safe=$(printf '\034')
+		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$ip" "$laa" "$host" "$model" "$vendor" "$fp" "$upnp" "$safe"
+	done | awk -F'\t' '
+		function un(s) { return s == "\034" ? "" : s }
+		function jesc(s, t) {
+			s = un(s)
+			t = un(s)
+			gsub(/\\/, "\\\\", t)
+			gsub(/"/, "\\\"", t)
+			gsub(/\t/, "\\t", t)
+			gsub(/\r/, "", t)
+			gsub(/\n/, "\\n", t)
+			return t
+		}
+		BEGIN { print "{\"clients\":[" }
+		{
+			printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"is_random_mac\":%s,\"hostname\":\"%s\",\"mdns_model\":\"%s\",\"dhcp_vendor_class\":\"%s\",\"dhcp_options_fingerprint\":\"%s\",\"upnp_model\":\"%s\",\"upnp_icon_url\":\"%s\",\"oui_vendor\":\"\",\"rssi\":null}",
+				(NR > 1 ? "," : ""), jesc($1), jesc($2), ($3 == "1" ? "true" : "false"), jesc($4), jesc($5), jesc($6), jesc($7), jesc($8), jesc($9)
+		}
+		END { print "]}" }
+	'
+	;;
+
 set-self-model)
 	# set-self-model <Apple product id>: remember this SSH client's model by
 	# its LAN MAC. iOS/iPadOS advertise apple-mobdev2 without a model TXT;
@@ -2068,21 +2227,23 @@ set-self-model)
 	;;
 
 set-vendor-hook)
-	# set-vendor-hook on|off: remember the DHCP vendor class (option 60) of
-	# each device that takes a new lease. A dnsmasq hotplug hook writing to
-	# /tmp; dnsmasq itself and its config stay as they are.
+	# set-vendor-hook on|off: remember DHCP option 60 and option 55 per lease.
+	# A dnsmasq hotplug hook writing to /tmp; dnsmasq itself stays as it is.
+	# File: mac <TAB> vendor_class <TAB> options_fingerprint
 	case "$1" in
 	on)
 		mkdir -p ${VC_HOOK%/*}
 		cat > $VC_HOOK.tmp << 'EOS'
 #!/bin/sh
-# RouterPilot: DHCP vendor class (option 60) per device, for the device list.
+# RouterPilot: DHCP opt 60 + opt 55 fingerprint per device, for clients-json.
 case "$ACTION" in add|update) ;; *) exit 0 ;; esac
-[ -n "$DNSMASQ_VENDOR_CLASS" ] && [ -n "$MACADDR" ] || exit 0
+[ -n "$MACADDR" ] || exit 0
+[ -n "$DNSMASQ_VENDOR_CLASS$DNSMASQ_REQUESTED_OPTIONS" ] || exit 0
 F=/tmp/pilot-dhcp-vendor
 m=$(echo "$MACADDR" | tr 'A-F' 'a-f')
 v=$(printf '%s' "$DNSMASQ_VENDOR_CLASS" | tr -d '\t|\r\n' | cut -c1-64)
-{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\n' "$m" "$v"; } > $F.$$ && mv $F.$$ $F
+fp=$(printf '%s' "$DNSMASQ_REQUESTED_OPTIONS" | tr -d '\t|\r\n ' | cut -c1-128)
+{ grep -v "^$m	" $F 2>/dev/null; printf '%s\t%s\t%s\n' "$m" "$v" "$fp"; } > $F.$$ && mv $F.$$ $F
 EOS
 		mv $VC_HOOK.tmp $VC_HOOK
 		;;

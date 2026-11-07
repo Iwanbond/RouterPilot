@@ -85,6 +85,7 @@ struct DeviceNameRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            DeviceIconView(device: device, identity: service.identity(for: device), info: service.info(for: device), size: 28)
             Circle()
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
