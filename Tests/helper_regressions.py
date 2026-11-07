@@ -949,6 +949,31 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('probe_awg0_ok=0\n', text)
         self.assertEqual([a for a in self.logged_commands('ping') if '-I' in a and 'awg0' in a], [])
 
+    def test_idle_tunnel_without_handshake_is_still_probed(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        for name in ('awg0', 'awg1'):
+            (self.root/'sys-net'/name).mkdir(parents=True)
+        db = json.loads((self.root/'uci.json').read_text())
+        db['network.awg0.proto'] = 'amneziawg'
+        db['network.awg1.proto'] = 'amneziawg'
+        db['network.awg0.dns'] = '198.51.100.10'
+        db['network.awg1.dns'] = '198.51.100.20'
+        (self.root/'uci.json').write_text(json.dumps(db))
+        (self.root/'active').write_text('awg0\n')
+        # awg0 handshook just now; awg1 is idle and never handshook.
+        (self.bin/'awg').write_text('#!/bin/sh\nif [ "$2" = awg0 ]; then echo "peer $(date +%s)"; else echo "peer 0"; fi\n')
+        (self.bin/'awg').chmod(0o755)
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1 198.51.100.10 198.51.100.20'
+        self.run_helper('probe')
+        counts = {}
+        for args in self.logged_commands('ping'):
+            if '-I' in args and args[args.index('-I')+1] in ('awg0', 'awg1'):
+                counts[args[args.index('-I')+1]] = args[args.index('-c')+1]
+        self.assertEqual(counts, {'awg0': '1', 'awg1': '2'})
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('probe_awg1_ok=1\n', text)
+        self.assertIn('probe_awg0_ok=1\n', text)
+
     def test_dns_conf_targets_used_by_probe(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
         (self.router / 'dns.conf').write_text('RU_DNS="77.88.8.88"\nGLOBAL_DNS="1.0.0.1"\n')

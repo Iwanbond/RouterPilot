@@ -1557,35 +1557,41 @@ run_probe() {
 			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			fi
-			if [ "$dev" = "$d" ] || { [ -n "$hs" ] && [ "$hs" -gt 0 ] && [ $((now - hs)) -lt "$HANDSHAKE_MAX_AGE" ]; }; then
-				t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
-				if [ -z "$t_targets" ]; then
-					per_tun_lines="${per_tun_lines}probe_${d}=unknown
+			# Probe every present tunnel, not only those with a fresh handshake.
+			# An idle tunnel has no handshake until traffic flows; the ping is that
+			# traffic. With a stale handshake the first packet only starts the
+			# handshake, so allow a second one.
+			p_count=1
+			if [ -z "$hs" ] || [ "$hs" -le 0 ] 2>/dev/null || [ $((now - hs)) -ge "$HANDSHAKE_MAX_AGE" ]; then
+				p_count=2
+			fi
+			t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
+			if [ -z "$t_targets" ]; then
+				per_tun_lines="${per_tun_lines}probe_${d}=unknown
 probe_${d}_ok=unknown
 ${d}_probe=unknown
 "
-					if [ "$dev" = "$d" ]; then
-						tun="$d"; tok="unknown"
-					elif [ -z "$tun" ]; then
-						tun="$d"; tok="unknown"
-					fi
-					continue
+				if [ "$dev" = "$d" ]; then
+					tun="$d"; tok="unknown"
+				elif [ -z "$tun" ]; then
+					tun="$d"; tok="unknown"
 				fi
-				p_ok=0
-				for t_target in $t_targets; do
-					if ping -c 1 -W 2 -I "$d" "$t_target" >/dev/null 2>&1; then
-						p_ok=1
-						break
-					fi
-				done
-				per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
+				continue
+			fi
+			p_ok=0
+			for t_target in $t_targets; do
+				if ping -c "$p_count" -W 2 -I "$d" "$t_target" >/dev/null 2>&1; then
+					p_ok=1
+					break
+				fi
+			done
+			per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
 probe_${d}_ok=${p_ok}
 "
-				if [ "$dev" = "$d" ]; then
-					tun="$d"; tok="$p_ok"
-				elif [ -z "$tun" ]; then
-					tun="$d"; tok="$p_ok"
-				fi
+			if [ "$dev" = "$d" ]; then
+				tun="$d"; tok="$p_ok"
+			elif [ -z "$tun" ]; then
+				tun="$d"; tok="$p_ok"
 			fi
 		fi
 	done
