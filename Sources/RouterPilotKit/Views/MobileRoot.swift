@@ -428,7 +428,7 @@ private struct RouterHome: View {
                 HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: "Диагностика",
                          icon: Page.diagnostics.icon, detail: "Куда идёт сайт, ping, трассировка")
                 HomeLink(route: .page(.journal), id: "router.journal", title: "Журнал", icon: Page.journal.icon,
-                         detail: "Сторож на роутере и команды приложения")
+                         detail: "Команды роутера и приложения")
             }
             Section {
                 Button(role: .destructive) {

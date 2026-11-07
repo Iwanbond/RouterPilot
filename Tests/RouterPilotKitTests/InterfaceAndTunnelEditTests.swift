@@ -153,12 +153,13 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
 
     func testTunnelEditViewBuildConfigAndAWGParse() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
-        let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+        let serverPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
         var view = TunnelEditView(tunnel: "awg0")
         view.address = "10.0.0.2/32"
         view.endpoint = "198.51.100.1:51820"
         view.privateKey = privBase64
+        view.peerPublicKey = serverPubBase64
         view.jc = "4"
         view.jmin = "40"
         view.jmax = "70"
@@ -176,7 +177,7 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(configText.contains("[Peer]"))
         XCTAssertTrue(configText.contains("PrivateKey = \(privBase64)"))
         XCTAssertTrue(configText.contains("Address = 10.0.0.2/32"))
-        XCTAssertTrue(configText.contains("PublicKey = \(expectedPubBase64)"))
+        XCTAssertTrue(configText.contains("PublicKey = \(serverPubBase64)"))
         XCTAssertTrue(configText.contains("Endpoint = 198.51.100.1:51820"))
         XCTAssertTrue(configText.contains("Jc = 4"))
         XCTAssertTrue(configText.contains("AllowedIPs = 0.0.0.0/0"))
@@ -188,6 +189,51 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(parsed.endpoint, "198.51.100.1:51820")
         XCTAssertTrue(parsed.hasPrivateKey)
         XCTAssertTrue(parsed.hasPublicKey)
+    }
+
+    func testInterfaceEditViewIsLANStrictCheck() {
+        // Interface with name "wlan0" and zone "wan" must NOT be LAN (PR4.md §3.1.1 name contains prohibition)
+        let wlanWan = NetworkInterfaceInfo(
+            name: "wlan0",
+            device: "wlan0",
+            isUp: true,
+            proto: "dhcp",
+            ipAddress: "192.168.1.50",
+            zone: "wan",
+            protection: InterfaceProtection()
+        )
+        let viewWlanWan = InterfaceEditView(interface: wlanWan)
+        XCTAssertFalse(viewWlanWan.isLAN)
+
+        // Interface with kind == .lan is LAN
+        let lanKind = NetworkInterfaceInfo(
+            name: "custom_net",
+            device: "eth0",
+            isUp: true,
+            proto: "static",
+            zone: "custom",
+            protection: InterfaceProtection()
+        )
+        // zone set to "lan"
+        var viewCustomLan = InterfaceEditView(interface: lanKind)
+        viewCustomLan.zone = "lan"
+        XCTAssertTrue(viewCustomLan.isLAN)
+    }
+
+    func testTunnelEditViewPeerPublicKeyValidation() {
+        var view = TunnelEditView(tunnel: "awg0")
+        view.address = "10.0.0.2/32"
+        view.endpoint = "198.51.100.1:51820"
+        view.privateKey = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
+
+        view.peerPublicKey = ""
+        XCTAssertEqual(view.validate(), "Укажите публичный ключ сервера")
+
+        view.peerPublicKey = "invalid-base64"
+        XCTAssertEqual(view.validate(), "Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
+
+        view.peerPublicKey = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+        XCTAssertNil(view.validate())
     }
 
     // MARK: - Terminology: No "VPN" in UI strings

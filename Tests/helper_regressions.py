@@ -183,7 +183,7 @@ class HelperTests(unittest.TestCase):
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
-        for name in ('cron','system','vpnfailover','dnsmasq'):
+        for name in ('cron','system','vpnfailover','dnsmasq','network'):
             p=services/name
             if name == 'cron':
                 p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
@@ -1124,6 +1124,22 @@ class HelperTests(unittest.TestCase):
         del_ok = self.run_helper('delete-key', 'not_in_use.conf')
         self.assertIn('ok', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
+
+        # 8. apply-key for dynamic tunnel wg0 succeeds and records WG0_EP in routes
+        wg_apply_conf = self.router / 'secrets' / 'wg-apply.conf'
+        wg_apply_conf.write_text(
+            f'PrivateKey = {priv_key}\n'
+            f'PublicKey = {pub_key}\n'
+            'Address = 10.10.0.5/32\n'
+            'Endpoint = wg2.example.com:51820\n'
+            'Jc = 4\n'
+        )
+        self.run_helper('apply-key', 'wg0', str(wg_apply_conf))
+        self.assertIn("WG0_EP='wg2.example.com'", self.routes.read_text())
+
+        # 9. apply-key rejects invalid tunnel name
+        res_bad_if = self.run_helper('apply-key', 'bad/name;echo', str(wg_apply_conf), ok=False)
+        self.assertIn('bad interface name', res_bad_if.stderr)
 
     def test_hyphenated_tunnel_names_accepted_in_helper(self):
         self.env['TEST_FULL'] = '1'

@@ -103,12 +103,59 @@ public struct RulesImporter {
         }
     }
 
+    public static func isValidIPv4(_ str: String) -> Bool {
+        let parts = str.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        for part in parts {
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }),
+                  let num = Int(part), (0...255).contains(num) else { return false }
+            if part.count > 1 && part.hasPrefix("0") { return false }
+        }
+        return true
+    }
+
+    public static func isValidIPv6(_ str: String) -> Bool {
+        guard str.contains(":") else { return false }
+        var sin6 = in6_addr()
+        return str.withCString { inet_pton(AF_INET6, $0, &sin6) } == 1
+    }
+
     public static func isValidDomainOrIP(_ str: String) -> Bool {
         guard !str.isEmpty, str.count <= maxLineLength else { return false }
 
-        // Metacharacters check: reject shell characters, spaces, quotes, slashes, etc.
-        let forbidden = CharacterSet(charactersIn: ";;&|/$\"`' \t\r\n*?!(){}[]<>~%^\\+=")
+        // Metacharacters check: reject shell characters, spaces, quotes, etc.
+        let forbidden = CharacterSet(charactersIn: ";|&$`'\" \t\r\n*?!(){}[]<>~%^\\+=")
         if str.rangeOfCharacter(from: forbidden) != nil { return false }
+
+        // CIDR notation check: allows / prefix for IPv4 and IPv6
+        if str.contains("/") {
+            let slashParts = str.split(separator: "/", omittingEmptySubsequences: false)
+            guard slashParts.count == 2 else { return false }
+            let ipPart = String(slashParts[0])
+            let prefixPart = String(slashParts[1])
+            guard !prefixPart.isEmpty, prefixPart.allSatisfy({ $0.isNumber }),
+                  let prefix = Int(prefixPart) else { return false }
+
+            if isValidIPv4(ipPart) {
+                return (0...32).contains(prefix)
+            } else if isValidIPv6(ipPart) {
+                return (0...128).contains(prefix)
+            }
+            return false
+        }
+
+        // Plain IPv4 check
+        if isValidIPv4(str) {
+            return true
+        }
+
+        // Plain IPv6 check
+        if isValidIPv6(str) {
+            return true
+        }
+
+        // Domain name check (must not contain colons or slashes)
+        if str.contains(":") || str.contains("/") { return false }
 
         for scalar in str.unicodeScalars {
             let isLetter = (scalar >= "a" && scalar <= "z") || (scalar >= "A" && scalar <= "Z")
@@ -128,16 +175,6 @@ public struct RulesImporter {
         for part in parts {
             if part.isEmpty || part.count > 63 { return false }
             if part.hasPrefix("-") || part.hasSuffix("-") { return false }
-        }
-
-        let allPartsDigits = parts.allSatisfy { part in part.allSatisfy { $0.isNumber } }
-        if allPartsDigits {
-            guard parts.count == 4 else { return false }
-            for part in parts {
-                guard let num = Int(part), (0...255).contains(num) else { return false }
-                if part.count > 1 && part.hasPrefix("0") { return false }
-            }
-            return true
         }
 
         guard let last = parts.last, last.count >= 2 else { return false }
@@ -231,12 +268,18 @@ public struct RulesImporter {
 
         let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
 
+        let isCustomSession = (session != nil)
         let activeSession: URLSession
         if let session {
             activeSession = session
         } else {
             let config = URLSessionConfiguration.ephemeral
             activeSession = URLSession(configuration: config, delegate: HTTPSRedirectDelegate(), delegateQueue: nil)
+        }
+        defer {
+            if !isCustomSession {
+                activeSession.finishTasksAndInvalidate()
+            }
         }
 
         let (bytes, response) = try await activeSession.bytes(for: request)

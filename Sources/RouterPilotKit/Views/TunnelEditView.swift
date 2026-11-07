@@ -112,7 +112,7 @@ public struct TunnelEditView: View {
         _endpointValue = State(initialValue: endpoint ?? initialConfig?.endpoint ?? "")
         _privateKeyValue = State(initialValue: privateKey ?? "")
         _presharedKeyValue = State(initialValue: presharedKey ?? "")
-        _peerPublicKeyValue = State(initialValue: peerPublicKey ?? "")
+        _peerPublicKeyValue = State(initialValue: peerPublicKey ?? initialConfig?.publicKey ?? "")
         _jcValue = State(initialValue: jc ?? initialConfig?.jc ?? "4")
         _jminValue = State(initialValue: jmin ?? "40")
         _jmaxValue = State(initialValue: jmax ?? "70")
@@ -188,10 +188,12 @@ public struct TunnelEditView: View {
         if let t = service.status?.tunnels.first(where: { $0.id == tunnel }) {
             if addressValue.isEmpty && !t.address.isEmpty { addressValue = t.address }
             if endpointValue.isEmpty && !t.endpoint.isEmpty { endpointValue = t.endpoint }
+            if peerPublicKeyValue.isEmpty && !t.peerPublicKey.isEmpty { peerPublicKeyValue = t.peerPublicKey }
         }
         if let key = service.savedKeys.first(where: { $0.activeOn.contains(tunnel) }) {
             if addressValue.isEmpty && !key.address.isEmpty { addressValue = key.address }
             if endpointValue.isEmpty && !key.endpoint.isEmpty { endpointValue = key.endpoint }
+            if peerPublicKeyValue.isEmpty && !key.peerPublicKey.isEmpty { peerPublicKeyValue = key.peerPublicKey }
         }
     }
 
@@ -218,8 +220,12 @@ public struct TunnelEditView: View {
     private var keysSection: some View {
         Card(title: "Ключи туннеля") {
             VStack(alignment: .leading, spacing: 12) {
+                // First: Публичный ключ роутера
+                publicKeyBlock
+
+                // Second: Приватный ключ роутера
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Приватный ключ")
+                    FieldLabel("Приватный ключ роутера")
                     SecretField(
                         prompt: "Ключ формата Base64",
                         text: $privateKeyValue,
@@ -229,10 +235,20 @@ public struct TunnelEditView: View {
                     )
                 }
 
-                publicKeyBlock
-
+                // Third: Публичный ключ сервера
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("PresharedKey (опционально)")
+                    FieldLabel("Публичный ключ сервера")
+                    TextField("например: hSDwCYkw...", text: $peerPublicKeyValue)
+                        .inputField(.address)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                }
+
+                // Fourth: Симметричный ключ (PSK)
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel("Симметричный ключ (PSK)")
                     SecretField(
                         prompt: "Симметричный ключ пира (опционально)",
                         text: $presharedKeyValue,
@@ -247,7 +263,7 @@ public struct TunnelEditView: View {
 
     private var publicKeyBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FieldLabel("Публичный ключ (вычисляется автоматически)")
+            FieldLabel("Публичный ключ роутера")
 
             HStack {
                 if let key = derivedPublicKey, !key.isEmpty {
@@ -377,6 +393,7 @@ public struct TunnelEditView: View {
         let trimmedAddr = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEp = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPriv = privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPeer = peerPublicKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmedAddr.isEmpty {
             return "Укажите адрес в туннеле"
@@ -390,6 +407,12 @@ public struct TunnelEditView: View {
         if derivedPublicKey == nil {
             return "Некорректный приватный ключ (ожидается 32 байта Base64)"
         }
+        if trimmedPeer.isEmpty {
+            return "Укажите публичный ключ сервера"
+        }
+        if !AWGConfig.isValidBase64Key32(trimmedPeer) {
+            return "Некорректный публичный ключ сервера (ожидается 32 байта Base64)"
+        }
         return nil
     }
 
@@ -397,7 +420,7 @@ public struct TunnelEditView: View {
         let trimmedAddr = address.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedEp = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPriv = privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let peerKey = !peerPublicKey.isEmpty ? peerPublicKey : (derivedPublicKey ?? "")
+        let trimmedPeer = peerPublicKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var lines: [String] = [
             "[Interface]",
@@ -416,7 +439,7 @@ public struct TunnelEditView: View {
 
         lines.append("")
         lines.append("[Peer]")
-        lines.append("PublicKey = \(peerKey)")
+        lines.append("PublicKey = \(trimmedPeer)")
         lines.append("Endpoint = \(trimmedEp)")
         lines.append("AllowedIPs = 0.0.0.0/0")
         let trimmedPsk = presharedKey.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1881,6 +1881,7 @@ status)
 			echo "${d}_present=1"
 			echo "${d}_endpoint=$(uci -q get "network.${d}_peer.endpoint_host"):$(uci -q get "network.${d}_peer.endpoint_port")"
 			echo "${d}_addr=$(uci -q get "network.$d.addresses")"
+			echo "${d}_peer_pk=$(uci -q get "network.${d}_peer.public_key")"
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -2800,7 +2801,7 @@ set-password)
 apply-key)
 	IF=$1
 	CONF=$2
-	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	valid_ifname "$IF" || { echo "bad interface name: $IF" >&2; exit 1; }
 	case "$CONF" in /etc/vpnsplit/secrets/*) ;; *) echo "config must be in /etc/vpnsplit/secrets" >&2; exit 1 ;; esac
 	case "$CONF" in *..*) echo "path traversal detected" >&2; exit 1 ;; esac
 	[ -f "$CONF" ] || { echo "config not found" >&2; exit 1; }
@@ -2813,7 +2814,14 @@ apply-key)
 	for item in "$ADDR" "$EP_HOST" "$EP_PORT" "$(kv PrivateKey)" "$(kv PublicKey)" "$(kv Jc)"; do
 		[ -n "$item" ] || { echo "config is missing a required field" >&2; exit 1; }
 	done
-	if [ "$IF" = awg0 ]; then VAR=PRIMARY_EP; else VAR=BACKUP_EP; fi
+	if [ "$IF" = awg0 ]; then
+		VAR=PRIMARY_EP
+	elif [ "$IF" = awg1 ]; then
+		VAR=BACKUP_EP
+	else
+		_clean_var=$(printf '%s' "$IF" | tr '[:lower:]' '[:upper:]' | tr '.-' '__')
+		VAR="${_clean_var}_EP"
+	fi
 	ROUTES=/etc/vpnsplit/tunnel-routes.sh
 	[ -f "$ROUTES" ] || { echo "tunnel-routes.sh not found" >&2; exit 1; }
 	ROUTES_TMP=$(mktemp "$ROUTES.XXXXXX") || exit 1
@@ -2822,7 +2830,7 @@ apply-key)
 	# interpretation. Require an actual assignment before committing network state.
 	awk -v name="$VAR" -v host="$EP_HOST" '
 		index($0,name "=")==1 {printf "%s=\047%s\047\n", name, host; found=1; next}
-		{print} END {if(!found) exit 1}
+		{print} END {if(!found) printf "%s=\047%s\047\n", name, host}
 	' "$ROUTES" > "$ROUTES_TMP" || { echo "endpoint assignment not found" >&2; exit 1; }
 	mkdir -p /root/pilot-backups
 	uci export network > /root/pilot-backups/network-$(date +%Y%m%d-%H%M%S).uci
@@ -2874,6 +2882,9 @@ apply-key)
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+		hs=$(wg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	fi
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
 	echo "hs_age=$age"
 	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
@@ -2882,21 +2893,25 @@ apply-key)
 	;;
 
 keys)
-	# One line per saved config: file|endpoint|address|active_iface|mtime
-	# A config is "active" on awg0/awg1 when its private key is the one in uci.
-	k0=$(uci -q get network.awg0.private_key)
-	k1=$(uci -q get network.awg1.private_key)
+	# One line per saved config: file|endpoint|address|active_iface|mtime|peer_public_key
+	# A config is "active" on a tunnel interface when its private key matches uci.
 	for f in $SECRETS/*.conf; do
 		[ -f "$f" ] || continue
 		CFG=$(parse_awg "$f") || continue
 		pk=$(kv PrivateKey)
 		ep=$(kv Endpoint)
 		ad=$(kv Address | tr -d '|')
+		pub=$(kv PublicKey)
 		valid_endpoint "$ep" || ep="invalid Endpoint"
 		act=""
-		[ -n "$pk" ] && [ "$pk" = "$k0" ] && act="awg0"
-		[ -n "$pk" ] && [ "$pk" = "$k1" ] && act="${act:+$act,}awg1"
-		echo "$(basename "$f")|$ep|$ad|$act|$(date -r "$f" +%s 2>/dev/null)"
+		if [ -n "$pk" ]; then
+			for _tun in $(list_tunnels); do
+				if [ "$pk" = "$(uci -q get "network.$_tun.private_key")" ]; then
+					act="${act:+$act,}$_tun"
+				fi
+			done
+		fi
+		echo "$(basename "$f")|$ep|$ad|$act|$(date -r "$f" +%s 2>/dev/null)|$pub"
 	done
 	;;
 
@@ -3582,13 +3597,6 @@ set-mode)
 	fi
 	sync_zapret "$target_state"
 	drop_lan_flows
-	if [ "$before" != "$after" ] || [ "$cur_state" != "$target_state" ]; then
-		if [ -x /etc/init.d/vpnfailover ]; then
-			/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-		fi
-	fi
 	if [ "$m" = full ]; then
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 || { echo "full vpn chain missing" >&2; exit 1; }
 		[ -f "$FULL_NFT" ] || { echo "full vpn config missing" >&2; exit 1; }
@@ -4078,6 +4086,8 @@ iface-delete)
 	done
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	fw4 reload >/dev/null 2>&1 || true
 	echo "ok"
 	;;
 
@@ -4302,6 +4312,8 @@ iface-set)
 
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	fw4 reload >/dev/null 2>&1 || true
 	echo "ok"
 	;;
 

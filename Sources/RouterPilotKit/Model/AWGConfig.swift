@@ -18,6 +18,7 @@ public struct AWGConfig {
     let endpoint: String
     let jc: String
     let paramsSummary: String
+    public let publicKey: String
     let hasPrivateKey: Bool
     let hasPublicKey: Bool
     let hasPresharedKey: Bool
@@ -30,6 +31,7 @@ public struct AWGConfig {
         endpoint: String,
         jc: String,
         paramsSummary: String = "",
+        publicKey: String = "",
         hasPrivateKey: Bool,
         hasPublicKey: Bool,
         hasPresharedKey: Bool,
@@ -41,6 +43,7 @@ public struct AWGConfig {
         self.endpoint = endpoint
         self.jc = jc
         self.paramsSummary = paramsSummary
+        self.publicKey = publicKey
         self.hasPrivateKey = hasPrivateKey
         self.hasPublicKey = hasPublicKey
         self.hasPresharedKey = hasPresharedKey
@@ -122,6 +125,7 @@ public struct AWGConfig {
             endpoint: kv["Endpoint"] ?? "",
             jc: kv["Jc"] ?? "",
             paramsSummary: summary,
+            publicKey: kv["PublicKey"] ?? "",
             hasPrivateKey: !(kv["PrivateKey"] ?? "").isEmpty,
             hasPublicKey: !(kv["PublicKey"] ?? "").isEmpty,
             hasPresharedKey: !(kv["PresharedKey"] ?? "").isEmpty,
@@ -129,6 +133,14 @@ public struct AWGConfig {
             raw: text,
             parseProblems: errors
         )
+    }
+
+    public static func isValidBase64Key32(_ key: String) -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
+            return false
+        }
+        return true
     }
 
     static func validEndpoint(_ value: String) -> Bool {

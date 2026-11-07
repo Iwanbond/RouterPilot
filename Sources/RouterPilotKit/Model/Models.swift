@@ -37,6 +37,7 @@ struct TunnelStatus: Identifiable {
     let present: Bool
     let endpoint: String
     let address: String
+    var peerPublicKey: String = ""
     let handshakeAge: Int?
     let probeOK: Bool
     /// The helper reported a probe result. Missing is not the same as a failed probe.
@@ -45,6 +46,34 @@ struct TunnelStatus: Identifiable {
     let pingMs: Int?
     let rx: String
     let tx: String
+
+    init(
+        id: String,
+        role: String,
+        present: Bool,
+        endpoint: String,
+        address: String,
+        peerPublicKey: String = "",
+        handshakeAge: Int?,
+        probeOK: Bool,
+        probeAnswered: Bool,
+        pingMs: Int?,
+        rx: String,
+        tx: String
+    ) {
+        self.id = id
+        self.role = role
+        self.present = present
+        self.endpoint = endpoint
+        self.address = address
+        self.peerPublicKey = peerPublicKey
+        self.handshakeAge = handshakeAge
+        self.probeOK = probeOK
+        self.probeAnswered = probeAnswered
+        self.pingMs = pingMs
+        self.rx = rx
+        self.tx = tx
+    }
 
     /// Alive means a fresh handshake and an answering probe through the tunnel
     /// (helper `probe`, cron). It does not depend on the optional watchdog.
@@ -159,11 +188,11 @@ struct RouterStatus {
             if !watchDirect && routeDirect {
                 // In full tunnel mode, all traffic must go through VPN; if route is WAN/direct, route wins.
                 if fullTunnel {
-                    return (Self.house(route), "сторож и маршрут не совпали")
+                    return (Self.house(route), "маршрут и туннель не совпали")
                 }
                 // When default route is explicitly "direct" (no-VPN policy), it disagrees with the tunnel.
                 if route == "direct" {
-                    return (Self.house(route), "сторож и маршрут не совпали")
+                    return (Self.house(route), "маршрут и туннель не совпали")
                 }
                 // In split routing (auto), default route on physical WAN is normal for non-VPN traffic.
                 // The watchdog/active path names the active tunnel for split domains.
@@ -171,15 +200,15 @@ struct RouterStatus {
                 if forcedMode.isEmpty || forcedMode == watch {
                     return (Self.house(watch), nil)
                 }
-                return (Self.house(route), "сторож и маршрут не совпали")
+                return (Self.house(route), "маршрут и туннель не совпали")
             }
             if watchDirect && !routeDirect {
                 // Watchdog says direct, but kernel default route points to a tunnel.
-                return (Self.house(route), "сторож и маршрут не совпали")
+                return (Self.house(route), "маршрут и туннель не совпали")
             }
             if watch != route {
                 // Two different tunnels.
-                return (Self.house(route), "сторож и маршрут не совпали")
+                return (Self.house(route), "маршрут и туннель не совпали")
             }
             return (Self.house(route), nil)
         }
@@ -188,7 +217,7 @@ struct RouterStatus {
                 let fDirect = f == "wan" || f == "direct"
                 let routeDirect = route == "wan" || route == "direct"
                 if !fDirect && routeDirect && fullTunnel {
-                    return (Self.house(route), "сторож и маршрут не совпали")
+                    return (Self.house(route), "маршрут и туннель не совпали")
                 }
                 if !fDirect && routeDirect && !fullTunnel {
                     return (Self.house(f), nil)
@@ -475,12 +504,14 @@ struct RouterStatus {
             let fileForThis = fileFresh && handshakeNotNewer && perTunnelOK != nil
             let answered = (directProbeOK != nil && fileFresh) || fileForThis
             let ok = fileForThis ? (perTunnelOK == true) : (directProbeOK == true)
+            let peerPk = kv["\(dev)_peer_pk"] ?? ""
             s.tunnels.append(TunnelStatus(
                 id: dev,
                 role: role,
                 present: present,
                 endpoint: kv["\(dev)_endpoint"] ?? "",
                 address: kv["\(dev)_addr"] ?? "",
+                peerPublicKey: peerPk,
                 handshakeAge: ageRaw >= 0 ? ageRaw : nil,
                 probeOK: ok,
                 probeAnswered: answered,
@@ -930,19 +961,19 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
     var detail: String {
         switch self {
         case .auto:
-            return "Раздельное туннелирование: туннель и сохранённый список «Напрямую». Прямой доступ и почта идут напрямую через провайдера. Сторож при этом может сменить туннель, если основной молчит — но сам режим «Авто» это не сторож."
+            return "Раздельное туннелирование: туннель и сохранённый список «Напрямую». Прямой доступ и почта идут напрямую через провайдера."
         case .full:
-            return "Раздельное туннелирование выключено: прямой доступ и список «Напрямую» идут через туннель. Список не удаляется и снова действует в «Автоматически». Напрямую остаются почта и устройства с переключателем «Напрямую». Сторож может сменить туннель, если основной молчит."
+            return "Раздельное туннелирование выключено: прямой доступ и список «Напрямую» идут через туннель. Список не удаляется и снова действует в «Автоматически». Напрямую остаются почта и устройства с переключателем «Напрямую»."
         case .awg0:
-            return "Закрепить основной туннель. Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера. Пока путь закреплён, сторож не переключает путь."
+            return "Закрепить основной туннель. Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера."
         case .awg1:
-            return "Этот ручной режим убран. Запасной туннель при падении основного поднимает сторож только если путь не закреплён (Авто / Всё через туннель). Выберите другой режим."
+            return "Этот ручной режим убран. Выберите другой режим."
         case .direct:
             return "Весь трафик напрямую через провайдера, без туннеля. Заблокированные сайты не откроются."
         case .wan:
             return "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются."
         default:
-            return "Закрепить туннель \(rawValue). Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера. Пока путь закреплён, сторож не переключает путь."
+            return "Закрепить туннель \(rawValue). Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера."
         }
     }
 }
@@ -954,6 +985,24 @@ struct SavedKey: Identifiable, Hashable {
     let address: String
     let activeOn: [String]
     let modified: Date?
+    var peerPublicKey: String = ""
+
+    init(
+        file: String,
+        endpoint: String,
+        address: String,
+        activeOn: [String],
+        modified: Date?,
+        peerPublicKey: String = ""
+    ) {
+        self.file = file
+        self.endpoint = endpoint
+        self.address = address
+        self.activeOn = activeOn
+        self.modified = modified
+        self.peerPublicKey = peerPublicKey
+    }
+
     var id: String { file }
     var title: String {
         let name = file.hasSuffix(".conf") ? String(file.dropLast(5)) : file
@@ -968,10 +1017,12 @@ struct SavedKey: Identifiable, Hashable {
             let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 4, !f[0].isEmpty else { return nil }
             let ts = f.count > 4 ? TimeInterval(f[4]) : nil
+            let peerPk = f.count > 5 ? f[5] : ""
             return SavedKey(
                 file: f[0], endpoint: f[1], address: f[2],
                 activeOn: f[3].split(separator: ",").map(String.init),
-                modified: ts.map { Date(timeIntervalSince1970: $0) }
+                modified: ts.map { Date(timeIntervalSince1970: $0) },
+                peerPublicKey: peerPk
             )
         }
         .sorted { ($0.activeOn.isEmpty ? 1 : 0, $0.title) < ($1.activeOn.isEmpty ? 1 : 0, $1.title) }

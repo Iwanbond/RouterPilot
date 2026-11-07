@@ -80,7 +80,7 @@ struct StatusView: View {
                 AdaptiveStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                        Text("Путь закреплён вручную — программа-сторож не сменит туннель, пока закрепление не снимете.")
+                        Text("Путь закреплён вручную, пока закрепление не снимете.")
                             .font(.callout)
                     }
                     Button("Режим работы…") { page = .mode }
@@ -93,7 +93,7 @@ struct StatusView: View {
 
     static func pathDetail(_ s: RouterStatus) -> String {
         if case .unknown = s.reading.shown {
-            return "Файл сторожа пуст и маршрут по умолчанию не называет путь."
+            return "Активный туннель не определён и маршрут по умолчанию не называет путь."
         }
         let shown = s.reading.shown.name
         if !s.forcedMode.isEmpty {
@@ -112,7 +112,7 @@ struct StatusView: View {
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
                 : "Оба туннеля молчат, zapret не запущен."
         case "awg1":
-            return "Основной туннель упал, работает запасной. Программа-сторож вернёт основной, когда тот оживёт (это не смена режима «Автоматически»)."
+            return "Основной туннель недоступен, активен запасной туннель."
         default:
             return s.fullTunnel
                 ? "Всё через туннель, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств."

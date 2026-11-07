@@ -167,7 +167,7 @@ struct DeviceLimitsEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Расписание доступа")
                 .font(.subheadline.weight(.semibold))
-            Text("Окна, отбой и начало суток — в поясе устройства при сохранении правила: \(phoneTZ.identifier). Пояс роутера для VPN на них не влияет.")
+            Text("Окна, отбой и начало суток — в поясе устройства при сохранении правила: \(phoneTZ.identifier). Пояс роутера для туннеля на них не влияет.")
                 .font(.caption).foregroundStyle(.secondary)
             if draft.schedule.isEmpty {
                 Text("Окон нет — расписание не ограничивает доступ.")

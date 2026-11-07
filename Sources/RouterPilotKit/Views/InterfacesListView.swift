@@ -8,6 +8,7 @@ public struct InterfacesListView: View {
     @State private var expandedInterfaceID: String?
     @State private var editingInterface: NetworkInterfaceInfo?
     @State private var editingTunnel: String?
+    @State private var restartingIface: String?
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
 
@@ -109,13 +110,21 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func interfaceItemView(_ iface: NetworkInterfaceInfo) -> some View {
         if iface.kind == .vpn {
+            #if os(macOS)
             Button {
-                editingTunnel = iface.name
+                pageRaw = Page.tunnels.rawValue
             } label: {
                 interfaceRowContent(iface)
             }
             .buttonStyle(.plain)
             .contextMenu { contextMenuItems(for: iface) }
+            #else
+            NavigationLink(value: MobileRoute.page(.tunnels)) {
+                interfaceRowContent(iface)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { contextMenuItems(for: iface) }
+            #endif
         } else {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -136,9 +145,15 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
         let isExpanded = expandedInterfaceID == iface.id
+        let isRestarting = restartingIface == iface.name
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                StatusDot(ok: iface.isUp, neutral: !iface.isUp)
+                if isRestarting {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    StatusDot(ok: iface.isUp, neutral: !iface.isUp)
+                }
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -163,7 +178,7 @@ public struct InterfacesListView: View {
                 protectionBadges(for: iface)
 
                 if iface.kind == .vpn {
-                    Image(systemName: "gearshape")
+                    Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                 } else {
@@ -281,11 +296,14 @@ public struct InterfacesListView: View {
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
         Button {
             Task {
+                restartingIface = iface.name
                 await service.ifaceUp(iface.name)
+                restartingIface = nil
             }
         } label: {
             Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
         }
+        .disabled(restartingIface != nil)
 
         Button {
             confirmingDown = iface

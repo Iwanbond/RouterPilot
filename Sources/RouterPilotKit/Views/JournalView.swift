@@ -9,7 +9,7 @@ struct JournalView: View {
         VStack(spacing: 0) {
             HStack {
                 Picker("", selection: $tab) {
-                    Text("Сторож на роутере").tag(0)
+                    Text("Команды на роутере").tag(0)
                     Text("Команды приложения").tag(1)
                 }
                 .pickerStyle(.segmented)
@@ -18,12 +18,14 @@ struct JournalView: View {
                 Spacer(minLength: 8)
                 if tab == 0 {
                     Button {
-                        Task { await service.restartWatchdog() }
+                        Task {
+                            await service.clearJournal()
+                        }
                     } label: {
-                        Label("Перезапустить сторож", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Очистить", systemImage: "trash")
                     }
                     .labelStyle(AdaptiveLabelStyle())
-                    .disabled(service.connection != .connected || service.isBusy)
+                    .disabled(service.connection != .connected || service.isBusy || service.journal.isEmpty)
                 } else {
                     Button {
                         service.activity.removeAll()
@@ -36,7 +38,7 @@ struct JournalView: View {
             }
             .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
 
-            if tab == 0 { watchdogJournal } else { activityLog }
+            if tab == 0 { cmdlogJournal } else { activityLog }
         }
         .task {
             if service.connection == .connected {
@@ -49,17 +51,11 @@ struct JournalView: View {
         }
     }
 
-    #if os(iOS)
-    private static let systemPlace = "Роутер → Система"
-    #else
-    private static let systemPlace = "Система"
-    #endif
+    // MARK: Router command log (from the router)
 
-    // MARK: Watchdog journal (from the router)
-
-    private var watchdogJournal: some View {
+    private var cmdlogJournal: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Журнал программы-сторожа на роутере (не режим «Автоматически»). Время по часам роутера (пояс — в «\(Self.systemPlace)»). Переключения туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
+            Text("Журнал выполненных команд на роутере (/tmp/pilot-cmdlog). Секретные параметры замаскированы.")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in
@@ -92,10 +88,9 @@ struct JournalView: View {
     }
 
     private func color(for line: String) -> Color {
-        if line.contains("switched to wan") || line.contains("both tunnels down") { return .red }
-        if line.contains("switched to awg1") || line.contains("lost Russian") || line.contains("manual mode") { return .orange }
-        if line.contains("switched to awg0") || line.contains("reach Russian resources again") { return .green }
-        if line.contains("heartbeat") { return .secondary }
+        if line.contains("failed") || line.contains("error") { return .red }
+        if line.contains("warning") { return .orange }
+        if line.contains("ok") { return .green }
         return .primary
     }
 

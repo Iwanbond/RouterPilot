@@ -1645,9 +1645,18 @@ public final class RouterService {
 
     func loadJournal() async {
         do {
-            journal = try await ssh.helper("journal")
+            journal = try await ssh.helper("cmdlog")
         } catch {
-            fail("Журнал сторожа", error)
+            fail("Журнал команд", error)
+        }
+    }
+
+    func clearJournal() async {
+        do {
+            _ = try await ssh.helper("cmdlog-clear")
+            journal = ""
+        } catch {
+            fail("Очистка журнала команд", error)
         }
     }
 

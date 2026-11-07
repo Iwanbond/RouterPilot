@@ -175,6 +175,58 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertTrue(result.rejected.contains("256.0.0.1"))
     }
 
+    // MARK: - 6b. CIDR notation and IPv6 validation
+
+    func testCIDRAndIPv6RulesValidation() throws {
+        // Valid IPv4 CIDRs
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("192.168.1.0/24"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("10.0.0.0/8"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("0.0.0.0/0"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("172.16.0.0/12"))
+
+        // Invalid IPv4 CIDRs
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("192.168.1.0/33"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("192.168.1.0/-1"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("256.0.0.1/24"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("192.168.1.0/"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("/24"))
+
+        // Valid IPv6 and IPv6 CIDRs
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("2001:db8::1"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("::1"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("2001:db8::/32"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("fe80::/64"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("::/0"))
+
+        // Invalid IPv6 and IPv6 CIDRs
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("2001:db8::/129"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("2001:db8:::1"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("invalid::ipv6::address"))
+
+        // Parse list with CIDRs and IPv6
+        let input = """
+        192.168.1.0/24
+        10.0.0.0/8
+        2001:db8::/32
+        2001:db8::1
+        ::1
+        192.168.1.0/33
+        2001:db8::/129
+        """
+        let result = try RulesImporter.parse(text: input)
+        XCTAssertEqual(result.valid, [
+            "192.168.1.0/24",
+            "10.0.0.0/8",
+            "2001:db8::/32",
+            "2001:db8::1",
+            "::1"
+        ])
+        XCTAssertEqual(result.rejected, [
+            "192.168.1.0/33",
+            "2001:db8::/129"
+        ])
+    }
+
     // MARK: - 7. Diff calculation for Merge and Replace modes
 
     func testDiffCalculationMergeMode() {

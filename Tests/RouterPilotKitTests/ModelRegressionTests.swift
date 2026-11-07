@@ -101,8 +101,8 @@ final class ModelRegressionTests: XCTestCase {
             "через туннель, кроме прямого доступа, почты и списка «Напрямую»"
         )
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\nfull=1\n")
-        XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
-        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
+        XCTAssertEqual(mismatch.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("маршрут и туннель не совпали"), true)
         let autoSplit = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
         XCTAssertNil(autoSplit.reading.mismatchNote)
 
@@ -223,7 +223,7 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertTrue(status.anyTunnelAlive)
         XCTAssertEqual(status.reading.shown, .direct("wan"))
-        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
 
         // While watchdog and default route disagree, settled(for: mode) is false for any mode:
         XCTAssertFalse(status.settled(for: .full))
@@ -288,7 +288,7 @@ final class ModelRegressionTests: XCTestCase {
         status.activePath = "wan"
         status.defaultDevice = "awg1"
         XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
-        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
         // Mismatch refuses settled state:
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
@@ -308,7 +308,7 @@ final class ModelRegressionTests: XCTestCase {
         status.defaultDevice = "direct"
         XCTAssertEqual(status.reading.shown, .direct("direct"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
         XCTAssertFalse(status.settled(for: .wan))
@@ -348,7 +348,7 @@ final class ModelRegressionTests: XCTestCase {
 
     func testPhysicalWANDeviceMismatchWithWatchdogRefusesSettled() {
         // В режиме full: сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
-        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "сторож и маршрут не совпали",
+        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "маршрут и туннель не совпали",
         // и не «применено» (settled(for: .auto) == false, settled(for: .awg0) == false, settled(for: .direct) == false, modeApply != .none);
         var status = RouterStatus()
         status.activePath = "awg0"
@@ -359,7 +359,7 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertEqual(status.reading.shown, .direct("wan"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
         XCTAssertFalse(status.settled(for: .auto))
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .direct))
@@ -370,7 +370,7 @@ final class ModelRegressionTests: XCTestCase {
         let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nfull=1\ntunnels=awg0\nawg0_present=1\n")
         XCTAssertEqual(parsed.reading.shown, .direct("wan"))
         XCTAssertTrue(parsed.isDirect)
-        XCTAssertEqual(parsed.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(parsed.reading.mismatchNote, "маршрут и туннель не совпали")
         XCTAssertFalse(parsed.settled(for: .auto))
         XCTAssertFalse(parsed.settled(for: .awg0))
         XCTAssertFalse(parsed.settled(for: .direct))
@@ -1209,7 +1209,7 @@ final class ModelRegressionTests: XCTestCase {
         default_dev=pppoe-wan
         full=1
         """)
-        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "маршрут и туннель не совпали")
         XCTAssertFalse(s9FullMismatch.settled(for: .full))
 
         // 9d. Full согласован: маршрут через awg0

@@ -142,8 +142,7 @@ public struct InterfaceEditView: View {
     }
 
     public var isLAN: Bool {
-        let z = zone.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return z == "lan" || interface.name.lowercased().contains("lan")
+        interface.kind == .lan || zone.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "lan"
     }
 
     public var body: some View {
