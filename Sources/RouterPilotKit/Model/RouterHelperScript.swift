@@ -2391,6 +2391,11 @@ ctl-set)
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" "$C_ZONE" "$C_LABEL" >> $CTL_RULES.tmp
 	fi
 	mv $CTL_RULES.tmp $CTL_RULES
+	if [ -s $CTL_RULES ]; then
+		ctl_nft > /tmp/pilot_ctl_test.nft
+		nft -c -f /tmp/pilot_ctl_test.nft 2>/dev/null || { rm -f /tmp/pilot_ctl_test.nft; mv -f $CTL_RULES.bak $CTL_RULES 2>/dev/null; echo "invalid nftables syntax" >&2; exit 1; }
+		rm -f /tmp/pilot_ctl_test.nft
+	fi
 	if ! ctl_apply; then
 		mv -f $CTL_RULES.bak $CTL_RULES 2>/dev/null
 		ctl_apply >/dev/null 2>&1 || true

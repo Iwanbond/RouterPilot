@@ -2219,6 +2219,54 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testZeroTouchRouterHostKeyFingerprintIdentityAndExplicitDisconnect() async {
+        let testHost = "192.168.99.1"
+        let customDefaults = UserDefaults(suiteName: "test.router.identity.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let samplePubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyFingerprintTest0000000000 root@openwrt"
+        let expectedFingerprint = SSHSessionPool.dropbearFingerprint(openSSHPublicKey: samplePubKey)
+        XCTAssertNotNil(expectedFingerprint)
+        XCTAssertTrue(expectedFingerprint!.hasPrefix("SHA256:"))
+
+        // 1. Record and pin presented key
+        SSHSessionPool.recordPresentedHostKey(samplePubKey, host: testHost)
+        XCTAssertEqual(SSHSessionPool.presentedHostKeyFingerprint(host: testHost), expectedFingerprint)
+
+        let pinSuccess = SSHSessionPool.pinPresented(host: testHost)
+        XCTAssertTrue(pinSuccess)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKeyFingerprint(host: testHost), expectedFingerprint)
+        XCTAssertEqual(SSHSessionPool.hostKeyFingerprint(host: testHost), expectedFingerprint)
+        XCTAssertEqual(SSHSessionPool.lastKnownHost(forFingerprint: expectedFingerprint!), testHost)
+
+        // 2. Test RouterService identity and fingerprint tracking
+        let service = RouterService(defaults: customDefaults)
+        service.selectRouter(testHost)
+        XCTAssertEqual(service.host, testHost)
+        XCTAssertEqual(service.currentHostKeyFingerprint, expectedFingerprint)
+        XCTAssertEqual(service.hostKeyFingerprint(for: testHost), expectedFingerprint)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        // 3. User disconnects
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false when explicitlyDisconnected")
+
+        // 4. Discovery scan or cold start must not auto-connect
+        XCTAssertFalse(service.canAutoConnect)
+
+        // 5. User manually selects router -> resets explicitlyDisconnected
+        service.selectRouter(testHost)
+        XCTAssertFalse(service.explicitlyDisconnected)
+    }
+
+    @MainActor
     func testMergeHealthUpdatesRuReachable() async {
         let service = RouterService()
         var initial = RouterStatus()

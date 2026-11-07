@@ -85,6 +85,17 @@ public final class RouterService {
         guard !trimmed.isEmpty else { return }
         self.host = trimmed
         hostKeyProbeRevision += 1
+        explicitlyDisconnected = false
+    }
+
+    /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
+    public var currentHostKeyFingerprint: String? {
+        SSHSessionPool.hostKeyFingerprint(host: host)
+    }
+
+    /// Returns the SHA256 host key fingerprint for the given host or current router.
+    public func hostKeyFingerprint(for targetHost: String? = nil) -> String? {
+        SSHSessionPool.hostKeyFingerprint(host: targetHost ?? host)
     }
 
     public func removeKnownHost(_ h: String) {
@@ -276,7 +287,7 @@ public final class RouterService {
         WidgetSnapshotStore.clear()
     }
 
-    private var canAutoConnect: Bool {
+    var canAutoConnect: Bool {
         if explicitlyDisconnected || hostKeyChanged { return false }
         switch SSHSessionPool.hostKeyVerdict(host: host) {
         case .differs:

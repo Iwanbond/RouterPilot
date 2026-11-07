@@ -57,6 +57,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 | `Mac/RouterPilotWidget.xcodeproj`, `Mac/RouterPilotWidget/` | macOS widget extension. Its two `.swift` files are **symlinks** to the iOS widget sources. Edit the iOS ones. |
 | `Resources/` | `AppIcon.icns`, `RouterPilot.entitlements` (App Group), `container-migration.plist`. Used by `build-app.sh`. |
 | `scripts/build-app.sh` | `swift build -c release`, then assembles `dist/RouterPilot.app`, builds and embeds the Mac widget via xcodebuild, ad-hoc codesigns. |
+| `scripts/decrypt-backup.py` | Standalone Python 3 CLI utility for decrypting `.rpbackup` archives using AES-256-GCM and PBKDF2 outside the app. |
 | `scripts/make-oui.py` | Regenerates `Sources/RouterPilotKit/Resources/oui.txt`. |
 | `scripts/make-icon.swift`, `scripts/export-device-art.swift` | Icon and device-art generators. |
 | `Tests/RouterPilotKitTests/` | Swift XCTest: `ModelRegressionTests.swift`, `SessionRegressionTests.swift`. |
@@ -65,7 +66,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 
 ### Source files: what each one owns
 **RouterPilotSSH**
-- `SSHSessionPool.swift`: in-process SSH client. One authenticated connection per host+password, separate "lanes" (main/stats/…) so a slow health read doesn't block stats, a session channel per command. Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints) and `drop(host:)` / `dropAll()`.
+- `SSHSessionPool.swift`: in-process SSH client. One authenticated connection per host+password, separate "lanes" (main/stats/…) so a slow health read doesn't block stats, a session channel per command. Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints `pinnedHostKeyFingerprint` / `hostKeyFingerprint`), zero-touch router identity tracking (`setLastKnownHost`, `lastKnownHost`), and `drop(host:)` / `dropAll()`.
 - `Keychain.swift`: Keychain storage for router passwords, interface credentials (PPPoE), pinned host keys and approval verdicts. `savePinnedHostKey` returns a Bool and keeps the old pin on failure. UserDefaults fallback is simulator-only. Has test overrides `secItem*Override`.
 
 **RouterPilotKit/SSH**
@@ -74,6 +75,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 **RouterPilotKit/Model**
 - `RouterService.swift`: the `@Observable` app brain, one per app. It owns:
   - router selection and known hosts (`selectRouter`, `removeKnownHost`, `host` didSet resets the session);
+  - router identity tracked by SHA256 host key fingerprint; `explicitlyDisconnected` state preventing unintended auto-reconnection upon discovery;
   - connect, which uploads the helper over stdin;
   - host-key UI flow (`probeHostKey`, `trustPresentedHostKey`);
   - polling (`startPolling`, `pollHealth`, `refresh`, `mergeHealth`);
@@ -101,6 +103,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `ScheduleClock.swift`: timezone semantics for schedules (phone wall-clock + IANA zone) and legacy-rule migration.
 - `WiFiAir.swift`: parser for `wifi-air` (channels, utilisation, neighbours) and recommendations.
 - `AWGConfig.swift`: AmneziaWG `.conf` parse/preserve. Same grammar as `parse_awg` in the helper. Curve25519 public key derivation (`derivePublicKey`).
+- `BackupCrypto.swift`: encrypted backup archive container format (`.rpbackup`: `RPBK01` magic, 16B salt, 12B nonce, AES-256-GCM ciphertext + 16B auth tag, PBKDF2-HMAC-SHA256 with 100,000 iterations). Encrypt and decrypt methods with password protection.
 - `ExitCountry.swift`: exit-IP → country. The app calls a geo-IP service itself and caches per address.
 - `AppBuildInfo.swift`: build/version info.
 
@@ -137,7 +140,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |
 | `domains`, `set-domains`, `set-bypass` | Split-tunnel domain lists. |
 | `devices`, `device-info`, `clients-json`, `set-self-model`, `set-vendor-hook`, `set-name`, `set-alias`, `forget-device`, `set-block`, `migrate-block` | LAN devices, names (`device-names`), blocks (`35-pilot-block.nft`). `device-info` pipe stays nine fields. `clients-json` adds DHCP option 55 and a same-device icon URL. `set-vendor-hook` records option 60 and option 55. |
-| `ctl-list`, `ctl-set`, `ctl-tick` (cron), `ctl-clear` | Per-device limits (`device-rules`, `/tmp/pilot-ctl`, `37-pilot-ctl.nft`). |
+| `ctl-list`, `ctl-set`, `ctl-tick` (cron), `ctl-clear` | Per-device limits (`device-rules`, `/tmp/pilot-ctl`, `37-pilot-ctl.nft`). `ctl-set` performs dry-run validation with `nft -c -f /tmp/pilot_ctl_test.nft` before applying rules. |
 | `leases`, `delete-lease`, `set-dhcp`, `set-upnp` | DHCP/UPnP. |
 | `wifi-air`, `wifi-scan`, `set-wifi`, `restart-wifi` | Wi-Fi air, scan, SSID/key (key only via stdin). |
 | `adblock`, `set-adblock` | Ad blocking. |
@@ -184,7 +187,8 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 - `Tests/RouterPilotKitTests/ChartsAndOverviewTests.swift`: `RatePoint` calculations, `SpeedFilter` modes, `UsageReport` 7-day/30-day/monthly windows and series, independent WAN internet state vs tunnel state.
 - `Tests/RouterPilotKitTests/InterfaceAndTunnelEditTests.swift`: validations for `InterfaceEditView`, Curve25519 public key derivation and copy for `TunnelEditView`, absence of "VPN" in UI strings.
 - `Tests/RouterPilotKitTests/RulesImportAndDNSTests.swift`: rules import (HTTPS-only, 1MB limit, 50k lines, 253 chars, comment stripping, sanitization, diff calculation), DHCP navigation mapping, DNS port 53 redirect, and unified terminology.
-- `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling.
+- `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling, zero-touch router identity tracking and explicit disconnect.
+- `Tests/RouterPilotKitTests/BackupCryptoTests.swift`: AES-256-GCM / PBKDF2 encrypted backup archive roundtrip, wrong password rejection, corrupted header rejection, and Python CLI decryptor integration.
 - Run Swift tests: `swift test` (needs Xcode on the Mac).
 - `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.
-- `Tests/test_routing_modes.py`: `set-mode` full/pin/rollback transactions, same extraction approach.
+- `Tests/test_routing_modes.py`: `set-mode` full/pin/rollback transactions, device direct bypass list and DeviceLimits invariance across mode switches, and `ctl-set` dry-run validation.
