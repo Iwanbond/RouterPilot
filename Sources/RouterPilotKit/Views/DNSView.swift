@@ -38,9 +38,11 @@ private struct DNSCard: View {
                 HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
-                    list(title: "Прямые зоны (.ru, .su, .рф) — напрямую через провайдера",
+                    list(title: "Провайдерские / Локальные DNS",
+                         subtitle: "Зоны .ru, .su, .рф — прямые резолверы",
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
-                    list(title: "Остальные имена — через туннель, параллельно несколько служб",
+                    list(title: "Резолверы через туннель",
+                         subtitle: "Глобальные резолверы",
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
                 Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
@@ -69,9 +71,12 @@ private struct DNSCard: View {
         seeded = true
     }
 
-    private func list(title: String, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {
+    private func list(title: String, subtitle: String? = nil, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.callout).fontWeight(.medium)
+            if let subtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
             FlowRow(spacing: 6) {
                 ForEach(items.wrappedValue, id: \.self) { ip in
                     HStack(spacing: 4) {
