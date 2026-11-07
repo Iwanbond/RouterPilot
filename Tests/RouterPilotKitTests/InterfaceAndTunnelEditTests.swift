@@ -1,0 +1,243 @@
+import XCTest
+@testable import RouterPilotKit
+
+final class InterfaceAndTunnelEditTests: XCTestCase {
+
+    // MARK: - InterfaceEditView Validations
+
+    func testInterfaceEditViewValidationIPv4() {
+        XCTAssertTrue(InterfaceEditView.isValidIPv4("192.168.1.1"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv4("10.0.0.1"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv4("255.255.255.0"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv4("0.0.0.0"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv4("127.0.0.1"))
+
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("256.0.0.1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("192.168.1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("192.168.1.1.1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("192.168.01.1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("abc"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4(""))
+        XCTAssertFalse(InterfaceEditView.isValidIPv4("192.168.1.-1"))
+    }
+
+    func testInterfaceEditViewValidationMAC() {
+        XCTAssertTrue(InterfaceEditView.isValidMAC(""))
+        XCTAssertTrue(InterfaceEditView.isValidMAC("00:11:22:33:44:55"))
+        XCTAssertTrue(InterfaceEditView.isValidMAC("AA:BB:CC:DD:EE:FF"))
+        XCTAssertTrue(InterfaceEditView.isValidMAC("00-11-22-33-44-55"))
+        XCTAssertTrue(InterfaceEditView.isValidMAC("aa:bb:cc:dd:ee:ff"))
+
+        XCTAssertFalse(InterfaceEditView.isValidMAC("00:11:22:33:44"))
+        XCTAssertFalse(InterfaceEditView.isValidMAC("00:11:22:33:44:55:66"))
+        XCTAssertFalse(InterfaceEditView.isValidMAC("GG:11:22:33:44:55"))
+        XCTAssertFalse(InterfaceEditView.isValidMAC("random string"))
+    }
+
+    func testInterfaceEditViewValidationUsername() {
+        XCTAssertTrue(InterfaceEditView.isValidUsername("user123"))
+        XCTAssertTrue(InterfaceEditView.isValidUsername("client_01@isp.net"))
+        XCTAssertTrue(InterfaceEditView.isValidUsername("my-login.test"))
+
+        XCTAssertFalse(InterfaceEditView.isValidUsername(""))
+        XCTAssertFalse(InterfaceEditView.isValidUsername("user name"))
+        XCTAssertFalse(InterfaceEditView.isValidUsername("user#1"))
+        XCTAssertFalse(InterfaceEditView.isValidUsername(String(repeating: "a", count: 65)))
+    }
+
+    func testInterfaceEditViewValidationMTU() {
+        XCTAssertTrue(InterfaceEditView.isValidMTU("576"))
+        XCTAssertTrue(InterfaceEditView.isValidMTU("1500"))
+        XCTAssertTrue(InterfaceEditView.isValidMTU("9200"))
+        XCTAssertTrue(InterfaceEditView.isValidMTU("1280"))
+
+        XCTAssertFalse(InterfaceEditView.isValidMTU("575"))
+        XCTAssertFalse(InterfaceEditView.isValidMTU("9201"))
+        XCTAssertFalse(InterfaceEditView.isValidMTU("0"))
+        XCTAssertFalse(InterfaceEditView.isValidMTU("-1500"))
+        XCTAssertFalse(InterfaceEditView.isValidMTU("auto"))
+    }
+
+    func testInterfaceEditViewValidationMetric() {
+        XCTAssertTrue(InterfaceEditView.isValidMetric(""))
+        XCTAssertTrue(InterfaceEditView.isValidMetric("0"))
+        XCTAssertTrue(InterfaceEditView.isValidMetric("10"))
+        XCTAssertTrue(InterfaceEditView.isValidMetric("65535"))
+
+        XCTAssertFalse(InterfaceEditView.isValidMetric("-1"))
+        XCTAssertFalse(InterfaceEditView.isValidMetric("65536"))
+        XCTAssertFalse(InterfaceEditView.isValidMetric("abc"))
+    }
+
+    func testInterfaceEditViewValidationDNSList() {
+        XCTAssertTrue(InterfaceEditView.isValidDNSList(""))
+        XCTAssertTrue(InterfaceEditView.isValidDNSList("8.8.8.8"))
+        XCTAssertTrue(InterfaceEditView.isValidDNSList("1.1.1.1 8.8.4.4"))
+        XCTAssertTrue(InterfaceEditView.isValidDNSList("77.88.8.8 77.88.8.1 1.0.0.1"))
+
+        XCTAssertFalse(InterfaceEditView.isValidDNSList("8.8.8.8 bad_ip"))
+        XCTAssertFalse(InterfaceEditView.isValidDNSList("256.0.0.1"))
+    }
+
+    func testInterfaceEditViewBuildParamsAndValidation() {
+        let iface = NetworkInterfaceInfo(
+            name: "lan",
+            device: "br-lan",
+            isUp: true,
+            proto: "static",
+            ipAddress: "192.168.1.1",
+            netmask: "255.255.255.0",
+            gateway: "",
+            dnsServers: ["1.1.1.1"],
+            zone: "lan",
+            protection: InterfaceProtection(isSystemCore: true, canDown: false, canDelete: false)
+        )
+
+        var view = InterfaceEditView(interface: iface)
+        XCTAssertNil(view.validate())
+
+        let params = view.buildParams()
+        XCTAssertEqual(params["proto"], "static")
+        XCTAssertEqual(params["ipaddr"], "192.168.1.1")
+        XCTAssertEqual(params["netmask"], "255.255.255.0")
+        XCTAssertEqual(params["enabled"], "1")
+        XCTAssertEqual(params["zone"], "lan")
+
+        // Invalidate IP
+        view.ipaddr = "999.999.999.999"
+        XCTAssertNotNil(view.validate())
+        XCTAssertEqual(view.validate(), "Некорректный IPv4-адрес")
+
+        // PPPoE setup
+        let pppoeIface = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth0",
+            isUp: true,
+            proto: "pppoe",
+            zone: "wan",
+            protection: InterfaceProtection(isDefaultGateway: true, canDelete: false)
+        )
+        var pppoeView = InterfaceEditView(interface: pppoeIface)
+        pppoeView.proto = "pppoe"
+        pppoeView.username = "test-client@isp"
+        pppoeView.password = "secret123"
+        pppoeView.mtu = "1492"
+        XCTAssertNil(pppoeView.validate())
+
+        let pppoeParams = pppoeView.buildParams()
+        XCTAssertEqual(pppoeParams["proto"], "pppoe")
+        XCTAssertEqual(pppoeParams["username"], "test-client@isp")
+        XCTAssertEqual(pppoeParams["password"], "secret123")
+        XCTAssertEqual(pppoeParams["mtu"], "1492")
+    }
+
+    // MARK: - TunnelEditView Tests
+
+    func testTunnelEditViewCurve25519DerivationAndCopy() {
+        let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
+        let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+
+        var view = TunnelEditView(tunnel: "awg0")
+        XCTAssertNil(view.derivedPublicKey)
+        XCTAssertFalse(view.copyDerivedPublicKey())
+
+        view.privateKey = privBase64
+        XCTAssertEqual(view.derivedPublicKey, expectedPubBase64)
+        XCTAssertTrue(view.copyDerivedPublicKey())
+
+        // Test invalid base64 / length
+        view.privateKey = "invalid-base-64"
+        XCTAssertNil(view.derivedPublicKey)
+        XCTAssertFalse(view.copyDerivedPublicKey())
+    }
+
+    func testTunnelEditViewBuildConfigAndAWGParse() {
+        let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
+        let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+
+        var view = TunnelEditView(tunnel: "awg0")
+        view.address = "10.0.0.2/32"
+        view.endpoint = "198.51.100.1:51820"
+        view.privateKey = privBase64
+        view.jc = "4"
+        view.jmin = "40"
+        view.jmax = "70"
+        view.s1 = "15"
+        view.s2 = "20"
+        view.h1 = "1"
+        view.h2 = "2"
+        view.h3 = "3"
+        view.h4 = "4"
+
+        XCTAssertNil(view.validate())
+
+        let configText = view.buildConfigText()
+        XCTAssertTrue(configText.contains("[Interface]"))
+        XCTAssertTrue(configText.contains("[Peer]"))
+        XCTAssertTrue(configText.contains("PrivateKey = \(privBase64)"))
+        XCTAssertTrue(configText.contains("Address = 10.0.0.2/32"))
+        XCTAssertTrue(configText.contains("PublicKey = \(expectedPubBase64)"))
+        XCTAssertTrue(configText.contains("Endpoint = 198.51.100.1:51820"))
+        XCTAssertTrue(configText.contains("Jc = 4"))
+        XCTAssertTrue(configText.contains("AllowedIPs = 0.0.0.0/0"))
+
+        let parsed = AWGConfig.parse(configText)
+        XCTAssertTrue(parsed.isComplete)
+        XCTAssertEqual(parsed.problems, [])
+        XCTAssertEqual(parsed.address, "10.0.0.2/32")
+        XCTAssertEqual(parsed.endpoint, "198.51.100.1:51820")
+        XCTAssertTrue(parsed.hasPrivateKey)
+        XCTAssertTrue(parsed.hasPublicKey)
+    }
+
+    // MARK: - Terminology: No "VPN" in UI strings
+
+    func testNoVPNInInterfaceAndTunnelEditUIStrings() throws {
+        // Read the source of InterfaceEditView.swift and TunnelEditView.swift
+        let currentFile = URL(fileURLWithPath: #file)
+        let viewsDir = currentFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/RouterPilotKit/Views")
+
+        let interfaceEditPath = viewsDir.appendingPathComponent("InterfaceEditView.swift").path
+        let tunnelEditPath = viewsDir.appendingPathComponent("TunnelEditView.swift").path
+
+        let interfaceEditSrc = try String(contentsOfFile: interfaceEditPath, encoding: .utf8)
+        let tunnelEditSrc = try String(contentsOfFile: tunnelEditPath, encoding: .utf8)
+
+        // Find all string literals in both files
+        func extractStringLiterals(from source: String) -> [String] {
+            var literals: [String] = []
+            let regex = try! NSRegularExpression(pattern: #""([^"\\]*(\\.[^"\\]*)*)""#)
+            let nsSource = source as NSString
+            let matches = regex.matches(in: source, range: NSRange(location: 0, length: nsSource.length))
+            for m in matches {
+                let str = nsSource.substring(with: m.range(at: 1))
+                literals.append(str)
+            }
+            return literals
+        }
+
+        let interfaceLiterals = extractStringLiterals(from: interfaceEditSrc)
+        let tunnelLiterals = extractStringLiterals(from: tunnelEditSrc)
+
+        // Only technical values like zone identifier "vpn" are allowed as internal tags.
+        // Visible UI strings must not contain "VPN" or "vpn".
+        let allowedTechnicalLiterals: Set<String> = ["vpn"]
+
+        for lit in interfaceLiterals {
+            if allowedTechnicalLiterals.contains(lit) { continue }
+            XCTAssertFalse(
+                lit.localizedCaseInsensitiveContains("vpn"),
+                "InterfaceEditView contains 'VPN' in string literal: \"\(lit)\""
+            )
+        }
+
+        for lit in tunnelLiterals {
+            if allowedTechnicalLiterals.contains(lit) { continue }
+            XCTAssertFalse(
+                lit.localizedCaseInsensitiveContains("vpn"),
+                "TunnelEditView contains 'VPN' in string literal: \"\(lit)\""
+            )
+        }
+    }
+}

@@ -6,6 +6,10 @@ public struct InterfacesListView: View {
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     #endif
     @State private var expandedInterfaceID: String?
+    @State private var editingInterface: NetworkInterfaceInfo?
+    @State private var editingTunnel: String?
+    @State private var confirmingDown: NetworkInterfaceInfo?
+    @State private var confirmingDelete: NetworkInterfaceInfo?
 
     public init() {}
 
@@ -30,6 +34,46 @@ public struct InterfacesListView: View {
             if service.status == nil {
                 await service.refresh()
             }
+        }
+        .sheet(item: $editingInterface) { iface in
+            InterfaceEditView(interface: iface)
+        }
+        .sheet(isPresented: Binding(get: { editingTunnel != nil }, set: { if !$0 { editingTunnel = nil } })) {
+            if let tunnel = editingTunnel {
+                TunnelEditView(tunnel: tunnel)
+            }
+        }
+        .confirmationDialog(
+            "Остановить интерфейс \(confirmingDown?.name ?? "")?",
+            isPresented: Binding(get: { confirmingDown != nil }, set: { if !$0 { confirmingDown = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let iface = confirmingDown {
+                Button("Остановить интерфейс", role: .destructive) {
+                    Task {
+                        await service.ifaceDown(iface.name)
+                    }
+                }
+                Button("Отмена", role: .cancel) {}
+            }
+        } message: {
+            Text("Соединение через этот интерфейс будет разорвано.")
+        }
+        .confirmationDialog(
+            "Удалить интерфейс \(confirmingDelete?.name ?? "")?",
+            isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let iface = confirmingDelete {
+                Button("Удалить интерфейс", role: .destructive) {
+                    Task {
+                        await service.ifaceDelete(iface.name)
+                    }
+                }
+                Button("Отмена", role: .cancel) {}
+            }
+        } message: {
+            Text("Конфигурация интерфейса будет безвозвратно удалена.")
         }
     }
 
@@ -65,21 +109,13 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func interfaceItemView(_ iface: NetworkInterfaceInfo) -> some View {
         if iface.kind == .vpn {
-            #if os(iOS)
-            NavigationLink(value: MobileRoute.page(.tunnels)) {
-                interfaceRowContent(iface)
-            }
-            .buttonStyle(.plain)
-            .contextMenu { contextMenuItems(for: iface) }
-            #else
             Button {
-                pageRaw = Page.tunnels.rawValue
+                editingTunnel = iface.name
             } label: {
                 interfaceRowContent(iface)
             }
             .buttonStyle(.plain)
             .contextMenu { contextMenuItems(for: iface) }
-            #endif
         } else {
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -127,9 +163,9 @@ public struct InterfacesListView: View {
                 protectionBadges(for: iface)
 
                 if iface.kind == .vpn {
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "gearshape")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 } else {
                     Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                         .font(.footnote.weight(.semibold))
@@ -201,6 +237,17 @@ public struct InterfacesListView: View {
             if let zone = iface.zone, !zone.isEmpty {
                 InfoRow("Зона", zone)
             }
+
+            HStack {
+                Spacer()
+                Button {
+                    editingInterface = iface
+                } label: {
+                    Label("Редактировать интерфейс", systemImage: "pencil")
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(.top, 4)
         }
         .padding(.top, 4)
     }
@@ -232,27 +279,39 @@ public struct InterfacesListView: View {
 
     @ViewBuilder
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
-        Button("Перезапустить интерфейс", systemImage: "arrow.clockwise") {
+        Button {
             Task {
-                if iface.kind == .vpn {
-                    await service.restartTunnel(iface.name)
-                } else {
-                    await service.refresh()
-                }
+                await service.ifaceUp(iface.name)
+            }
+        } label: {
+            Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
+        }
+
+        Button {
+            confirmingDown = iface
+        } label: {
+            Label("Остановить интерфейс", systemImage: "stop.circle")
+        }
+        .disabled(!iface.protection.canDown || iface.protection.isActiveSession)
+
+        Button {
+            editingInterface = iface
+        } label: {
+            Label("Редактировать интерфейс", systemImage: "pencil")
+        }
+
+        if iface.kind == .vpn {
+            Button {
+                editingTunnel = iface.name
+            } label: {
+                Label("Редактировать туннель", systemImage: "gearshape")
             }
         }
 
-        Button("Остановить интерфейс", systemImage: "stop.circle") {
-            Task {
-                await service.refresh()
-            }
-        }
-        .disabled(iface.protection.isActiveSession || !iface.protection.canDown)
-
-        Button("Удалить интерфейс", role: .destructive) {
-            Task {
-                await service.refresh()
-            }
+        Button(role: .destructive) {
+            confirmingDelete = iface
+        } label: {
+            Label("Удалить интерфейс", systemImage: "trash")
         }
         .disabled(!iface.protection.canDelete || iface.protection.isActiveSession)
     }
