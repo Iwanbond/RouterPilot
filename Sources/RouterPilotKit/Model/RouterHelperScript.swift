@@ -884,11 +884,23 @@ tunnel_dns_candidates() {
 	_if=$1
 	valid_ifname "$_if" || return 1
 	_cands=""
+	# The router's own addresses on other interfaces (LAN etc.) never answer
+	# through the tunnel. Pinging them there would report a false failure.
+	_own=""
+	for _line in $(uci -q show network 2>/dev/null | grep '\.ipaddr='); do
+		case "$_line" in "network.${_if}.ipaddr="*) continue ;; esac
+		for _oip in $(echo "${_line#*=}" | tr -d "\"'"); do
+			_own="$_own ${_oip%%/*}"
+		done
+	done
 
 	_add_cand() {
 		_cip=$1
 		_cip=${_cip%%/*}
 		_cip=${_cip%%#*}
+		# Loopback, "this network", link-local, multicast and broadcast cannot answer via a tunnel.
+		case "$_cip" in 127.*|0.*|169.254.*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*) return 0 ;; esac
+		case " $_own " in *" $_cip "*) return 0 ;; esac
 		if valid_ipv4 "$_cip"; then
 			case " $_cands " in
 				*" $_cip "*) ;;

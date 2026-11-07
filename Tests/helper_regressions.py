@@ -915,6 +915,40 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn(('awg1', '1.1.1.1'), pairs)
         self.assertFalse(any(target in ('1.1.1.1', '9.9.9.9', '8.8.8.8') for _, target in pairs))
 
+    def test_tunnel_probe_skips_local_and_router_own_addresses(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.root/'sys-net'/'awg0').mkdir(parents=True)
+        db = json.loads((self.root/'uci.json').read_text())
+        db['network.awg0.proto'] = 'amneziawg'
+        db['network.lan.ipaddr'] = '192.168.1.1/24'
+        db['network.awg0.dns'] = '127.0.0.1 192.168.1.1 169.254.1.1 0.0.0.0 224.0.0.1 10.8.0.1'
+        (self.root/'uci.json').write_text(json.dumps(db))
+        (self.bin/'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin/'awg').chmod(0o755)
+        # Nothing answers, so every remaining candidate is tried.
+        self.env['PING_OK'] = ''
+        self.run_helper('probe')
+        targets = [args[-1] for args in self.logged_commands('ping') if '-I' in args and 'awg0' in args]
+        self.assertEqual(targets, ['10.8.0.1'])
+        self.assertIn('probe_awg0_ok=0\n', (self.root/'pilot-probe').read_text())
+
+    def test_tunnel_probe_with_only_local_addresses_reports_unknown(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.root/'sys-net'/'awg0').mkdir(parents=True)
+        db = json.loads((self.root/'uci.json').read_text())
+        db['network.awg0.proto'] = 'amneziawg'
+        db['network.lan.ipaddr'] = '192.168.1.1'
+        db['network.awg0.dns'] = '192.168.1.1 127.0.0.1'
+        (self.root/'uci.json').write_text(json.dumps(db))
+        (self.bin/'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin/'awg').chmod(0o755)
+        self.env['PING_OK'] = '192.168.1.1 127.0.0.1'
+        self.run_helper('probe')
+        text = (self.root/'pilot-probe').read_text()
+        self.assertIn('probe_awg0_ok=unknown\n', text)
+        self.assertNotIn('probe_awg0_ok=0\n', text)
+        self.assertEqual([a for a in self.logged_commands('ping') if '-I' in a and 'awg0' in a], [])
+
     def test_dns_conf_targets_used_by_probe(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=[])
         (self.router / 'dns.conf').write_text('RU_DNS="77.88.8.88"\nGLOBAL_DNS="1.0.0.1"\n')
