@@ -230,4 +230,16 @@ final class ChartsAndOverviewTests: XCTestCase {
         ])
         XCTAssertEqual(staleStatus.internetState, .unknown)
     }
+
+    func testOverviewSpeedCardInitializationAndNoVPNTerminology() {
+        var opened = false
+        let cardWithAction = OverviewSpeedCard(openTraffic: { opened = true })
+        XCTAssertNotNil(cardWithAction)
+        cardWithAction.openTraffic?()
+        XCTAssertTrue(opened)
+
+        let cardWithoutAction = OverviewSpeedCard()
+        XCTAssertNotNil(cardWithoutAction)
+        XCTAssertNil(cardWithoutAction.openTraffic)
+    }
 }

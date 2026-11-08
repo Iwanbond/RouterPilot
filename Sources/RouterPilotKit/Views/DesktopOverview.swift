@@ -12,6 +12,7 @@ struct DesktopOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode })
+                    OverviewSpeedCard(openTraffic: { page = .traffic })
                     LoadCard { page = .traffic }
                     AdaptiveStack {
                         tunnelsCard(s)
@@ -174,8 +175,6 @@ private struct RouterVPNHeroCard: View {
             .buttonStyle(.plain)
             .help("Система роутера")
             .accessibilityIdentifier("overview.router")
-
-            OverviewSpeedMini()
 
             Divider().opacity(0.35)
 

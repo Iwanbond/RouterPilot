@@ -13,6 +13,7 @@ struct MobileOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) })
+                    OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
                     tunnelsCard(s)
                     dnsCard(s)
@@ -151,7 +152,6 @@ private struct RouterVPNCard: View {
             .accessibilityIdentifier("overview.router")
 
             stats
-            OverviewSpeedMini()
 
             Button(action: openVPN) {
                 HStack(alignment: .top, spacing: 12) {
