@@ -50,14 +50,19 @@ private struct InputField: ViewModifier {
 private struct InputTraits: ViewModifier {
     let kind: FieldKind
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
-        content
+        let base = content
             .keyboardType(keyboard)
             .textInputAutocapitalization(kind == .name ? .sentences : .never)
             .autocorrectionDisabled()
-            .textContentType(contentType)
             .submitLabel(.done)
+        if let contentType {
+            base.textContentType(contentType)
+        } else {
+            base
+        }
         #else
         content
         #endif
@@ -111,20 +116,15 @@ struct SecretField: View {
     var showsToggle = true
     /// Accessibility identifier of the field; the eye gets `<id>.reveal`.
     var id: String?
-    #if os(iOS)
-    @FocusState private var focused: Bool
-    #endif
 
     var body: some View {
         #if os(iOS)
         HStack(spacing: 8) {
             field
-                .focused($focused)
                 .inputTraits(kind)
             if showsToggle { eye.foregroundStyle(.secondary) }
         }
         .fieldChrome()
-        .onTapGesture { focused = true }
         #else
         HStack {
             field.textFieldStyle(.roundedBorder)

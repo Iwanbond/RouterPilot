@@ -302,4 +302,37 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             )
         }
     }
+
+    func testSecretFieldAndAutoFillIntegrity() throws {
+        let fieldsURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RouterPilotKit/Views/Fields.swift")
+        let fieldsSrc = try String(contentsOf: fieldsURL, encoding: .utf8)
+
+        // Ensure neither InputField nor SecretField intercepts touches with onTapGesture,
+        // which prevents UIKit from receiving direct touches and suppresses native AutoFill.
+        XCTAssertFalse(
+            fieldsSrc.contains(".onTapGesture"),
+            "Fields.swift must not contain .onTapGesture which suppresses native iOS Password AutoFill"
+        )
+        XCTAssertFalse(
+            fieldsSrc.contains("@FocusState private var focused: Bool"),
+            "Fields.swift must not contain redundant @FocusState in SecretField"
+        )
+
+        let connectURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RouterPilotKit/Views/ConnectView.swift")
+        let connectSrc = try String(contentsOf: connectURL, encoding: .utf8)
+
+        // Ensure password field lock is strictly maintained when host is not verified
+        XCTAssertTrue(
+            connectSrc.contains(".disabled(hostStatus != .verified)"),
+            "ConnectView must preserve .disabled(hostStatus != .verified) lock on password field"
+        )
+    }
 }
