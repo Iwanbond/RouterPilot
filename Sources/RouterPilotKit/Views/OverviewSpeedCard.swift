@@ -7,7 +7,6 @@ import Charts
 /// so high-frequency rate updates do not invalidate parent overview views or the hero card.
 struct OverviewSpeedCard: View {
     @Environment(RouterService.self) private var service
-    @Environment(\.dynamicTypeSize) private var typeSize
     var openTraffic: (() -> Void)? = nil
 
     #if os(macOS)
@@ -53,51 +52,23 @@ struct OverviewSpeedCard: View {
 
     @ViewBuilder
     private func speedValues(last: RatePoint?) -> some View {
-        Group {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 8) {
-                    downloadItem(last)
-                    uploadItem(last)
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline) {
-                    downloadItem(last)
-                    Spacer(minLength: 16)
-                    uploadItem(last)
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("overview.speed")
-        .accessibilityLabel(last.map {
-            "Приём \(Format.mbit($0.wanDown)), отдача \(Format.mbit($0.wanUp))"
-        } ?? "Скорость ещё не измерена")
+        downloadItem(last)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("overview.speed")
+            .accessibilityLabel(last.map {
+                "Приём \(Format.mbit($0.wanDown))"
+            } ?? "Скорость ещё не измерена")
     }
 
     private func downloadItem(_ last: RatePoint?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "arrow.down")
-                .font(.callout.weight(.semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 1) {
                 Text(last.map { Format.mbit($0.wanDown) } ?? "—")
-                    .font(.callout.monospacedDigit().weight(.semibold))
+                    .font(.title2.monospacedDigit().weight(.semibold))
                 Text("Приём")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func uploadItem(_ last: RatePoint?) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "arrow.up")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(.blue)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(last.map { Format.mbit($0.wanUp) } ?? "—")
-                    .font(.callout.monospacedDigit().weight(.semibold))
-                Text("Отдача")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

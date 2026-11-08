@@ -163,11 +163,11 @@ private struct RouterVPNCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(headline).font(.subheadline.weight(.semibold))
                         Text(pathLine).font(.footnote).foregroundStyle(.secondary)
-                        pingLine
-                        exitLine
+                        pingAndExitRow
                     }
-                    Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Chevron()
+                        .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -235,16 +235,28 @@ private struct RouterVPNCard: View {
         let temp = status.tempC.map { "\($0) °C" } ?? "—"
         let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
         let online = service.onlineCountText
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                StatTile(title: "Температура", value: temp)
-                StatTile(title: "Свободно памяти", value: mem)
-                StatTile(title: "в сети", value: online)
-            }
-            VStack(spacing: 6) {
-                InfoRow("Температура", temp)
-                InfoRow("Свободно памяти", mem)
-                InfoRow("в сети", online)
+        return VStack(spacing: 6) {
+            InfoRow("Температура", temp, monospaced: true)
+            InfoRow("Свободно памяти", mem, monospaced: true)
+            InfoRow("Устройств в сети", online, monospaced: true)
+        }
+    }
+
+    @ViewBuilder private var pingAndExitRow: some View {
+        if service.modeApply != .none {
+            exitLine
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    pingLine
+                    Spacer(minLength: 8)
+                    exitLine
+                        .multilineTextAlignment(.trailing)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    pingLine
+                    exitLine
+                }
             }
         }
     }
@@ -298,21 +310,6 @@ private struct RouterVPNCard: View {
     private var tint: Color {
         if status.activePath == "direct" { return .red }
         return status.isDirect || tunnelDown ? .orange : .green
-    }
-}
-
-private struct StatTile: View {
-    let title: String
-    let value: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.callout.weight(.semibold)).monospacedDigit()
-            Text(title).font(.caption).foregroundStyle(.secondary)
-        }
-        .fixedSize()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 }
 

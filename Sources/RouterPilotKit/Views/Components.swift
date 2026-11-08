@@ -4,10 +4,12 @@ import SwiftUI
 struct InfoRow: View {
     let key: String
     let value: String
+    var monospaced: Bool = false
 
-    init(_ key: String, _ value: String) {
+    init(_ key: String, _ value: String, monospaced: Bool = false) {
         self.key = key
         self.value = value
+        self.monospaced = monospaced
     }
 
     var body: some View {
@@ -15,10 +17,18 @@ struct InfoRow: View {
             Text(key).foregroundStyle(.secondary)
             Spacer()
             // Wraps instead of truncating when a live value grows longer.
-            Text(value.isEmpty ? "—" : value).textSelection(.enabled).multilineTextAlignment(.trailing)
+            let text = Text(value.isEmpty ? "—" : value)
+                .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
+            if monospaced {
+                text.monospacedDigit()
+            } else {
+                text
+            }
         }
         .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 }
 

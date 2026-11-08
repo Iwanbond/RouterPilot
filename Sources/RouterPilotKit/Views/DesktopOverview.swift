@@ -147,27 +147,13 @@ private struct RouterVPNHeroCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Button(action: openRouter) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 20) {
-                        art.frame(width: 170, height: 96)
-                        titles
-                        Spacer(minLength: 16)
-                        stats
-                        Image(systemName: "chevron.right")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    HStack(spacing: 18) {
-                        art.frame(width: 150, height: 86)
-                        VStack(alignment: .leading, spacing: 12) {
-                            titles
-                            stats
-                        }
-                        Spacer(minLength: 8)
-                        Image(systemName: "chevron.right")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
+                HStack(spacing: 18) {
+                    art.frame(width: 150, height: 86)
+                    titles
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -175,6 +161,8 @@ private struct RouterVPNHeroCard: View {
             .buttonStyle(.plain)
             .help("Система роутера")
             .accessibilityIdentifier("overview.router")
+
+            stats
 
             Divider().opacity(0.35)
 
@@ -188,8 +176,7 @@ private struct RouterVPNHeroCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(headline).font(.headline)
                         Text(pathLine).foregroundStyle(.secondary)
-                        pingLine
-                        exitLine
+                        pingAndExitRow
                         if service.modeApply == .none {
                             Text(StatusView.pathDetail(status))
                                 .font(.caption)
@@ -198,7 +185,7 @@ private struct RouterVPNHeroCard: View {
                                 .padding(.top, 2)
                         }
                     }
-                    Spacer(minLength: 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.right")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -270,10 +257,32 @@ private struct RouterVPNHeroCard: View {
     }
 
     private var stats: some View {
-        HStack(spacing: 22) {
-            Stat(title: "Температура", value: status.tempC.map { "\($0) °C" } ?? "—")
-            Stat(title: "Свободно памяти", value: status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—")
-            Stat(title: "в сети", value: service.onlineCountText)
+        let temp = status.tempC.map { "\($0) °C" } ?? "—"
+        let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
+        let online = service.onlineCountText
+        return VStack(spacing: 6) {
+            InfoRow("Температура", temp, monospaced: true)
+            InfoRow("Свободно памяти", mem, monospaced: true)
+            InfoRow("Устройств в сети", online, monospaced: true)
+        }
+    }
+
+    @ViewBuilder private var pingAndExitRow: some View {
+        if service.modeApply != .none {
+            exitLine
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    pingLine
+                    Spacer(minLength: 8)
+                    exitLine
+                        .multilineTextAlignment(.trailing)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    pingLine
+                    exitLine
+                }
+            }
         }
     }
 
@@ -297,7 +306,7 @@ private struct RouterVPNHeroCard: View {
 
     @ViewBuilder private var exitLine: some View {
         if status.exitIP.isEmpty {
-            Text("Внешний адрес не определён").foregroundStyle(.secondary)
+            Text("Внешний адрес не определён").font(.callout).foregroundStyle(.secondary)
         } else {
             let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
             Group {
@@ -307,6 +316,7 @@ private struct RouterVPNHeroCard: View {
                     ip
                 }
             }
+            .font(.callout)
             .textSelection(.enabled)
         }
     }

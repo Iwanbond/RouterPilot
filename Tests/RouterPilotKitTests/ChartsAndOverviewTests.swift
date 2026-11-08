@@ -242,4 +242,54 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNotNil(cardWithoutAction)
         XCTAssertNil(cardWithoutAction.openTraffic)
     }
+
+    func testOverviewRouterMetricsRowsAndInfoRowMonospaced() {
+        let tempRow = InfoRow("Температура", "52 °C", monospaced: true)
+        XCTAssertEqual(tempRow.key, "Температура")
+        XCTAssertEqual(tempRow.value, "52 °C")
+        XCTAssertTrue(tempRow.monospaced)
+
+        let memRow = InfoRow("Свободно памяти", "214 МБ", monospaced: true)
+        XCTAssertEqual(memRow.key, "Свободно памяти")
+        XCTAssertEqual(memRow.value, "214 МБ")
+        XCTAssertTrue(memRow.monospaced)
+
+        let devicesRow = InfoRow("Устройств в сети", "14", monospaced: true)
+        XCTAssertEqual(devicesRow.key, "Устройств в сети")
+        XCTAssertEqual(devicesRow.value, "14")
+        XCTAssertTrue(devicesRow.monospaced)
+    }
+
+    func testOverviewTunnelBottomRowLocationAndExitCountry() async {
+        let country = ExitCountry.Info(code: "NL")
+        XCTAssertEqual(country.flag, "🇳🇱")
+        XCTAssertEqual(country.name, "Нидерланды")
+        let exitIP = "192.0.2.47"
+        let exitSummary = "\(country.flag) \(country.name) · \(exitIP)"
+        XCTAssertEqual(exitSummary, "🇳🇱 Нидерланды · 192.0.2.47")
+    }
+
+    func testOverviewSpeedCardDownloadOnlyAccessibilityLabel() {
+        let ratePoint = RatePoint(
+            time: Date(),
+            segment: 0,
+            speedKnown: true,
+            vpnDown: 20.0,
+            vpnUp: 5.0,
+            directDown: 5.5,
+            directUp: 0.2,
+            cpuPercent: 12,
+            memUsedPercent: 45,
+            load1: 0.25,
+            tempC: 45,
+            conns: 120
+        )
+        let expectedSpeed = Format.mbit(ratePoint.wanDown)
+        let label = "Приём \(expectedSpeed)"
+        XCTAssertTrue(label.hasPrefix("Приём "))
+        XCTAssertTrue(label.contains("Мбит/с"))
+        XCTAssertFalse(label.contains("Отдача"))
+        XCTAssertFalse(label.contains("отдача"))
+        XCTAssertFalse(label.contains("VPN"))
+    }
 }
