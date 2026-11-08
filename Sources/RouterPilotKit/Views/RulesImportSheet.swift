@@ -341,6 +341,7 @@ public struct RulesImportSheet: View {
     @State public var importedRules: [String] = []
     @State public var rejectedEntries: [String] = []
     @State public var hasParsed: Bool = false
+    @State private var diff: RulesDiff = .init()
 
     public init(
         directCurrent: [String],
@@ -362,8 +363,8 @@ public struct RulesImportSheet: View {
         }
     }
 
-    public var diff: RulesDiff {
-        RulesImporter.calculateDiff(
+    private func updateDiff() {
+        diff = RulesImporter.calculateDiff(
             current: currentList,
             imported: importedRules,
             rejected: rejectedEntries,
@@ -424,7 +425,7 @@ public struct RulesImportSheet: View {
             }
             .navigationTitle("Импорт правил")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -432,6 +433,12 @@ public struct RulesImportSheet: View {
                         dismiss()
                     }
                 }
+            }
+            .onChange(of: importMode) { _, _ in
+                updateDiff()
+            }
+            .onChange(of: target) { _, _ in
+                updateDiff()
             }
         }
         #if os(macOS)
@@ -658,6 +665,7 @@ public struct RulesImportSheet: View {
                     rejectedEntries = result.rejected
                     hasParsed = true
                     isLoading = false
+                    updateDiff()
                 }
             } catch {
                 await MainActor.run {
@@ -675,6 +683,7 @@ public struct RulesImportSheet: View {
             importedRules = result.valid
             rejectedEntries = result.rejected
             hasParsed = true
+            updateDiff()
         } catch {
             errorMessage = error.localizedDescription
         }

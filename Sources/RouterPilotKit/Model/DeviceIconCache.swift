@@ -11,6 +11,17 @@ import SwiftUI
 /// `URLSession`. The transfer stops past `IconImageBytes.maxCount` and never
 /// follows a redirect.
 enum DeviceIconCache {
+    private final class CachedIconBox {
+        let image: Image
+        init(_ image: Image) { self.image = image }
+    }
+
+    private static let memoryCache: NSCache<NSString, AnyObject> = {
+        let cache = NSCache<NSString, AnyObject>()
+        cache.countLimit = 200
+        return cache
+    }()
+
     private static var dir: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("RouterPilot/DeviceIcons", isDirectory: true)
@@ -23,11 +34,17 @@ enum DeviceIconCache {
     }
 
     static func cachedImage(for remote: String) -> Image? {
+        let key = remote as NSString
+        if let box = memoryCache.object(forKey: key) as? CachedIconBox {
+            return box.image
+        }
         guard let url = fileURL(for: remote),
               FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
-              IconImageBytes.isPNGOrJPEG(data) else { return nil }
-        return image(data)
+              IconImageBytes.isPNGOrJPEG(data),
+              let img = image(data) else { return nil }
+        memoryCache.setObject(CachedIconBox(img), forKey: key)
+        return img
     }
 
     static func prefetch(_ remote: String, deviceIP: String) {
@@ -40,6 +57,9 @@ enum DeviceIconCache {
             let dir = dest.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dest, options: .atomic)
+            if IconImageBytes.isPNGOrJPEG(data), let img = image(data) {
+                memoryCache.setObject(CachedIconBox(img), forKey: canonical as NSString)
+            }
         }
     }
 

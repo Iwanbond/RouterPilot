@@ -173,8 +173,9 @@ struct DeviceLimitsEditor: View {
                 Text("Окон нет — расписание не ограничивает доступ.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(Array(draft.schedule.enumerated()), id: \.offset) { i, _ in
-                scheduleCard(index: i)
+            ForEach($draft.schedule) { $window in
+                let index = draft.schedule.firstIndex(where: { $0.id == $window.wrappedValue.id }) ?? 0
+                scheduleCard(window: $window, index: index)
             }
             Button {
                 draft.schedule.append(DeviceLimits.Window(days: [1, 2, 3, 4, 5], start: 8 * 60, end: 22 * 60))
@@ -185,7 +186,7 @@ struct DeviceLimitsEditor: View {
             if !draft.schedule.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Превью").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(Array(draft.schedule.enumerated()), id: \.offset) { _, w in
+                    ForEach(draft.schedule) { w in
                         let router = ScheduleClock.toRouter(w, phone: phoneTZ, router: routerTZ)
                         Text(router.map { ScheduleClock.previewLine(phone: w, router: $0) }.joined(separator: "; "))
                             .font(.caption).foregroundStyle(.secondary)
@@ -197,23 +198,24 @@ struct DeviceLimitsEditor: View {
         .padding(.vertical, 4)
     }
 
-    private func scheduleCard(index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func scheduleCard(window: Binding<DeviceLimits.Window>, index: Int) -> some View {
+        let currentWindow = window.wrappedValue
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Окно \(index + 1)").font(.subheadline.weight(.semibold))
                 Spacer()
                 Button("Удалить", role: .destructive) {
-                    draft.schedule.remove(at: index)
+                    draft.schedule.removeAll { $0.id == currentWindow.id }
                 }
                 .font(.callout)
                 .accessibilityIdentifier("device.limits.schedule.\(index).remove")
             }
             HStack(spacing: 4) {
                 ForEach(1...7, id: \.self) { day in
-                    let on = draft.schedule[index].days.contains(day)
+                    let on = window.wrappedValue.days.contains(day)
                     Button(ScheduleClock.weekdayShort[day - 1]) {
-                        if on { draft.schedule[index].days.remove(day) }
-                        else { draft.schedule[index].days.insert(day) }
+                        if on { window.wrappedValue.days.remove(day) }
+                        else { window.wrappedValue.days.insert(day) }
                     }
                     .buttonStyle(.bordered)
                     .tint(on ? Color.accentColor : .secondary)
@@ -223,16 +225,16 @@ struct DeviceLimitsEditor: View {
             }
             HStack {
                 DatePicker("С", selection: Binding(
-                    get: { Self.date(minutes: draft.schedule[index].start) },
-                    set: { draft.schedule[index].start = Self.minutes($0) }
+                    get: { Self.date(minutes: window.wrappedValue.start) },
+                    set: { window.wrappedValue.start = Self.minutes($0) }
                 ), displayedComponents: .hourAndMinute)
                 DatePicker("до", selection: Binding(
-                    get: { Self.date(minutes: min(draft.schedule[index].end, 23 * 60 + 59)) },
-                    set: { draft.schedule[index].end = Self.minutes($0) }
+                    get: { Self.date(minutes: min(window.wrappedValue.end, 23 * 60 + 59)) },
+                    set: { window.wrappedValue.end = Self.minutes($0) }
                 ), displayedComponents: .hourAndMinute)
             }
             .font(.callout)
-            let phone = draft.schedule[index]
+            let phone = currentWindow
             let router = ScheduleClock.toRouter(phone, phone: phoneTZ, router: routerTZ)
             if phoneTZ.identifier != routerTZ.identifier {
                 Text(router.map { ScheduleClock.previewLine(phone: phone, router: $0) }.joined(separator: "; "))

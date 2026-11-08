@@ -35,17 +35,12 @@ extension View {
 
 private struct InputField: ViewModifier {
     let kind: FieldKind
-    #if os(iOS)
-    @FocusState private var focused: Bool
-    #endif
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
-            .focused($focused)
             .inputTraits(kind)
             .fieldChrome()
-            .onTapGesture { focused = true }
         #else
         content.textFieldStyle(.roundedBorder)
         #endif

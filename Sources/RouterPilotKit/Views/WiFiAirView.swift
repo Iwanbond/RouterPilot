@@ -120,7 +120,7 @@ struct ChannelLoadCard: View {
         return Chart(bars) { bar in
             BarMark(x: .value("Канал", String(bar.channel)), y: .value("Загрузка", max(bar.score, 6)))
                 .foregroundStyle(color(bar))
-                .cornerRadius(4)
+                .clipShape(.rect(cornerRadius: 4))
                 .opacity(selected == nil || selected == String(bar.channel) ? 1 : 0.45)
                 .accessibilityLabel("Канал \(bar.channel)")
                 .accessibilityValue(Self.describe(bar))

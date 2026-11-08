@@ -21,16 +21,15 @@ struct ModeView: View {
         .loadWhenConnected { await service.loadSettings() }
         .confirmationDialog(
             confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",
-            isPresented: Binding(get: { confirmMode != nil }, set: { if !$0 { confirmMode = nil } }),
+            item: $confirmMode,
             titleVisibility: .visible
-        ) {
+        ) { mode in
             Button("Включить") {
-                if let m = confirmMode { Task { await service.setMode(m) } }
-                confirmMode = nil
+                Task { await service.setMode(mode) }
             }
-            Button("Отмена", role: .cancel) { confirmMode = nil }
-        } message: {
-            Text(confirmMode?.switchWarning(service.status) ?? "")
+            Button("Отмена", role: .cancel) {}
+        } message: { mode in
+            Text(mode.switchWarning(service.status))
         }
     }
 
@@ -104,13 +103,31 @@ struct ModeView: View {
 /// Informs user when legacy force mode (awg0 / awg1) was migrated to auto mode.
 struct LegacyModeBanner: View {
     @Environment(RouterService.self) private var service
-    @State private var dismissedKey: String?
+    @AppStorage("dismissed_migration_awg0") private var dismissedAwg0 = false
+    @AppStorage("dismissed_migration_awg1") private var dismissedAwg1 = false
+    @State private var dismissedDynamic = false
+
+    private func isDismissed(for key: String) -> Bool {
+        if key == "awg0" { return dismissedAwg0 }
+        if key == "awg1" { return dismissedAwg1 }
+        return dismissedDynamic
+    }
+
+    private func dismissMigration(for key: String) {
+        if key == "awg0" {
+            dismissedAwg0 = true
+        } else if key == "awg1" {
+            dismissedAwg1 = true
+        } else {
+            UserDefaults.standard.set(true, forKey: "dismissed_migration_\(key)")
+            dismissedDynamic = true
+        }
+    }
 
     var body: some View {
         if let migratedFrom = service.status?.migratedFrom,
            !migratedFrom.isEmpty,
-           dismissedKey != migratedFrom,
-           !UserDefaults.standard.bool(forKey: "dismissed_migration_\(migratedFrom)") {
+           !isDismissed(for: migratedFrom) {
             let label = migratedFrom == "awg0" ? "основной туннель" : "запасной туннель"
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
@@ -124,8 +141,7 @@ struct LegacyModeBanner: View {
                 HStack {
                     Spacer()
                     Button("Понятно") {
-                        UserDefaults.standard.set(true, forKey: "dismissed_migration_\(migratedFrom)")
-                        dismissedKey = migratedFrom
+                        dismissMigration(for: migratedFrom)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)

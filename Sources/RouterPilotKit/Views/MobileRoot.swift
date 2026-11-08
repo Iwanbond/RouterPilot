@@ -185,7 +185,7 @@ private struct MobileScreen: ViewModifier {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable { await reload() }
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(root ? .large : .inline)
+            .toolbarTitleDisplayMode(root ? .large : .inline)
     }
 }
 

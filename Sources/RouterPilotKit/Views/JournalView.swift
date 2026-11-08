@@ -53,6 +53,15 @@ struct JournalView: View {
 
     // MARK: Router command log (from the router)
 
+    private struct LogEntry: Identifiable {
+        let id: Int
+        let text: String
+    }
+
+    private var entries: [LogEntry] {
+        lines.enumerated().map { LogEntry(id: $0.offset, text: $0.element) }
+    }
+
     private var cmdlogJournal: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Журнал выполненных команд на роутере (/tmp/pilot-cmdlog). Секретные параметры замаскированы.")
@@ -61,12 +70,12 @@ struct JournalView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            Text(line)
+                        ForEach(entries) { entry in
+                            Text(entry.text)
                                 .font(.system(.callout, design: .monospaced))
-                                .foregroundStyle(color(for: line))
+                                .foregroundStyle(color(for: entry.text))
                                 .textSelection(.enabled)
-                                .id(i)
+                                .id(entry.id)
                         }
                     }
                     .padding(.horizontal, 20).padding(.bottom, 20)

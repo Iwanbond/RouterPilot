@@ -9,85 +9,43 @@ public struct TunnelEditView: View {
 
     public let tunnel: String
 
-    @State var addressValue: String
-    @State var endpointValue: String
-    @State var privateKeyValue: String
-    @State public var privateKeyRevealed = false
-    @State var presharedKeyValue: String
-    @State public var presharedKeyRevealed = false
-    @State var peerPublicKeyValue: String
+    @State private var addressValue: String
+    @State private var endpointValue: String
+    @State private var privateKeyValue: String
+    @State private var privateKeyRevealed = false
+    @State private var presharedKeyValue: String
+    @State private var presharedKeyRevealed = false
+    @State private var peerPublicKeyValue: String
 
     // Obfuscation parameters
-    @State var jcValue: String
-    @State var jminValue: String
-    @State var jmaxValue: String
-    @State var s1Value: String
-    @State var s2Value: String
-    @State var h1Value: String
-    @State var h2Value: String
-    @State var h3Value: String
-    @State var h4Value: String
+    @State private var jcValue: String
+    @State private var jminValue: String
+    @State private var jmaxValue: String
+    @State private var s1Value: String
+    @State private var s2Value: String
+    @State private var h1Value: String
+    @State private var h2Value: String
+    @State private var h3Value: String
+    @State private var h4Value: String
 
-    @State public var copiedKey = false
-    @State public var errorMessage: String?
-    @State public var isSaving = false
+    @State private var copiedKey = false
+    @State private var errorMessage: String?
+    @State private var isSaving = false
 
-    public var address: String {
-        get { addressValue }
-        set { _addressValue = State(initialValue: newValue) }
-    }
-    public var endpoint: String {
-        get { endpointValue }
-        set { _endpointValue = State(initialValue: newValue) }
-    }
-    public var privateKey: String {
-        get { privateKeyValue }
-        set { _privateKeyValue = State(initialValue: newValue) }
-    }
-    public var presharedKey: String {
-        get { presharedKeyValue }
-        set { _presharedKeyValue = State(initialValue: newValue) }
-    }
-    public var peerPublicKey: String {
-        get { peerPublicKeyValue }
-        set { _peerPublicKeyValue = State(initialValue: newValue) }
-    }
-    public var jc: String {
-        get { jcValue }
-        set { _jcValue = State(initialValue: newValue) }
-    }
-    public var jmin: String {
-        get { jminValue }
-        set { _jminValue = State(initialValue: newValue) }
-    }
-    public var jmax: String {
-        get { jmaxValue }
-        set { _jmaxValue = State(initialValue: newValue) }
-    }
-    public var s1: String {
-        get { s1Value }
-        set { _s1Value = State(initialValue: newValue) }
-    }
-    public var s2: String {
-        get { s2Value }
-        set { _s2Value = State(initialValue: newValue) }
-    }
-    public var h1: String {
-        get { h1Value }
-        set { _h1Value = State(initialValue: newValue) }
-    }
-    public var h2: String {
-        get { h2Value }
-        set { _h2Value = State(initialValue: newValue) }
-    }
-    public var h3: String {
-        get { h3Value }
-        set { _h3Value = State(initialValue: newValue) }
-    }
-    public var h4: String {
-        get { h4Value }
-        set { _h4Value = State(initialValue: newValue) }
-    }
+    public var address: String { addressValue }
+    public var endpoint: String { endpointValue }
+    public var privateKey: String { privateKeyValue }
+    public var presharedKey: String { presharedKeyValue }
+    public var peerPublicKey: String { peerPublicKeyValue }
+    public var jc: String { jcValue }
+    public var jmin: String { jminValue }
+    public var jmax: String { jmaxValue }
+    public var s1: String { s1Value }
+    public var s2: String { s2Value }
+    public var h1: String { h1Value }
+    public var h2: String { h2Value }
+    public var h3: String { h3Value }
+    public var h4: String { h4Value }
 
     public init(
         tunnel: String,
@@ -152,7 +110,7 @@ public struct TunnelEditView: View {
             }
             .navigationTitle("Настройки туннеля \(tunnel)")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

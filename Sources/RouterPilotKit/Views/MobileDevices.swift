@@ -138,6 +138,7 @@ struct DeviceListScreen: View {
     @Environment(RouterService.self) private var service
     let group: DeviceGroup
     @State private var filter = ""
+    @State private var cachedShown: [LANDevice] = []
 
     var body: some View {
         List {
@@ -209,14 +210,28 @@ struct DeviceListScreen: View {
             }
         }
         .loadWhenConnected { await service.loadSplit() }
+        .onAppear { updateCachedShown() }
+        .onChange(of: service.devices) { _, _ in updateCachedShown() }
+        .onChange(of: filter) { _, _ in updateCachedShown() }
     }
 
     private var shown: [LANDevice] {
+        if cachedShown.isEmpty && !service.devices.isEmpty && filter.isEmpty {
+            return computeShown()
+        }
+        return cachedShown
+    }
+
+    private func computeShown() -> [LANDevice] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         return service.devices.filter { d in
             group.contains(d)
                 && (q.isEmpty || d.displayName.lowercased().contains(q) || d.ip.contains(q) || d.mac.lowercased().contains(q))
         }.byName
+    }
+
+    private func updateCachedShown() {
+        cachedShown = computeShown()
     }
 
     private var emptyTitle: String {

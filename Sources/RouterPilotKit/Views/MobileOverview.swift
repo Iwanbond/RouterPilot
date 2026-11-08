@@ -13,11 +13,7 @@ struct MobileOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) })
-                    NavigationLink(value: MobileRoute.page(.traffic)) {
-                        LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("overview.traffic")
+                    MobileLoadCard()
                     tunnelsCard(s)
                     dnsCard(s)
                     freshness
@@ -56,11 +52,6 @@ struct MobileOverview: View {
         if let note = service.linkNote {
             Text(note).font(.footnote).foregroundStyle(.orange)
         }
-    }
-
-    private var loadSummary: String {
-        guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
-        return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
     }
 
     private func tunnelsCard(_ s: RouterStatus) -> some View {
@@ -370,6 +361,23 @@ private struct Chevron: View {
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
+    }
+}
+
+private struct MobileLoadCard: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        NavigationLink(value: MobileRoute.page(.traffic)) {
+            LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("overview.traffic")
+    }
+
+    private var loadSummary: String {
+        guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
+        return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
     }
 }
 #endif

@@ -22,7 +22,7 @@ struct StatusView: View {
                     }
                     routerCard(s)
                     AdaptiveStack {
-                        nowCard
+                        NowCard(page: $page)
                         dnsCard(s)
                     }
                 }
@@ -169,19 +169,6 @@ struct StatusView: View {
         }
     }
 
-    private var nowCard: some View {
-        Card(title: "Сейчас") {
-            let last = service.rates.last
-            row("Приём", last.map { Format.mbit($0.wanDown) } ?? "—")
-            row("Отдача", last.map { Format.mbit($0.wanUp) } ?? "—")
-            row("в сети", service.onlineCountText)
-            #if os(macOS)
-            Button("Графики и потребление…") { page = .traffic }
-                .buttonStyle(.link).font(.callout)
-            #endif
-        }
-    }
-
     private func probeText(_ t: TunnelStatus) -> String {
         if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered { return "зонд ещё не обновлён" }
         return t.probeOK ? "отвечает" : "молчит"
@@ -203,5 +190,32 @@ struct StatusView: View {
             parts.append("обновлено " + d.formatted(date: .omitted, time: .standard))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+private struct NowCard: View {
+    @Environment(RouterService.self) private var service
+    @Binding var page: Page
+
+    var body: some View {
+        Card(title: "Сейчас") {
+            let last = service.rates.last
+            row("Приём", last.map { Format.mbit($0.wanDown) } ?? "—")
+            row("Отдача", last.map { Format.mbit($0.wanUp) } ?? "—")
+            row("в сети", service.onlineCountText)
+            #if os(macOS)
+            Button("Графики и потребление…") { page = .traffic }
+                .buttonStyle(.link).font(.callout)
+            #endif
+        }
+    }
+
+    private func row(_ k: String, _ v: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(k).foregroundStyle(.secondary)
+            Spacer()
+            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+        }
+        .font(.callout)
     }
 }

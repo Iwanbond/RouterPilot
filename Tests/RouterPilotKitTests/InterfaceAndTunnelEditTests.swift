@@ -93,7 +93,7 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             protection: InterfaceProtection(isSystemCore: true, canDown: false, canDelete: false)
         )
 
-        var view = InterfaceEditView(interface: iface)
+        let view = InterfaceEditView(interface: iface)
         XCTAssertNil(view.validate())
 
         let params = view.buildParams()
@@ -104,9 +104,9 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(params["zone"], "lan")
 
         // Invalidate IP
-        view.ipaddr = "999.999.999.999"
-        XCTAssertNotNil(view.validate())
-        XCTAssertEqual(view.validate(), "Некорректный IPv4-адрес")
+        let viewInvalid = InterfaceEditView(interface: iface, ipaddr: "999.999.999.999")
+        XCTAssertNotNil(viewInvalid.validate())
+        XCTAssertEqual(viewInvalid.validate(), "Некорректный IPv4-адрес")
 
         // PPPoE setup
         let pppoeIface = NetworkInterfaceInfo(
@@ -117,11 +117,13 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             zone: "wan",
             protection: InterfaceProtection(isDefaultGateway: true, canDelete: false)
         )
-        var pppoeView = InterfaceEditView(interface: pppoeIface)
-        pppoeView.proto = "pppoe"
-        pppoeView.username = "test-client@isp"
-        pppoeView.password = "secret123"
-        pppoeView.mtu = "1492"
+        let pppoeView = InterfaceEditView(
+            interface: pppoeIface,
+            proto: "pppoe",
+            username: "test-client@isp",
+            password: "secret123",
+            mtu: "1492"
+        )
         XCTAssertNil(pppoeView.validate())
 
         let pppoeParams = pppoeView.buildParams()
@@ -137,38 +139,40 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        var view = TunnelEditView(tunnel: "awg0")
-        XCTAssertNil(view.derivedPublicKey)
-        XCTAssertFalse(view.copyDerivedPublicKey())
+        let viewEmpty = TunnelEditView(tunnel: "awg0")
+        XCTAssertNil(viewEmpty.derivedPublicKey)
+        XCTAssertFalse(viewEmpty.copyDerivedPublicKey())
 
-        view.privateKey = privBase64
-        XCTAssertEqual(view.derivedPublicKey, expectedPubBase64)
-        XCTAssertTrue(view.copyDerivedPublicKey())
+        let viewValid = TunnelEditView(tunnel: "awg0", privateKey: privBase64)
+        XCTAssertEqual(viewValid.derivedPublicKey, expectedPubBase64)
+        XCTAssertTrue(viewValid.copyDerivedPublicKey())
 
         // Test invalid base64 / length
-        view.privateKey = "invalid-base-64"
-        XCTAssertNil(view.derivedPublicKey)
-        XCTAssertFalse(view.copyDerivedPublicKey())
+        let viewInvalid = TunnelEditView(tunnel: "awg0", privateKey: "invalid-base-64")
+        XCTAssertNil(viewInvalid.derivedPublicKey)
+        XCTAssertFalse(viewInvalid.copyDerivedPublicKey())
     }
 
     func testTunnelEditViewBuildConfigAndAWGParse() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let serverPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        var view = TunnelEditView(tunnel: "awg0")
-        view.address = "10.0.0.2/32"
-        view.endpoint = "198.51.100.1:51820"
-        view.privateKey = privBase64
-        view.peerPublicKey = serverPubBase64
-        view.jc = "4"
-        view.jmin = "40"
-        view.jmax = "70"
-        view.s1 = "15"
-        view.s2 = "20"
-        view.h1 = "1"
-        view.h2 = "2"
-        view.h3 = "3"
-        view.h4 = "4"
+        let view = TunnelEditView(
+            tunnel: "awg0",
+            address: "10.0.0.2/32",
+            endpoint: "198.51.100.1:51820",
+            privateKey: privBase64,
+            peerPublicKey: serverPubBase64,
+            jc: "4",
+            jmin: "40",
+            jmax: "70",
+            s1: "15",
+            s2: "20",
+            h1: "1",
+            h2: "2",
+            h3: "3",
+            h4: "4"
+        )
 
         XCTAssertNil(view.validate())
 
@@ -215,25 +219,37 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             protection: InterfaceProtection()
         )
         // zone set to "lan"
-        var viewCustomLan = InterfaceEditView(interface: lanKind)
-        viewCustomLan.zone = "lan"
+        let viewCustomLan = InterfaceEditView(interface: lanKind, zone: "lan")
         XCTAssertTrue(viewCustomLan.isLAN)
     }
 
     func testTunnelEditViewPeerPublicKeyValidation() {
-        var view = TunnelEditView(tunnel: "awg0")
-        view.address = "10.0.0.2/32"
-        view.endpoint = "198.51.100.1:51820"
-        view.privateKey = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
+        let viewEmpty = TunnelEditView(
+            tunnel: "awg0",
+            address: "10.0.0.2/32",
+            endpoint: "198.51.100.1:51820",
+            privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
+            peerPublicKey: ""
+        )
+        XCTAssertEqual(viewEmpty.validate(), "Укажите публичный ключ сервера")
 
-        view.peerPublicKey = ""
-        XCTAssertEqual(view.validate(), "Укажите публичный ключ сервера")
+        let viewInvalid = TunnelEditView(
+            tunnel: "awg0",
+            address: "10.0.0.2/32",
+            endpoint: "198.51.100.1:51820",
+            privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
+            peerPublicKey: "invalid-base64"
+        )
+        XCTAssertEqual(viewInvalid.validate(), "Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
 
-        view.peerPublicKey = "invalid-base64"
-        XCTAssertEqual(view.validate(), "Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
-
-        view.peerPublicKey = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
-        XCTAssertNil(view.validate())
+        let viewValid = TunnelEditView(
+            tunnel: "awg0",
+            address: "10.0.0.2/32",
+            endpoint: "198.51.100.1:51820",
+            privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
+            peerPublicKey: "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
+        )
+        XCTAssertNil(viewValid.validate())
     }
 
     // MARK: - Terminology: No "VPN" in UI strings

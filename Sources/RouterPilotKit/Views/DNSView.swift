@@ -71,9 +71,9 @@ private struct DNSCard: View {
             }
         }
         .onAppear { if !seeded { seed() } }
-        .onChange(of: service.dns?.ru) { _, _ in seed() }
-        .onChange(of: service.dns?.global) { _, _ in seed() }
-        .onChange(of: service.dns?.redirect53) { _, _ in seed() }
+        .onChange(of: service.dns?.ru) { _, _ in if !dirty { seed() } }
+        .onChange(of: service.dns?.global) { _, _ in if !dirty { seed() } }
+        .onChange(of: service.dns?.redirect53) { _, _ in if !dirty { seed() } }
     }
 
     private var dirty: Bool {
@@ -217,8 +217,8 @@ private struct AdblockCard: View {
             }
         }
         .onAppear(perform: seed)
-        .onChange(of: service.adblock?.enabled) { _, _ in seed() }
-        .onChange(of: service.adblock?.lists) { _, _ in seed() }
+        .onChange(of: service.adblock?.enabled) { _, _ in if !dirty { seed() } }
+        .onChange(of: service.adblock?.lists) { _, _ in if !dirty { seed() } }
     }
 
     private var trailing: String? {

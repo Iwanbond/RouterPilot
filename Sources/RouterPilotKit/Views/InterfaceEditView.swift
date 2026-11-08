@@ -9,96 +9,45 @@ public struct InterfaceEditView: View {
 
     public let interface: NetworkInterfaceInfo
 
-    @State var protoValue: String
-    @State var ipaddrValue: String
-    @State var netmaskValue: String
-    @State var gatewayValue: String
-    @State var usernameValue: String
-    @State var passwordValue: String
-    @State public var passwordRevealed = false
-    @State var mtuValue: String
-    @State var enabledValue: Bool
-    @State var dnsValue: String
-    @State var macaddrValue: String
-    @State var metricValue: String
-    @State var zoneValue: String
-    @State var mssfixValue: Bool
-    @State var dhcpEnabledValue: Bool
-    @State var dhcpStartValue: Int
-    @State var dhcpLimitValue: Int
-    @State var dhcpLeaseValue: String
+    @State private var protoValue: String
+    @State private var ipaddrValue: String
+    @State private var netmaskValue: String
+    @State private var gatewayValue: String
+    @State private var usernameValue: String
+    @State private var passwordValue: String
+    @State private var passwordRevealed = false
+    @State private var mtuValue: String
+    @State private var enabledValue: Bool
+    @State private var dnsValue: String
+    @State private var macaddrValue: String
+    @State private var metricValue: String
+    @State private var zoneValue: String
+    @State private var mssfixValue: Bool
+    @State private var dhcpEnabledValue: Bool
+    @State private var dhcpStartValue: Int
+    @State private var dhcpLimitValue: Int
+    @State private var dhcpLeaseValue: String
 
-    @State public var validationError: String?
-    @State public var isSaving = false
+    @State private var validationError: String?
+    @State private var isSaving = false
 
-    public var proto: String {
-        get { protoValue }
-        set { _protoValue = State(initialValue: newValue) }
-    }
-    public var ipaddr: String {
-        get { ipaddrValue }
-        set { _ipaddrValue = State(initialValue: newValue) }
-    }
-    public var netmask: String {
-        get { netmaskValue }
-        set { _netmaskValue = State(initialValue: newValue) }
-    }
-    public var gateway: String {
-        get { gatewayValue }
-        set { _gatewayValue = State(initialValue: newValue) }
-    }
-    public var username: String {
-        get { usernameValue }
-        set { _usernameValue = State(initialValue: newValue) }
-    }
-    public var password: String {
-        get { passwordValue }
-        set { _passwordValue = State(initialValue: newValue) }
-    }
-    public var mtu: String {
-        get { mtuValue }
-        set { _mtuValue = State(initialValue: newValue) }
-    }
-    public var enabled: Bool {
-        get { enabledValue }
-        set { _enabledValue = State(initialValue: newValue) }
-    }
-    public var dns: String {
-        get { dnsValue }
-        set { _dnsValue = State(initialValue: newValue) }
-    }
-    public var macaddr: String {
-        get { macaddrValue }
-        set { _macaddrValue = State(initialValue: newValue) }
-    }
-    public var metric: String {
-        get { metricValue }
-        set { _metricValue = State(initialValue: newValue) }
-    }
-    public var zone: String {
-        get { zoneValue }
-        set { _zoneValue = State(initialValue: newValue) }
-    }
-    public var mssfix: Bool {
-        get { mssfixValue }
-        set { _mssfixValue = State(initialValue: newValue) }
-    }
-    public var dhcpEnabled: Bool {
-        get { dhcpEnabledValue }
-        set { _dhcpEnabledValue = State(initialValue: newValue) }
-    }
-    public var dhcpStart: Int {
-        get { dhcpStartValue }
-        set { _dhcpStartValue = State(initialValue: newValue) }
-    }
-    public var dhcpLimit: Int {
-        get { dhcpLimitValue }
-        set { _dhcpLimitValue = State(initialValue: newValue) }
-    }
-    public var dhcpLease: String {
-        get { dhcpLeaseValue }
-        set { _dhcpLeaseValue = State(initialValue: newValue) }
-    }
+    public var proto: String { protoValue }
+    public var ipaddr: String { ipaddrValue }
+    public var netmask: String { netmaskValue }
+    public var gateway: String { gatewayValue }
+    public var username: String { usernameValue }
+    public var password: String { passwordValue }
+    public var mtu: String { mtuValue }
+    public var enabled: Bool { enabledValue }
+    public var dns: String { dnsValue }
+    public var macaddr: String { macaddrValue }
+    public var metric: String { metricValue }
+    public var zone: String { zoneValue }
+    public var mssfix: Bool { mssfixValue }
+    public var dhcpEnabled: Bool { dhcpEnabledValue }
+    public var dhcpStart: Int { dhcpStartValue }
+    public var dhcpLimit: Int { dhcpLimitValue }
+    public var dhcpLease: String { dhcpLeaseValue }
 
     public init(
         interface: NetworkInterfaceInfo,
@@ -173,7 +122,7 @@ public struct InterfaceEditView: View {
             }
             .navigationTitle("Настройки \(interface.name)")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

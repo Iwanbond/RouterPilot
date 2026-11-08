@@ -39,7 +39,7 @@ public struct RouterSelectionView: View {
 
                     ForEach(service.discovered) { r in
                         HStack(spacing: 8) {
-                            NavigationLink(destination: ConnectView(initialHost: r.host)) {
+                            NavigationLink(value: r.host) {
                                 HStack(spacing: 12) {
                                     Image(systemName: r.isOpenWrt ? "wifi.router.fill" : "network")
                                         .font(.title2)
@@ -71,9 +71,6 @@ public struct RouterSelectionView: View {
                                 .padding(.vertical, 6)
                                 .contentShape(Rectangle())
                             }
-                            .simultaneousGesture(TapGesture().onEnded {
-                                service.selectRouter(r.host)
-                            })
                             .buttonStyle(.plain)
 
                             Button(role: .destructive) {
@@ -100,7 +97,7 @@ public struct RouterSelectionView: View {
                             let isOpenWrt = discoveredRouter?.isOpenWrt == true
                             let isOnline = service.discovered.contains(where: { $0.host == h })
                             HStack(spacing: 8) {
-                                NavigationLink(destination: ConnectView(initialHost: h)) {
+                                NavigationLink(value: h) {
                                     HStack(spacing: 12) {
                                         Image(systemName: isOpenWrt ? "wifi.router.fill" : "network")
                                             .font(.title2)
@@ -141,9 +138,6 @@ public struct RouterSelectionView: View {
                                     .padding(.vertical, 6)
                                     .contentShape(Rectangle())
                                 }
-                                .simultaneousGesture(TapGesture().onEnded {
-                                    service.selectRouter(h)
-                                })
                                 .buttonStyle(.plain)
 
                                 Button(role: .destructive) {
@@ -172,15 +166,12 @@ public struct RouterSelectionView: View {
                         HStack(spacing: 12) {
                             TextField("192.168.1.1", text: $manualHost)
                                 .inputField(.address)
-                            NavigationLink(destination: ConnectView(initialHost: manualHost.trimmingCharacters(in: .whitespaces))) {
+                            NavigationLink(value: manualHost.trimmingCharacters(in: .whitespaces)) {
                                 Text("Выбрать")
                                     .fontWeight(.semibold)
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
-                            .simultaneousGesture(TapGesture().onEnded {
-                                service.selectRouter(manualHost.trimmingCharacters(in: .whitespaces))
-                            })
                         }
                     }
                 }
@@ -201,8 +192,11 @@ public struct RouterSelectionView: View {
         .pageBackground()
         .navigationTitle("Роутеры")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.large)
+        .toolbarTitleDisplayMode(.large)
         #endif
+        .navigationDestination(for: String.self) { host in
+            ConnectView(initialHost: host)
+        }
         .onAppear {
             if service.discovered.isEmpty && !service.isScanning {
                 Task { await service.scan() }

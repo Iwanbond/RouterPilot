@@ -111,11 +111,11 @@ private struct LoadWhenConnected: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task {
-                if service.connection == .connected { await load(); loaded = true }
-            }
-            .onChange(of: service.connection) { _, new in
-                if new == .connected, !loaded { Task { await load(); loaded = true } }
+            .task(id: service.connection) {
+                if service.connection == .connected && !loaded {
+                    await load()
+                    loaded = true
+                }
             }
     }
 }

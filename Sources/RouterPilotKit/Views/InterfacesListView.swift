@@ -7,8 +7,12 @@ public struct InterfacesListView: View {
     #endif
     @State private var expandedInterfaceID: String?
     @State private var editingInterface: NetworkInterfaceInfo?
-    @State private var editingTunnel: String?
+    @State private var editingTunnel: TunnelTarget?
     @State private var restartingIface: String?
+
+    struct TunnelTarget: Identifiable {
+        let id: String
+    }
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
 
@@ -39,41 +43,35 @@ public struct InterfacesListView: View {
         .sheet(item: $editingInterface) { iface in
             InterfaceEditView(interface: iface)
         }
-        .sheet(isPresented: Binding(get: { editingTunnel != nil }, set: { if !$0 { editingTunnel = nil } })) {
-            if let tunnel = editingTunnel {
-                TunnelEditView(tunnel: tunnel)
-            }
+        .sheet(item: $editingTunnel) { tunnel in
+            TunnelEditView(tunnel: tunnel.id)
         }
         .confirmationDialog(
-            "Остановить интерфейс \(confirmingDown?.name ?? "")?",
-            isPresented: Binding(get: { confirmingDown != nil }, set: { if !$0 { confirmingDown = nil } }),
+            confirmingDown.map { "Остановить интерфейс \($0.name)?" } ?? "",
+            item: $confirmingDown,
             titleVisibility: .visible
-        ) {
-            if let iface = confirmingDown {
-                Button("Остановить интерфейс", role: .destructive) {
-                    Task {
-                        await service.ifaceDown(iface.name)
-                    }
+        ) { iface in
+            Button("Остановить интерфейс", role: .destructive) {
+                Task {
+                    await service.ifaceDown(iface.name)
                 }
-                Button("Отмена", role: .cancel) {}
             }
-        } message: {
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
             Text("Соединение через этот интерфейс будет разорвано.")
         }
         .confirmationDialog(
-            "Удалить интерфейс \(confirmingDelete?.name ?? "")?",
-            isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
+            confirmingDelete.map { "Удалить интерфейс \($0.name)?" } ?? "",
+            item: $confirmingDelete,
             titleVisibility: .visible
-        ) {
-            if let iface = confirmingDelete {
-                Button("Удалить интерфейс", role: .destructive) {
-                    Task {
-                        await service.ifaceDelete(iface.name)
-                    }
+        ) { iface in
+            Button("Удалить интерфейс", role: .destructive) {
+                Task {
+                    await service.ifaceDelete(iface.name)
                 }
-                Button("Отмена", role: .cancel) {}
             }
-        } message: {
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
             Text("Конфигурация интерфейса будет безвозвратно удалена.")
         }
     }
@@ -95,10 +93,12 @@ public struct InterfacesListView: View {
                     Card(title: kind.title) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
-                                if index > 0 {
-                                    Divider()
+                                VStack(spacing: 12) {
+                                    if index > 0 {
+                                        Divider()
+                                    }
+                                    interfaceItemView(iface)
                                 }
-                                interfaceItemView(iface)
                             }
                         }
                     }
@@ -320,7 +320,7 @@ public struct InterfacesListView: View {
 
         if iface.kind == .vpn {
             Button {
-                editingTunnel = iface.name
+                editingTunnel = TunnelTarget(id: iface.name)
             } label: {
                 Label("Редактировать туннель", systemImage: "gearshape")
             }

@@ -114,7 +114,7 @@ struct ConfirmKeySheet: View {
 
     private var parameterCard: some View {
         VStack(spacing: 12) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(rows, id: \.0) { row in
                 HStack(alignment: .firstTextBaseline) {
                     Text(row.0)
                         .foregroundStyle(.secondary)
