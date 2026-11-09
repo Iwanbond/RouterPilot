@@ -81,6 +81,13 @@ struct DeviceNameRow: View {
         if !device.staticName.isEmpty {
             parts.append("адрес закреплён")
         }
+        if let rate = service.rate(for: device), device.online {
+            if rate.hasActiveTraffic {
+                parts.append("↓ \(rate.formattedRxRate) ↑ \(rate.formattedTxRate)")
+            } else if rate.isZeroTraffic {
+                parts.append("0 Б/с")
+            }
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
@@ -352,6 +359,7 @@ struct DeviceScreen: View {
                 header(d)
                 nameSection(d)
                 connectionSection(d)
+                trafficSection(d)
                 internetSection(d)
                 if !d.mac.isEmpty { limitsSection(d) }
                 if !d.online { forgetSection(d) }
@@ -516,6 +524,19 @@ struct DeviceScreen: View {
                 Text("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново.")
             } else if d.online, d.isWired {
                 Text("Время подключения для кабеля роутер не записывает.")
+            }
+        }
+    }
+
+    private func trafficSection(_ d: LANDevice) -> some View {
+        Section {
+            DeviceTrafficView(device: d)
+                .padding(.vertical, 2)
+        } header: {
+            Text("Трафик")
+        } footer: {
+            if d.online && !d.isWired {
+                Text("Обновляется каждые 3 секунды по данным радиомодуля Wi‑Fi.")
             }
         }
     }

@@ -28,7 +28,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list)
 			: ;;
 		*)
 			case "$CMD" in
@@ -1851,6 +1851,7 @@ stats)
 			/tx bytes:/ { tx=$3; if (mac != "") printf "%s %s %s\n", mac, rx+0, tx+0 }
 		' >> $cur
 	done
+	awk '{ printf "dev_counter=%s|%d|%d\n", $1, $2, $3 }' $cur 2>/dev/null
 	if [ -s "$prev" ] && [ -s "$cur" ]; then
 		awk '
 			NR==FNR { prx[$1]=$2+0; ptx[$1]=$3+0; next }
@@ -2304,6 +2305,108 @@ clients-json)
 		}
 		END { print "]}" }
 	'
+	;;
+
+client-rates)
+	# Per-device rx/tx traffic counters and computed rates (B/s).
+	# Safe, read-only: does not alter routing, bypass, or limits.
+	now=$(date +%s)
+	prev=/tmp/pilot-client-rates-prev
+	cur=/tmp/pilot-client-rates-cur.$$
+	: > "$cur"
+	for d in /sys/class/net/phy*-ap* /sys/class/net/wlan*; do
+		[ -d "$d" ] || continue
+		iw dev "${d##*/}" station dump 2>/dev/null | awk '
+			/^Station/ { mac=tolower($2); rx=""; tx="" }
+			/rx bytes:/ { rx=$3 }
+			/tx bytes:/ { tx=$3; if (mac != "") printf "W\t%s\t%s\t%s\n", mac, rx+0, tx+0 }
+		' >> "$cur"
+	done
+	{
+		awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null
+		awk 'NR>1 && $6=="br-lan" && $4!="00:00:00:00:00:00" { print "A\t" tolower($4) "\t" $1 }' /proc/net/arp 2>/dev/null
+		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" { print "N\t" tolower($3) "\t" $1 }'
+	} >> "$cur"
+	prev_ts=0
+	if [ -s "$prev" ]; then
+		read -r pheader < "$prev"
+		case "$pheader" in
+			"#"*) prev_ts=$(echo "$pheader" | awk '{print $2}') ;;
+		esac
+	fi
+	awk -F'\t' -v now="$now" -v prev_ts="$prev_ts" -v prev_file="$prev" '
+		BEGIN {
+			dt = (prev_ts > 0 && now > prev_ts && (now - prev_ts) <= 120) ? (now - prev_ts) : 0
+			if (prev_file != "" && dt > 0) {
+				while ((getline line < prev_file) > 0) {
+					if (line ~ /^#/) continue
+					split(line, a, "\t")
+					if (a[1] != "") {
+						prx[a[1]] = a[2] + 0
+						ptx[a[1]] = a[3] + 0
+						has_p[a[1]] = 1
+					}
+				}
+				close(prev_file)
+			}
+		}
+		function add_mac(m) {
+			if (m != "" && !(m in seen_mac)) {
+				seen_mac[m] = 1
+				mac_list[++num_mac] = m
+			}
+		}
+		$1=="W" {
+			m = $2
+			add_mac(m)
+			cur_rx[m] = $3 + 0
+			cur_tx[m] = $4 + 0
+			has_counters[m] = 1
+			next
+		}
+		$1=="L" || $1=="A" || $1=="N" {
+			m = $2
+			add_mac(m)
+			if (ip[m] == "" && $3 != "") ip[m] = $3
+			next
+		}
+		END {
+			printf "{\"timestamp\":%d,\"rates\":[", now
+			for (i = 1; i <= num_mac; i++) {
+				m = mac_list[i]
+				dev_ip = (m in ip) ? ip[m] : ""
+				if (has_counters[m]) {
+					rx_b = cur_rx[m]
+					tx_b = cur_tx[m]
+					if (dt > 0 && has_p[m]) {
+						drx = rx_b - prx[m]
+						dtx = tx_b - ptx[m]
+						if (drx < 0) drx = 0
+						if (dtx < 0) dtx = 0
+						rx_r = sprintf("%.1f", drx / dt)
+						tx_r = sprintf("%.1f", dtx / dt)
+					} else if (dt > 0) {
+						rx_r = "0.0"
+						tx_r = "0.0"
+					} else {
+						rx_r = "null"
+						tx_r = "null"
+					}
+					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":%d,\"tx_bytes\":%d,\"rx_rate\":%s,\"tx_rate\":%s}",
+						(i > 1 ? "," : ""), m, dev_ip, rx_b, tx_b, rx_r, tx_r
+				} else {
+					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":null,\"tx_bytes\":null,\"rx_rate\":null,\"tx_rate\":null}",
+						(i > 1 ? "," : ""), m, dev_ip
+				}
+			}
+			print "]}"
+		}
+	' "$cur"
+	{
+		echo "# $now"
+		awk -F'\t' '$1=="W" { printf "%s\t%s\t%s\n", $2, $3, $4 }' "$cur"
+	} > "$prev.tmp" 2>/dev/null && mv "$prev.tmp" "$prev" 2>/dev/null
+	rm -f "$cur" 2>/dev/null
 	;;
 
 set-self-model)

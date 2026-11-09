@@ -336,6 +336,17 @@ struct DesktopDevices: View {
                 }
             }
             Spacer(minLength: 6)
+            if let rate = service.rate(for: d), d.online {
+                if rate.hasActiveTraffic {
+                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if rate.isZeroTraffic {
+                    Text("0 Б/с")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
             if !d.staticName.isEmpty {
                 Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
             }
@@ -422,6 +433,7 @@ struct DesktopDeviceDetail: View {
                 header
                 nameCard
                 connectionCard
+                trafficCard
                 internetCard
                 if !d.mac.isEmpty { limitsCard }
                 if !d.online { forgetCard }
@@ -587,6 +599,12 @@ struct DesktopDeviceDetail: View {
                 Text("Время подключения для кабеля роутер не записывает.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var trafficCard: some View {
+        Card(title: "Трафик") {
+            DeviceTrafficView(device: d)
         }
     }
 

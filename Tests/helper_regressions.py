@@ -165,6 +165,14 @@ elif name=='sysupgrade':
         (root/'backup_mode.txt').write_text(oct(mode))
         tar_path.write_bytes(b'dummy-backup-archive-content')
         sys.exit(0)
+elif name=='iw':
+    if 'station' in args and 'dump' in args:
+        sta_file = root / 'iw_station_dump.txt'
+        if sta_file.exists():
+            sys.stdout.write(sta_file.read_text())
+        else:
+            print("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 2000")
+    sys.exit(0)
 '''
 
 
@@ -176,7 +184,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -1765,6 +1773,74 @@ class HelperTests(unittest.TestCase):
 
         res_health4 = self.run_helper('health')
         self.assertIn('zapret_installed=1\n', res_health4.stdout)
+
+    def test_client_rates_calculation_and_zero_traffic(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text("1700000000 aa:bb:cc:dd:ee:ff 192.168.1.50 phone *\n1700000000 11:22:33:44:55:66 192.168.1.60 wired *\n")
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 2000\n")
+
+        # First run: initial sample
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        out1 = self.run_helper('client-rates').stdout
+        data1 = json.loads(out1)
+        self.assertIn('rates', data1)
+        wifi1 = next(r for r in data1['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        wired1 = next(r for r in data1['rates'] if r['mac'] == '11:22:33:44:55:66')
+        self.assertEqual(wifi1['rx_bytes'], 1000)
+        self.assertEqual(wifi1['tx_bytes'], 2000)
+        self.assertIsNone(wifi1['rx_rate'])
+        self.assertIsNone(wired1['rx_bytes'])
+        self.assertIsNone(wired1['rx_rate'])
+
+        # Second run: dt = 2s, rx +2000, tx +4000 -> rx_rate = 1000.0, tx_rate = 2000.0
+        self.env['TEST_NOW'] = '2026-10-23T12:00:02+00:00'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 3000\n\ttx bytes: 6000\n")
+        out2 = self.run_helper('client-rates').stdout
+        data2 = json.loads(out2)
+        wifi2 = next(r for r in data2['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(wifi2['rx_rate'], 1000.0)
+        self.assertEqual(wifi2['tx_rate'], 2000.0)
+
+        # Third run: dt = 2s, no byte increase -> rx_rate = 0.0, tx_rate = 0.0
+        self.env['TEST_NOW'] = '2026-10-23T12:00:04+00:00'
+        out3 = self.run_helper('client-rates').stdout
+        data3 = json.loads(out3)
+        wifi3 = next(r for r in data3['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(wifi3['rx_rate'], 0.0)
+        self.assertEqual(wifi3['tx_rate'], 0.0)
+
+    def test_client_rates_counter_rollover_handled_safely(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 50000\n\ttx bytes: 50000\n")
+
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.run_helper('client-rates')
+
+        # Counter resets from 50000 to 500
+        self.env['TEST_NOW'] = '2026-10-23T12:00:02+00:00'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 500\n\ttx bytes: 800\n")
+        out = self.run_helper('client-rates').stdout
+        data = json.loads(out)
+        wifi = next(r for r in data['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(wifi['rx_rate'], 0.0)
+        self.assertEqual(wifi['tx_rate'], 0.0)
+
+    def test_client_rates_read_only_invariance(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        active_before = (self.root / 'active').read_text() if (self.root / 'active').exists() else None
+        force_before = (self.router / 'force').read_text() if (self.router / 'force').exists() else None
+
+        self.run_helper('client-rates')
+
+        active_after = (self.root / 'active').read_text() if (self.root / 'active').exists() else None
+        force_after = (self.router / 'force').read_text() if (self.router / 'force').exists() else None
+        self.assertEqual(active_before, active_after)
+        self.assertEqual(force_before, force_after)
 
 
 

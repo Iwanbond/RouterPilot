@@ -176,6 +176,9 @@ public final class RouterService {
     var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
     var rates: [RatePoint] = []
+    var deviceRates: [String: DeviceRate] = [:]
+    var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
+    static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
@@ -285,6 +288,7 @@ public final class RouterService {
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
+        deviceRates = [:]; deviceRateHistory = [:]
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
@@ -686,7 +690,7 @@ public final class RouterService {
     private func connectSession(with typed: String?, generation: UUID) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
-            deviceInfo = [:]; vendorHook = false
+            deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -956,8 +960,111 @@ public final class RouterService {
         if !speedKnown {
             chartSegment += 1
         }
+        updateDeviceRates(sample: s, previous: p, dt: dt)
         previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
+    }
+
+    func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval) {
+        guard dt >= 0.5, dt <= 120 else { return }
+        let now = s.time
+        let onlineDevices = devices.filter(\.online)
+        let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
+
+        for d in devices {
+            let mac = d.mac.lowercased()
+            let id = d.id
+            if !d.online {
+                if let existing = deviceRates[id], !existing.isStale {
+                    deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
+                }
+                continue
+            }
+            guard !mac.isEmpty, let cur = s.devCounters[mac] else {
+                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false)
+                deviceRates[id] = rate
+                continue
+            }
+            guard let prev = p.devCounters[mac] else {
+                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+                deviceRates[id] = rate
+                continue
+            }
+            let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
+            let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
+            let rxRate = Double(drx) / dt
+            let txRate = Double(dtx) / dt
+            let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
+            deviceRates[id] = rate
+
+            var hist = deviceRateHistory[id] ?? []
+            hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
+            if hist.count > Self.maxDeviceRatePoints {
+                hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
+            }
+            deviceRateHistory[id] = hist
+        }
+
+        for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
+            let id = "mac:\(mac)"
+            if let prev = p.devCounters[mac] {
+                let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
+                let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
+                let rxRate = Double(drx) / dt
+                let txRate = Double(dtx) / dt
+                let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
+                deviceRates[id] = rate
+
+                var hist = deviceRateHistory[id] ?? []
+                hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
+                if hist.count > Self.maxDeviceRatePoints {
+                    hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
+                }
+                deviceRateHistory[id] = hist
+            } else {
+                deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+            }
+        }
+    }
+
+    func rate(for device: LANDevice) -> DeviceRate? {
+        deviceRates[device.id] ?? (!device.mac.isEmpty ? deviceRates["mac:\(device.mac.lowercased())"] : nil)
+    }
+
+    func rateHistory(for device: LANDevice) -> [DeviceRatePoint] {
+        deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
+    }
+
+    public func loadClientRates() async {
+        do {
+            let out = try await ssh.helper("client-rates", timeout: 4, lane: "stats")
+            guard let resp = ClientRatesResponse.parse(out) else { return }
+            let now = Date(timeIntervalSince1970: resp.timestamp)
+            for entry in resp.rates {
+                let mac = entry.mac.lowercased()
+                let key = entry.ip.isEmpty ? "mac:\(mac)" : entry.ip
+                let isOnline = devices.first(where: { $0.id == key || (!mac.isEmpty && $0.mac.lowercased() == mac) })?.online ?? true
+                let rate = DeviceRate(
+                    mac: entry.mac,
+                    ip: entry.ip,
+                    rxRate: entry.rx_rate,
+                    txRate: entry.tx_rate,
+                    timestamp: now,
+                    isStale: !isOnline
+                )
+                deviceRates[key] = rate
+                if let rx = entry.rx_rate, let tx = entry.tx_rate {
+                    var hist = deviceRateHistory[key] ?? []
+                    hist.append(DeviceRatePoint(timestamp: now, rxRate: rx, txRate: tx))
+                    if hist.count > Self.maxDeviceRatePoints {
+                        hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
+                    }
+                    deviceRateHistory[key] = hist
+                }
+            }
+        } catch {
+            // Stats lane transient error handled silently
+        }
     }
 
     private func noteBusyWiFi(_ s: StatsSample) {

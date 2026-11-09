@@ -3135,4 +3135,24 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(exported.contains("No route to host"))
         XCTAssertTrue(exported.contains("=== End of Report ==="))
     }
+
+    @MainActor
+    func testRouterSwitchClearsDeviceRates() {
+        let service = RouterService()
+        let d = LANDevice(ip: "192.168.1.20", mac: "aa:bb:cc:dd:ee:20", bypass: false, blocked: false, online: true)
+        service.devices = [d]
+
+        let now = Date()
+        service.deviceRates["192.168.1.20"] = DeviceRate(mac: "aa:bb:cc:dd:ee:20", ip: "192.168.1.20", rxRate: 5000, txRate: 1000, timestamp: now)
+        service.deviceRateHistory["192.168.1.20"] = [DeviceRatePoint(timestamp: now, rxRate: 5000, txRate: 1000)]
+
+        XCTAssertNotNil(service.rate(for: d))
+        XCTAssertFalse(service.rateHistory(for: d).isEmpty)
+
+        // Switching routers / clearing data
+        service.disconnect()
+
+        XCTAssertNil(service.rate(for: d))
+        XCTAssertTrue(service.rateHistory(for: d).isEmpty)
+    }
 }
