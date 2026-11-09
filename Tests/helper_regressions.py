@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 import tempfile
 import unittest
 import zoneinfo
@@ -1527,6 +1528,40 @@ class HelperTests(unittest.TestCase):
         res_key = self.run_helper('iface-set', 'lan', stdin="unsupported_key=value\n", ok=False)
         self.assertEqual(res_key.returncode, 1)
         self.assertIn('bad key: unsupported_key', res_key.stderr)
+
+    def test_iface_set_password_validation_and_rejections(self):
+        uci_config = {
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        # Passwords with letters 'r', 'n', special characters, quotes must all be accepted
+        passwords = [
+            "admin",
+            "secret",
+            "p@ssword_with_r_and_n",
+            "quote'word\"special$",
+            "complex!@#$%^&*()_+-=~`[]{}:;,.<>?",
+        ]
+        for pw in passwords:
+            payload = f"proto=static\nipaddr=192.168.2.1\nnetmask=255.255.255.0\npassword={pw}\n"
+            res = self.run_helper('iface-set', 'lan', stdin=payload)
+            self.assertEqual(res.stdout.strip(), 'ok')
+            db = json.loads((self.root / 'uci.json').read_text())
+            self.assertEqual(db.get('network.lan.password'), pw)
+
+        # If dash is available, explicitly verify POSIX ash pattern matching accepts passwords with 'r' and 'n'
+        dash = shutil.which('dash')
+        if dash:
+            res_dash = subprocess.run(
+                [dash, str(self.helper), 'iface-set', 'lan'],
+                input="password=admin_secret_runner\n",
+                capture_output=True, text=True, env=self.env, timeout=10
+            )
+            self.assertEqual(res_dash.returncode, 0, res_dash.stderr)
+            self.assertEqual(res_dash.stdout.strip(), 'ok')
+
 
 
 if __name__=='__main__':

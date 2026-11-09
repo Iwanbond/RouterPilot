@@ -4162,8 +4162,11 @@ iface-set)
 				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_.@-]{1,64}$' || { echo "bad username" >&2; exit 1; }
 				;;
 			password)
+				_cr=$(printf '\r')
+				_lf='
+'
 				case "$_v" in
-					*[$'\r'$'\n']*) echo "bad password" >&2; exit 1 ;;
+					*"$_cr"*|*"$_lf"*) echo "bad password" >&2; exit 1 ;;
 				esac
 				;;
 			macaddr)
