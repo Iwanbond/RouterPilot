@@ -27,9 +27,13 @@ public struct InterfaceEditView: View {
     @State private var dhcpStartValue: Int
     @State private var dhcpLimitValue: Int
     @State private var dhcpLeaseValue: String
+    @State private var reqprefixValue: String
 
     @State private var validationError: String?
     @State private var isSaving = false
+
+    public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
+    public var isSupportedProto: Bool { Self.supportedProtocols.contains(protoValue) }
 
     public var proto: String { protoValue }
     public var ipaddr: String { ipaddrValue }
@@ -48,6 +52,7 @@ public struct InterfaceEditView: View {
     public var dhcpStart: Int { dhcpStartValue }
     public var dhcpLimit: Int { dhcpLimitValue }
     public var dhcpLease: String { dhcpLeaseValue }
+    public var reqprefix: String { reqprefixValue }
 
     public init(
         interface: NetworkInterfaceInfo,
@@ -67,11 +72,13 @@ public struct InterfaceEditView: View {
         dhcpEnabled: Bool? = nil,
         dhcpStart: Int? = nil,
         dhcpLimit: Int? = nil,
-        dhcpLease: String? = nil
+        dhcpLease: String? = nil,
+        reqprefix: String? = nil
     ) {
         self.interface = interface
         let rawProto = proto ?? interface.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        _protoValue = State(initialValue: ["dhcp", "static", "pppoe"].contains(rawProto) ? rawProto : "dhcp")
+        _protoValue = State(initialValue: rawProto)
+        _reqprefixValue = State(initialValue: reqprefix ?? interface.reqprefix ?? "auto")
         _ipaddrValue = State(initialValue: ipaddr ?? interface.ipAddress ?? "")
         _netmaskValue = State(initialValue: netmask ?? interface.netmask ?? "255.255.255.0")
         _gatewayValue = State(initialValue: gateway ?? interface.gateway ?? "")
@@ -146,7 +153,8 @@ public struct InterfaceEditView: View {
             await service.loadInterfaces()
             if let fresh = service.status?.interfaces.first(where: { $0.name == interface.name }), !fresh.isStale {
                 let rawProto = fresh.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if ["dhcp", "static", "pppoe"].contains(rawProto) { protoValue = rawProto }
+                protoValue = rawProto
+                if let rp = fresh.reqprefix, !rp.isEmpty { reqprefixValue = rp }
                 if let ip = fresh.ipAddress, !ip.isEmpty { ipaddrValue = ip }
                 if let mask = fresh.netmask, !mask.isEmpty { netmaskValue = mask }
                 if let gw = fresh.gateway, !gw.isEmpty { gatewayValue = gw }
@@ -194,12 +202,26 @@ public struct InterfaceEditView: View {
                         .font(.body.weight(.medium))
                 }
 
-                Picker("Протокол", selection: $protoValue) {
-                    Text("DHCP-клиент").tag("dhcp")
-                    Text("Статический IP").tag("static")
-                    Text("PPPoE").tag("pppoe")
+                if isSupportedProto {
+                    Picker("Протокол", selection: $protoValue) {
+                        Text("DHCP-клиент").tag("dhcp")
+                        Text("DHCPv6-клиент").tag("dhcpv6")
+                        Text("Статический IP").tag("static")
+                        Text("PPPoE").tag("pppoe")
+                    }
+                    .pickerStyle(.segmented)
+                } else {
+                    HStack {
+                        Text("Протокол")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(protoValue)
+                            .font(.body.weight(.medium))
+                    }
+                    Text("Протокол «\(protoValue)» не поддерживается для изменения. Параметры протокола доступны только для чтения.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(.segmented)
 
                 if proto == "static" {
                     VStack(alignment: .leading, spacing: 4) {
@@ -236,6 +258,24 @@ public struct InterfaceEditView: View {
                             id: "pppoe.password"
                         )
                     }
+                } else if proto == "dhcpv6" {
+                    HStack {
+                        Text("Запрос IPv6-префикса")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("", selection: $reqprefixValue) {
+                            Text("Автоматически (auto)").tag("auto")
+                            Text("Отключено (no)").tag("no")
+                            Text("/64").tag("64")
+                            Text("/56").tag("56")
+                            Text("/60").tag("60")
+                            Text("/48").tag("48")
+                            if !["auto", "no", "64", "56", "60", "48", ""].contains(reqprefixValue) {
+                                Text("/\(reqprefixValue)").tag(reqprefixValue)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -253,8 +293,8 @@ public struct InterfaceEditView: View {
         Card(title: "Расширенные настройки") {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("DNS-серверы (IPv4 через пробел)")
-                    TextField("77.88.8.8 1.1.1.1", text: $dnsValue)
+                    FieldLabel(proto == "dhcpv6" ? "DNS-серверы (IPv6 через пробел)" : "DNS-серверы (IPv4 через пробел)")
+                    TextField(proto == "dhcpv6" ? "2001:4860:4860::8888 2606:4700:4700::1111" : "77.88.8.8 1.1.1.1", text: $dnsValue)
                         .inputField(.address)
                 }
 
@@ -353,6 +393,11 @@ public struct InterfaceEditView: View {
             if !Self.isValidUsername(username) {
                 return "Логин PPPoE может содержать только латинские буквы, цифры и символы . _ @ -"
             }
+        } else if proto == "dhcpv6" {
+            let trimmedReqPrefix = reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedReqPrefix.isEmpty && !Self.isValidReqPrefix(trimmedReqPrefix) {
+                return "Некорректный запрос IPv6-префикса (auto, no или 1–64)"
+            }
         }
         let trimmedMac = macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedMac.isEmpty && !Self.isValidMAC(trimmedMac) {
@@ -363,8 +408,8 @@ public struct InterfaceEditView: View {
             return "Метрика должна быть в диапазоне 0–65535"
         }
         let trimmedDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedDNS.isEmpty && !Self.isValidDNSList(trimmedDNS) {
-            return "Некорректный список DNS (укажите IPv4 через пробел)"
+        if !trimmedDNS.isEmpty && !Self.isValidDNSList(trimmedDNS, isIPv6: proto == "dhcpv6") {
+            return proto == "dhcpv6" ? "Некорректный список DNS (укажите IPv6 через пробел)" : "Некорректный список DNS (укажите IPv4 через пробел)"
         }
         if isLAN && dhcpEnabled {
             if dhcpStart < 2 || dhcpStart > 254 {
@@ -392,6 +437,9 @@ public struct InterfaceEditView: View {
         } else if proto == "pppoe" {
             params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if !password.isEmpty { params["password"] = password }
+        } else if proto == "dhcpv6" {
+            let rp = reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rp.isEmpty { params["reqprefix"] = rp }
         }
 
         let trimmedDns = dns.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -479,10 +527,28 @@ public struct InterfaceEditView: View {
         return (0...65535).contains(val)
     }
 
-    public static func isValidDNSList(_ str: String) -> Bool {
+    public static func isValidIPv6(_ str: String) -> Bool {
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains(":") else { return false }
+        var sin6 = in6_addr()
+        return trimmed.withCString { inet_pton(AF_INET6, $0, &sin6) } == 1
+    }
+
+    public static func isValidReqPrefix(_ str: String) -> Bool {
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.isEmpty || trimmed == "auto" || trimmed == "no" { return true }
+        guard let num = Int(trimmed) else { return false }
+        return (1...64).contains(num)
+    }
+
+    public static func isValidDNSList(_ str: String, isIPv6: Bool = false) -> Bool {
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
         let list = trimmed.split(separator: " ").map(String.init)
-        return !list.isEmpty && list.allSatisfy { isValidIPv4($0) }
+        if isIPv6 {
+            return !list.isEmpty && list.allSatisfy { isValidIPv6($0) }
+        } else {
+            return !list.isEmpty && list.allSatisfy { isValidIPv4($0) }
+        }
     }
 }

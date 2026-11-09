@@ -970,10 +970,11 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let txBytes: UInt64?
     public let uptime: TimeInterval?
     public let protection: InterfaceProtection
+    public let reqprefix: String?
     public var isStale: Bool
     public var lastConfirmedAt: Date?
 
-    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.isUp = isUp
@@ -988,6 +989,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.txBytes = txBytes
         self.uptime = uptime
         self.protection = protection
+        self.reqprefix = reqprefix
         self.isStale = isStale
         self.lastConfirmedAt = lastConfirmedAt
     }
@@ -1008,6 +1010,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.txBytes = try? container.decodeIfPresent(UInt64.self, forKey: .txBytes)
         self.uptime = try? container.decodeIfPresent(TimeInterval.self, forKey: .uptime)
         self.protection = (try? container.decode(InterfaceProtection.self, forKey: .protection)) ?? InterfaceProtection()
+        self.reqprefix = try? container.decodeIfPresent(String.self, forKey: .reqprefix)
         self.isStale = (try? container.decodeIfPresent(Bool.self, forKey: .isStale)) ?? false
         self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
     }

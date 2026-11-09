@@ -335,4 +335,73 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             "ConnectView must preserve .disabled(hostStatus != .verified) lock on password field"
         )
     }
+
+    func testInterfaceEditViewDHCPv6RecognitionAndBuildParams() {
+        let wan6 = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth0",
+            isUp: true,
+            proto: "dhcpv6",
+            dnsServers: ["2001:4860:4860::8888", "2606:4700:4700::1111"],
+            zone: "wan",
+            protection: InterfaceProtection(canDown: true, canDelete: true),
+            reqprefix: "auto"
+        )
+
+        let view = InterfaceEditView(interface: wan6)
+        XCTAssertEqual(view.proto, "dhcpv6")
+        XCTAssertTrue(view.isSupportedProto)
+        XCTAssertEqual(view.reqprefix, "auto")
+        XCTAssertNil(view.validate())
+
+        let params = view.buildParams()
+        XCTAssertEqual(params["proto"], "dhcpv6")
+        XCTAssertEqual(params["reqprefix"], "auto")
+        XCTAssertEqual(params["dns"], "2001:4860:4860::8888 2606:4700:4700::1111")
+        XCTAssertEqual(params["enabled"], "1")
+        XCTAssertNil(params["ipaddr"])
+        XCTAssertNil(params["netmask"])
+        XCTAssertNil(params["gateway"])
+        XCTAssertNil(params["username"])
+        XCTAssertNil(params["password"])
+    }
+
+    func testInterfaceEditViewDHCPv6Validation() {
+        XCTAssertTrue(InterfaceEditView.isValidIPv6("2001:4860:4860::8888"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6("::1"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6("fe80::1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6("192.168.1.1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6("2001:::1"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6(""))
+
+        XCTAssertTrue(InterfaceEditView.isValidReqPrefix("auto"))
+        XCTAssertTrue(InterfaceEditView.isValidReqPrefix("no"))
+        XCTAssertTrue(InterfaceEditView.isValidReqPrefix("64"))
+        XCTAssertTrue(InterfaceEditView.isValidReqPrefix("56"))
+        XCTAssertFalse(InterfaceEditView.isValidReqPrefix("99"))
+        XCTAssertFalse(InterfaceEditView.isValidReqPrefix("invalid"))
+
+        XCTAssertTrue(InterfaceEditView.isValidDNSList("2001:4860:4860::8888 2606:4700:4700::1111", isIPv6: true))
+        XCTAssertFalse(InterfaceEditView.isValidDNSList("2001:4860:4860::8888 1.1.1.1", isIPv6: true))
+        XCTAssertFalse(InterfaceEditView.isValidDNSList("bad::address:::1", isIPv6: true))
+
+        let iface = NetworkInterfaceInfo(name: "wan6", proto: "dhcpv6")
+        let viewInvalidPrefix = InterfaceEditView(interface: iface, reqprefix: "99")
+        XCTAssertEqual(viewInvalidPrefix.validate(), "Некорректный запрос IPv6-префикса (auto, no или 1–64)")
+
+        let viewInvalidDNS = InterfaceEditView(interface: iface, dns: "not-an-ipv6")
+        XCTAssertEqual(viewInvalidDNS.validate(), "Некорректный список DNS (укажите IPv6 через пробел)")
+    }
+
+    func testInterfaceEditViewUnsupportedProtocolPreserved() {
+        let greIface = NetworkInterfaceInfo(name: "gre0", proto: "gre")
+        let view = InterfaceEditView(interface: greIface)
+        XCTAssertEqual(view.proto, "gre")
+        XCTAssertFalse(view.isSupportedProto)
+        let params = view.buildParams()
+        XCTAssertEqual(params["proto"], "gre")
+        XCTAssertNil(params["ipaddr"])
+        XCTAssertNil(params["netmask"])
+        XCTAssertNil(params["gateway"])
+    }
 }

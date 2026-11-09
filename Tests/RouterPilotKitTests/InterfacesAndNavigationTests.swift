@@ -44,6 +44,19 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(statusFromKV.interfaces[1].name, "br-lan")
     }
 
+    func testDHCPv6JSONParsingAndReqprefix() throws {
+        let json = """
+        [{"name":"wan6","device":"eth0","isUp":true,"proto":"dhcpv6","dnsServers":["2001:4860:4860::8888"],"zone":"wan","isVPN":false,"reqprefix":"auto","protection":{"isActiveSession":false,"isDefaultGateway":false,"isSystemCore":false,"canDown":true,"canDelete":true,"reasons":[]}}]
+        """
+        let status = RouterStatus.parse(["hostname": "OpenWrt", "interfaces_json": json])
+        XCTAssertEqual(status.interfaces.count, 1)
+        let wan6 = status.interfaces[0]
+        XCTAssertEqual(wan6.name, "wan6")
+        XCTAssertEqual(wan6.proto, "dhcpv6")
+        XCTAssertEqual(wan6.reqprefix, "auto")
+        XCTAssertEqual(wan6.dnsServers, ["2001:4860:4860::8888"])
+    }
+
     // 2. Test fallback interface generation in RouterStatus.parse when interfaces_json is absent
     func testFallbackInterfacesGeneration() {
         // Case 1: WAN device, gateway, and tunnels present
