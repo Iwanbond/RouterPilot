@@ -28,6 +28,37 @@ public struct InterfaceEditView: View {
     @State private var dhcpLimitValue: Int
     @State private var dhcpLeaseValue: String
     @State private var reqprefixValue: String
+    @State private var broadcastValue: String
+    @State private var ip6addrValue: String
+    @State private var ip6gwValue: String
+    @State private var ip6prefixValue: String
+
+    private struct Baseline: Equatable {
+        var proto: String
+        var ipaddr: String
+        var netmask: String
+        var gateway: String
+        var broadcast: String
+        var ip6addr: String
+        var ip6gw: String
+        var ip6prefix: String
+        var username: String
+        var password: String
+        var mtu: String
+        var enabled: Bool
+        var dns: String
+        var macaddr: String
+        var metric: String
+        var zone: String
+        var mssfix: Bool
+        var reqprefix: String
+        var dhcpEnabled: Bool
+        var dhcpStart: Int
+        var dhcpLimit: Int
+        var dhcpLease: String
+    }
+
+    @State private var baseline: Baseline
 
     @State private var validationError: String?
     @State private var isSaving = false
@@ -39,6 +70,10 @@ public struct InterfaceEditView: View {
     public var ipaddr: String { ipaddrValue }
     public var netmask: String { netmaskValue }
     public var gateway: String { gatewayValue }
+    public var broadcast: String { broadcastValue }
+    public var ip6addr: String { ip6addrValue }
+    public var ip6gw: String { ip6gwValue }
+    public var ip6prefix: String { ip6prefixValue }
     public var username: String { usernameValue }
     public var password: String { passwordValue }
     public var mtu: String { mtuValue }
@@ -73,15 +108,41 @@ public struct InterfaceEditView: View {
         dhcpStart: Int? = nil,
         dhcpLimit: Int? = nil,
         dhcpLease: String? = nil,
-        reqprefix: String? = nil
+        reqprefix: String? = nil,
+        broadcast: String? = nil,
+        ip6addr: String? = nil,
+        ip6gw: String? = nil,
+        ip6prefix: String? = nil
     ) {
         self.interface = interface
         let rawProto = proto ?? interface.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         _protoValue = State(initialValue: rawProto)
         _reqprefixValue = State(initialValue: reqprefix ?? interface.reqprefix ?? "auto")
-        _ipaddrValue = State(initialValue: ipaddr ?? interface.ipAddress ?? "")
-        _netmaskValue = State(initialValue: netmask ?? interface.netmask ?? "255.255.255.0")
+
+        let rawIP = (ipaddr ?? interface.ipAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var initialIP = rawIP
+        var initialNetmask = netmask ?? interface.netmask ?? "255.255.255.0"
+        if rawIP.contains("/") {
+            let parts = rawIP.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                initialIP = parts[0]
+                if netmask == nil && interface.netmask == nil {
+                    if Self.isValidIPv4(parts[1]) {
+                        initialNetmask = parts[1]
+                    } else if let prefix = Int(parts[1]), let calc = Self.cidrToNetmask(prefix) {
+                        initialNetmask = calc
+                    }
+                }
+            }
+        }
+        _ipaddrValue = State(initialValue: initialIP)
+        _netmaskValue = State(initialValue: initialNetmask)
         _gatewayValue = State(initialValue: gateway ?? interface.gateway ?? "")
+        _broadcastValue = State(initialValue: broadcast ?? interface.broadcast ?? "")
+        _ip6addrValue = State(initialValue: ip6addr ?? interface.ip6Address ?? "")
+        _ip6gwValue = State(initialValue: ip6gw ?? interface.ip6Gateway ?? "")
+        _ip6prefixValue = State(initialValue: ip6prefix ?? interface.ip6Prefix ?? "")
+
         _usernameValue = State(initialValue: username ?? "")
         _passwordValue = State(initialValue: password ?? "")
         _mtuValue = State(initialValue: mtu ?? (interface.kind == .vpn ? "1280" : "1500"))
@@ -95,6 +156,50 @@ public struct InterfaceEditView: View {
         _dhcpStartValue = State(initialValue: dhcpStart ?? 100)
         _dhcpLimitValue = State(initialValue: dhcpLimit ?? 150)
         _dhcpLeaseValue = State(initialValue: dhcpLease ?? "12h")
+
+        // Baseline reflects the original interface state before user edits
+        let ifaceRawProto = interface.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ifaceRawIP = (interface.ipAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var ifaceIP = ifaceRawIP
+        var ifaceNetmask = interface.netmask ?? "255.255.255.0"
+        if ifaceRawIP.contains("/") {
+            let parts = ifaceRawIP.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                ifaceIP = parts[0]
+                if interface.netmask == nil {
+                    if Self.isValidIPv4(parts[1]) {
+                        ifaceNetmask = parts[1]
+                    } else if let prefix = Int(parts[1]), let calc = Self.cidrToNetmask(prefix) {
+                        ifaceNetmask = calc
+                    }
+                }
+            }
+        }
+
+        _baseline = State(initialValue: Baseline(
+            proto: ifaceRawProto,
+            ipaddr: ifaceIP,
+            netmask: ifaceNetmask,
+            gateway: interface.gateway ?? "",
+            broadcast: interface.broadcast ?? "",
+            ip6addr: interface.ip6Address ?? "",
+            ip6gw: interface.ip6Gateway ?? "",
+            ip6prefix: interface.ip6Prefix ?? "",
+            username: "",
+            password: "",
+            mtu: interface.kind == .vpn ? "1280" : "1500",
+            enabled: interface.isUp,
+            dns: interface.dnsServers.joined(separator: " "),
+            macaddr: "",
+            metric: "",
+            zone: interface.zone ?? "",
+            mssfix: false,
+            reqprefix: interface.reqprefix ?? "auto",
+            dhcpEnabled: true,
+            dhcpStart: 100,
+            dhcpLimit: 150,
+            dhcpLease: "12h"
+        ))
     }
 
     public var isLAN: Bool {
@@ -119,6 +224,9 @@ public struct InterfaceEditView: View {
 
                     generalSection
                     advancedSection
+                    if proto != "dhcpv6" {
+                        ipv6Section
+                    }
                     firewallSection
 
                     if isLAN {
@@ -155,15 +263,44 @@ public struct InterfaceEditView: View {
                 let rawProto = fresh.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 protoValue = rawProto
                 if let rp = fresh.reqprefix, !rp.isEmpty { reqprefixValue = rp }
-                if let ip = fresh.ipAddress, !ip.isEmpty { ipaddrValue = ip }
+                if let ip = fresh.ipAddress, !ip.isEmpty {
+                    if ip.contains("/") {
+                        let parts = ip.split(separator: "/", maxSplits: 1).map(String.init)
+                        ipaddrValue = parts[0]
+                        if (fresh.netmask == nil || fresh.netmask?.isEmpty == true), parts.count > 1, let pfx = Int(parts[1]), let calc = Self.cidrToNetmask(pfx) {
+                            netmaskValue = calc
+                        }
+                    } else {
+                        ipaddrValue = ip
+                    }
+                }
                 if let mask = fresh.netmask, !mask.isEmpty { netmaskValue = mask }
                 if let gw = fresh.gateway, !gw.isEmpty { gatewayValue = gw }
+                if let bcast = fresh.broadcast, !bcast.isEmpty { broadcastValue = bcast }
+                if let ip6 = fresh.ip6Address, !ip6.isEmpty { ip6addrValue = ip6 }
+                if let ip6g = fresh.ip6Gateway, !ip6g.isEmpty { ip6gwValue = ip6g }
+                if let ip6p = fresh.ip6Prefix, !ip6p.isEmpty { ip6prefixValue = ip6p }
                 enabledValue = fresh.isUp
                 if !fresh.dnsServers.isEmpty { dnsValue = fresh.dnsServers.joined(separator: " ") }
                 if let z = fresh.zone, !z.isEmpty { zoneValue = z }
+
+                // Synchronize baseline with fresh router values
+                baseline.proto = protoValue
+                baseline.ipaddr = ipaddrValue
+                baseline.netmask = netmaskValue
+                baseline.gateway = gatewayValue
+                baseline.broadcast = broadcastValue
+                baseline.ip6addr = ip6addrValue
+                baseline.ip6gw = ip6gwValue
+                baseline.ip6prefix = ip6prefixValue
+                baseline.enabled = enabledValue
+                baseline.dns = dnsValue
+                baseline.zone = zoneValue
+                baseline.reqprefix = reqprefixValue
             }
             if passwordValue.isEmpty, let saved = service.interfacePassword(interface: interface.name) {
                 passwordValue = saved
+                baseline.password = saved
             }
             if let s = service.settings {
                 seedDHCP(from: s)
@@ -184,9 +321,18 @@ public struct InterfaceEditView: View {
     }
 
     private func seedDHCP(from s: RouterSettings) {
-        if let st = Int(s.dhcpStart), st >= 2, st <= 254 { dhcpStartValue = st }
-        if let lm = Int(s.dhcpLimit), lm >= 1 { dhcpLimitValue = lm }
-        if !s.dhcpLease.isEmpty { dhcpLeaseValue = s.dhcpLease }
+        if let st = Int(s.dhcpStart), st >= 2, st <= 254 {
+            dhcpStartValue = st
+            baseline.dhcpStart = st
+        }
+        if let lm = Int(s.dhcpLimit), lm >= 1 {
+            dhcpLimitValue = lm
+            baseline.dhcpLimit = lm
+        }
+        if !s.dhcpLease.isEmpty {
+            dhcpLeaseValue = s.dhcpLease
+            baseline.dhcpLease = s.dhcpLease
+        }
     }
 
     // MARK: - Sections
@@ -298,6 +444,14 @@ public struct InterfaceEditView: View {
                         .inputField(.address)
                 }
 
+                if proto != "dhcpv6" {
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel("Широковещательный адрес (Broadcast)")
+                        TextField("Автоматически", text: $broadcastValue)
+                            .inputField(.address)
+                    }
+                }
+
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel("Клонирование MAC-адреса")
                     TextField("AA:BB:CC:DD:EE:FF", text: $macaddrValue)
@@ -307,6 +461,30 @@ public struct InterfaceEditView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel("Метрика шлюза (0–65535)")
                     TextField("10", text: $metricValue)
+                        .inputField(.address)
+                }
+            }
+        }
+    }
+
+    private var ipv6Section: some View {
+        Card(title: "Статический IPv6") {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel("IPv6-адрес (с префиксом)")
+                    TextField("2001:db8::1/64", text: $ip6addrValue)
+                        .inputField(.address)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel("IPv6-шлюз")
+                    TextField("2001:db8::ffff", text: $ip6gwValue)
+                        .inputField(.address)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel("Пользовательский IPv6-префикс")
+                    TextField("2001:db8:1::/48", text: $ip6prefixValue)
                         .inputField(.address)
                 }
             }
@@ -399,6 +577,22 @@ public struct InterfaceEditView: View {
                 return "Некорректный запрос IPv6-префикса (auto, no или 1–64)"
             }
         }
+        let trimmedBcast = broadcast.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBcast.isEmpty && !Self.isValidBroadcast(trimmedBcast) {
+            return "Некорректный широковещательный адрес (IPv4)"
+        }
+        let trimmedIP6 = ip6addr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedIP6.isEmpty && !Self.isValidIPv6CIDR(trimmedIP6) {
+            return "Некорректный статический IPv6-адрес"
+        }
+        let trimmedIP6GW = ip6gw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedIP6GW.isEmpty && !Self.isValidIPv6(trimmedIP6GW) {
+            return "Некорректный IPv6-шлюз"
+        }
+        let trimmedIP6Prefix = ip6prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedIP6Prefix.isEmpty && !Self.isValidIPv6Prefix(trimmedIP6Prefix) {
+            return "Некорректный пользовательский IPv6-префикс"
+        }
         let trimmedMac = macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedMac.isEmpty && !Self.isValidMAC(trimmedMac) {
             return "Некорректный MAC-адрес (формат: AA:BB:CC:DD:EE:FF)"
@@ -422,7 +616,133 @@ public struct InterfaceEditView: View {
         return nil
     }
 
-    public func buildParams() -> [String: String] {
+    public var hasChanges: Bool {
+        protoValue != baseline.proto ||
+        enabledValue != baseline.enabled ||
+        mtuValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.mtu ||
+        ipaddrValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.ipaddr ||
+        netmaskValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.netmask ||
+        gatewayValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.gateway ||
+        broadcastValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.broadcast ||
+        ip6addrValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.ip6addr ||
+        ip6gwValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.ip6gw ||
+        ip6prefixValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.ip6prefix ||
+        usernameValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.username ||
+        passwordValue != baseline.password ||
+        dnsValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.dns ||
+        macaddrValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.macaddr ||
+        metricValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.metric ||
+        zoneValue != baseline.zone ||
+        mssfixValue != baseline.mssfix ||
+        reqprefixValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.reqprefix ||
+        (isLAN && hasDHCPChanges)
+    }
+
+    public var hasDHCPChanges: Bool {
+        dhcpEnabledValue != baseline.dhcpEnabled ||
+        dhcpStartValue != baseline.dhcpStart ||
+        dhcpLimitValue != baseline.dhcpLimit ||
+        dhcpLeaseValue != baseline.dhcpLease
+    }
+
+    public func buildChangedParams() -> [String: String] {
+        var params: [String: String] = [:]
+
+        if protoValue != baseline.proto {
+            params["proto"] = protoValue
+        }
+
+        if enabledValue != baseline.enabled {
+            params["enabled"] = enabledValue ? "1" : "0"
+        }
+
+        let trimmedMtu = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedMtu != baseline.mtu {
+            params["mtu"] = trimmedMtu
+        }
+
+        if proto == "static" {
+            let curIP = ipaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curIP != baseline.ipaddr {
+                params["ipaddr"] = curIP
+            }
+
+            let curMask = netmask.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curMask != baseline.netmask {
+                params["netmask"] = curMask
+            }
+
+            let curGW = gateway.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curGW != baseline.gateway {
+                params["gateway"] = curGW
+            }
+
+            let curBcast = broadcast.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curBcast != baseline.broadcast {
+                params["broadcast"] = curBcast
+            }
+        } else if proto == "pppoe" {
+            let curUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curUser != baseline.username {
+                params["username"] = curUser
+            }
+            if !password.isEmpty && password != baseline.password {
+                params["password"] = password
+            }
+        } else if proto == "dhcpv6" {
+            let curRP = reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if protoValue != baseline.proto || curRP != baseline.reqprefix {
+                params["reqprefix"] = curRP
+            }
+        }
+
+        if proto != "dhcpv6" {
+            let curIP6 = ip6addr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curIP6 != baseline.ip6addr {
+                params["ip6addr"] = curIP6
+            }
+
+            let curIP6GW = ip6gw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curIP6GW != baseline.ip6gw {
+                params["ip6gw"] = curIP6GW
+            }
+
+            let curIP6Prefix = ip6prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if curIP6Prefix != baseline.ip6prefix {
+                params["ip6prefix"] = curIP6Prefix
+            }
+        }
+
+        let curDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
+        if curDNS != baseline.dns {
+            params["dns"] = curDNS
+        }
+
+        let curMac = macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if curMac != baseline.macaddr {
+            params["macaddr"] = curMac
+        }
+
+        let curMetric = metric.trimmingCharacters(in: .whitespacesAndNewlines)
+        if curMetric != baseline.metric {
+            params["metric"] = curMetric
+        }
+
+        if zoneValue != baseline.zone {
+            params["zone"] = zoneValue
+        }
+
+        if mssfixValue != baseline.mssfix {
+            params["mssfix"] = mssfixValue ? "1" : "0"
+        }
+
+        return params
+    }
+
+    public func buildParams(onlyChanges: Bool = false) -> [String: String] {
+        if onlyChanges {
+            return buildChangedParams()
+        }
         var params: [String: String] = [:]
         params["proto"] = proto
         params["enabled"] = enabled ? "1" : "0"
@@ -434,12 +754,23 @@ public struct InterfaceEditView: View {
             params["netmask"] = netmask.trimmingCharacters(in: .whitespacesAndNewlines)
             let gw = gateway.trimmingCharacters(in: .whitespacesAndNewlines)
             if !gw.isEmpty { params["gateway"] = gw }
+            let bcast = broadcast.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !bcast.isEmpty { params["broadcast"] = bcast }
         } else if proto == "pppoe" {
             params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if !password.isEmpty { params["password"] = password }
         } else if proto == "dhcpv6" {
             let rp = reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
             if !rp.isEmpty { params["reqprefix"] = rp }
+        }
+
+        if proto != "dhcpv6" {
+            let ip6 = ip6addr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ip6.isEmpty { params["ip6addr"] = ip6 }
+            let ip6g = ip6gw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ip6g.isEmpty { params["ip6gw"] = ip6g }
+            let ip6p = ip6prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !ip6p.isEmpty { params["ip6prefix"] = ip6p }
         }
 
         let trimmedDns = dns.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -463,6 +794,13 @@ public struct InterfaceEditView: View {
             return
         }
         validationError = nil
+
+        // If no changes were made, dismiss without mutating the router
+        if !hasChanges {
+            dismiss()
+            return
+        }
+
         isSaving = true
 
         // Applying changes re-reads fresh data from the router; writing from cached data is prohibited
@@ -473,10 +811,10 @@ public struct InterfaceEditView: View {
             return
         }
 
-        let params = buildParams()
-        let ok = await service.ifaceSet(interface.name, params: params)
+        let changedParams = buildChangedParams()
+        let ok = changedParams.isEmpty ? true : await service.ifaceSet(interface.name, params: changedParams)
         if ok {
-            if isLAN && dhcpEnabled {
+            if isLAN && dhcpEnabled && hasDHCPChanges {
                 await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
             }
             isSaving = false
@@ -550,5 +888,47 @@ public struct InterfaceEditView: View {
         } else {
             return !list.isEmpty && list.allSatisfy { isValidIPv4($0) }
         }
+    }
+
+    public static func isValidBroadcast(_ str: String) -> Bool {
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        return isValidIPv4(trimmed)
+    }
+
+    public static func isValidIPv6CIDR(_ str: String) -> Bool {
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let pfx = Int(parts[1]), (1...128).contains(pfx) else {
+                return false
+            }
+            return isValidIPv6(parts[0])
+        }
+        return isValidIPv6(trimmed)
+    }
+
+    public static func isValidIPv6Prefix(_ str: String) -> Bool {
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2, let pfx = Int(parts[1]), (1...128).contains(pfx) else {
+                return false
+            }
+            return isValidIPv6(parts[0])
+        }
+        return isValidIPv6(trimmed)
+    }
+
+    public static func cidrToNetmask(_ prefix: Int) -> String? {
+        guard (0...32).contains(prefix) else { return nil }
+        let mask: UInt32 = prefix == 0 ? 0 : (~UInt32(0) << (32 - prefix))
+        let o1 = (mask >> 24) & 0xff
+        let o2 = (mask >> 16) & 0xff
+        let o3 = (mask >> 8) & 0xff
+        let o4 = mask & 0xff
+        return "\(o1).\(o2).\(o3).\(o4)"
     }
 }

@@ -3933,8 +3933,36 @@ iface-list)
 		_ip=$(uci -q get "network.$_name.ipaddr" 2>/dev/null)
 		_mask=$(uci -q get "network.$_name.netmask" 2>/dev/null)
 		_gw=$(uci -q get "network.$_name.gateway" 2>/dev/null)
+		_bcast=$(uci -q get "network.$_name.broadcast" 2>/dev/null)
 		_dns_list=$(uci -q get "network.$_name.dns" 2>/dev/null)
 		_reqprefix=$(uci -q get "network.$_name.reqprefix" 2>/dev/null)
+		_ip6addr=$(uci -q get "network.$_name.ip6addr" 2>/dev/null)
+		_ip6gw=$(uci -q get "network.$_name.ip6gw" 2>/dev/null)
+		_ip6prefix=$(uci -q get "network.$_name.ip6prefix" 2>/dev/null)
+
+		if [ -n "$_ip" ]; then
+			_first_ip="${_ip%% *}"
+			case "$_first_ip" in
+				*/*)
+					_ip_part="${_first_ip%%/*}"
+					_mask_part="${_first_ip#*/}"
+					if valid_ipv4 "$_ip_part"; then
+						_ip="$_ip_part"
+						if [ -z "$_mask" ]; then
+							if valid_ipv4 "$_mask_part"; then
+								_mask="$_mask_part"
+							else
+								_calc_mask=$(cidr_to_netmask "$_mask_part")
+								[ -n "$_calc_mask" ] && _mask="$_calc_mask"
+							fi
+						fi
+					fi
+					;;
+				*)
+					valid_ipv4 "$_first_ip" && _ip="$_first_ip"
+					;;
+			esac
+		fi
 		_uptime="null"
 		_is_up="true"
 
@@ -3963,6 +3991,18 @@ iface-list)
 				_stat_gw=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"nexthop"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
 				valid_ipv4 "$_stat_gw" && _gw="$_stat_gw"
 			fi
+			if [ -z "$_bcast" ]; then
+				_stat_bcast=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"broadcast"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1)
+				valid_ipv4 "$_stat_bcast" && _bcast="$_stat_bcast"
+			fi
+			if [ -z "$_ip6addr" ]; then
+				_stat_ip6=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"address"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F:]*\)".*/\1/p' | head -n1)
+				valid_ipv6 "$_stat_ip6" && _ip6addr="$_stat_ip6"
+			fi
+			if [ -z "$_ip6gw" ]; then
+				_stat_ip6gw=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"nexthop6"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F:]*\)".*/\1/p' | head -n1)
+				valid_ipv6 "$_stat_ip6gw" && _ip6gw="$_stat_ip6gw"
+			fi
 			if [ -z "$_dns_list" ]; then
 				_stat_dns=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"dns-server"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ,' | xargs)
 				[ -n "$_stat_dns" ] && _dns_list="$_stat_dns"
@@ -3982,6 +4022,15 @@ iface-list)
 		valid_ipv4 "$_ip" || _ip=""
 		valid_ipv4 "$_mask" || _mask=""
 		valid_ipv4 "$_gw" || _gw=""
+		valid_ipv4 "$_bcast" || _bcast=""
+
+		_ip6_clean="${_ip6addr%%/*}"
+		valid_ipv6 "$_ip6_clean" || _ip6addr=""
+
+		valid_ipv6 "$_ip6gw" || _ip6gw=""
+
+		_ip6p_clean="${_ip6prefix%%/*}"
+		valid_ipv6 "$_ip6p_clean" || _ip6prefix=""
 
 		if [ -z "$_gw" ] && [ -n "$_def_dev" ] && { [ "$_name" = "$_def_dev" ] || [ "$_dev" = "$_def_dev" ]; }; then
 			_rt_gw=$( (ip route show 2>/dev/null) | awk '$1=="default"{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}')
@@ -4077,14 +4126,18 @@ iface-list)
 		[ -n "$_ip" ] && _ip_json="\"$_ip\"" || _ip_json="null"
 		[ -n "$_mask" ] && _mask_json="\"$_mask\"" || _mask_json="null"
 		[ -n "$_gw" ] && _gw_json="\"$_gw\"" || _gw_json="null"
+		[ -n "$_bcast" ] && _bcast_json="\"$_bcast\"" || _bcast_json="null"
 		[ -n "$_zone" ] && _zone_json="\"$_zone\"" || _zone_json="null"
 		[ -n "$_reqprefix" ] && _reqprefix_json="\"$_reqprefix\"" || _reqprefix_json="null"
+		[ -n "$_ip6addr" ] && _ip6addr_json="\"$_ip6addr\"" || _ip6addr_json="null"
+		[ -n "$_ip6gw" ] && _ip6gw_json="\"$_ip6gw\"" || _ip6gw_json="null"
+		[ -n "$_ip6prefix" ] && _ip6prefix_json="\"$_ip6prefix\"" || _ip6prefix_json="null"
 
 		[ "$_first_iface" -eq 0 ] && printf ','
 		_first_iface=0
 
-		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
-			"$_name" "$_dev_json" "$_is_up" "$_proto" "$_ip_json" "$_mask_json" "$_gw_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" \
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name" "$_dev_json" "$_is_up" "$_proto" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" \
 			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
 	done
 	printf ']\n'
@@ -4177,8 +4230,14 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|ipaddr|netmask|gateway|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix) ;;
+			proto|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
+		esac
+
+		case "$_k" in
+			ip6Address) _k="ip6addr" ;;
+			ip6Gateway) _k="ip6gw" ;;
+			ip6Prefix) _k="ip6prefix" ;;
 		esac
 
 		case "$_k" in
@@ -4193,12 +4252,65 @@ iface-set)
 						;;
 				esac
 				;;
-			ipaddr|netmask)
-				valid_ipv4 "$_v" || { echo "bad $_k: $_v" >&2; exit 1; }
+			ipaddr)
+				if [ -n "$_v" ]; then
+					_ip_clean="${_v%%/*}"
+					valid_ipv4 "$_ip_clean" || { echo "bad ipaddr: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip_clean" ]; then
+						_mask_clean="${_v#*/}"
+						if ! valid_ipv4 "$_mask_clean"; then
+							case "$_mask_clean" in ""|*[!0-9]*) echo "bad ipaddr mask: $_v" >&2; exit 1 ;; esac
+							if [ "$_mask_clean" -lt 1 ] 2>/dev/null || [ "$_mask_clean" -gt 32 ] 2>/dev/null; then
+								echo "bad ipaddr mask: $_v" >&2; exit 1
+							fi
+						fi
+					fi
+				fi
+				;;
+			netmask)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad netmask: $_v" >&2; exit 1; }
+				fi
 				;;
 			gateway)
 				if [ -n "$_v" ]; then
 					valid_ipv4 "$_v" || { echo "bad gateway: $_v" >&2; exit 1; }
+				fi
+				;;
+			broadcast)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad broadcast: $_v" >&2; exit 1; }
+				fi
+				;;
+			ip6addr)
+				if [ -n "$_v" ]; then
+					_ip6_clean="${_v%%/*}"
+					valid_ipv6 "$_ip6_clean" || { echo "bad ip6addr: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip6_clean" ]; then
+						_p_clean="${_v#*/}"
+						case "$_p_clean" in ""|*[!0-9]*) echo "bad ip6addr prefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_p_clean" -lt 1 ] 2>/dev/null || [ "$_p_clean" -gt 128 ] 2>/dev/null; then
+							echo "bad ip6addr prefix: $_v" >&2; exit 1
+						fi
+					fi
+				fi
+				;;
+			ip6gw)
+				if [ -n "$_v" ]; then
+					valid_ipv6 "$_v" || { echo "bad ip6gw: $_v" >&2; exit 1; }
+				fi
+				;;
+			ip6prefix)
+				if [ -n "$_v" ]; then
+					_ip6p_clean="${_v%%/*}"
+					valid_ipv6 "$_ip6p_clean" || { echo "bad ip6prefix: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip6p_clean" ]; then
+						_p_clean="${_v#*/}"
+						case "$_p_clean" in ""|*[!0-9]*) echo "bad ip6prefix prefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_p_clean" -lt 1 ] 2>/dev/null || [ "$_p_clean" -gt 128 ] 2>/dev/null; then
+							echo "bad ip6prefix prefix: $_v" >&2; exit 1
+						fi
+					fi
 				fi
 				;;
 			metric)
@@ -4285,16 +4397,67 @@ iface-set)
 				uci -q set "network.$_name.proto=$_v"
 				;;
 			ipaddr)
-				uci -q set "network.$_name.ipaddr=$_v"
+				if [ -n "$_v" ]; then
+					case "$_v" in
+						*/*)
+							_ip_clean="${_v%%/*}"
+							_mask_clean="${_v#*/}"
+							uci -q set "network.$_name.ipaddr=$_v"
+							if ! valid_ipv4 "$_mask_clean"; then
+								_calc_mask=$(cidr_to_netmask "$_mask_clean")
+								[ -n "$_calc_mask" ] && uci -q set "network.$_name.netmask=$_calc_mask"
+							else
+								uci -q set "network.$_name.netmask=$_mask_clean"
+							fi
+							;;
+						*)
+							uci -q set "network.$_name.ipaddr=$_v"
+							;;
+					esac
+				else
+					uci -q delete "network.$_name.ipaddr"
+				fi
 				;;
 			netmask)
-				uci -q set "network.$_name.netmask=$_v"
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.netmask=$_v"
+				else
+					uci -q delete "network.$_name.netmask"
+				fi
 				;;
 			gateway)
 				if [ -n "$_v" ]; then
 					uci -q set "network.$_name.gateway=$_v"
 				else
 					uci -q delete "network.$_name.gateway"
+				fi
+				;;
+			broadcast)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.broadcast=$_v"
+				else
+					uci -q delete "network.$_name.broadcast"
+				fi
+				;;
+			ip6addr)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6addr=$_v"
+				else
+					uci -q delete "network.$_name.ip6addr"
+				fi
+				;;
+			ip6gw)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6gw=$_v"
+				else
+					uci -q delete "network.$_name.ip6gw"
+				fi
+				;;
+			ip6prefix)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6prefix=$_v"
+				else
+					uci -q delete "network.$_name.ip6prefix"
 				fi
 				;;
 			metric)
