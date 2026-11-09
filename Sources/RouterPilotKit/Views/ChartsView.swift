@@ -1,6 +1,94 @@
 import SwiftUI
 import Charts
 
+/// Dynamic time axis stride configuration for charts to avoid overlapping labels.
+public struct ChartTimeAxisConfig: Equatable, Sendable {
+    public let component: Calendar.Component
+    public let count: Int
+    public let showsSeconds: Bool
+
+    public var stepSeconds: TimeInterval {
+        switch component {
+        case .second: return TimeInterval(count)
+        case .minute: return TimeInterval(count * 60)
+        case .hour: return TimeInterval(count * 3600)
+        case .day: return TimeInterval(count * 86400)
+        default: return TimeInterval(count)
+        }
+    }
+
+    public init(component: Calendar.Component, count: Int, showsSeconds: Bool) {
+        self.component = component
+        self.count = count
+        self.showsSeconds = showsSeconds
+    }
+
+    /// Approximate number of interval steps across the given time span.
+    public func tickCount(for span: TimeInterval) -> Int {
+        guard stepSeconds > 0 else { return 0 }
+        return max(1, Int((span / stepSeconds).rounded()))
+    }
+
+    /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
+    public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
+        let s = max(0, span)
+        if s < 90 {
+            // Short spans (< 90 s): stride by 15 or 30 seconds with mm:ss format.
+            if s <= 60 {
+                return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
+            } else {
+                return ChartTimeAxisConfig(component: .second, count: 30, showsSeconds: true)
+            }
+        } else if s <= 15 * 60 {
+            // Medium spans (2–15 min): stride by 2–3 minutes with HH:mm format.
+            if s <= 10 * 60 {
+                return ChartTimeAxisConfig(component: .minute, count: 2, showsSeconds: false)
+            } else {
+                return ChartTimeAxisConfig(component: .minute, count: 3, showsSeconds: false)
+            }
+        } else if s < 3600 {
+            // Longer spans (15–60 min): stride by 5–10 minutes with HH:mm format.
+            if s <= 30 * 60 {
+                return ChartTimeAxisConfig(component: .minute, count: 5, showsSeconds: false)
+            } else {
+                return ChartTimeAxisConfig(component: .minute, count: 10, showsSeconds: false)
+            }
+        } else {
+            // Extended spans (>= 1 hour): stride by 15–30 minutes or 1 hour with HH:mm format.
+            if s <= 90 * 60 {
+                return ChartTimeAxisConfig(component: .minute, count: 15, showsSeconds: false)
+            } else if s <= 3 * 3600 {
+                return ChartTimeAxisConfig(component: .minute, count: 30, showsSeconds: false)
+            } else if s <= 6 * 3600 {
+                return ChartTimeAxisConfig(component: .hour, count: 1, showsSeconds: false)
+            } else if s <= 12 * 3600 {
+                return ChartTimeAxisConfig(component: .hour, count: 2, showsSeconds: false)
+            } else {
+                return ChartTimeAxisConfig(component: .hour, count: 4, showsSeconds: false)
+            }
+        }
+    }
+
+    static func configuration(for points: [RatePoint]) -> ChartTimeAxisConfig {
+        guard let first = points.first?.time, let last = points.last?.time else {
+            return configuration(for: 0)
+        }
+        return configuration(for: max(0, last.timeIntervalSince(first)))
+    }
+
+    @AxisContentBuilder
+    static func axisMarks(for points: [RatePoint]) -> some AxisContent {
+        let config = configuration(for: points)
+        AxisMarks(values: .stride(by: config.component, count: config.count)) { _ in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+            AxisValueLabel(
+                format: config.showsSeconds ? .dateTime.minute().second() : .dateTime.hour().minute(),
+                centered: false
+            )
+        }
+    }
+}
+
 /// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
     @Environment(RouterService.self) private var service
@@ -115,7 +203,7 @@ struct SpeedChart: View {
                     }
                 }
             }
-            .chartXAxis { timeAxis(points) }
+            .chartXAxis { ChartTimeAxisConfig.axisMarks(for: points) }
             .chartPlotStyle { $0.background(.clear) }
             .frame(height: compact ? 70 : 80)
         }
@@ -150,18 +238,9 @@ struct SpeedChart: View {
                     }
                 }
             }
-            .chartXAxis { timeAxis(points) }
+            .chartXAxis { ChartTimeAxisConfig.axisMarks(for: points) }
             .chartPlotStyle { $0.background(.clear) }
             .frame(height: compact ? 70 : 80)
-        }
-    }
-
-    private func timeAxis(_ points: [RatePoint]) -> some AxisContent {
-        let span = points.last.map { $0.time.timeIntervalSince(points.first?.time ?? $0.time) } ?? 0
-        let short = span < 120
-        return AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
-            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-            AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute(), centered: false)
         }
     }
 
@@ -237,12 +316,7 @@ struct LoadChart: View {
                     }
                 }
                 .chartXAxis {
-                    let span = service.rates.last.map { $0.time.timeIntervalSince(service.rates.first?.time ?? $0.time) } ?? 0
-                    let short = span < 120
-                    AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
-                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute())
-                    }
+                    ChartTimeAxisConfig.axisMarks(for: service.rates)
                 }
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }

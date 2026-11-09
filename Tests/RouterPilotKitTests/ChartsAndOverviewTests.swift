@@ -340,4 +340,75 @@ final class ChartsAndOverviewTests: XCTestCase {
         ]
         XCTAssertEqual(statusUp.actualPathSummary, "Всё через туннель")
     }
+
+    func testChartTimeAxisStrideSelectionAndLabelCountBoundaries() {
+        // 1. Short span: 1 min (60 s) < 90 s -> stride 15 s, mm:ss format, ~4 ticks
+        let span1Min: TimeInterval = 60
+        let config1Min = ChartTimeAxisConfig.configuration(for: span1Min)
+        XCTAssertEqual(config1Min.component, .second)
+        XCTAssertEqual(config1Min.count, 15)
+        XCTAssertTrue(config1Min.showsSeconds, "Under 90 s must show seconds (mm:ss)")
+        let ticks1Min = config1Min.tickCount(for: span1Min)
+        XCTAssertTrue((3...6).contains(ticks1Min), "1 min span tick count \(ticks1Min) should be within 3..6")
+
+        // 2. Medium span: 5 min (300 s) in 2..15 min -> stride 2 min, HH:mm format, ~3 ticks
+        let span5Min: TimeInterval = 300
+        let config5Min = ChartTimeAxisConfig.configuration(for: span5Min)
+        XCTAssertEqual(config5Min.component, .minute)
+        XCTAssertEqual(config5Min.count, 2)
+        XCTAssertFalse(config5Min.showsSeconds, "Medium spans should not show seconds (HH:mm)")
+        let ticks5Min = config5Min.tickCount(for: span5Min)
+        XCTAssertTrue((2...6).contains(ticks5Min), "5 min span tick count \(ticks5Min) should be within 2..6")
+
+        // 3. Longer span: 20 min (1200 s) in 15..60 min -> stride 5 min, HH:mm format, 4 ticks
+        let span20Min: TimeInterval = 1200
+        let config20Min = ChartTimeAxisConfig.configuration(for: span20Min)
+        XCTAssertEqual(config20Min.component, .minute)
+        XCTAssertEqual(config20Min.count, 5)
+        XCTAssertFalse(config20Min.showsSeconds, "Longer spans should not show seconds (HH:mm)")
+        let ticks20Min = config20Min.tickCount(for: span20Min)
+        XCTAssertTrue((3...6).contains(ticks20Min), "20 min span tick count \(ticks20Min) should be within 3..6")
+
+        // 4. Extended span: 1 hour (3600 s) >= 1 hour -> stride 15 min, HH:mm format, 4 ticks
+        let span1Hour: TimeInterval = 3600
+        let config1Hour = ChartTimeAxisConfig.configuration(for: span1Hour)
+        XCTAssertEqual(config1Hour.component, .minute)
+        XCTAssertEqual(config1Hour.count, 15)
+        XCTAssertFalse(config1Hour.showsSeconds)
+        let ticks1Hour = config1Hour.tickCount(for: span1Hour)
+        XCTAssertTrue((3...6).contains(ticks1Hour), "1 hour span tick count \(ticks1Hour) should be within 3..6")
+
+        // 5. Extended span: 4 hours (14400 s) -> stride 1 hour, HH:mm format, 4 ticks
+        let span4Hours: TimeInterval = 14400
+        let config4Hours = ChartTimeAxisConfig.configuration(for: span4Hours)
+        XCTAssertEqual(config4Hours.component, .hour)
+        XCTAssertEqual(config4Hours.count, 1)
+        XCTAssertFalse(config4Hours.showsSeconds)
+        let ticks4Hours = config4Hours.tickCount(for: span4Hours)
+        XCTAssertTrue((3...6).contains(ticks4Hours), "4 hours span tick count \(ticks4Hours) should be within 3..6")
+
+        // Edge case: Empty / zero span
+        let zeroConfig = ChartTimeAxisConfig.configuration(for: 0)
+        XCTAssertEqual(zeroConfig.component, .second)
+        XCTAssertEqual(zeroConfig.count, 15)
+        XCTAssertTrue(zeroConfig.showsSeconds)
+    }
+
+    func testChartTimeAxisConfigurationFromRatePoints() {
+        let base = Date(timeIntervalSince1970: 1700000000)
+
+        // Empty points array fallback
+        let emptyConfig = ChartTimeAxisConfig.configuration(for: [])
+        XCTAssertEqual(emptyConfig.count, 15)
+        XCTAssertTrue(emptyConfig.showsSeconds)
+
+        // 20 min point series
+        let p1 = RatePoint(time: base, segment: 0, speedKnown: true, vpnDown: 1, vpnUp: 1, directDown: 1, directUp: 1, cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10)
+        let p2 = RatePoint(time: base.addingTimeInterval(1200), segment: 0, speedKnown: true, vpnDown: 2, vpnUp: 2, directDown: 2, directUp: 2, cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10)
+
+        let pointsConfig = ChartTimeAxisConfig.configuration(for: [p1, p2])
+        XCTAssertEqual(pointsConfig.component, .minute)
+        XCTAssertEqual(pointsConfig.count, 5)
+        XCTAssertFalse(pointsConfig.showsSeconds)
+    }
 }
