@@ -88,6 +88,109 @@ public struct ContentView: View {
     }
 }
 
+struct AutoConnectConnectingView: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Spacer()
+
+            VStack(spacing: 16) {
+                ProgressView()
+                    .controlSize(.large)
+
+                VStack(spacing: 6) {
+                    Text("Подключение к \(service.host)…")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text("Восстановление сохранённого подключения")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            #if os(macOS)
+            .frame(maxWidth: 400)
+            .glassCard()
+            #endif
+
+            Button("Отмена") {
+                service.disconnect()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .accessibilityIdentifier("autoConnect.cancel")
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+}
+
+struct AutoConnectFailedView: View {
+    @Environment(RouterService.self) private var service
+    let message: String
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Spacer()
+
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.orange)
+
+                VStack(spacing: 6) {
+                    Text("Не удалось подключиться к \(service.host)")
+                        .font(.title3.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.primary)
+
+                    if !message.isEmpty {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 2)
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Button("Выбрать роутер") {
+                        service.disconnect()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .accessibilityIdentifier("autoConnect.selectRouter")
+
+                    Button("Повторить") {
+                        Task {
+                            await service.connect()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .accessibilityIdentifier("autoConnect.retry")
+                }
+                .padding(.top, 8)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            #if os(macOS)
+            .frame(maxWidth: 440)
+            .glassCard()
+            #endif
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+}
+
 #if os(macOS)
 /// One sheet of glass for the whole window. The sidebar is drawn by hand so
 /// it shares the same background as the content instead of getting its own
@@ -113,10 +216,26 @@ private struct DesktopRoot: View {
         service.connection == .connected
     }
 
+    private var isAutoConnecting: Bool {
+        service.canAutoConnect && (service.connection == .connecting || !service.didStart)
+    }
+
+    private var isAutoConnectFailed: Bool {
+        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
         Group {
             if isConnected {
                 connectedWorkspace
+            } else if isAutoConnecting {
+                AutoConnectConnectingView()
+                    .task { await service.start() }
+            } else if isAutoConnectFailed, case .failed(let why) = service.connection {
+                AutoConnectFailedView(message: why)
             } else {
                 NavigationStack {
                     RouterSelectionView()

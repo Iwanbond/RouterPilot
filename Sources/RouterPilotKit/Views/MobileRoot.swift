@@ -80,72 +80,83 @@ struct MobileRoot: View {
         service.connection == .connected
     }
 
+    private var isAutoConnecting: Bool {
+        service.canAutoConnect && (service.connection == .connecting || !service.didStart)
+    }
+
+    private var isAutoConnectFailed: Bool {
+        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged {
+            return true
+        }
+        return false
+    }
+
     var body: some View {
-        if !isConnected {
-            NavigationStack {
-                RouterSelectionView()
+        Group {
+            if isConnected {
+                TabView(selection: $tab) {
+                    Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
+                        stack(.overview) {
+                            MobileOverview(open: open, select: { tab = $0 })
+                                .mobileScreen(MobileTab.overview.title, root: true) {
+                                    await service.refresh()
+                                    await service.loadSettings()
+                                }
+                        }
+                    }
+                    .accessibilityIdentifier("tab.overview")
+                    Tab(MobileTab.internet.title, systemImage: MobileTab.internet.icon, value: .internet) {
+                        stack(.internet) {
+                            InternetRootView(open: open)
+                                .mobileScreen(MobileTab.internet.title, root: true) {
+                                    await service.loadSettings()
+                                    await service.refresh()
+                                }
+                        }
+                    }
+                    .accessibilityIdentifier("tab.internet")
+                    Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
+                        stack(.network) {
+                            NetworkHome()
+                                .mobileScreen("Сеть", root: true) {
+                                    await service.loadSettings()
+                                    await service.loadSplit()
+                                }
+                        }
+                    }
+                    .accessibilityIdentifier("tab.network")
+                    Tab(value: .router) {
+                        stack(.router) {
+                            RouterHome()
+                                .mobileScreen(MobileTab.router.title, root: true) {
+                                    await service.loadSettings()
+                                    await service.refresh()
+                                }
+                        }
+                    } label: {
+                        Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
+                            .environment(\.symbolVariants, .none)
+                    }
+                    .accessibilityIdentifier("tab.router")
+                }
+                .tabViewStyle(.sidebarAdaptable)
+                .tabBarMinimizeBehavior(.onScrollDown)
+            } else if isAutoConnecting {
+                AutoConnectConnectingView()
+                    .task { await service.start() }
+            } else if isAutoConnectFailed, case .failed(let why) = service.connection {
+                AutoConnectFailedView(message: why)
+            } else {
+                NavigationStack {
+                    RouterSelectionView()
+                }
             }
-            .onChange(of: scenePhase) { _, phase in
-                switch phase {
-                case .background: service.didEnterBackground()
-                case .active: Task { await service.didBecomeActive() }
-                default: break
-                }
-            }
-        } else {
-            TabView(selection: $tab) {
-                Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
-                    stack(.overview) {
-                        MobileOverview(open: open, select: { tab = $0 })
-                            .mobileScreen(MobileTab.overview.title, root: true) {
-                                await service.refresh()
-                                await service.loadSettings()
-                            }
-                    }
-                }
-                .accessibilityIdentifier("tab.overview")
-                Tab(MobileTab.internet.title, systemImage: MobileTab.internet.icon, value: .internet) {
-                    stack(.internet) {
-                        InternetRootView(open: open)
-                            .mobileScreen(MobileTab.internet.title, root: true) {
-                                await service.loadSettings()
-                                await service.refresh()
-                            }
-                    }
-                }
-                .accessibilityIdentifier("tab.internet")
-                Tab(MobileTab.network.title, systemImage: MobileTab.network.icon, value: .network) {
-                    stack(.network) {
-                        NetworkHome()
-                            .mobileScreen("Сеть", root: true) {
-                                await service.loadSettings()
-                                await service.loadSplit()
-                            }
-                    }
-                }
-                .accessibilityIdentifier("tab.network")
-                Tab(value: .router) {
-                    stack(.router) {
-                        RouterHome()
-                            .mobileScreen(MobileTab.router.title, root: true) {
-                                await service.loadSettings()
-                                await service.refresh()
-                            }
-                    }
-                } label: {
-                    Label(MobileTab.router.title, systemImage: MobileTab.router.icon)
-                        .environment(\.symbolVariants, .none)
-                }
-                .accessibilityIdentifier("tab.router")
-            }
-            .tabViewStyle(.sidebarAdaptable)
-            .tabBarMinimizeBehavior(.onScrollDown)
-            .onChange(of: scenePhase) { _, phase in
-                switch phase {
-                case .background: service.didEnterBackground()
-                case .active: Task { await service.didBecomeActive() }
-                default: break
-                }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: service.didEnterBackground()
+            case .active: Task { await service.didBecomeActive() }
+            default: break
             }
         }
     }
