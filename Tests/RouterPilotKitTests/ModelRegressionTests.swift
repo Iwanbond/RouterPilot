@@ -1351,10 +1351,11 @@ final class ModelRegressionTests: XCTestCase {
     }
 
     func testLegacyModeMigrationInRouterStatus() {
-        // 1. force=awg0 -> migratedFrom=awg0 and forcedMode="" (auto)
+        // 1. Router confirms migration: migrated_from=awg0 with empty force
         let sAwg0 = RouterStatus.parse("""
+        migrated_from=awg0
         state=awg0
-        force=awg0
+        force=
         default_dev=awg0
         tunnels=awg0
         awg0_present=1
@@ -1365,15 +1366,33 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(sAwg0.migratedFrom, "awg0")
         XCTAssertTrue(sAwg0.settled(for: .auto))
 
-        // 2. force=awg1 -> migratedFrom=awg1 and forcedMode="" (auto)
+        // 2. Router confirms migration: migrated_from=awg1 with empty force
         let sAwg1 = RouterStatus.parse("""
+        migrated_from=awg1
         state=awg1
-        force=awg1
+        force=
         """)
         XCTAssertEqual(sAwg1.forcedMode, "")
         XCTAssertEqual(sAwg1.migratedFrom, "awg1")
 
-        // 3. force=direct -> remains direct, not migrated
+        // 3. Unmigrated router reporting force=awg0 without migrated_from:
+        // Client must NOT fake forcedMode="" or fabricate migratedFrom
+        let sUnmigratedAwg0 = RouterStatus.parse("""
+        state=awg0
+        force=awg0
+        """)
+        XCTAssertEqual(sUnmigratedAwg0.forcedMode, "awg0")
+        XCTAssertNil(sUnmigratedAwg0.migratedFrom)
+
+        // 4. Unmigrated router reporting force=awg1 without migrated_from:
+        let sUnmigratedAwg1 = RouterStatus.parse("""
+        state=awg1
+        force=awg1
+        """)
+        XCTAssertEqual(sUnmigratedAwg1.forcedMode, "awg1")
+        XCTAssertNil(sUnmigratedAwg1.migratedFrom)
+
+        // 5. force=direct -> remains direct, not migrated
         let sDirect = RouterStatus.parse("""
         state=direct
         force=direct
@@ -1381,7 +1400,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(sDirect.forcedMode, "direct")
         XCTAssertNil(sDirect.migratedFrom)
 
-        // 4. force=wan -> remains wan, not migrated
+        // 6. force=wan -> remains wan, not migrated
         let sWan = RouterStatus.parse("""
         state=wan
         force=wan
@@ -1389,14 +1408,13 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(sWan.forcedMode, "wan")
         XCTAssertNil(sWan.migratedFrom)
 
-        // 5. migrated_from in raw kv
-        let sFromKv = RouterStatus.parse("""
+        // 7. RouterSettings.parse parses migrated_from
+        let settings = RouterSettings.parse("""
+        mode=auto
         migrated_from=awg0
-        state=awg0
-        force=
         """)
-        XCTAssertEqual(sFromKv.migratedFrom, "awg0")
-        XCTAssertEqual(sFromKv.forcedMode, "")
+        XCTAssertEqual(settings.migratedFrom, "awg0")
+        XCTAssertEqual(settings.mode, .auto)
     }
 
     func testWiFiAirRecommendationAndChannelCalculations() {

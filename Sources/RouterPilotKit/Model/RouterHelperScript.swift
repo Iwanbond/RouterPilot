@@ -65,6 +65,7 @@ CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 DNS_CONF=/etc/vpnsplit/dns.conf
 PROBE_FILE=/tmp/pilot-probe
+MIGRATED_FILE=/tmp/pilot-migrated-from
 PROBE_LOCK="${PROBE_FILE}.lock"
 PROBE_MAX_AGE=120
 PROBE_MAX_TARGETS=4
@@ -105,6 +106,25 @@ read_ifname_file() {
 		printf '%s\n' "$_line"
 	else
 		skip_bad_ifname "$_line"
+	fi
+}
+
+migrate_legacy_force() {
+	_f=$(read_ifname_file /etc/vpnsplit/force)
+	case "$_f" in
+		awg0|awg1)
+			printf '%s\n' "$_f" > "$MIGRATED_FILE"
+			rm -f /etc/vpnsplit/force
+			;;
+	esac
+}
+
+get_migrated_from() {
+	if [ -f "$MIGRATED_FILE" ]; then
+		_mf=$(read_ifname_file "$MIGRATED_FILE")
+		case "$_mf" in
+			awg0|awg1) printf '%s\n' "$_mf" ;;
+		esac
 	fi
 }
 
@@ -1816,7 +1836,10 @@ health)
 	cron_running && echo "cron=1" || echo "cron=0"
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
+	migrate_legacy_force
 	echo "force=$(read_ifname_file /etc/vpnsplit/force)"
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(watchdog_count)"
@@ -1866,7 +1889,10 @@ status)
 	echo "mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
+	migrate_legacy_force
 	echo "force=$(read_ifname_file /etc/vpnsplit/force)"
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
 	echo "watchdog=$(watchdog_count)"
@@ -3024,6 +3050,9 @@ restart-watchdog)
 # ---- settings -------------------------------------------------------------
 
 settings)
+	migrate_legacy_force
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	f=$(read_ifname_file /etc/vpnsplit/force)
 	_mode=""
 	case "$f" in
@@ -3534,6 +3563,7 @@ set-mode)
 		*) echo "$m" > /etc/vpnsplit/force || exit 1 ;;
 	esac
 	after=$(read_ifname_file /etc/vpnsplit/force)
+	rm -f "$MIGRATED_FILE" 2>/dev/null || true
 	# Apply the chosen path immediately instead of waiting up to 60s for failover.sh.
 	cur_state=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)

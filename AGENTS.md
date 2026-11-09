@@ -130,11 +130,11 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | Subcommand | Purpose |
 |---|---|
 | `iface-list`, `iface-up <name>`, `iface-down <name>`, `iface-delete <name>`, `iface-set <name>` | Network interfaces: query list (JSON matching `NetworkInterfaceInfo`), up, down (anti-lockout protected), delete (anti-lockout and system protected), set (strict validation, secrets via stdin). |
-| `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, tunnels + handshakes, cached probe file. Never runs the probe itself. |
+| `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, tunnels + handshakes, cached probe file, legacy awg0/awg1 force migration (`migrated_from`). Never runs the probe itself. |
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
-| `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`). |
+| `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`), legacy awg0/awg1 force migration (`migrated_from`). |
 | `stats` | Cheap counters for live charts (interfaces, CPU, mem, Wi-Fi leader). |
-| `settings` / `caps` | Current mode/watchdog/settings / hardware capabilities. |
+| `settings` / `caps` | Current mode/watchdog/settings / hardware capabilities, legacy awg0/awg1 force migration (`migrated_from`). |
 | `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. |
 | `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |
 | `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |
@@ -152,7 +152,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `cmdlog`, `cmdlog-clear` | Command journal `/tmp/pilot-cmdlog`. Secret-carrying commands log args as `(hidden)`. |
 
 **Router files the helper owns**
-- `/tmp`: `pilot-probe`, `pilot-probe.lock` (mkdir lock, stale after 30 s), `vpnsplit.active`, `pilot-exitip`, `pilot-cmdlog`, `pilot-ctl`, `pilot-safe/`, `pilot-mdns`, `pilot-devinfo`, `pilot-dhcp-vendor`, `pilot-wifi-*`.
+- `/tmp`: `pilot-probe`, `pilot-probe.lock` (mkdir lock, stale after 30 s), `vpnsplit.active`, `pilot-exitip`, `pilot-cmdlog`, `pilot-ctl`, `pilot-safe/`, `pilot-mdns`, `pilot-devinfo`, `pilot-dhcp-vendor`, `pilot-wifi-*`, `pilot-migrated-from`.
 - `/etc/vpnsplit/`: `pilot.sh`, `force`, `dns.conf`, `dns-mode.sh`, `tunnel-routes.sh`, `failover.sh`, `zapret-lastresort.sh`, `secrets/`, `device-names`, `device-models`, `device-rules`, `blocked-ips`, `blocked-macs`, `timezones`.
 - `/etc/nftables.d/35-pilot-block.nft`, `36-pilot-fullvpn.nft`.
 - `/etc/crontabs/root` (lines tagged `# pilot-probe`, `# pilot-ctl`).

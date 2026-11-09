@@ -2558,4 +2558,47 @@ final class SessionRegressionTests: XCTestCase {
         // Password removed from Keychain on delete
         XCTAssertNil(service.interfacePassword(interface: "wan"))
     }
+
+    @MainActor
+    func testLegacyModeMigrationStatusAndSettings() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Router health returns confirmed migrated_from
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\nforce=\nmigrated_from=awg0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.migratedFrom, "awg0")
+        XCTAssertEqual(service.status?.forcedMode, "")
+
+        // 2. Unmigrated router returning force=awg0 without migrated_from does not fabricate migratedFrom
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\nforce=awg0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.forcedMode, "awg0")
+        XCTAssertNil(service.status?.migratedFrom)
+
+        // 3. Router settings returns confirmed migrated_from
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("settings") {
+                return SSHResult(code: 0, out: "mode=auto\nmigrated_from=awg1\n", err: "")
+            }
+            if cmd.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=abc\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSettings(force: true)
+        XCTAssertEqual(service.settings?.migratedFrom, "awg1")
+        XCTAssertEqual(service.status?.migratedFrom, "awg1")
+    }
 }

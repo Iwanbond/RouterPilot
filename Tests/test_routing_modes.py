@@ -194,6 +194,38 @@ esac
         self.assertEqual(self.ctl_rules.read_text(), prev_rules, "Rules must be rolled back on syntax error")
         self.assertFalse(test_file.exists(), "Dry-run test file must be cleaned up on failure")
 
+    def test_legacy_force_migration_to_auto_in_settings_and_status(self):
+        # Issue #17: Legacy force=awg0 or awg1 must be idempotently migrated:
+        # /etc/vpnsplit/force removed, settings/status report mode=auto and migrated_from=awg0/awg1.
+        self.pin.write_text('awg0\n')
+        self.assertTrue(self.pin.exists())
+
+        res_settings = self.run_cmd('settings')
+        self.assertEqual(res_settings.returncode, 0, res_settings.stderr)
+        self.assertIn('mode=auto\n', res_settings.stdout)
+        self.assertIn('migrated_from=awg0\n', res_settings.stdout)
+        self.assertFalse(self.pin.exists(), "Legacy force pin must be removed on router")
+
+        # Subsequent status poll confirms empty force and reports migrated_from=awg0
+        res_status = self.run_cmd('status')
+        self.assertEqual(res_status.returncode, 0, res_status.stderr)
+        self.assertIn('force=\n', res_status.stdout)
+        self.assertIn('migrated_from=awg0\n', res_status.stdout)
+
+        # Applying a mode clears migration state
+        res_mode = self.run_mode('auto')
+        self.assertEqual(res_mode.returncode, 0, res_mode.stderr)
+        res_settings2 = self.run_cmd('settings')
+        self.assertNotIn('migrated_from=', res_settings2.stdout)
+
+        # Also test legacy awg1 migration
+        self.pin.write_text('awg1\n')
+        res_awg1 = self.run_cmd('settings')
+        self.assertEqual(res_awg1.returncode, 0, res_awg1.stderr)
+        self.assertIn('mode=auto\n', res_awg1.stdout)
+        self.assertIn('migrated_from=awg1\n', res_awg1.stdout)
+        self.assertFalse(self.pin.exists())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

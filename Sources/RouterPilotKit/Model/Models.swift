@@ -406,12 +406,6 @@ struct RouterStatus {
         if let mf = kv["migrated_from"], !mf.isEmpty {
             s.migratedFrom = mf
         }
-        if s.forcedMode == "awg0" || s.forcedMode == "awg1" {
-            if s.migratedFrom == nil {
-                s.migratedFrom = s.forcedMode
-            }
-            s.forcedMode = ""
-        }
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
@@ -1512,6 +1506,7 @@ struct DNSSettings {
 
 struct RouterSettings {
     var mode: PathMode = .auto
+    var migratedFrom: String?
     var passwordSet = false
     var sshPort = "22"
     var hostname = ""
@@ -1548,6 +1543,9 @@ struct RouterSettings {
         }
         var s = RouterSettings()
         s.mode = PathMode(rawValue: kv["mode"] ?? "") ?? .auto
+        if let mf = kv["migrated_from"], !mf.isEmpty {
+            s.migratedFrom = mf
+        }
         s.hostname = kv["hostname"] ?? ""
         s.zonename = kv["zonename"] ?? ""
         s.timezone = kv["timezone"] ?? ""

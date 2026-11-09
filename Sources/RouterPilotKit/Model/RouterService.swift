@@ -1096,6 +1096,7 @@ public final class RouterService {
         } else {
             status?.activePath = h.activePath
             status?.forcedMode = h.forcedMode
+            status?.migratedFrom = h.migratedFrom
             status?.fullTunnel = h.fullTunnel
             status?.defaultDevice = h.defaultDevice
             status?.watchdogRunning = h.watchdogRunning
@@ -1722,6 +1723,9 @@ public final class RouterService {
                 remember("caps", capsText)
             }
             settings = RouterSettings.parse(text + "\n" + capsText)
+            if let mf = settings?.migratedFrom, status?.migratedFrom == nil {
+                status?.migratedFrom = mf
+            }
             settingsLoadedAt = Date()
             remember("settings", text)
         } catch {

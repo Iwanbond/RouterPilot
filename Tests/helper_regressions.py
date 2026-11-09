@@ -1562,6 +1562,30 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(res_dash.returncode, 0, res_dash.stderr)
             self.assertEqual(res_dash.stdout.strip(), 'ok')
 
+    def test_legacy_force_migration_in_helper(self):
+        # Issue #17: Legacy force=awg0/awg1 file must be removed and migrated_from reported
+        force_file = self.router / 'force'
+        force_file.write_text('awg0\n')
+        self.assertTrue(force_file.exists())
+
+        res_health = self.run_helper('health')
+        self.assertFalse(force_file.exists(), "health must clear legacy force file")
+        self.assertIn('force=\n', res_health.stdout)
+        self.assertIn('migrated_from=awg0\n', res_health.stdout)
+
+        # Status also reports empty force and migrated_from=awg0
+        res_status = self.run_helper('status')
+        self.assertIn('force=\n', res_status.stdout)
+        self.assertIn('migrated_from=awg0\n', res_status.stdout)
+
+        # Applying a mode clears the migration file
+        (self.root / 'nftables').mkdir(exist_ok=True)
+        (self.root / 'active').write_text('awg0\n')
+        self.run_helper('set-mode', 'auto')
+        res_status_after = self.run_helper('status')
+        self.assertNotIn('migrated_from=', res_status_after.stdout)
+
+
 
 
 if __name__=='__main__':

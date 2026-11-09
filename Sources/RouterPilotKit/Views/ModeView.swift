@@ -124,9 +124,14 @@ struct LegacyModeBanner: View {
         }
     }
 
+    private var activeMigratedFrom: String? {
+        if let mf = service.status?.migratedFrom, !mf.isEmpty { return mf }
+        if let mf = service.settings?.migratedFrom, !mf.isEmpty { return mf }
+        return nil
+    }
+
     var body: some View {
-        if let migratedFrom = service.status?.migratedFrom,
-           !migratedFrom.isEmpty,
+        if let migratedFrom = activeMigratedFrom,
            !isDismissed(for: migratedFrom) {
             let label = migratedFrom == "awg0" ? "основной туннель" : "запасной туннель"
             VStack(alignment: .leading, spacing: 10) {
@@ -142,6 +147,8 @@ struct LegacyModeBanner: View {
                     Spacer()
                     Button("Понятно") {
                         dismissMigration(for: migratedFrom)
+                        service.status?.migratedFrom = nil
+                        service.settings?.migratedFrom = nil
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
