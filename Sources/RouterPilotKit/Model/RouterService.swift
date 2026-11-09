@@ -204,7 +204,7 @@ public final class RouterService {
     private var countedProbeMtime: Int?
     private var pendingMode: PathMode?
     private var chartSegment = 0
-    private var didStart = false
+    public private(set) var didStart = false
     private var countryIP = ""
     private var countryTask: Task<Void, Never>?
     private var devicePollTask: Task<Void, Never>?
@@ -290,8 +290,11 @@ public final class RouterService {
         WidgetSnapshotStore.clear()
     }
 
-    var canAutoConnect: Bool {
+    public var canAutoConnect: Bool {
         if explicitlyDisconnected || hostKeyChanged { return false }
+        if commandRunner == nil, !SSHSessionPool.isHostKeyApproved(host: host) {
+            return false
+        }
         switch SSHSessionPool.hostKeyVerdict(host: host) {
         case .differs:
             return false
@@ -410,7 +413,12 @@ public final class RouterService {
             idleDuration = Date().timeIntervalSince(lastActiveAt)
         }
         lastActiveAt = Date()
-        guard didStart, idleDuration > 5 else { return }
+        guard didStart, idleDuration > 5 else {
+            if connection != .connected && canAutoConnect && !needsPassword && !hostKeyChanged {
+                await resumeAfterPause(attempts: 2)
+            }
+            return
+        }
         await resumeAfterPause(attempts: 2)
     }
     #endif
@@ -431,6 +439,8 @@ public final class RouterService {
         guard didStart, idleDuration > 15 else {
             if connection == .connected {
                 await syncPending(attempts: 1)
+            } else if canAutoConnect && !needsPassword && !hostKeyChanged {
+                await resumeAfterPause(attempts: 2)
             }
             return
         }
@@ -450,6 +460,8 @@ public final class RouterService {
         case .failed where !needsPassword && !hostKeyChanged && canAutoConnect:
             await connect()
         case .connecting where !needsPassword && !hostKeyChanged && canAutoConnect:
+            await connect()
+        case .disconnected where !needsPassword && !hostKeyChanged && canAutoConnect:
             await connect()
         default: break
         }
@@ -658,7 +670,7 @@ public final class RouterService {
 
     /// Connects with the stored or typed password. If we have no password,
     /// stops with `needsPassword` without touching the network.
-    func connect(with typed: String? = nil) async {
+    public func connect(with typed: String? = nil) async {
         explicitlyDisconnected = false
         invalidateSession()
         let generation = sessionID
@@ -794,7 +806,7 @@ public final class RouterService {
         return true
     }
 
-    func disconnect() {
+    public func disconnect() {
         explicitlyDisconnected = true
         invalidateSession()
         if commandRunner == nil {

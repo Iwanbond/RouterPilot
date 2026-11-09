@@ -2267,6 +2267,173 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testAutoReconnectionPersistsAcrossProcessTerminationWhenNotExplicitlyDisconnected() async {
+        let testHost = "192.168.10.1"
+        let customDefaults = UserDefaults(suiteName: "test.auto.reconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoReconnectSampleHostKey000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        let pinned = SSHSessionPool.pinPresented(host: testHost)
+        XCTAssertTrue(pinned)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: testHost))
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { h, cmd, stdin in
+            commandCalls += 1
+            if cmd.contains("pilot.sh") || cmd.contains("mkdir -p /etc/vpnsplit") {
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok=1\n", err: "")
+        }
+
+        // 1. Given an active session connected with saved password
+        let service1 = RouterService(defaults: customDefaults)
+        service1.host = testHost
+        service1.rememberPassword = true
+        service1.commandRunner = runner
+
+        await service1.connect(with: "correct-password-123")
+        XCTAssertEqual(service1.connection, .connected)
+        XCTAssertFalse(service1.explicitlyDisconnected)
+        XCTAssertFalse(customDefaults.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+        let callsAfterConnect = commandCalls
+        XCTAssertGreaterThan(callsAfterConnect, 0)
+
+        // 2. Simulate process termination without calling disconnect()
+        // Instantiate a new RouterService on the same UserDefaults/Keychain
+        let service2 = RouterService(defaults: customDefaults)
+        service2.host = testHost
+        service2.rememberPassword = true
+        service2.commandRunner = runner
+
+        XCTAssertFalse(service2.explicitlyDisconnected, "Auto-reconnection intent must persist when user did not tap Disconnect")
+        XCTAssertTrue(service2.canAutoConnect, "canAutoConnect must be true on relaunch when credentials and approved host key exist")
+
+        // 3. Trigger auto-connect on launch (start)
+        await service2.start()
+
+        // 4. Assert seamless auto-reconnect to .connected state
+        XCTAssertEqual(service2.connection, .connected)
+        XCTAssertFalse(service2.explicitlyDisconnected)
+        XCTAssertGreaterThan(commandCalls, callsAfterConnect, "Auto-connect must execute SSH connectSession")
+    }
+
+    @MainActor
+    func testExplicitDisconnectSuppressesAutoConnectImmediately() async {
+        let testHost = "192.168.10.2"
+        let customDefaults = UserDefaults(suiteName: "test.explicit.disconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExplicitDisconnectSampleHostKey0000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        _ = SSHSessionPool.pinPresented(host: testHost)
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            return SSHResult(code: 0, out: "installed\n", err: "")
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.commandRunner = runner
+
+        await service.connect(with: "pass123")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        // 1. User explicitly disconnects
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false immediately after disconnect()")
+        XCTAssertTrue(customDefaults.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+
+        // 2. Cold relaunch must not auto-connect
+        let coldService = RouterService(defaults: customDefaults)
+        coldService.host = testHost
+        coldService.rememberPassword = true
+        coldService.commandRunner = runner
+
+        XCTAssertTrue(coldService.explicitlyDisconnected)
+        XCTAssertFalse(coldService.canAutoConnect)
+
+        let callsBeforeStart = commandCalls
+        await coldService.start()
+        XCTAssertEqual(coldService.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsBeforeStart, "start() must not attempt auto-connect when explicitlyDisconnected is true")
+    }
+
+    @MainActor
+    func testForegroundDidBecomeActiveReconnectsWhenCanAutoConnect() async {
+        let testHost = "192.168.10.3"
+        let customDefaults = UserDefaults(suiteName: "test.active.reconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIActiveReconnectSampleHostKey000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        _ = SSHSessionPool.pinPresented(host: testHost)
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            return SSHResult(code: 0, out: "installed\n", err: "")
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.commandRunner = runner
+
+        await service.connect(with: "pass456")
+        XCTAssertEqual(service.connection, .connected)
+
+        // Simulate connection dropped (e.g. suspended in background) while canAutoConnect is true
+        service.connection = .disconnected
+        XCTAssertTrue(service.canAutoConnect)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        let callsBeforeActive = commandCalls
+        await service.didBecomeActive()
+
+        // didBecomeActive should automatically re-establish connection
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertGreaterThan(commandCalls, callsBeforeActive)
+
+        // But when explicitly disconnected, didBecomeActive must NOT reconnect
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect)
+
+        let callsAfterDisconnect = commandCalls
+        await service.didBecomeActive()
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsAfterDisconnect)
+    }
+
+    @MainActor
     func testMergeHealthUpdatesRuReachable() async {
         let service = RouterService()
         var initial = RouterStatus()
