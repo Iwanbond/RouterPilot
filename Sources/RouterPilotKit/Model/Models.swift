@@ -96,6 +96,22 @@ struct TunnelStatus: Identifiable {
 
 /// Where the house is sending traffic right now. An empty active path file is
 /// `.unknown`, never the main tunnel.
+public enum CapabilityState: String, Sendable, Equatable {
+    case unknown
+    case installed
+    case notInstalled
+
+    public var isInstalled: Bool { self == .installed }
+    public var isUnknown: Bool { self == .unknown }
+    public var boolValue: Bool? {
+        switch self {
+        case .installed: return true
+        case .notInstalled: return false
+        case .unknown: return nil
+        }
+    }
+}
+
 enum HousePath: Equatable {
     case tunnel(String)
     case direct(String)
@@ -146,6 +162,14 @@ struct RouterStatus {
     var defaultDevice = ""
     var watchdogRunning = false
     var zapretRunning = false
+    var zapretInstalled: Bool? = nil
+    var zapretCapability: CapabilityState {
+        switch zapretInstalled {
+        case .some(true): return .installed
+        case .some(false): return .notInstalled
+        case .none: return .unknown
+        }
+    }
     var cronRunning = true
     var dnsServers: [String] = []
     var exitIP = ""
@@ -409,6 +433,9 @@ struct RouterStatus {
         s.defaultDevice = kv["default_dev"] ?? ""
         s.watchdogRunning = (Int(kv["watchdog"] ?? "") ?? 0) > 0
         s.zapretRunning = (Int(kv["zapret"] ?? "") ?? 0) > 0
+        if let inst = kv["zapret_installed"], !inst.isEmpty {
+            s.zapretInstalled = inst == "1"
+        }
         if let cron = kv["cron"], !cron.isEmpty { s.cronRunning = cron == "1" }
         s.dnsServers = (kv["dns"] ?? "").split(separator: " ").map(String.init)
         s.exitIP = kv["exit_ip"] ?? ""
@@ -922,11 +949,11 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
 
     static func availableModes(
         tunnels: [TunnelStatus] = [],
-        zapretInstalled: Bool = false,
+        zapretInstalled: Bool? = false,
         current: PathMode? = nil
     ) -> [PathMode] {
         var modes: [PathMode] = [.auto, .full, .direct]
-        if zapretInstalled {
+        if zapretInstalled == true || zapretInstalled == nil || current == .wan {
             modes.append(.wan)
         }
         return modes
@@ -1519,7 +1546,14 @@ struct RouterSettings {
     var dhcpLease = ""
     var watchdogEnabled = true
     var watchdogRunning = false
-    var zapretInstalled = false
+    var zapretInstalled: Bool? = nil
+    var zapretCapability: CapabilityState {
+        switch zapretInstalled {
+        case .some(true): return .installed
+        case .some(false): return .notInstalled
+        case .none: return .unknown
+        }
+    }
     var radios: [WiFiRadio] = []
     var upnpInstalled = false
     var upnpEnabled = false
@@ -1558,7 +1592,9 @@ struct RouterSettings {
         s.passwordSet = kv["password"] == "1"
         s.sshPort = kv["ssh_port"] ?? "22"
         s.watchdogRunning = (Int(kv["watchdog_running"] ?? "") ?? 0) > 0
-        s.zapretInstalled = kv["zapret_installed"] == "1"
+        if let inst = kv["zapret_installed"], !inst.isEmpty {
+            s.zapretInstalled = inst == "1"
+        }
         for r in 0...3 where kv["wifi\(r)_ssid"] != nil || kv["wifi\(r)_on"] != nil {
             s.radios.append(WiFiRadio(
                 id: r,

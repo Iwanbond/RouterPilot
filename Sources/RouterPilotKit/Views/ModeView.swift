@@ -36,7 +36,7 @@ struct ModeView: View {
     // MARK: Routing (PathMode)
 
     private func modeCard(_ s: RouterSettings) -> some View {
-        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretRunning ?? false
+        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
         let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
         return Card(title: "Куда пускать трафик") {
             Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути.")
@@ -58,7 +58,8 @@ struct ModeView: View {
     }
 
     private func modeRow(_ m: PathMode, selected: Bool) -> some View {
-        Button {
+        let zapretChecking = (m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil)
+        return Button {
             if m == .auto {
                 Task { await service.setMode(.auto) }
             } else {
@@ -83,12 +84,17 @@ struct ModeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(service.isBusy || selected)
+        .disabled(service.isBusy || selected || zapretChecking)
     }
 
     @ViewBuilder
     private func modeTitle(_ m: PathMode, selected: Bool) -> some View {
         Text(m.title).fontWeight(selected ? .semibold : .regular)
+        if m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil {
+            Text("проверяется…")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         if m == .auto {
             Text("раздельно")
                 .font(.caption.weight(.semibold))

@@ -2601,4 +2601,51 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.settings?.migratedFrom, "awg1")
         XCTAssertEqual(service.status?.migratedFrom, "awg1")
     }
+
+    @MainActor
+    func testZapretCapabilityInService() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Health with zapret_installed=1
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=direct\ndefault_dev=wan\nzapret_installed=1\nzapret=0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.zapretInstalled, true)
+        XCTAssertEqual(service.status?.zapretCapability, .installed)
+        XCTAssertFalse(service.status?.zapretRunning ?? true)
+
+        // 2. Subsequent health without zapret_installed (partial answer) does not clear or assume false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=direct\ndefault_dev=wan\nzapret=1\nprobe_age=2\nprobe_mtime=1001\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.zapretInstalled, true) // Preserved!
+        XCTAssertEqual(service.status?.zapretCapability, .installed)
+        XCTAssertTrue(service.status?.zapretRunning ?? false)
+
+        // 3. Settings with zapret_installed=0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("settings") {
+                return SSHResult(code: 0, out: "mode=auto\nzapret_installed=0\n", err: "")
+            }
+            if cmd.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=abc\nzapret_installed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSettings(force: true)
+        XCTAssertEqual(service.settings?.zapretInstalled, false)
+        XCTAssertEqual(service.settings?.zapretCapability, .notInstalled)
+        XCTAssertEqual(service.status?.zapretInstalled, false)
+        XCTAssertEqual(service.status?.zapretCapability, .notInstalled)
+    }
 }

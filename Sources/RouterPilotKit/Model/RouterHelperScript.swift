@@ -1029,6 +1029,10 @@ sync_zapret() {
 	fi
 }
 
+is_zapret_installed() {
+	[ -x /etc/init.d/zapret2 ] || [ -x /opt/zapret2/init.d/openwrt/zapret2 ] || [ -x /opt/zapret2/nfq2/nfqws2 ]
+}
+
 # DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
 # Returns all candidate DNS IPs configured for the interface.
 tunnel_dns_candidates() {
@@ -1866,6 +1870,7 @@ health)
 	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
 	tuns=$(list_tunnels)
@@ -1918,6 +1923,7 @@ status)
 	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
@@ -3117,6 +3123,7 @@ settings)
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
 	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
 	;;
@@ -3129,7 +3136,7 @@ caps)
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
-	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
@@ -3670,6 +3677,7 @@ set-mode)
 	fi
 	echo "mode=$m"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	;;
 

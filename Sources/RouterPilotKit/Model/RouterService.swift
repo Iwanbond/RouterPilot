@@ -333,7 +333,12 @@ public final class RouterService {
         capsText = cache["caps"] ?? ""
         capsUpdatedAt = cache.times["caps"]
         settingsLoadedAt = nil
-        if let t = cache["settings"] { settings = RouterSettings.parse(t + "\n" + capsText) }
+        if let t = cache["settings"] {
+            settings = RouterSettings.parse(t + "\n" + capsText)
+            if let inst = settings?.zapretInstalled {
+                status?.zapretInstalled = inst
+            }
+        }
         if let t = cache["status"] {
             status = RouterStatus.parse(t)
             lastRefresh = cache.times["status"]
@@ -1100,6 +1105,9 @@ public final class RouterService {
             status?.fullTunnel = h.fullTunnel
             status?.defaultDevice = h.defaultDevice
             status?.zapretRunning = h.zapretRunning
+            if let inst = h.zapretInstalled {
+                status?.zapretInstalled = inst
+            }
             status?.cronRunning = h.cronRunning
             status?.ruReachable = h.ruReachable
             status?.internetState = h.internetState
@@ -1713,6 +1721,9 @@ public final class RouterService {
                 remember("caps", capsText)
             }
             settings = RouterSettings.parse(text + "\n" + capsText)
+            if let inst = settings?.zapretInstalled {
+                status?.zapretInstalled = inst
+            }
             if let mf = settings?.migratedFrom, status?.migratedFrom == nil {
                 status?.migratedFrom = mf
             }
@@ -1750,6 +1761,9 @@ public final class RouterService {
             if status == nil { status = RouterStatus.parse(reply) }
             if let state = Self.value("state", in: reply) { status?.activePath = state }
             if let zapretVal = Self.value("zapret", in: reply) { status?.zapretRunning = (Int(zapretVal) ?? 0) > 0 }
+            if let instVal = Self.value("zapret_installed", in: reply), !instVal.isEmpty {
+                status?.zapretInstalled = instVal == "1"
+            }
             if let fullVal = Self.value("full", in: reply) { status?.fullTunnel = fullVal == "1" }
             pendingMode = mode
             if connection != .disconnected { await pollHealth() }

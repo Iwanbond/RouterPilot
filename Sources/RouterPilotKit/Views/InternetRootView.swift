@@ -131,10 +131,11 @@ struct InternetRootView: View {
 
     private var modeMenu: some View {
         let current = service.settings?.mode
-        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretRunning ?? false
+        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
         let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: current)
         return Menu {
             ForEach(modes) { m in
+                let checking = (m == .wan && zapretInstalled == nil)
                 Button {
                     if m == .auto {
                         Task { await service.setMode(.auto) }
@@ -144,11 +145,13 @@ struct InternetRootView: View {
                 } label: {
                     if m == current {
                         Label(m.title, systemImage: "checkmark")
+                    } else if checking {
+                        Text("\(m.title) (проверяется…)")
                     } else {
                         Text(m.title)
                     }
                 }
-                .disabled(m == current)
+                .disabled(m == current || checking)
             }
         } label: {
             HStack {

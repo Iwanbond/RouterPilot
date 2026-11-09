@@ -1603,6 +1603,61 @@ class HelperTests(unittest.TestCase):
         res_status_after = self.run_helper('status')
         self.assertNotIn('migrated_from=', res_status_after.stdout)
 
+    def test_zapret_installed_disentangled_from_running(self):
+        # Issue #16: zapret_installed (capability) vs zapret (running state)
+        # Case A: Not installed, but rogue process running
+        self.env['PIDOF_ALIVE'] = 'crond nfqws2'
+        res_health = self.run_helper('health')
+        self.assertIn('zapret_installed=0\n', res_health.stdout)
+        self.assertIn('zapret=1\n', res_health.stdout)
+
+        res_status = self.run_helper('status')
+        self.assertIn('zapret_installed=0\n', res_status.stdout)
+        self.assertIn('zapret=1\n', res_status.stdout)
+
+        res_settings = self.run_helper('settings')
+        self.assertIn('zapret_installed=0\n', res_settings.stdout)
+
+        res_caps = self.run_helper('caps')
+        self.assertIn('zapret_installed=0\n', res_caps.stdout)
+
+        # Case B: Installed via init script, but not running
+        self.env['PIDOF_ALIVE'] = 'crond'
+        z_init = self.root / 'services' / 'zapret2'
+        z_init.write_text('#!/bin/sh\nexit 0\n')
+        z_init.chmod(0o755)
+
+        res_health2 = self.run_helper('health')
+        self.assertIn('zapret_installed=1\n', res_health2.stdout)
+        self.assertIn('zapret=0\n', res_health2.stdout)
+
+        res_status2 = self.run_helper('status')
+        self.assertIn('zapret_installed=1\n', res_status2.stdout)
+        self.assertIn('zapret=0\n', res_status2.stdout)
+
+        res_settings2 = self.run_helper('settings')
+        self.assertIn('zapret_installed=1\n', res_settings2.stdout)
+
+        res_caps2 = self.run_helper('caps')
+        self.assertIn('zapret_installed=1\n', res_caps2.stdout)
+
+        # Case C: Installed and running
+        self.env['PIDOF_ALIVE'] = 'crond nfqws2'
+        res_health3 = self.run_helper('health')
+        self.assertIn('zapret_installed=1\n', res_health3.stdout)
+        self.assertIn('zapret=1\n', res_health3.stdout)
+
+        # Case D: Installed via /opt/zapret2/nfq2/nfqws2
+        z_init.unlink()
+        z_bin = self.root / 'zapret' / 'nfq2' / 'nfqws2'
+        z_bin.parent.mkdir(parents=True, exist_ok=True)
+        z_bin.write_text('#!/bin/sh\nexit 0\n')
+        z_bin.chmod(0o755)
+
+        res_health4 = self.run_helper('health')
+        self.assertIn('zapret_installed=1\n', res_health4.stdout)
+
+
 
 
 

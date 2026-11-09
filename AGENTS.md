@@ -88,6 +88,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `Models.swift`: parsed router state and pure logic:
   - `InternetState`, `TunnelStatus` (alive = fresh handshake + answering probe), `HousePath`, `ModeApply` (incl. `.noTunnels`);
   - `InterfaceKind`, `ProtectionReason`, `InterfaceProtection`, `NetworkInterfaceInfo`;
+  - `CapabilityState` (`unknown`, `installed`, `notInstalled`) disentangling zapret/package installation capability from running process state;
   - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness, interfaces, legacy mode migration (`migratedFrom`);
   - `reading` (watchdog vs default route, via `named()`), `settled(for:)`, `modeApply(for:)`, card/path headlines;
   - also `DevicePath` and `PathMode` (`availableModes`).
@@ -130,11 +131,11 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | Subcommand | Purpose |
 |---|---|
 | `iface-list`, `iface-up <name>`, `iface-down <name>`, `iface-delete <name>`, `iface-set <name>` | Network interfaces: query list (JSON matching `NetworkInterfaceInfo`), up, down (anti-lockout protected), delete (anti-lockout and system protected), set (strict validation, secrets via stdin). |
-| `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, tunnels + handshakes, cached probe file, legacy awg0/awg1 force migration (`migrated_from`). Never runs the probe itself. |
+| `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, `zapret_installed`/`zapret`, tunnels + handshakes, cached probe file, legacy awg0/awg1 force migration (`migrated_from`). Never runs the probe itself. |
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
-| `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`), legacy awg0/awg1 force migration (`migrated_from`). |
+| `status` | Full status: system info, `zapret_installed`/`zapret`, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`), legacy awg0/awg1 force migration (`migrated_from`). |
 | `stats` | Cheap counters for live charts (interfaces, CPU, mem, Wi-Fi leader). |
-| `settings` / `caps` | Current mode/settings / hardware capabilities, legacy awg0/awg1 force migration (`migrated_from`). |
+| `settings` / `caps` | Current mode/settings / hardware capabilities (`zapret_installed`), legacy awg0/awg1 force migration (`migrated_from`). |
 | `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. Automatic failover to provider (`direct`) when all tunnels are stopped. |
 | `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |
 | `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |

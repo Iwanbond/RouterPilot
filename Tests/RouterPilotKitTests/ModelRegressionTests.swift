@@ -1516,4 +1516,86 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(status.glanceHeadline, "туннель отключён")
         XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
     }
+
+    func testZapretCapabilityStatesAndAvailableModes() {
+        // Issue #16: Disentangle capability (installed/notInstalled/unknown) from running state.
+        // 1. CapabilityState enum properties
+        XCTAssertTrue(CapabilityState.installed.isInstalled)
+        XCTAssertFalse(CapabilityState.installed.isUnknown)
+        XCTAssertEqual(CapabilityState.installed.boolValue, true)
+
+        XCTAssertFalse(CapabilityState.notInstalled.isInstalled)
+        XCTAssertFalse(CapabilityState.notInstalled.isUnknown)
+        XCTAssertEqual(CapabilityState.notInstalled.boolValue, false)
+
+        XCTAssertFalse(CapabilityState.unknown.isInstalled)
+        XCTAssertTrue(CapabilityState.unknown.isUnknown)
+        XCTAssertNil(CapabilityState.unknown.boolValue)
+
+        // 2. RouterStatus.parse: all 5 states
+        // Unknown / absent:
+        let sUnknown = RouterStatus.parse("zapret=0")
+        XCTAssertNil(sUnknown.zapretInstalled)
+        XCTAssertEqual(sUnknown.zapretCapability, .unknown)
+        XCTAssertFalse(sUnknown.zapretRunning)
+
+        // Installed + stopped:
+        let sStopped = RouterStatus.parse("zapret_installed=1\nzapret=0")
+        XCTAssertEqual(sStopped.zapretInstalled, true)
+        XCTAssertEqual(sStopped.zapretCapability, .installed)
+        XCTAssertFalse(sStopped.zapretRunning)
+
+        // Installed + running:
+        let sRunning = RouterStatus.parse("zapret_installed=1\nzapret=1")
+        XCTAssertEqual(sRunning.zapretInstalled, true)
+        XCTAssertEqual(sRunning.zapretCapability, .installed)
+        XCTAssertTrue(sRunning.zapretRunning)
+
+        // Not installed:
+        let sNotInstalled = RouterStatus.parse("zapret_installed=0\nzapret=0")
+        XCTAssertEqual(sNotInstalled.zapretInstalled, false)
+        XCTAssertEqual(sNotInstalled.zapretCapability, .notInstalled)
+        XCTAssertFalse(sNotInstalled.zapretRunning)
+
+        // Running without confirmed installation (must NOT infer installed from running):
+        let sRogue = RouterStatus.parse("zapret=1")
+        XCTAssertNil(sRogue.zapretInstalled)
+        XCTAssertEqual(sRogue.zapretCapability, .unknown)
+        XCTAssertTrue(sRogue.zapretRunning)
+
+        // Explicitly not installed even if process is running:
+        let sNotInstRunning = RouterStatus.parse("zapret_installed=0\nzapret=1")
+        XCTAssertEqual(sNotInstRunning.zapretInstalled, false)
+        XCTAssertEqual(sNotInstRunning.zapretCapability, .notInstalled)
+        XCTAssertTrue(sNotInstRunning.zapretRunning)
+
+        // 3. RouterSettings.parse: capability states
+        let setUnknown = RouterSettings.parse("mode=auto")
+        XCTAssertNil(setUnknown.zapretInstalled)
+        XCTAssertEqual(setUnknown.zapretCapability, .unknown)
+
+        let setInstalled = RouterSettings.parse("mode=auto\nzapret_installed=1")
+        XCTAssertEqual(setInstalled.zapretInstalled, true)
+        XCTAssertEqual(setInstalled.zapretCapability, .installed)
+
+        let setNotInstalled = RouterSettings.parse("mode=auto\nzapret_installed=0")
+        XCTAssertEqual(setNotInstalled.zapretInstalled, false)
+        XCTAssertEqual(setNotInstalled.zapretCapability, .notInstalled)
+
+        // 4. PathMode.availableModes
+        // When unknown (nil): includes .wan so UI can show loading/disabled state without hiding
+        XCTAssertEqual(PathMode.availableModes(zapretInstalled: nil), [.auto, .full, .direct, .wan])
+
+        // When installed (true): includes .wan
+        XCTAssertEqual(PathMode.availableModes(zapretInstalled: true), [.auto, .full, .direct, .wan])
+
+        // When not installed (false): excludes .wan
+        XCTAssertEqual(PathMode.availableModes(zapretInstalled: false), [.auto, .full, .direct])
+
+        // When not installed (false) but current mode is .wan: preserves .wan
+        XCTAssertEqual(PathMode.availableModes(zapretInstalled: false, current: .wan), [.auto, .full, .direct, .wan])
+
+        // Default (omitted): preserves [.auto, .full, .direct]
+        XCTAssertEqual(PathMode.availableModes(), [.auto, .full, .direct])
+    }
 }
