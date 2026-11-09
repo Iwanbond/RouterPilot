@@ -62,6 +62,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 | `scripts/make-icon.swift`, `scripts/export-device-art.swift` | Icon and device-art generators. |
 | `Tests/RouterPilotKitTests/` | Swift XCTest: `ModelRegressionTests.swift`, `SessionRegressionTests.swift`. |
 | `Tests/helper_regressions.py`, `Tests/test_routing_modes.py` | Offline Python tests of the helper shell script. |
+| `docs/ACCEPTANCE_MATRIX_PR4.md` | Reproducible acceptance matrix and OpenWrt QEMU VM stand verification documentation (§7.7, §9). |
 | `README.md` | User-facing readme. PR notes go in PR descriptions, not here. |
 
 ### Source files: what each one owns
@@ -197,3 +198,4 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 - Run Swift tests: `swift test` (needs Xcode on the Mac).
 - `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.
 - `Tests/test_routing_modes.py`: `set-mode` full/pin/rollback transactions, device direct bypass list and DeviceLimits invariance across mode switches, and `ctl-set` dry-run validation.
+- `docs/ACCEPTANCE_MATRIX_PR4.md`: full PR4 acceptance matrix, automated test breakdown (Swift, helper, routing modes), OpenWrt QEMU VM testing guide, and hardware-only stand classification.
