@@ -4,19 +4,41 @@ struct JournalView: View {
     @Environment(RouterService.self) private var service
     @State private var tab = 0
     @State private var loaded = false
+    @State private var selectedReport: DiagnosticReport?
+    @State private var showReportSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Picker("", selection: $tab) {
-                    Text("Команды на роутере").tag(0)
-                    Text("Команды приложения").tag(1)
+                    Text("Ошибки").tag(0)
+                    Text("Команды на роутере").tag(1)
+                    Text("Команды приложения").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 360)
+                .frame(maxWidth: 420)
+
                 Spacer(minLength: 8)
+
+                Button {
+                    selectedReport = service.generateDiagnosticReport()
+                    showReportSheet = true
+                } label: {
+                    Label("Создать отчёт", systemImage: "doc.text.magnifyingglass")
+                }
+                .labelStyle(AdaptiveLabelStyle())
+                .buttonStyle(.borderedProminent)
+
                 if tab == 0 {
+                    Button {
+                        service.clearErrorJournal()
+                    } label: {
+                        Label("Очистить", systemImage: "trash")
+                    }
+                    .labelStyle(AdaptiveLabelStyle())
+                    .disabled(service.errorJournal.isEmpty)
+                } else if tab == 1 {
                     Button {
                         Task {
                             await service.clearJournal()
@@ -38,7 +60,13 @@ struct JournalView: View {
             }
             .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
 
-            if tab == 0 { cmdlogJournal } else { activityLog }
+            if tab == 0 {
+                errorJournalView
+            } else if tab == 1 {
+                cmdlogJournal
+            } else {
+                activityLog
+            }
         }
         .task {
             if service.connection == .connected {
@@ -48,6 +76,79 @@ struct JournalView: View {
         }
         .onChange(of: service.connection) { _, new in
             if new == .connected, !loaded { Task { await service.loadJournal(); loaded = true } }
+        }
+        .sheet(isPresented: $showReportSheet) {
+            if let report = selectedReport {
+                DiagnosticReportSheet(report: report)
+            }
+        }
+    }
+
+    // MARK: Error Journal
+
+    private var errorJournalView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Журнал зафиксированных ошибок операций. Все пароли, токены и приватные ключи автоматически замаскированы.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+
+            if service.errorJournal.isEmpty {
+                ContentUnavailableView("Ошибок не зафиксировано", systemImage: "checkmark.shield", description: Text("Все операции роутера завершились успешно"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(service.errorJournal) { err in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(err.category.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.15), in: Capsule())
+                                    Text(err.outcome.localizedDescription)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(err.iso8601Timestamp)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(err.functionName)
+                                    .font(.headline)
+                                Text(err.errorMessage)
+                                    .font(.callout)
+                                    .foregroundStyle(.red)
+                                    .textSelection(.enabled)
+
+                                if !err.diagnosticContext.isEmpty {
+                                    HStack(spacing: 8) {
+                                        ForEach(err.diagnosticContext.keys.sorted(), id: \.self) { k in
+                                            Text("\(k): \(err.diagnosticContext[k] ?? "")")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        selectedReport = service.generateDiagnosticReport(for: err)
+                                        showReportSheet = true
+                                    } label: {
+                                        Label("Создать отчёт по ошибке", systemImage: "doc.text")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
+                }
+            }
         }
     }
 

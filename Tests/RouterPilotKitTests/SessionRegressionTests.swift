@@ -3007,4 +3007,132 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNotNil(p3)
         XCTAssertNotEqual(p3?.id, p1.id, "New change with different titles must get a new ID")
     }
+
+    // MARK: - Issue #8: Error Journal and Diagnostic Reports
+
+    func testErrorJournalAndReportSanitizesAllSecrets() {
+        let rawPrivateWGKey = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY="
+        let rawHexKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let rawWiFiKey = "SuperSecretWiFiPassword99!"
+        let rawPPPoEPass = "SecretPPPoEUserPass!"
+        let rawToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+        let knownSecretPass = "knownVerySecretAdminPassword"
+
+        // 1. ErrorJournalEvent sanitization
+        let msg = "Failed on iface-set: password=\(rawPPPoEPass) and psk=\(rawWiFiKey), PrivateKey = \(rawPrivateWGKey), hex: \(rawHexKey), Bearer \(rawToken)"
+        let context = [
+            "config": "option password '\(knownSecretPass)'",
+            "key": rawPrivateWGKey
+        ]
+
+        let event = ErrorJournalEvent(
+            category: .interfaces,
+            functionName: "iface-set with password=\(rawPPPoEPass)",
+            operationStage: "mutation",
+            outcome: .confirmedFailure,
+            errorMessage: msg,
+            diagnosticContext: context,
+            knownSecrets: [knownSecretPass]
+        )
+
+        // Verify ErrorJournalEvent sanitized fields
+        XCTAssertFalse(event.errorMessage.contains(rawPPPoEPass), "PPPoE password must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawWiFiKey), "Wi-Fi password must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawPrivateWGKey), "WireGuard private key must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawHexKey), "Hex key must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawToken), "Bearer token must be stripped")
+        XCTAssertFalse(event.functionName.contains(rawPPPoEPass), "Function name must be sanitized")
+        XCTAssertFalse(event.diagnosticContext["config"]?.contains(knownSecretPass) ?? true, "Known secret must be stripped from context")
+        XCTAssertFalse(event.diagnosticContext["key"]?.contains(rawPrivateWGKey) ?? true, "Key must be stripped from context")
+
+        // 2. DiagnosticReport export text sanitization
+        let report = DiagnosticReport(
+            appVersion: "1.0",
+            appBuild: "100",
+            osVersion: "macOS 14.0",
+            routerHost: "192.168.1.1",
+            routerModel: "GL-MT3000",
+            routerFirmware: "OpenWrt 23.05",
+            connectionState: "connected",
+            targetError: event,
+            recentErrors: [event],
+            sanitizedCmdlogSnippet: "cmd=iface-set | args=password=\(rawPPPoEPass) key=\(rawPrivateWGKey)",
+            sanitizedActivitySnippet: "Saved Wi-Fi key: \(rawWiFiKey)",
+            knownSecrets: [knownSecretPass, rawWiFiKey, rawPPPoEPass, rawPrivateWGKey]
+        )
+
+        let exported = report.exportableText
+        XCTAssertFalse(exported.contains(rawPPPoEPass), "Exported report must not contain PPPoE password")
+        XCTAssertFalse(exported.contains(rawWiFiKey), "Exported report must not contain Wi-Fi key")
+        XCTAssertFalse(exported.contains(rawPrivateWGKey), "Exported report must not contain private key")
+        XCTAssertFalse(exported.contains(rawHexKey), "Exported report must not contain hex key")
+        XCTAssertFalse(exported.contains(rawToken), "Exported report must not contain bearer token")
+        XCTAssertFalse(exported.contains(knownSecretPass), "Exported report must not contain admin password")
+        XCTAssertTrue(exported.contains("=== RouterPilot Diagnostic Report ==="), "Report must have standard header")
+        XCTAssertTrue(exported.contains("GL-MT3000"), "Report must include router model")
+    }
+
+    @MainActor
+    func testUserActionFailureFlowDismissDoesNotRetry() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var commandCount = 0
+        service.commandRunner = { _, cmd, _ in
+            commandCount += 1
+            if cmd.contains("set-mode") {
+                return SSHResult(code: 1, out: "", err: "Connection timed out")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // 1. Action failure occurs
+        await service.setMode(.direct)
+        XCTAssertFalse(service.isBusy, "Busy state must be cleared immediately upon failure (control returned)")
+        XCTAssertNotNil(service.pendingActionFailure, "Pending action failure alert must be presented")
+        XCTAssertEqual(service.errorJournal.count, 1, "Error event must be recorded in errorJournal")
+        XCTAssertEqual(service.errorJournal.first?.outcome, .timeout, "Timed out error must map to .timeout outcome")
+
+        let countAtFailure = commandCount
+        XCTAssertGreaterThan(countAtFailure, 0)
+
+        // 2. User presses 'Отмена': prompt dismissed without repeating commands
+        service.dismissPendingFailure()
+        XCTAssertNil(service.pendingActionFailure, "Dismissing failure must clear pendingActionFailure")
+        XCTAssertEqual(commandCount, countAtFailure, "Dismissing failure ('Отмена') must not retry or execute additional commands")
+    }
+
+    @MainActor
+    func testDiagnosticReportGenerationWhenOffline() {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .disconnected
+        service.status = nil
+        service.settings = nil
+
+        // Record offline error event
+        _ = service.recordError(
+            category: .ssh,
+            functionName: "connect",
+            operationStage: "ssh_handshake",
+            outcome: .confirmedFailure,
+            errorMessage: "No route to host (192.168.1.1)",
+            diagnosticContext: ["attempt": "1"]
+        )
+
+        // Generate report while router is completely offline
+        let report = service.generateDiagnosticReport()
+        XCTAssertEqual(report.routerModel, "Недоступно (офлайн)")
+        XCTAssertEqual(report.routerFirmware, "Недоступно (офлайн)")
+        XCTAssertTrue(report.connectionState.contains("Отключён"), "Connection state must reflect disconnected")
+        XCTAssertEqual(report.recentErrors.count, 1)
+
+        let exported = report.exportableText
+        XCTAssertTrue(exported.contains("=== RouterPilot Diagnostic Report ==="))
+        XCTAssertTrue(exported.contains("Router Address: 192.168.1.1"))
+        XCTAssertTrue(exported.contains("Router Model: Недоступно (офлайн)"))
+        XCTAssertTrue(exported.contains("No route to host"))
+        XCTAssertTrue(exported.contains("=== End of Report ==="))
+    }
 }

@@ -172,6 +172,8 @@ public final class RouterService {
     var lastSuccess: String?
     var keyResult: KeyApplyResult?
     var activity: [ActivityEntry] = []
+    var errorJournal: [ErrorJournalEvent] = []
+    var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
     var rates: [RatePoint] = []
     var usage: UsageReport?
@@ -273,6 +275,7 @@ public final class RouterService {
         pendingTask?.cancel(); pendingTask = nil
         successTask?.cancel(); successTask = nil
         pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
+        pendingActionFailure = nil
         isBusy = false; busyText = ""
         connection = .disconnected
     }
@@ -765,9 +768,18 @@ public final class RouterService {
             startStats()
         } catch {
             guard !(error is CancellationError) else { return }
-            connection = .failed(error.localizedDescription)
-            lastError = error.localizedDescription
-            note(.fail, "Подключение к \(host)", error.localizedDescription)
+            let rawMsg = error.localizedDescription
+            connection = .failed(rawMsg)
+            lastError = rawMsg
+            note(.fail, "Подключение к \(host)", rawMsg)
+            _ = recordError(
+                category: .ssh,
+                functionName: "connect",
+                operationStage: "ssh_connect",
+                outcome: rawMsg.contains("timed out") ? .timeout : .confirmedFailure,
+                errorMessage: rawMsg,
+                diagnosticContext: ["router": host]
+            )
             stopPolling()
         }
     }
@@ -2391,6 +2403,121 @@ public final class RouterService {
         }
     }
 
+    public func clearErrorJournal() {
+        errorJournal.removeAll()
+    }
+
+    public func dismissPendingFailure() {
+        pendingActionFailure = nil
+    }
+
+    func allKnownSecrets() -> [String] {
+        var list: [String] = []
+        if let p = password, !p.isEmpty { list.append(p) }
+        if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
+        if let ifaces = status?.interfaces {
+            for iface in ifaces {
+                if let pw = interfacePassword(interface: iface.name), !pw.isEmpty {
+                    list.append(pw)
+                }
+            }
+        }
+        return list
+    }
+
+    @discardableResult
+    public func recordError(
+        category: ErrorCategory,
+        functionName: String,
+        operationStage: String,
+        outcome: ErrorOutcome,
+        errorMessage: String,
+        diagnosticContext: [String: String] = [:]
+    ) -> ErrorJournalEvent {
+        let event = ErrorJournalEvent(
+            category: category,
+            functionName: functionName,
+            operationStage: operationStage,
+            outcome: outcome,
+            errorMessage: errorMessage,
+            diagnosticContext: diagnosticContext,
+            knownSecrets: allKnownSecrets()
+        )
+        errorJournal.append(event)
+        if errorJournal.count > 500 { errorJournal.removeFirst(errorJournal.count - 500) }
+        return event
+    }
+
+    public func generateDiagnosticReport(for event: ErrorJournalEvent? = nil) -> DiagnosticReport {
+        let activitySnippet = activity.suffix(50).map { entry in
+            "[\(entry.time.formatted(date: .omitted, time: .standard))] [\(entry.kind)] \(entry.title)\(entry.detail.isEmpty ? "" : " — " + entry.detail)"
+        }.joined(separator: "\n")
+
+        let cmdlogSnippet = journal.isEmpty ? "Роутер недоступен (офлайн) или журнал команд пуст" : journal.split(whereSeparator: \.isNewline).suffix(60).joined(separator: "\n")
+
+        let connState: String
+        switch connection {
+        case .connected: connState = "Подключён (connected)"
+        case .connecting: connState = "Подключение (connecting)"
+        case .disconnected: connState = "Отключён (disconnected)"
+        case .failed(let why): connState = "Сбой подключения: \(why)"
+        }
+
+        let modelStr: String
+        if let m = settings?.model, !m.isEmpty {
+            modelStr = m
+        } else if let h = status?.hostname, !h.isEmpty {
+            modelStr = h
+        } else {
+            modelStr = "Недоступно (офлайн)"
+        }
+
+        let fwStr: String
+        if let fw = settings?.firmware, !fw.isEmpty {
+            fwStr = fw
+        } else {
+            fwStr = "Недоступно (офлайн)"
+        }
+
+        return DiagnosticReport(
+            appVersion: AppBuildInfo.version,
+            appBuild: AppBuildInfo.build,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            routerHost: host.isEmpty ? "не указан" : host,
+            routerModel: modelStr,
+            routerFirmware: fwStr,
+            connectionState: connState,
+            targetError: event,
+            recentErrors: errorJournal,
+            sanitizedCmdlogSnippet: cmdlogSnippet,
+            sanitizedActivitySnippet: activitySnippet,
+            knownSecrets: allKnownSecrets()
+        )
+    }
+
+    private func categorize(_ title: String) -> ErrorCategory {
+        let t = title.lowercased()
+        if t.contains("wi-fi") || t.contains("wi‑fi") || t.contains("эфир") {
+            return .wifi
+        }
+        if t.contains("интерфейс") || t.contains("iface") {
+            return .interfaces
+        }
+        if t.contains("режим") || t.contains("домен") || t.contains("туннел") || t.contains("маршрут") {
+            return .mode
+        }
+        if t.contains("dns") || t.contains("реклам") || t.contains("adblock") {
+            return .dns
+        }
+        if t.contains("ssh") || t.contains("подключен") {
+            return .ssh
+        }
+        if t.contains("парол") || t.contains("перезагрузк") || t.contains("индикатор") || t.contains("копи") || t.contains("настройк") || t.contains("систем") {
+            return .system
+        }
+        return .general
+    }
+
     private func fail(_ title: String, _ error: Error) {
         guard !(error is CancellationError) else {
             commandStage = .idle
@@ -2400,6 +2527,37 @@ public final class RouterService {
         lastError = msg
         commandStage = .error(description: msg)
         note(.fail, title, msg)
+
+        let cat = categorize(title)
+        let rawErr = error.localizedDescription
+        let outcome: ErrorOutcome
+        if rawErr.contains("timed out") || rawErr.contains("Operation timed out") || rawErr.contains("Connection timed out") {
+            outcome = .timeout
+        } else {
+            outcome = .confirmedFailure
+        }
+
+        let connDesc: String
+        switch connection {
+        case .connected: connDesc = "connected"
+        case .connecting: connDesc = "connecting"
+        case .disconnected: connDesc = "disconnected"
+        case .failed(let why): connDesc = "failed: \(why)"
+        }
+
+        let event = recordError(
+            category: cat,
+            functionName: title,
+            operationStage: "execution",
+            outcome: outcome,
+            errorMessage: msg,
+            diagnosticContext: [
+                "router": host,
+                "connection": connDesc,
+                "rawError": rawErr
+            ]
+        )
+        pendingActionFailure = ActionFailure(title: title, message: msg, event: event)
     }
 
     private func note(_ kind: ActivityEntry.Kind, _ title: String, _ detail: String) {

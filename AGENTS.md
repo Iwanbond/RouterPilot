@@ -105,6 +105,8 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `ScheduleClock.swift`: timezone semantics for schedules (phone wall-clock + IANA zone) and legacy-rule migration.
 - `WiFiAir.swift`: parser for `wifi-air` (channels, utilisation, neighbours) and recommendations.
 - `AWGConfig.swift`: AmneziaWG `.conf` parse/preserve. Same grammar as `parse_awg` in the helper. Curve25519 public key derivation (`derivePublicKey`).
+- `ErrorJournal.swift`: structured error journal (`ErrorCategory`, `ErrorOutcome`, `ErrorJournalEvent`, `ActionFailure`) and strict security secret sanitizer (`ErrorSanitizer` masking passwords, tokens, hex keys, WG/AWG private keys, UCI options).
+- `DiagnosticReport.swift`: diagnostic report generator and `DiagnosticReportDocument` file export conforming to `FileDocument`.
 - `BackupCrypto.swift`: encrypted backup archive container format (`.rpbackup`: `RPBK01` magic, 16B salt, 12B nonce, AES-256-GCM ciphertext + 16B auth tag, PBKDF2-HMAC-SHA256 with 100,000 iterations). Encrypt and decrypt methods with password protection.
 - `ExitCountry.swift`: exit-IP → country. The app calls a geo-IP service itself and caches per address.
 - `AppBuildInfo.swift`: build/version info.
@@ -120,7 +122,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `ModeView`: routing modes. `RulesView`: split domains. `RulesImportSheet`: safe client-side rules import by HTTPS URL or text with diff calculation and Merge/Replace modes. `DNSView`: DNS + adblock. `KeysView`: AWG keys/tunnels.
 - `DesktopDevices`, `MobileDevices`, `DeviceArt`, `DeviceLimitsEditor`: devices and limits.
 - `WiFiView`, `WiFiAirView`: Wi-Fi. `LANView`: DHCP/leases. `SystemView`: system settings.
-- `DiagnosticsView`: ping/trace/lookup/path. `JournalView`: command log.
+- `DiagnosticsView`: ping/trace/lookup/path, plus diagnostic report card. `JournalView`: router command log, activity log, error journal, and diagnostic report export sheet. `DiagnosticReportSheet`: native diagnostic report preview, native `ShareLink`, and `.fileExporter`.
 - `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
 - `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
 - `MenuBarStatus`: macOS menu-bar item. `SafeApplyBanner`: native system material rollback countdown banner with pending ID tracking.
@@ -188,7 +190,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 - `Tests/RouterPilotKitTests/ChartsAndOverviewTests.swift`: `RatePoint` calculations, `SpeedFilter` modes, `UsageReport` 7-day/30-day/monthly windows and series, independent WAN internet state vs tunnel state, adaptive chart time axis stride and label boundaries.
 - `Tests/RouterPilotKitTests/InterfaceAndTunnelEditTests.swift`: validations for `InterfaceEditView`, Curve25519 public key derivation and copy for `TunnelEditView`, absence of "VPN" in UI strings.
 - `Tests/RouterPilotKitTests/RulesImportAndDNSTests.swift`: rules import (HTTPS-only, 1MB limit, 50k lines, 253 chars, comment stripping, sanitization, diff calculation), DHCP navigation mapping, DNS port 53 redirect, and unified terminology.
-- `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling, zero-touch router identity tracking, explicit disconnect, and auto-reconnection across app termination and foregrounding.
+- `Tests/RouterPilotKitTests/SessionRegressionTests.swift`: `RouterService` behaviour with `commandRunner`/`probeHostKeyRunner`/`dropHostSessions` stubs. Covers setMode, alerts (`LocalAlerts.onPost`), host-key probe/pin (Keychain overrides), router selection/deletion, polling, zero-touch router identity tracking, explicit disconnect, auto-reconnection across app termination and foregrounding, Safe Apply confirmation/rollback actions, pending ID tracking, command execution states, error journal secret sanitization, failure dismissal without retry, and offline diagnostic report generation.
 - `Tests/RouterPilotKitTests/BackupCryptoTests.swift`: AES-256-GCM / PBKDF2 encrypted backup archive roundtrip, wrong password rejection, corrupted header rejection, and Python CLI decryptor integration.
 - Run Swift tests: `swift test` (needs Xcode on the Mac).
 - `Tests/helper_regressions.py --work-dir <tmp> [--source-root .]` (required arg): extracts `RouterHelperScript.text`, rewrites router paths into a temp fixture tree, and puts a Python mock on PATH for `uci nft ip ifup ifdown sleep awg logger date sysupgrade ifstatus ping pidof ps`. Mocks are driven by `uci.json`, `TEST_IFSTATUS`, `PING_OK`, `PING_SLEEP`, `PIDOF_ALIVE` and log calls to `commands.jsonl`. Runs `/bin/sh -n` first, then the subcommands.
