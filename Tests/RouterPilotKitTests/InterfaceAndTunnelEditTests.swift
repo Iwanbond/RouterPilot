@@ -404,4 +404,90 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertNil(params["netmask"])
         XCTAssertNil(params["gateway"])
     }
+
+    func testInterfaceEditViewCIDRInitializationAndNetmask() {
+        XCTAssertEqual(InterfaceEditView.cidrToNetmask(24), "255.255.255.0")
+        XCTAssertEqual(InterfaceEditView.cidrToNetmask(16), "255.255.0.0")
+        XCTAssertEqual(InterfaceEditView.cidrToNetmask(8), "255.0.0.0")
+        XCTAssertEqual(InterfaceEditView.cidrToNetmask(32), "255.255.255.255")
+        XCTAssertEqual(InterfaceEditView.cidrToNetmask(0), "0.0.0.0")
+        XCTAssertNil(InterfaceEditView.cidrToNetmask(33))
+        XCTAssertNil(InterfaceEditView.cidrToNetmask(-1))
+
+        // Initializing with CIDR string "192.168.1.1/24" must extract IP and Netmask
+        let lanCIDR = NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static", ipAddress: "192.168.1.1/24", netmask: nil)
+        let view = InterfaceEditView(interface: lanCIDR)
+        XCTAssertEqual(view.ipaddr, "192.168.1.1")
+        XCTAssertEqual(view.netmask, "255.255.255.0")
+    }
+
+    func testInterfaceEditViewBroadcastAndIPv6StaticValidationsAndParams() {
+        XCTAssertTrue(InterfaceEditView.isValidBroadcast("192.168.1.255"))
+        XCTAssertTrue(InterfaceEditView.isValidBroadcast(""))
+        XCTAssertFalse(InterfaceEditView.isValidBroadcast("192.168.1.256"))
+        XCTAssertFalse(InterfaceEditView.isValidBroadcast("invalid"))
+
+        XCTAssertTrue(InterfaceEditView.isValidIPv6CIDR("2001:db8::1/64"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6CIDR("2001:db8::1"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6CIDR(""))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6CIDR("2001:db8::1/129"))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6CIDR("not-ipv6"))
+
+        XCTAssertTrue(InterfaceEditView.isValidIPv6Prefix("2001:db8::/64"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6Prefix("2001:db8::"))
+        XCTAssertTrue(InterfaceEditView.isValidIPv6Prefix(""))
+        XCTAssertFalse(InterfaceEditView.isValidIPv6Prefix("2001:db8::/200"))
+
+        let lan = NetworkInterfaceInfo(
+            name: "lan",
+            isUp: true,
+            proto: "static",
+            ipAddress: "192.168.1.1",
+            netmask: "255.255.255.0",
+            broadcast: "192.168.1.255",
+            ip6Address: "2001:db8::1/64",
+            ip6Gateway: "2001:db8::ff",
+            ip6Prefix: "2001:db8::/64"
+        )
+        let view = InterfaceEditView(interface: lan)
+        XCTAssertNil(view.validate())
+        let params = view.buildParams()
+        XCTAssertEqual(params["broadcast"], "192.168.1.255")
+        XCTAssertEqual(params["ip6addr"], "2001:db8::1/64")
+        XCTAssertEqual(params["ip6gw"], "2001:db8::ff")
+        XCTAssertEqual(params["ip6prefix"], "2001:db8::/64")
+    }
+
+    func testInterfaceEditViewChangeTrackingAndChangedParamsOnly() {
+        let wan = NetworkInterfaceInfo(
+            name: "wan",
+            isUp: true,
+            proto: "static",
+            ipAddress: "10.0.0.2",
+            netmask: "255.255.255.0",
+            gateway: "10.0.0.1",
+            broadcast: "10.0.0.255",
+            dnsServers: ["1.1.1.1"]
+        )
+        // Untouched view has no changes
+        let untouchedView = InterfaceEditView(interface: wan)
+        XCTAssertFalse(untouchedView.hasChanges)
+        XCTAssertTrue(untouchedView.buildChangedParams().isEmpty)
+
+        // Clear gateway override
+        let clearedGwView = InterfaceEditView(interface: wan, gateway: "")
+        XCTAssertTrue(clearedGwView.hasChanges)
+        let changed = clearedGwView.buildChangedParams()
+        XCTAssertEqual(changed["gateway"], "")
+        XCTAssertNil(changed["ipaddr"])
+        XCTAssertNil(changed["netmask"])
+        XCTAssertNil(changed["broadcast"])
+
+        // Modify broadcast
+        let modBcastView = InterfaceEditView(interface: wan, broadcast: "10.0.0.254")
+        XCTAssertTrue(modBcastView.hasChanges)
+        let changedBcast = modBcastView.buildChangedParams()
+        XCTAssertEqual(changedBcast["broadcast"], "10.0.0.254")
+        XCTAssertNil(changedBcast["gateway"])
+    }
 }

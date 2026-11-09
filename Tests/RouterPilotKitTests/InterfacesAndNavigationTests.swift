@@ -57,6 +57,20 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(wan6.dnsServers, ["2001:4860:4860::8888"])
     }
 
+    func testBroadcastAndIPv6JSONParsing() throws {
+        let json = """
+        [{"name":"lan","device":"br-lan","isUp":true,"proto":"static","ipAddress":"192.168.1.1","netmask":"255.255.255.0","broadcast":"192.168.1.255","ip6Address":"2001:db8::1/64","ip6Gateway":"2001:db8::ff","ip6Prefix":"2001:db8::/64","zone":"lan","isVPN":false}]
+        """
+        let status = RouterStatus.parse(["hostname": "OpenWrt", "interfaces_json": json])
+        XCTAssertEqual(status.interfaces.count, 1)
+        let lan = status.interfaces[0]
+        XCTAssertEqual(lan.name, "lan")
+        XCTAssertEqual(lan.broadcast, "192.168.1.255")
+        XCTAssertEqual(lan.ip6Address, "2001:db8::1/64")
+        XCTAssertEqual(lan.ip6Gateway, "2001:db8::ff")
+        XCTAssertEqual(lan.ip6Prefix, "2001:db8::/64")
+    }
+
     // 2. Test fallback interface generation in RouterStatus.parse when interfaces_json is absent
     func testFallbackInterfacesGeneration() {
         // Case 1: WAN device, gateway, and tunnels present

@@ -963,6 +963,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let ipAddress: String?
     public let netmask: String?
     public let gateway: String?
+    public let broadcast: String?
     public let dnsServers: [String]
     public let zone: String?
     public let isVPN: Bool
@@ -971,10 +972,13 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let uptime: TimeInterval?
     public let protection: InterfaceProtection
     public let reqprefix: String?
+    public let ip6Address: String?
+    public let ip6Gateway: String?
+    public let ip6Prefix: String?
     public var isStale: Bool
     public var lastConfirmedAt: Date?
 
-    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.isUp = isUp
@@ -982,6 +986,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ipAddress = ipAddress
         self.netmask = netmask
         self.gateway = gateway
+        self.broadcast = broadcast
         self.dnsServers = dnsServers
         self.zone = zone
         self.isVPN = isVPN
@@ -990,6 +995,9 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.uptime = uptime
         self.protection = protection
         self.reqprefix = reqprefix
+        self.ip6Address = ip6Address
+        self.ip6Gateway = ip6Gateway
+        self.ip6Prefix = ip6Prefix
         self.isStale = isStale
         self.lastConfirmedAt = lastConfirmedAt
     }
@@ -1003,6 +1011,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ipAddress = try? container.decodeIfPresent(String.self, forKey: .ipAddress)
         self.netmask = try? container.decodeIfPresent(String.self, forKey: .netmask)
         self.gateway = try? container.decodeIfPresent(String.self, forKey: .gateway)
+        self.broadcast = try? container.decodeIfPresent(String.self, forKey: .broadcast)
         self.dnsServers = (try? container.decode([String].self, forKey: .dnsServers)) ?? []
         self.zone = try? container.decodeIfPresent(String.self, forKey: .zone)
         self.isVPN = (try? container.decode(Bool.self, forKey: .isVPN)) ?? false
@@ -1011,6 +1020,9 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.uptime = try? container.decodeIfPresent(TimeInterval.self, forKey: .uptime)
         self.protection = (try? container.decode(InterfaceProtection.self, forKey: .protection)) ?? InterfaceProtection()
         self.reqprefix = try? container.decodeIfPresent(String.self, forKey: .reqprefix)
+        self.ip6Address = try? container.decodeIfPresent(String.self, forKey: .ip6Address)
+        self.ip6Gateway = try? container.decodeIfPresent(String.self, forKey: .ip6Gateway)
+        self.ip6Prefix = try? container.decodeIfPresent(String.self, forKey: .ip6Prefix)
         self.isStale = (try? container.decodeIfPresent(Bool.self, forKey: .isStale)) ?? false
         self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
     }

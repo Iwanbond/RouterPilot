@@ -1586,6 +1586,76 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(wan6_item['reqprefix'], 'auto')
         self.assertEqual(wan6_item['dnsServers'], ['2001:4860:4860::8888', '2606:4700:4700::1111'])
 
+    def test_iface_list_cidr_and_advanced_fields(self):
+        uci_config = {
+            "network.lan": "interface",
+            "network.lan.proto": "static",
+            "network.lan.ipaddr": "192.168.1.1/24",
+            "network.lan.broadcast": "192.168.1.255",
+            "network.lan.ip6addr": "2001:db8::1/64",
+            "network.lan.ip6gw": "2001:db8::ff",
+            "network.lan.ip6prefix": "2001:db8::/64",
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        lan = next(item for item in data if item['name'] == 'lan')
+        self.assertEqual(lan['ipAddress'], '192.168.1.1')
+        self.assertEqual(lan['netmask'], '255.255.255.0')
+        self.assertEqual(lan['broadcast'], '192.168.1.255')
+        self.assertEqual(lan['ip6Address'], '2001:db8::1/64')
+        self.assertEqual(lan['ip6Gateway'], '2001:db8::ff')
+        self.assertEqual(lan['ip6Prefix'], '2001:db8::/64')
+
+    def test_iface_set_advanced_fields_and_clearing_overrides(self):
+        uci_config = {
+            "network.wan": "interface",
+            "network.wan.proto": "static",
+            "network.wan.ipaddr": "10.0.0.2",
+            "network.wan.netmask": "255.255.255.0",
+            "network.wan.gateway": "10.0.0.1",
+            "network.wan.broadcast": "10.0.0.255",
+            "network.wan.ip6gw": "fe80::1",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        payload = (
+            "gateway=\n"
+            "broadcast=\n"
+            "ip6gw=\n"
+            "ip6addr=2001:db8::1/64\n"
+            "ip6prefix=2001:db8::/64\n"
+        )
+        res = self.run_helper('iface-set', 'wan', stdin=payload)
+        self.assertEqual(res.stdout.strip(), 'ok')
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.wan.gateway', db)
+        self.assertNotIn('network.wan.broadcast', db)
+        self.assertNotIn('network.wan.ip6gw', db)
+        self.assertEqual(db.get('network.wan.ip6addr'), '2001:db8::1/64')
+        self.assertEqual(db.get('network.wan.ip6prefix'), '2001:db8::/64')
+
+        # Invalid broadcast rejected
+        res_bcast = self.run_helper('iface-set', 'wan', stdin="broadcast=999.999.999.999\n", ok=False)
+        self.assertEqual(res_bcast.returncode, 1)
+
+        # Invalid ip6addr rejected
+        res_ip6 = self.run_helper('iface-set', 'wan', stdin="ip6addr=2001:::1\n", ok=False)
+        self.assertEqual(res_ip6.returncode, 1)
+
+        # Invalid ip6gw rejected
+        res_ip6gw = self.run_helper('iface-set', 'wan', stdin="ip6gw=not-an-ipv6\n", ok=False)
+        self.assertEqual(res_ip6gw.returncode, 1)
+
+        # Invalid ip6prefix rejected
+        res_ip6pfx = self.run_helper('iface-set', 'wan', stdin="ip6prefix=2001:db8::/200\n", ok=False)
+        self.assertEqual(res_ip6pfx.returncode, 1)
+
     def test_iface_set_password_validation_and_rejections(self):
         uci_config = {
             "firewall.@zone[0].name": "lan",
