@@ -187,6 +187,15 @@ public struct InterfacesListView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
+
+                        if iface.isStale {
+                            Text("данные устарели")
+                                .font(.caption2)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(.quaternary))
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Text(state.title)
@@ -282,6 +291,9 @@ public struct InterfacesListView: View {
             }
             if let zone = iface.zone, !zone.isEmpty {
                 InfoRow("Зона", zone)
+            }
+            if iface.isStale {
+                InfoRow("Состояние данных", "данные устарели")
             }
 
             HStack {

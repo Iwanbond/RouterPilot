@@ -2517,6 +2517,36 @@ final class SessionRegressionTests: XCTestCase {
         await service.refresh()
         XCTAssertEqual(service.status?.interfaces.count, 2)
 
+        // Test refresh() with failing iface-list preserves previously known interfaces as stale (Issue #6)
+        service.commandRunner = { host, command, stdin in
+            if command.contains("iface-list") {
+                return SSHResult(code: 1, out: "", err: "command failed")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.refresh()
+        XCTAssertEqual(service.status?.interfaces.count, 2, "Transient iface-list failure must not truncate known interfaces")
+        let staleLAN = service.status?.interfaces.first(where: { $0.name == "lan" })
+        XCTAssertNotNil(staleLAN)
+        XCTAssertTrue(staleLAN?.isStale == true, "lan must be preserved as stale")
+
+        // Restore runner
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: ifaceListJSON, err: "")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
         // Test ifaceUp (runtime one-shot operation: direct execution, no Safe Apply rollback banner)
         executedCommands.removeAll()
         let upResult = await service.ifaceUp("wan")

@@ -321,4 +321,92 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(sessionActions.contains(.delete))
         XCTAssertFalse(sessionActions.contains(.editTunnel))
     }
+
+    // 8. Test Interface Lifecycle, Staleness Preservation & Merge (Issue #6)
+    func testInterfaceLifecycleAndStalenessPreservation() throws {
+        // Step 1: Full response with 3 interfaces (authoritative iface-list)
+        let initialJSON = """
+        [
+            {"name":"wan","device":"eth0","isUp":true,"proto":"dhcp","ipAddress":"192.168.1.100","zone":"wan","isVPN":false},
+            {"name":"lan","device":"br-lan","isUp":true,"proto":"static","ipAddress":"192.168.0.1","zone":"lan","isVPN":false},
+            {"name":"awg0","device":"awg0","isUp":true,"proto":"amneziawg","ipAddress":"10.8.0.2/24","zone":"vpn","isVPN":true}
+        ]
+        """
+        let initialDecoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(initialJSON.utf8))
+        let fullMerged = RouterStatus.mergeInterfaces(existing: [], incoming: initialDecoded, isFullList: true)
+        XCTAssertEqual(fullMerged.count, 3)
+        XCTAssertFalse(fullMerged[0].isStale)
+        XCTAssertFalse(fullMerged[1].isStale)
+        XCTAssertFalse(fullMerged[2].isStale)
+
+        // Step 2: Partial status poll reporting only wan and awg0 (lan missing from poll)
+        let partialPollText = """
+        hostname=openwrt
+        wan_dev=wan
+        wan_gw=192.168.1.1
+        wan_state=ok
+        tunnels=awg0
+        awg0_present=1
+        awg0_addr=10.8.0.2/24
+        awg0_hs_age=10
+        awg0_probe=1
+        probe_age=5
+        probe_tunnel=awg0
+        probe_tunnel_ok=1
+        """
+        let statusWithExisting = RouterStatus.parse(partialPollText, existingInterfaces: fullMerged)
+        XCTAssertEqual(statusWithExisting.interfaces.count, 3, "Missing lan interface must not be silently dropped")
+        let wanAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "wan" }))
+        let awgAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "awg0" }))
+        let lanAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "lan" }))
+        XCTAssertFalse(wanAfterPoll.isStale)
+        XCTAssertFalse(awgAfterPoll.isStale)
+        XCTAssertTrue(lanAfterPoll.isStale, "Missing lan interface must remain marked as stale")
+
+        // Step 3: Empty partial / empty response: all interfaces preserved as stale
+        let emptyPartialMerged = RouterStatus.mergeInterfaces(existing: fullMerged, incoming: [], isFullList: false)
+        XCTAssertEqual(emptyPartialMerged.count, 3)
+        XCTAssertTrue(emptyPartialMerged.allSatisfy { $0.isStale }, "Empty response must preserve all interfaces as stale")
+
+        // Step 4: Full response without an interface: interface explicitly omitted from full list is removed
+        let omittedJSON = """
+        [
+            {"name":"wan","device":"eth0","isUp":true,"proto":"dhcp","ipAddress":"192.168.1.100","zone":"wan","isVPN":false},
+            {"name":"lan","device":"br-lan","isUp":true,"proto":"static","ipAddress":"192.168.0.1","zone":"lan","isVPN":false}
+        ]
+        """
+        let omittedDecoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(omittedJSON.utf8))
+        let fullAfterDeletion = RouterStatus.mergeInterfaces(existing: emptyPartialMerged, incoming: omittedDecoded, isFullList: true)
+        XCTAssertEqual(fullAfterDeletion.count, 2)
+        XCTAssertEqual(fullAfterDeletion.map(\.name), ["wan", "lan"])
+        XCTAssertNil(fullAfterDeletion.first(where: { $0.name == "awg0" }), "Omitted awg0 interface must be removed upon full response")
+        XCTAssertFalse(fullAfterDeletion[0].isStale)
+        XCTAssertFalse(fullAfterDeletion[1].isStale)
+    }
+
+    // 9. Test Interface Caching Per Router Identity (Issue #6)
+    func testInterfaceCachingPerRouterHostKeyFingerprint() {
+        let fp1 = "SHA256:router1_fingerprint_abc"
+        let fp2 = "SHA256:router2_fingerprint_xyz"
+
+        let ifaces1 = [NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan")]
+        let ifaces2 = [NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static", zone: "lan")]
+
+        InterfaceCache.save(ifaces1, forFingerprint: fp1)
+        InterfaceCache.save(ifaces2, forFingerprint: fp2)
+
+        let loaded1 = InterfaceCache.load(fingerprint: fp1)
+        let loaded2 = InterfaceCache.load(fingerprint: fp2)
+
+        XCTAssertEqual(loaded1?.count, 1)
+        XCTAssertEqual(loaded1?.first?.name, "wan")
+        XCTAssertEqual(loaded2?.count, 1)
+        XCTAssertEqual(loaded2?.first?.name, "lan")
+
+        // Clean up
+        InterfaceCache.remove(fingerprint: fp1)
+        InterfaceCache.remove(fingerprint: fp2)
+        XCTAssertNil(InterfaceCache.load(fingerprint: fp1))
+        XCTAssertNil(InterfaceCache.load(fingerprint: fp2))
+    }
 }

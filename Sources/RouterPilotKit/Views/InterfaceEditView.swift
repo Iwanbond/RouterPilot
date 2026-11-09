@@ -142,6 +142,18 @@ public struct InterfaceEditView: View {
         .frame(minWidth: 460, minHeight: 520)
         #endif
         .task {
+            // Opening editor always re-reads fresh data from the router
+            await service.loadInterfaces()
+            if let fresh = service.status?.interfaces.first(where: { $0.name == interface.name }), !fresh.isStale {
+                let rawProto = fresh.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if ["dhcp", "static", "pppoe"].contains(rawProto) { protoValue = rawProto }
+                if let ip = fresh.ipAddress, !ip.isEmpty { ipaddrValue = ip }
+                if let mask = fresh.netmask, !mask.isEmpty { netmaskValue = mask }
+                if let gw = fresh.gateway, !gw.isEmpty { gatewayValue = gw }
+                enabledValue = fresh.isUp
+                if !fresh.dnsServers.isEmpty { dnsValue = fresh.dnsServers.joined(separator: " ") }
+                if let z = fresh.zone, !z.isEmpty { zoneValue = z }
+            }
             if passwordValue.isEmpty, let saved = service.interfacePassword(interface: interface.name) {
                 passwordValue = saved
             }
@@ -404,6 +416,14 @@ public struct InterfaceEditView: View {
         }
         validationError = nil
         isSaving = true
+
+        // Applying changes re-reads fresh data from the router; writing from cached data is prohibited
+        await service.loadInterfaces()
+        if let current = service.status?.interfaces.first(where: { $0.name == interface.name }), current.isStale {
+            isSaving = false
+            validationError = "Данные интерфейса устарели. Проверьте соединение с роутером перед сохранением."
+            return
+        }
 
         let params = buildParams()
         let ok = await service.ifaceSet(interface.name, params: params)

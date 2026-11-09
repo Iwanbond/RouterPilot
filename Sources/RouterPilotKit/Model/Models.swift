@@ -417,16 +417,16 @@ struct RouterStatus {
         name == "wan" || name == "direct" ? .direct(name) : .tunnel(name)
     }
 
-    static func parse(_ text: String) -> RouterStatus {
+    static func parse(_ text: String, existingInterfaces: [NetworkInterfaceInfo] = []) -> RouterStatus {
         var kv: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
         }
-        return parse(kv)
+        return parse(kv, existingInterfaces: existingInterfaces)
     }
 
-    static func parse(_ kv: [String: String]) -> RouterStatus {
+    static func parse(_ kv: [String: String], existingInterfaces: [NetworkInterfaceInfo] = []) -> RouterStatus {
         var s = RouterStatus()
         s.hostname = kv["hostname"] ?? ""
         s.uptimeSeconds = Int(kv["uptime_s"] ?? "") ?? 0
@@ -554,41 +554,126 @@ struct RouterStatus {
         if let jsonString = kv["interfaces_json"], !jsonString.isEmpty,
            let data = jsonString.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
-            s.interfaces = decoded
+            if existingInterfaces.isEmpty {
+                s.interfaces = decoded
+            } else {
+                s.interfaces = mergeInterfaces(existing: existingInterfaces, incoming: decoded, isFullList: true)
+            }
         }
 
         if s.interfaces.isEmpty {
-            let wanName = !s.wanDevice.isEmpty ? s.wanDevice : (!s.wanGateway.isEmpty ? "wan" : "")
-            if !wanName.isEmpty {
-                let isUp = (s.internetState != .down && s.internetState != .noISP)
-                s.interfaces.append(
-                    NetworkInterfaceInfo(
-                        name: wanName,
-                        isUp: isUp,
-                        proto: "dhcp",
-                        gateway: s.wanGateway.isEmpty ? nil : s.wanGateway,
-                        dnsServers: s.dnsServers,
-                        zone: "wan",
-                        protection: InterfaceProtection(isDefaultGateway: true, canDelete: false)
-                    )
-                )
-            }
-            for t in s.tunnels {
-                s.interfaces.append(
-                    NetworkInterfaceInfo(
-                        name: t.id,
-                        isUp: t.alive,
-                        proto: "amneziawg",
-                        ipAddress: t.address.isEmpty ? nil : t.address,
-                        zone: "vpn",
-                        isVPN: true,
-                        protection: InterfaceProtection(canDelete: true)
-                    )
-                )
+            let partial = synthesizePartialInterfaces(status: s)
+            if !existingInterfaces.isEmpty {
+                s.interfaces = mergeInterfaces(existing: existingInterfaces, incoming: partial, isFullList: false)
+            } else {
+                s.interfaces = partial
             }
         }
 
         return s
+    }
+
+    public static func synthesizePartialInterfaces(status s: RouterStatus) -> [NetworkInterfaceInfo] {
+        var list: [NetworkInterfaceInfo] = []
+        let wanName = !s.wanDevice.isEmpty ? s.wanDevice : (!s.wanGateway.isEmpty ? "wan" : "")
+        if !wanName.isEmpty {
+            let isUp = (s.internetState != .down && s.internetState != .noISP)
+            list.append(
+                NetworkInterfaceInfo(
+                    name: wanName,
+                    isUp: isUp,
+                    proto: "dhcp",
+                    gateway: s.wanGateway.isEmpty ? nil : s.wanGateway,
+                    dnsServers: s.dnsServers,
+                    zone: "wan",
+                    protection: InterfaceProtection(isDefaultGateway: true, canDelete: false),
+                    isStale: false,
+                    lastConfirmedAt: Date()
+                )
+            )
+        }
+        for t in s.tunnels {
+            list.append(
+                NetworkInterfaceInfo(
+                    name: t.id,
+                    isUp: t.alive,
+                    proto: "amneziawg",
+                    ipAddress: t.address.isEmpty ? nil : t.address,
+                    zone: "vpn",
+                    isVPN: true,
+                    protection: InterfaceProtection(canDelete: true),
+                    isStale: false,
+                    lastConfirmedAt: Date()
+                )
+            )
+        }
+        return list
+    }
+
+    public static func mergeInterfaces(
+        existing: [NetworkInterfaceInfo],
+        incoming: [NetworkInterfaceInfo],
+        isFullList: Bool
+    ) -> [NetworkInterfaceInfo] {
+        if incoming.isEmpty {
+            return existing.map {
+                var item = $0
+                item.isStale = true
+                return item
+            }
+        }
+
+        if isFullList {
+            return incoming.map { inc in
+                var item = inc
+                item.isStale = false
+                item.lastConfirmedAt = Date()
+                return item
+            }
+        } else {
+            var result: [NetworkInterfaceInfo] = []
+            var seenNames = Set<String>()
+
+            for old in existing {
+                if let fresh = incoming.first(where: { inc in
+                    inc.name == old.name ||
+                    (inc.zone == "wan" && (old.device == inc.name || (old.kind == .wan && inc.name == "wan")))
+                }) {
+                    seenNames.insert(fresh.name)
+                    result.append(NetworkInterfaceInfo(
+                        name: old.name,
+                        device: fresh.device ?? old.device,
+                        isUp: fresh.isUp,
+                        proto: fresh.proto.isEmpty ? old.proto : fresh.proto,
+                        ipAddress: fresh.ipAddress ?? old.ipAddress,
+                        netmask: fresh.netmask ?? old.netmask,
+                        gateway: fresh.gateway ?? old.gateway,
+                        dnsServers: !fresh.dnsServers.isEmpty ? fresh.dnsServers : old.dnsServers,
+                        zone: fresh.zone ?? old.zone,
+                        isVPN: fresh.isVPN || old.isVPN,
+                        rxBytes: fresh.rxBytes ?? old.rxBytes,
+                        txBytes: fresh.txBytes ?? old.txBytes,
+                        uptime: fresh.uptime ?? old.uptime,
+                        protection: fresh.protection != InterfaceProtection() ? fresh.protection : old.protection,
+                        isStale: false,
+                        lastConfirmedAt: Date()
+                    ))
+                } else {
+                    var stale = old
+                    stale.isStale = true
+                    result.append(stale)
+                }
+            }
+
+            for fresh in incoming where !seenNames.contains(fresh.name) {
+                var item = fresh
+                item.isStale = false
+                item.lastConfirmedAt = Date()
+                result.append(item)
+            }
+
+            return result
+        }
     }
 }
 
@@ -867,8 +952,10 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let txBytes: UInt64?
     public let uptime: TimeInterval?
     public let protection: InterfaceProtection
+    public var isStale: Bool
+    public var lastConfirmedAt: Date?
 
-    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection()) {
+    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.isUp = isUp
@@ -883,6 +970,8 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.txBytes = txBytes
         self.uptime = uptime
         self.protection = protection
+        self.isStale = isStale
+        self.lastConfirmedAt = lastConfirmedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -901,6 +990,8 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.txBytes = try? container.decodeIfPresent(UInt64.self, forKey: .txBytes)
         self.uptime = try? container.decodeIfPresent(TimeInterval.self, forKey: .uptime)
         self.protection = (try? container.decode(InterfaceProtection.self, forKey: .protection)) ?? InterfaceProtection()
+        self.isStale = (try? container.decodeIfPresent(Bool.self, forKey: .isStale)) ?? false
+        self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
     }
 
     public var kind: InterfaceKind {

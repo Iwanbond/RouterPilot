@@ -96,6 +96,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `LocalAlerts.swift`: local notifications for internet/VPN loss and recovery. `consider(...)` state machine, 15-min de-dupe, quiet while the reading is cache/unknown. `HealthRefresh` lives here too. Test hooks are `onPost` and `resetTestingState`.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` (Codable glance: model, VPN headline, country, online devices, busiest Wi-Fi, `fromCache`) and `WidgetSnapshotStore` (App Group read/write).
 - `RouterCache.swift`: last raw helper answers per router address, restored on launch. Dropped when the helper version changes. Wi-Fi keys are never cached.
+- `InterfaceCache.swift`: network interfaces cached per router identity (SHA256 SSH host key fingerprint) to prevent data loss across transient disconnects and prevent cross-router data contamination.
 - `DeviceIdentity.swift`: `DeviceInfo` / `DeviceKind`, maker/model/picture from mDNS, UPnP, DHCP vendor and OUI. All local, no internet lookups. `dhcpOptionsFingerprint` and `upnpIconURL` come from `clients-json`.
 - `ClientsJSON.swift`: parser for `clients-json`.
 - `IconURLPolicy.swift`: accepts an icon URL only when it is `http` and the host is that device's literal address. `IconImageBytes` accepts only a bounded PNG or JPEG.

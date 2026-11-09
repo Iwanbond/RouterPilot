@@ -101,6 +101,9 @@ public final class RouterService {
     public func removeKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if let fp = hostKeyFingerprint(for: trimmed) {
+            InterfaceCache.remove(fingerprint: fp)
+        }
         knownHosts.removeAll { $0 == trimmed || $0 == h }
         discovered.removeAll { $0.host == trimmed || $0.host == h }
         SSHSessionPool.shared.drop(host: trimmed)
@@ -339,14 +342,32 @@ public final class RouterService {
                 status?.zapretInstalled = inst
             }
         }
+        var cachedInterfaces: [NetworkInterfaceInfo] = []
+        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host),
+           let list = InterfaceCache.load(fingerprint: fp), !list.isEmpty {
+            cachedInterfaces = list.map { var c = $0; c.isStale = true; return c }
+        }
         if let t = cache["status"] {
-            status = RouterStatus.parse(t)
+            status = RouterStatus.parse(t, existingInterfaces: cachedInterfaces)
             lastRefresh = cache.times["status"]
             statusFromCache = true
+        } else if !cachedInterfaces.isEmpty {
+            if status == nil {
+                var s = RouterStatus()
+                s.interfaces = cachedInterfaces
+                status = s
+            } else {
+                status?.interfaces = cachedInterfaces
+            }
         }
         if let t = cache["iface-list"], let data = t.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
-            status?.interfaces = decoded
+            let staleDecoded = decoded.map { var c = $0; c.isStale = true; return c }
+            status?.interfaces = RouterStatus.mergeInterfaces(
+                existing: status?.interfaces ?? [],
+                incoming: staleDecoded,
+                isFullList: false
+            )
         }
         if let t = cache["devices"] {
             let at = cache.times["devices"] ?? Date()
@@ -457,6 +478,15 @@ public final class RouterService {
             lastError = "Не удалось сохранить ключ роутера. Связка ключей недоступна."
             note(.fail, "Ключ роутера \(h)", lastError ?? "")
             return
+        }
+        if let fp = hostKeyFingerprint(for: h),
+           let cached = InterfaceCache.load(fingerprint: fp), !cached.isEmpty {
+            let staleCached = cached.map { var c = $0; c.isStale = true; return c }
+            status?.interfaces = RouterStatus.mergeInterfaces(
+                existing: status?.interfaces ?? [],
+                incoming: staleCached,
+                isFullList: false
+            )
         }
         Keychain.delete(for: h)
         password = nil
@@ -1007,7 +1037,10 @@ public final class RouterService {
         do {
             let out = try await ssh.helper("status", timeout: 25, lane: "status")
             guard generation == sessionID, connection != .disconnected else { return }
-            status = RouterStatus.parse(out)
+            let currentIfaces = status?.interfaces ?? []
+            let fallbackCached = currentIfaces.isEmpty ? (currentHostKeyFingerprint.flatMap { InterfaceCache.load(fingerprint: $0) } ?? []) : []
+            let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
+            status = RouterStatus.parse(out, existingInterfaces: existingIfaces)
             lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
@@ -1095,7 +1128,10 @@ public final class RouterService {
     }
 
     func mergeHealth(_ text: String) {
-        let h = RouterStatus.parse(text)
+        let currentIfaces = status?.interfaces ?? []
+        let fallbackCached = currentIfaces.isEmpty ? (currentHostKeyFingerprint.flatMap { InterfaceCache.load(fingerprint: $0) } ?? []) : []
+        let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
+        let h = RouterStatus.parse(text, existingInterfaces: existingIfaces)
         if status == nil {
             status = h
         } else {
@@ -1143,6 +1179,32 @@ public final class RouterService {
                 }
             }
             status?.tunnels = tunnels
+            if var ifaces = status?.interfaces {
+                for t in tunnels {
+                    if let idx = ifaces.firstIndex(where: { $0.name == t.id }) {
+                        let current = ifaces[idx]
+                        ifaces[idx] = NetworkInterfaceInfo(
+                            name: current.name,
+                            device: current.device,
+                            isUp: t.alive,
+                            proto: current.proto,
+                            ipAddress: t.address.isEmpty ? current.ipAddress : t.address,
+                            netmask: current.netmask,
+                            gateway: current.gateway,
+                            dnsServers: current.dnsServers,
+                            zone: current.zone,
+                            isVPN: current.isVPN,
+                            rxBytes: current.rxBytes,
+                            txBytes: current.txBytes,
+                            uptime: current.uptime,
+                            protection: current.protection,
+                            isStale: current.isStale,
+                            lastConfirmedAt: current.lastConfirmedAt
+                        )
+                    }
+                }
+                status?.interfaces = ifaces
+            }
         }
         if let mode = pendingMode, let status {
             modeApply = status.modeApply(for: mode)
@@ -2174,8 +2236,16 @@ public final class RouterService {
               let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) else {
             return
         }
-        status?.interfaces = decoded
+        let merged = RouterStatus.mergeInterfaces(
+            existing: status?.interfaces ?? [],
+            incoming: decoded,
+            isFullList: true
+        )
+        status?.interfaces = merged
         remember("iface-list", out)
+        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
+            InterfaceCache.save(merged, forFingerprint: fp)
+        }
     }
 
     @discardableResult
