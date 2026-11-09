@@ -46,34 +46,6 @@ public struct InterfacesListView: View {
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)
         }
-        .confirmationDialog(
-            confirmingDown.map { "Остановить интерфейс \($0.name)?" } ?? "",
-            item: $confirmingDown,
-            titleVisibility: .visible
-        ) { iface in
-            Button("Остановить интерфейс", role: .destructive) {
-                Task {
-                    await service.ifaceDown(iface.name)
-                }
-            }
-            Button("Отмена", role: .cancel) {}
-        } message: { _ in
-            Text("Соединение через этот интерфейс будет разорвано.")
-        }
-        .confirmationDialog(
-            confirmingDelete.map { "Удалить интерфейс \($0.name)?" } ?? "",
-            item: $confirmingDelete,
-            titleVisibility: .visible
-        ) { iface in
-            Button("Удалить интерфейс", role: .destructive) {
-                Task {
-                    await service.ifaceDelete(iface.name)
-                }
-            }
-            Button("Отмена", role: .cancel) {}
-        } message: { _ in
-            Text("Конфигурация интерфейса будет безвозвратно удалена.")
-        }
     }
 
     private var emptyState: some View {
@@ -109,36 +81,75 @@ public struct InterfacesListView: View {
 
     @ViewBuilder
     private func interfaceItemView(_ iface: NetworkInterfaceInfo) -> some View {
-        if iface.kind == .vpn {
-            #if os(macOS)
-            Button {
-                pageRaw = Page.tunnels.rawValue
-            } label: {
-                interfaceRowContent(iface)
-            }
-            .buttonStyle(.plain)
-            .contextMenu { contextMenuItems(for: iface) }
-            #else
-            NavigationLink(value: MobileRoute.page(.tunnels)) {
-                interfaceRowContent(iface)
-            }
-            .buttonStyle(.plain)
-            .contextMenu { contextMenuItems(for: iface) }
-            #endif
-        } else {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    if expandedInterfaceID == iface.id {
-                        expandedInterfaceID = nil
-                    } else {
-                        expandedInterfaceID = iface.id
-                    }
+        let isConfirmingDown = Binding<Bool>(
+            get: { confirmingDown?.name == iface.name },
+            set: { if !$0 && confirmingDown?.name == iface.name { confirmingDown = nil } }
+        )
+        let isConfirmingDelete = Binding<Bool>(
+            get: { confirmingDelete?.name == iface.name },
+            set: { if !$0 && confirmingDelete?.name == iface.name { confirmingDelete = nil } }
+        )
+
+        Group {
+            if iface.kind == .vpn {
+                #if os(macOS)
+                Button {
+                    pageRaw = Page.tunnels.rawValue
+                } label: {
+                    interfaceRowContent(iface)
                 }
-            } label: {
-                interfaceRowContent(iface)
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuItems(for: iface) }
+                #else
+                NavigationLink(value: MobileRoute.page(.tunnels)) {
+                    interfaceRowContent(iface)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuItems(for: iface) }
+                #endif
+            } else {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if expandedInterfaceID == iface.id {
+                            expandedInterfaceID = nil
+                        } else {
+                            expandedInterfaceID = iface.id
+                        }
+                    }
+                } label: {
+                    interfaceRowContent(iface)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuItems(for: iface) }
             }
-            .buttonStyle(.plain)
-            .contextMenu { contextMenuItems(for: iface) }
+        }
+        .confirmationDialog(
+            "Остановить интерфейс \(iface.name)?",
+            isPresented: isConfirmingDown,
+            titleVisibility: .visible
+        ) {
+            Button("Остановить интерфейс", role: .destructive) {
+                Task {
+                    await service.ifaceDown(iface.name)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Соединение через этот интерфейс будет разорвано.")
+        }
+        .confirmationDialog(
+            "Удалить интерфейс \(iface.name)?",
+            isPresented: isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Удалить интерфейс", role: .destructive) {
+                Task {
+                    await service.ifaceDelete(iface.name)
+                }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Конфигурация интерфейса будет безвозвратно удалена.")
         }
     }
 
@@ -314,23 +325,40 @@ public struct InterfacesListView: View {
 
     @ViewBuilder
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
-        Button {
-            Task {
-                restartingIface = iface.name
-                await service.ifaceUp(iface.name)
-                restartingIface = nil
-            }
-        } label: {
-            Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
+        if service.status == nil {
+            Text("Состояние интерфейса не подтверждено")
         }
-        .disabled(restartingIface != nil)
 
-        Button {
-            confirmingDown = iface
-        } label: {
-            Label("Остановить интерфейс", systemImage: "stop.circle")
+        if !iface.isUp {
+            Button {
+                Task {
+                    restartingIface = iface.name
+                    await service.ifaceUp(iface.name)
+                    restartingIface = nil
+                }
+            } label: {
+                Label("Запустить интерфейс", systemImage: "play.circle")
+            }
+            .disabled(restartingIface != nil)
+        } else {
+            Button {
+                Task {
+                    restartingIface = iface.name
+                    await service.ifaceUp(iface.name)
+                    restartingIface = nil
+                }
+            } label: {
+                Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
+            }
+            .disabled(restartingIface != nil)
+
+            Button {
+                confirmingDown = iface
+            } label: {
+                Label("Остановить интерфейс", systemImage: "stop.circle")
+            }
+            .disabled(!iface.protection.canDown || iface.protection.isActiveSession)
         }
-        .disabled(!iface.protection.canDown || iface.protection.isActiveSession)
 
         Button {
             editingInterface = iface
@@ -351,6 +379,6 @@ public struct InterfacesListView: View {
         } label: {
             Label("Удалить интерфейс", systemImage: "trash")
         }
-        .disabled(!iface.protection.canDelete || iface.protection.isActiveSession)
+        .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.isUp)
     }
 }

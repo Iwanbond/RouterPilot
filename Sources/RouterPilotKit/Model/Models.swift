@@ -948,6 +948,37 @@ public enum InterfaceOperationalState: String, Codable, Sendable, Equatable {
     }
 }
 
+public enum InterfaceAction: String, Codable, Sendable, Equatable {
+    case start
+    case restart
+    case stop
+    case editInterface
+    case editTunnel
+    case delete
+}
+
+extension NetworkInterfaceInfo {
+    public func availableActions(statusConfirmed: Bool = true) -> [InterfaceAction] {
+        var actions: [InterfaceAction] = []
+        if isUp {
+            actions.append(.restart)
+            if protection.canDown && !protection.isActiveSession {
+                actions.append(.stop)
+            }
+        } else {
+            actions.append(.start)
+        }
+        actions.append(.editInterface)
+        if kind == .vpn {
+            actions.append(.editTunnel)
+        }
+        if protection.canDelete && !protection.isActiveSession && !isUp {
+            actions.append(.delete)
+        }
+        return actions
+    }
+}
+
 extension RouterStatus {
     public func interfaceState(for iface: NetworkInterfaceInfo) -> InterfaceOperationalState {
         guard iface.isUp else {

@@ -270,4 +270,55 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(state.isOk)
         XCTAssertTrue(state.isNeutral)
     }
+
+    // 8. Test available actions according to confirmed interface state
+    func testInterfaceAvailableActionsAccordingToState() {
+        // Stopped VPN interface: can start, cannot stop, can delete if protected canDelete
+        let stoppedVPN = NetworkInterfaceInfo(
+            name: "awg0",
+            isUp: false,
+            proto: "amneziawg",
+            zone: "vpn",
+            isVPN: true,
+            protection: InterfaceProtection(canDown: true, canDelete: true)
+        )
+        let stoppedActions = stoppedVPN.availableActions()
+        XCTAssertTrue(stoppedActions.contains(.start))
+        XCTAssertFalse(stoppedActions.contains(.stop))
+        XCTAssertFalse(stoppedActions.contains(.restart))
+        XCTAssertTrue(stoppedActions.contains(.editInterface))
+        XCTAssertTrue(stoppedActions.contains(.editTunnel))
+        XCTAssertTrue(stoppedActions.contains(.delete), "Stopped interface can be deleted")
+
+        // Running VPN interface: cannot start, can restart, can stop, cannot delete while active
+        let runningVPN = NetworkInterfaceInfo(
+            name: "awg0",
+            isUp: true,
+            proto: "amneziawg",
+            zone: "vpn",
+            isVPN: true,
+            protection: InterfaceProtection(canDown: true, canDelete: true)
+        )
+        let runningActions = runningVPN.availableActions()
+        XCTAssertFalse(runningActions.contains(.start))
+        XCTAssertTrue(runningActions.contains(.restart))
+        XCTAssertTrue(runningActions.contains(.stop))
+        XCTAssertTrue(runningActions.contains(.editInterface))
+        XCTAssertTrue(runningActions.contains(.editTunnel))
+        XCTAssertFalse(runningActions.contains(.delete), "Active interface cannot be deleted")
+
+        // Active SSH session interface: cannot stop, cannot delete even if stopped
+        let activeSession = NetworkInterfaceInfo(
+            name: "br-lan",
+            isUp: false,
+            proto: "static",
+            zone: "lan",
+            isVPN: false,
+            protection: InterfaceProtection(isActiveSession: true, canDown: false, canDelete: false)
+        )
+        let sessionActions = activeSession.availableActions()
+        XCTAssertFalse(sessionActions.contains(.stop))
+        XCTAssertFalse(sessionActions.contains(.delete))
+        XCTAssertFalse(sessionActions.contains(.editTunnel))
+    }
 }
