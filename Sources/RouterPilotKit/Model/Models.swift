@@ -323,6 +323,24 @@ struct RouterStatus {
         return false
     }
 
+    public var hasUpTunnels: Bool {
+        tunnels.contains { $0.present }
+    }
+
+    /// Actual path of traffic taking into account tunnel presence
+    public var actualPathSummary: String {
+        if !hasUpTunnels {
+            return "Через провайдера (туннели остановлены)"
+        }
+        if isDirect {
+            return "Через провайдера"
+        }
+        if fullTunnel {
+            return "Всё через туннель"
+        }
+        return "Раздельно через туннель"
+    }
+
     public func tunnel(named id: String) -> TunnelStatus? {
         tunnels.first { $0.id == id }
     }

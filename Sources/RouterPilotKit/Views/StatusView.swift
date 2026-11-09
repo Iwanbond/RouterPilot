@@ -10,14 +10,11 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
-                    if s.tunnels.isEmpty {
-                        Text(s.tunnelsMissingTitle)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    AdaptiveStack {
-                        ForEach(s.tunnels) { t in
-                            tunnelCard(t, active: s.shownTunnel?.id == t.id)
+                    if s.hasUpTunnels {
+                        AdaptiveStack {
+                            ForEach(s.tunnels.filter { $0.present }) { t in
+                                tunnelCard(t, active: s.shownTunnel?.id == t.id)
+                            }
                         }
                     }
                     routerCard(s)
@@ -63,14 +60,14 @@ struct StatusView: View {
                 Spacer(minLength: 0)
                 if !compact {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
+                        Text("Внешний").font(.caption).foregroundStyle(.secondary)
                         Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
                     }
                 }
             }
             if compact {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Внешний адрес").foregroundStyle(.secondary)
+                    Text("Внешний").foregroundStyle(.secondary)
                     Spacer()
                     Text(s.exitIP.isEmpty ? "—" : s.exitIP).monospaced().textSelection(.enabled)
                 }
@@ -139,7 +136,7 @@ struct StatusView: View {
                     Spacer()
                 }
                 row("Сервер", t.endpoint)
-                row("Адрес", t.address)
+                row("Адрес в туннеле", t.address)
                 row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
                 row("Зонд", probeText(t))
                 row("Трафик", "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")

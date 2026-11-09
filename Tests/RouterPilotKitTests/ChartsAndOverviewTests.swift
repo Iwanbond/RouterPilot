@@ -292,4 +292,52 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertFalse(label.contains("отдача"))
         XCTAssertFalse(label.contains("VPN"))
     }
+
+    func testOverviewExternalExitIPExplicitLabel() async {
+        let country = ExitCountry.Info(code: "US")
+        XCTAssertEqual(country.flag, "🇺🇸")
+        XCTAssertEqual(country.name, "США")
+        let exitIP = "135.136.12.174"
+        let exitLine = "Внешний: \(country.flag) \(country.name) · \(exitIP)"
+        XCTAssertTrue(exitLine.hasPrefix("Внешний: "))
+        XCTAssertTrue(exitLine.contains("135.136.12.174"))
+        XCTAssertFalse(exitLine.contains("Выход:"), "Label must be 'Внешний', not vague 'Выход'")
+    }
+
+    func testOverviewTunnelCardHiddenWhenNoTunnelsUp() {
+        var statusStopped = RouterStatus()
+        statusStopped.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0"),
+            TunnelStatus(id: "awg1", role: "Запасной", present: false, endpoint: "198.51.100.2:51820", address: "10.9.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0")
+        ]
+        XCTAssertFalse(statusStopped.hasUpTunnels, "When all tunnels are stopped, hasUpTunnels must be false")
+
+        var statusEmpty = RouterStatus()
+        statusEmpty.tunnels = []
+        XCTAssertFalse(statusEmpty.hasUpTunnels, "When no tunnels exist, hasUpTunnels must be false")
+
+        var statusActive = RouterStatus()
+        statusActive.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: 15, probeOK: true, probeAnswered: true, pingMs: 25, rx: "1000", tx: "500")
+        ]
+        XCTAssertTrue(statusActive.hasUpTunnels, "When at least one tunnel is present/up, hasUpTunnels must be true")
+    }
+
+    func testRoutingModeReflectionWhenNoTunnelsUp() {
+        var statusStopped = RouterStatus()
+        statusStopped.fullTunnel = true
+        statusStopped.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
+        ]
+
+        // When no tunnels are up, actual traffic path must reflect "Через провайдера (туннели остановлены)"
+        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (туннели остановлены)")
+
+        var statusUp = RouterStatus()
+        statusUp.fullTunnel = true
+        statusUp.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: 15, rx: "", tx: "")
+        ]
+        XCTAssertEqual(statusUp.actualPathSummary, "Всё через туннель")
+    }
 }

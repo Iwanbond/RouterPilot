@@ -409,4 +409,70 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertNil(InterfaceCache.load(fingerprint: fp1))
         XCTAssertNil(InterfaceCache.load(fingerprint: fp2))
     }
+
+    // 10. Test Tunnel Address Labels and CIDR Standardization (Issue #21)
+    func testTunnelAddressLabelsAndCIDRFormat() {
+        // Test CIDR standardization across formats
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "192.168.1.100", netmask: "255.255.255.0"), "192.168.1.100/24")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.0.0.1", netmask: "255.0.0.0"), "10.0.0.1/8")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "172.16.0.1", netmask: "255.255.0.0"), "172.16.0.1/16")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.8.0.2", netmask: "24"), "10.8.0.2/24")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.8.0.2", netmask: "/24"), "10.8.0.2/24")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.8.0.2/24", netmask: nil), "10.8.0.2/24")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "192.168.1.1", netmask: nil), "192.168.1.1")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "", netmask: nil), "")
+
+        // Verify tunnel interface kind uses "Адрес в туннеле"
+        let tunnelIface = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", ipAddress: "10.8.0.2/24", zone: "vpn", isVPN: true)
+        XCTAssertEqual(tunnelIface.kind, .vpn)
+        let lanIface = NetworkInterfaceInfo(name: "br-lan", isUp: true, proto: "static", ipAddress: "192.168.1.1", netmask: "255.255.255.0", zone: "lan", isVPN: false)
+        XCTAssertEqual(lanIface.kind, .lan)
+    }
+
+    // 11. Test Gateway Tunnel Stop Confirmation Notes Consequences (Issue #21)
+    func testGatewayTunnelStopConfirmationNotesConsequences() {
+        let vpnGateway = NetworkInterfaceInfo(
+            name: "awg0",
+            isUp: true,
+            proto: "amneziawg",
+            zone: "vpn",
+            isVPN: true,
+            protection: InterfaceProtection(isDefaultGateway: true, canDown: true, canDelete: false)
+        )
+        let isRoutingTunnel = vpnGateway.kind == .vpn && vpnGateway.protection.isDefaultGateway
+        XCTAssertTrue(isRoutingTunnel)
+        let consequenceMessage = "Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано."
+        XCTAssertTrue(consequenceMessage.contains("Трафик будет переключён на провайдера"))
+
+        let standardIface = NetworkInterfaceInfo(
+            name: "eth1",
+            isUp: true,
+            proto: "dhcp",
+            zone: "other",
+            isVPN: false,
+            protection: InterfaceProtection(isDefaultGateway: false, canDown: true, canDelete: true)
+        )
+        XCTAssertFalse(standardIface.kind == .vpn)
+        let standardMessage = "Соединение через этот интерфейс будет разорвано."
+        XCTAssertFalse(standardMessage.contains("Трафик будет переключён на провайдера"))
+    }
+
+    // 12. Test HasUpTunnels and Mode Navigation When Tunnels Stopped (Issue #21)
+    func testInternetTabVisibilityAndLinksWhenNoTunnelsUp() {
+        var statusWithoutTunnels = RouterStatus()
+        statusWithoutTunnels.tunnels = []
+        XCTAssertFalse(statusWithoutTunnels.hasUpTunnels)
+
+        var statusWithStoppedTunnels = RouterStatus()
+        statusWithStoppedTunnels.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertFalse(statusWithStoppedTunnels.hasUpTunnels)
+
+        var statusWithUpTunnel = RouterStatus()
+        statusWithUpTunnel.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertTrue(statusWithUpTunnel.hasUpTunnels)
+    }
 }

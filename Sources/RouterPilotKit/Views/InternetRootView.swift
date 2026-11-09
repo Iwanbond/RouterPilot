@@ -19,7 +19,20 @@ struct InternetRootView: View {
 
             Section("Сейчас") {
                 currentPath
-                modeMenu
+                if service.status?.hasUpTunnels == true {
+                    modeMenu
+                } else {
+                    NavigationLink(value: MobileRoute.page(.mode)) {
+                        HStack {
+                            Text("Режим работы")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(service.settings?.mode.title ?? "—")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("internet.modeLink")
+                }
             }
 
             Section("Настройки") {
@@ -124,9 +137,15 @@ struct InternetRootView: View {
     }
 
     private func exitText(_ s: RouterStatus) -> String {
-        guard !s.exitIP.isEmpty else { return "Внешний адрес: —" }
-        guard let country else { return "Внешний адрес: \(s.exitIP)" }
-        return "Выход: \(country.flag) \(country.name) · \(s.exitIP)"
+        guard !s.exitIP.isEmpty else { return "Внешний: —" }
+        guard let country else { return "Внешний: \(s.exitIP)" }
+        let freshness: String
+        if let age = s.probeAge, age >= 0 {
+            freshness = " (\(Format.age(age)) назад)"
+        } else {
+            freshness = ""
+        }
+        return "Внешний: \(country.flag) \(country.name) · \(s.exitIP)\(freshness)"
     }
 
     private var modeMenu: some View {

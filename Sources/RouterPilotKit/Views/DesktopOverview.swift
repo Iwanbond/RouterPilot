@@ -15,7 +15,9 @@ struct DesktopOverview: View {
                     OverviewSpeedCard(openTraffic: { page = .traffic })
                     LoadCard { page = .traffic }
                     AdaptiveStack {
-                        tunnelsCard(s)
+                        if s.hasUpTunnels {
+                            tunnelsCard(s)
+                        }
                         dnsCard(s)
                     }
                     if service.statusFromCache {
@@ -306,14 +308,14 @@ private struct RouterVPNHeroCard: View {
 
     @ViewBuilder private var exitLine: some View {
         if status.exitIP.isEmpty {
-            Text("Внешний адрес не определён").font(.callout).foregroundStyle(.secondary)
+            Text("Внешний: —").font(.callout).foregroundStyle(.secondary)
         } else {
             let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
             Group {
                 if let country {
-                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
+                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
                 } else {
-                    ip
+                    Text("Внешний: ") + ip
                 }
             }
             .font(.callout)

@@ -38,21 +38,43 @@ struct ModeView: View {
     private func modeCard(_ s: RouterSettings) -> some View {
         let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
         let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
+        let hasUp = service.status?.hasUpTunnels ?? false
+        let showNoTunnelsFallback = !hasUp && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
+
         return Card(title: "Куда пускать трафик") {
-            Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути.")
-                .font(.callout).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(modes) { m in
-                    modeRow(m, selected: s.mode == m)
+            if showNoTunnelsFallback {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text("Туннели остановлены")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text("Настроенный режим: \(s.mode.title)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("Фактический путь: Через провайдера (туннели остановлены)")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
                 }
-            }
-            if s.mode.isManual {
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            } else if s.mode.isManual {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                     Text("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут.")
                         .font(.callout)
                 }
                 .padding(.top, 4)
+            }
+
+            Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути.")
+                .font(.callout).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(modes) { m in
+                    modeRow(m, selected: s.mode == m)
+                }
             }
         }
     }
@@ -89,13 +111,23 @@ struct ModeView: View {
 
     @ViewBuilder
     private func modeTitle(_ m: PathMode, selected: Bool) -> some View {
+        let hasUp = service.status?.hasUpTunnels ?? false
         Text(m.title).fontWeight(selected ? .semibold : .regular)
+        if !hasUp && selected && (m == .full || m.isTunnel) {
+            Text("не активен: туннели остановлены")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if !hasUp && selected && m == .auto {
+            Text("туннели остановлены")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
         if m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil {
             Text("проверяется…")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if m == .auto {
+        if m == .auto && hasUp {
             Text("раздельно")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)

@@ -15,7 +15,9 @@ struct MobileOverview: View {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) })
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
-                    tunnelsCard(s)
+                    if s.hasUpTunnels {
+                        tunnelsCard(s)
+                    }
                     dnsCard(s)
                     freshness
                     if let d = service.lastRefresh {
@@ -281,14 +283,14 @@ private struct RouterVPNCard: View {
 
     @ViewBuilder private var exitLine: some View {
         if status.exitIP.isEmpty {
-            Text("Внешний адрес не определён").font(.footnote).foregroundStyle(.secondary)
+            Text("Внешний: —").font(.footnote).foregroundStyle(.secondary)
         } else {
             let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
             Group {
                 if let country {
-                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
+                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
                 } else {
-                    ip
+                    Text("Внешний: ") + ip
                 }
             }
             .font(.footnote)

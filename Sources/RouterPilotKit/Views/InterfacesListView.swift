@@ -90,6 +90,16 @@ public struct InterfacesListView: View {
             set: { if !$0 && confirmingDelete?.name == iface.name { confirmingDelete = nil } }
         )
 
+        let isRoutingTunnel = iface.kind == .vpn && (
+            iface.protection.isDefaultGateway ||
+            service.status?.shownTunnel?.id == iface.name ||
+            service.status?.activePath == iface.name ||
+            service.settings?.mode == .full
+        )
+        let stopMessage = isRoutingTunnel
+            ? "Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано."
+            : "Соединение через этот интерфейс будет разорвано."
+
         Group {
             if iface.kind == .vpn {
                 #if os(macOS)
@@ -135,7 +145,7 @@ public struct InterfacesListView: View {
             }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Соединение через этот интерфейс будет разорвано.")
+            Text(stopMessage)
         }
         .confirmationDialog(
             "Удалить интерфейс \(iface.name)?",
@@ -242,12 +252,13 @@ public struct InterfacesListView: View {
     private func collapsedSummary(_ iface: NetworkInterfaceInfo) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if let ip = iface.ipAddress, !ip.isEmpty {
-                let mask = iface.netmask.map { " / \($0)" } ?? ""
+                let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
+                let label = iface.kind == .vpn ? "Адрес в туннеле:" : "IP:"
                 HStack(spacing: 4) {
-                    Text("IP:")
+                    Text(label)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("\(ip)\(mask)")
+                    Text(formatted)
                         .font(.footnote)
                         .foregroundStyle(.primary)
                 }
@@ -272,8 +283,9 @@ public struct InterfacesListView: View {
     private func expandedDetails(for iface: NetworkInterfaceInfo) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let ip = iface.ipAddress, !ip.isEmpty {
-                let mask = iface.netmask.map { " / \($0)" } ?? ""
-                InfoRow("IP-адрес", "\(ip)\(mask)")
+                let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
+                let label = iface.kind == .vpn ? "Адрес в туннеле" : "IP-адрес"
+                InfoRow(label, formatted)
             }
             if let gw = iface.gateway, !gw.isEmpty {
                 InfoRow("Шлюз", gw)
@@ -392,5 +404,30 @@ public struct InterfacesListView: View {
             Label("Удалить интерфейс", systemImage: "trash")
         }
         .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.isUp)
+    }
+
+    /// Standardizes IP address formatting to consistent CIDR `/prefix` notation.
+    public static func formatCIDR(ip: String, netmask: String?) -> String {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return "" }
+        if trimmedIP.contains("/") {
+            return trimmedIP
+        }
+        guard let nm = netmask?.trimmingCharacters(in: .whitespacesAndNewlines), !nm.isEmpty else {
+            return trimmedIP
+        }
+        if let prefix = Int(nm.hasPrefix("/") ? String(nm.dropFirst()) : nm), (0...128).contains(prefix) {
+            return "\(trimmedIP)/\(prefix)"
+        }
+        let parts = nm.split(separator: ".")
+        if parts.count == 4 {
+            var bits = 0
+            for part in parts {
+                guard let byte = UInt8(part) else { return "\(trimmedIP) / \(nm)" }
+                bits += byte.nonzeroBitCount
+            }
+            return "\(trimmedIP)/\(bits)"
+        }
+        return "\(trimmedIP) / \(nm)"
     }
 }
