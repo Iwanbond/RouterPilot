@@ -75,6 +75,11 @@ struct TunnelStatus: Identifiable {
         self.tx = tx
     }
 
+    /// Probe succeeded through this tunnel.
+    public var answering: Bool {
+        probeAnswered && probeOK
+    }
+
     /// Alive means a fresh handshake and an answering probe through the tunnel
     /// (helper `probe`, cron). It does not depend on the optional watchdog.
     /// A stale or missing probe is not alive.
@@ -316,6 +321,10 @@ struct RouterStatus {
     var isDirect: Bool {
         if case .direct = reading.shown { return true }
         return false
+    }
+
+    public func tunnel(named id: String) -> TunnelStatus? {
+        tunnels.first { $0.id == id }
     }
 
     func tunnelAlive(_ id: String) -> Bool {
@@ -907,6 +916,59 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         case "vpn": return .vpn
         default: return .other
         }
+    }
+}
+
+public enum InterfaceOperationalState: String, Codable, Sendable, Equatable {
+    case working
+    case stopped
+    case notAnswering
+    case checking
+    case unknown
+
+    public var title: String {
+        switch self {
+        case .working: return "Работает"
+        case .stopped: return "Остановлен"
+        case .notAnswering: return "Не отвечает"
+        case .checking: return "Проверяется"
+        case .unknown: return "Состояние неизвестно"
+        }
+    }
+
+    public var isOk: Bool {
+        self == .working
+    }
+
+    public var isNeutral: Bool {
+        switch self {
+        case .stopped, .checking, .unknown: return true
+        case .working, .notAnswering: return false
+        }
+    }
+}
+
+extension RouterStatus {
+    public func interfaceState(for iface: NetworkInterfaceInfo) -> InterfaceOperationalState {
+        guard iface.isUp else {
+            return .stopped
+        }
+        guard iface.kind == .vpn else {
+            return .working
+        }
+        guard let t = tunnel(named: iface.name) else {
+            return .unknown
+        }
+        if tunnelAlive(t.id) && t.answering {
+            return .working
+        }
+        if tunnelProbePending(t.id) {
+            return .checking
+        }
+        if !t.alive || !t.answering {
+            return .notAnswering
+        }
+        return .unknown
     }
 }
 

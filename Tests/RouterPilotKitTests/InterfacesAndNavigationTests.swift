@@ -154,4 +154,120 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns, .lan])
         XCTAssertEqual(Page.lan.mobileTab, .internet)
     }
+
+    // 6. Test InterfaceOperationalState and tunnel reachability differentiation
+    func testInterfaceOperationalStateAndTunnelReachability() {
+        let text = """
+        hostname=openwrt
+        wan_dev=eth0
+        wan_gw=192.168.1.1
+        wan_state=ok
+        tunnels=awg0 awg1 awg2
+        awg0_present=1
+        awg0_hs_age=15
+        awg0_probe=1
+        probe_awg0_ok=1
+        awg1_present=1
+        awg1_hs_age=20
+        awg1_probe=0
+        probe_awg1_ok=0
+        awg2_present=1
+        awg2_hs_age=500
+        awg2_probe=0
+        probe_awg2_ok=0
+        """
+        let status = RouterStatus.parse(text)
+
+        // Tunnel lookup
+        let tunnel0 = status.tunnel(named: "awg0")
+        XCTAssertNotNil(tunnel0)
+        XCTAssertTrue(tunnel0!.answering)
+        XCTAssertTrue(tunnel0!.alive)
+
+        let tunnel1 = status.tunnel(named: "awg1")
+        XCTAssertNotNil(tunnel1)
+        XCTAssertFalse(tunnel1!.answering)
+        XCTAssertFalse(tunnel1!.alive)
+
+        let tunnel2 = status.tunnel(named: "awg2")
+        XCTAssertNotNil(tunnel2)
+        XCTAssertFalse(tunnel2!.alive)
+
+        XCTAssertNil(status.tunnel(named: "nonexistent"))
+
+        // Interface 1: VPN interface that is Up, and tunnel is alive/answering -> .working
+        let upVPNWorking = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let state0 = status.interfaceState(for: upVPNWorking)
+        XCTAssertEqual(state0, .working)
+        XCTAssertEqual(state0.title, "Работает")
+        XCTAssertTrue(state0.isOk)
+        XCTAssertFalse(state0.isNeutral)
+
+        // Interface 2: VPN interface that is Up, but tunnel probe fails (probeAnswered == true, probeOK == false) -> .notAnswering
+        let upVPNBrokenProbe = NetworkInterfaceInfo(name: "awg1", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let state1 = status.interfaceState(for: upVPNBrokenProbe)
+        XCTAssertEqual(state1, .notAnswering)
+        XCTAssertEqual(state1.title, "Не отвечает")
+        XCTAssertFalse(state1.isOk)
+        XCTAssertFalse(state1.isNeutral)
+
+        // Interface 3: VPN interface that is Up, but tunnel handshake is stale/dead -> .notAnswering
+        let upVPNStaleHandshake = NetworkInterfaceInfo(name: "awg2", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let state2 = status.interfaceState(for: upVPNStaleHandshake)
+        XCTAssertEqual(state2, .notAnswering)
+        XCTAssertEqual(state2.title, "Не отвечает")
+        XCTAssertFalse(state2.isOk)
+        XCTAssertFalse(state2.isNeutral)
+
+        // Interface 4: VPN interface that is stopped (!isUp) -> .stopped (neutral gray dot, regardless of tunnel state)
+        let downVPN = NetworkInterfaceInfo(name: "awg0", isUp: false, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let stateStopped = status.interfaceState(for: downVPN)
+        XCTAssertEqual(stateStopped, .stopped)
+        XCTAssertEqual(stateStopped.title, "Остановлен")
+        XCTAssertFalse(stateStopped.isOk)
+        XCTAssertTrue(stateStopped.isNeutral)
+
+        // Interface 5: VPN interface that is Up, but tunnel is not found in router status -> .unknown
+        let upVPNAbsent = NetworkInterfaceInfo(name: "awg99", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let stateUnknown = status.interfaceState(for: upVPNAbsent)
+        XCTAssertEqual(stateUnknown, .unknown)
+        XCTAssertEqual(stateUnknown.title, "Состояние неизвестно")
+        XCTAssertFalse(stateUnknown.isOk)
+        XCTAssertTrue(stateUnknown.isNeutral)
+
+        // Interface 6: Non-VPN interface (WAN) that is Up -> .working
+        let upWAN = NetworkInterfaceInfo(name: "eth0", isUp: true, proto: "dhcp", zone: "wan", isVPN: false)
+        let stateWAN = status.interfaceState(for: upWAN)
+        XCTAssertEqual(stateWAN, .working)
+        XCTAssertEqual(stateWAN.title, "Работает")
+        XCTAssertTrue(stateWAN.isOk)
+        XCTAssertFalse(stateWAN.isNeutral)
+
+        // Interface 7: Non-VPN interface (WAN) that is Down -> .stopped
+        let downWAN = NetworkInterfaceInfo(name: "eth0", isUp: false, proto: "dhcp", zone: "wan", isVPN: false)
+        let stateDownWAN = status.interfaceState(for: downWAN)
+        XCTAssertEqual(stateDownWAN, .stopped)
+        XCTAssertEqual(stateDownWAN.title, "Остановлен")
+        XCTAssertFalse(stateDownWAN.isOk)
+        XCTAssertTrue(stateDownWAN.isNeutral)
+    }
+
+    // 7. Test pending probe state for tunnel interface
+    func testInterfaceOperationalStatePendingProbe() {
+        let text = """
+        hostname=openwrt
+        tunnels=awg0
+        awg0_present=1
+        awg0_hs_age=10
+        """
+        let status = RouterStatus.parse(text)
+        XCTAssertTrue(status.tunnelProbePending("awg0"))
+
+        let upVPNPending = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
+        let state = status.interfaceState(for: upVPNPending)
+        XCTAssertEqual(state, .checking)
+        XCTAssertEqual(state.title, "Проверяется")
+        XCTAssertFalse(state.isOk)
+        XCTAssertTrue(state.isNeutral)
+    }
 }

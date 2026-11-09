@@ -146,13 +146,19 @@ public struct InterfacesListView: View {
     private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
         let isExpanded = expandedInterfaceID == iface.id
         let isRestarting = restartingIface == iface.name
+        let state = service.status?.interfaceState(for: iface) ?? (iface.isUp ? (iface.kind == .vpn ? .unknown : .working) : .stopped)
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 if isRestarting {
                     ProgressView()
                         .controlSize(.small)
+                } else if state == .notAnswering {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .accessibilityLabel(state.title)
                 } else {
-                    StatusDot(ok: iface.isUp, neutral: !iface.isUp)
+                    StatusDot(ok: state.isOk, neutral: state.isNeutral)
+                        .accessibilityLabel(state.title)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -171,6 +177,10 @@ public struct InterfacesListView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+
+                    Text(state.title)
+                        .font(.caption)
+                        .foregroundStyle(stateColor(for: state))
                 }
 
                 Spacer()
@@ -196,6 +206,16 @@ public struct InterfacesListView: View {
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
+    }
+
+    private func stateColor(for state: InterfaceOperationalState) -> Color {
+        switch state {
+        case .working: return .secondary
+        case .stopped: return .secondary
+        case .notAnswering: return .red
+        case .checking: return .orange
+        case .unknown: return .secondary
+        }
     }
 
     @ViewBuilder
