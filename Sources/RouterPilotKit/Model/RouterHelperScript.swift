@@ -87,6 +87,17 @@ valid_mac() {
 	echo "$1" | grep -qE '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$'
 }
 
+valid_ipv6() {
+	case "$1" in
+		""|*[!0-9a-fA-F:]*) return 1 ;;
+		*:::*) return 1 ;;
+		*::*::*) return 1 ;;
+		*:*) ;;
+		*) return 1 ;;
+	esac
+	echo "$1" | grep -qiE '^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?$'
+}
+
 # Tunnel and diag interface names. Anything else is not interpolated.
 valid_ifname() {
 	echo "$1" | grep -qE '^[A-Za-z0-9_.-]{1,15}$'
@@ -3923,6 +3934,7 @@ iface-list)
 		_mask=$(uci -q get "network.$_name.netmask" 2>/dev/null)
 		_gw=$(uci -q get "network.$_name.gateway" 2>/dev/null)
 		_dns_list=$(uci -q get "network.$_name.dns" 2>/dev/null)
+		_reqprefix=$(uci -q get "network.$_name.reqprefix" 2>/dev/null)
 		_uptime="null"
 		_is_up="true"
 
@@ -4054,7 +4066,7 @@ iface-list)
 		if [ -n "$_dns_list" ]; then
 			_dj=""
 			for _d in $_dns_list; do
-				if valid_ipv4 "$_d"; then
+				if valid_ipv4 "$_d" || valid_ipv6 "$_d"; then
 					_dj="${_dj:+$_dj,}\"$_d\""
 				fi
 			done
@@ -4066,12 +4078,13 @@ iface-list)
 		[ -n "$_mask" ] && _mask_json="\"$_mask\"" || _mask_json="null"
 		[ -n "$_gw" ] && _gw_json="\"$_gw\"" || _gw_json="null"
 		[ -n "$_zone" ] && _zone_json="\"$_zone\"" || _zone_json="null"
+		[ -n "$_reqprefix" ] && _reqprefix_json="\"$_reqprefix\"" || _reqprefix_json="null"
 
 		[ "$_first_iface" -eq 0 ] && printf ','
 		_first_iface=0
 
-		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
-			"$_name" "$_dev_json" "$_is_up" "$_proto" "$_ip_json" "$_mask_json" "$_gw_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" \
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name" "$_dev_json" "$_is_up" "$_proto" "$_ip_json" "$_mask_json" "$_gw_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" \
 			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
 	done
 	printf ']\n'
@@ -4164,15 +4177,20 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|ipaddr|netmask|gateway|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix) ;;
+			proto|ipaddr|netmask|gateway|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
 
 		case "$_k" in
 			proto)
 				case "$_v" in
-					dhcp|static|pppoe|amneziawg|wireguard) ;;
-					*) echo "bad proto: $_v" >&2; exit 1 ;;
+					dhcp|dhcpv6|static|pppoe|amneziawg|wireguard) ;;
+					*)
+						_cur_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+						if [ "$_v" != "$_cur_proto" ]; then
+							echo "bad proto: $_v" >&2; exit 1
+						fi
+						;;
 				esac
 				;;
 			ipaddr|netmask)
@@ -4224,10 +4242,23 @@ iface-set)
 			zone)
 				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_]{1,16}$' || { echo "bad zone" >&2; exit 1; }
 				;;
+			reqprefix)
+				case "$_v" in
+					auto|no) ;;
+					*)
+						case "$_v" in ""|*[!0-9]*) echo "bad reqprefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_v" -lt 1 ] 2>/dev/null || [ "$_v" -gt 64 ] 2>/dev/null; then
+							echo "bad reqprefix: $_v" >&2; exit 1
+						fi
+						;;
+				esac
+				;;
 			dns)
 				if [ -n "$_v" ]; then
 					for _dip in $_v; do
-						valid_ipv4 "$_dip" || { echo "invalid dns" >&2; exit 1; }
+						if ! valid_ipv4 "$_dip" && ! valid_ipv6 "$_dip"; then
+							echo "invalid dns" >&2; exit 1
+						fi
 					done
 				fi
 				;;
@@ -4295,6 +4326,13 @@ iface-set)
 					uci -q set "network.$_name.dns=$_v"
 				else
 					uci -q delete "network.$_name.dns"
+				fi
+				;;
+			reqprefix)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.reqprefix=$_v"
+				else
+					uci -q delete "network.$_name.reqprefix"
 				fi
 				;;
 			zone)

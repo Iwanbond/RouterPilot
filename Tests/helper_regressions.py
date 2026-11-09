@@ -1547,6 +1547,45 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(res_key.returncode, 1)
         self.assertIn('bad key: unsupported_key', res_key.stderr)
 
+    def test_iface_set_dhcpv6_and_reqprefix_and_ipv6_dns(self):
+        uci_config = {
+            "network.wan6": "interface",
+            "network.wan6.proto": "dhcpv6",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan6"]
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        payload = (
+            "proto=dhcpv6\n"
+            "reqprefix=auto\n"
+            "dns=2001:4860:4860::8888 2606:4700:4700::1111\n"
+            "enabled=1\n"
+        )
+        res = self.run_helper('iface-set', 'wan6', stdin=payload)
+        self.assertEqual(res.stdout.strip(), 'ok')
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.wan6.proto'), 'dhcpv6')
+        self.assertEqual(db.get('network.wan6.reqprefix'), 'auto')
+        self.assertEqual(db.get('network.wan6.dns'), '2001:4860:4860::8888 2606:4700:4700::1111')
+
+        # Invalid reqprefix rejected
+        res_prefix = self.run_helper('iface-set', 'wan6', stdin="reqprefix=99\n", ok=False)
+        self.assertEqual(res_prefix.returncode, 1)
+
+        # Invalid IPv6 DNS rejected
+        res_dns = self.run_helper('iface-set', 'wan6', stdin="dns=2001:::1\n", ok=False)
+        self.assertEqual(res_dns.returncode, 1)
+
+        # iface-list includes reqprefix and IPv6 DNS
+        list_res = self.run_helper('iface-list')
+        data = json.loads(list_res.stdout)
+        wan6_item = next(item for item in data if item['name'] == 'wan6')
+        self.assertEqual(wan6_item['proto'], 'dhcpv6')
+        self.assertEqual(wan6_item['reqprefix'], 'auto')
+        self.assertEqual(wan6_item['dnsServers'], ['2001:4860:4860::8888', '2606:4700:4700::1111'])
+
     def test_iface_set_password_validation_and_rejections(self):
         uci_config = {
             "firewall.@zone[0].name": "lan",
