@@ -83,7 +83,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
   - live stats and charts (`sampleStats` → `rates`/`RatePoint`, `chartSegment`), `loadUsage`;
   - network interface operations (`loadInterfaces`, `ifaceUp`, `ifaceDown`, `ifaceDelete`, `ifaceSet`, interface credentials);
   - every mutating action (`setMode` + `modeArgument`, `applyKey`/`useKey`/`deleteKey`, `saveDNS`, `saveWiFi`, limits, blocks, leases, adblock, LEDs, reboot schedule, backup, diag);
-  - safe-apply rollback (`setPending`/`confirmPending`/`revertPending`);
+  - safe-apply rollback (`setPending`/`confirmPending`/`revertPending`, pending ID tracking, and `CommandExecutionStage`);
   - `RouterCache` and `publishWidgetSnapshot`.
 - `Models.swift`: parsed router state and pure logic:
   - `InternetState`, `TunnelStatus` (alive = fresh handshake + answering probe), `HousePath`, `ModeApply` (incl. `.noTunnels`);
@@ -91,7 +91,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
   - `CapabilityState` (`unknown`, `installed`, `notInstalled`) disentangling zapret/package installation capability from running process state;
   - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness, interfaces, legacy mode migration (`migratedFrom`);
   - `reading` (watchdog vs default route, via `named()`), `settled(for:)`, `modeApply(for:)`, card/path headlines;
-  - also `DevicePath` and `PathMode` (`availableModes`).
+  - also `DevicePath`, `PathMode` (`availableModes`), `PendingChange` with unique ID, and `CommandExecutionStage`.
 - `RouterHelperScript.swift`: `static let text` holds the entire router helper (BusyBox ash). Also `path` `/etc/vpnsplit/pilot.sh` and `version` (FNV-1a of the text, invalidates `RouterCache`).
 - `LocalAlerts.swift`: local notifications for internet/VPN loss and recovery. `consider(...)` state machine, 15-min de-dupe, quiet while the reading is cache/unknown. `HealthRefresh` lives here too. Test hooks are `onPost` and `resetTestingState`.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` (Codable glance: model, VPN headline, country, online devices, busiest Wi-Fi, `fromCache`) and `WidgetSnapshotStore` (App Group read/write).
@@ -123,7 +123,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `DiagnosticsView`: ping/trace/lookup/path. `JournalView`: command log.
 - `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
 - `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
-- `MenuBarStatus`: macOS menu-bar item. `SafeApplyBanner`: rollback countdown banner.
+- `MenuBarStatus`: macOS menu-bar item. `SafeApplyBanner`: native system material rollback countdown banner with pending ID tracking.
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
 
 ### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)

@@ -167,6 +167,7 @@ public final class RouterService {
     var isScanning = false
     var isBusy = false
     var busyText = ""
+    var commandStage: CommandExecutionStage = .idle
     var lastError: String?
     var lastSuccess: String?
     var keyResult: KeyApplyResult?
@@ -271,7 +272,7 @@ public final class RouterService {
         splitTask?.cancel(); splitTask = nil
         pendingTask?.cancel(); pendingTask = nil
         successTask?.cancel(); successTask = nil
-        pendingConfirm = nil; lastSuccess = nil; lastError = nil
+        pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
         isBusy = false; busyText = ""
         connection = .disconnected
     }
@@ -2135,7 +2136,11 @@ public final class RouterService {
         }
         guard generation == sessionID else { return false }
         if ok {
+            setCommandStage(.verifying(description: "Проверяю настройки роутера…"))
             await syncPending(attempts: dropped ? 10 : 1)
+            if case .verifying = commandStage {
+                setCommandStage(.idle)
+            }
         } else if armed {
             // The router rejected the values before changing anything.
             if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
@@ -2151,7 +2156,7 @@ public final class RouterService {
         for i in 0..<max(attempts, 1) {
             guard generation == sessionID else { return }
             if let out = try? await ssh.helper("safe-status") {
-                let now = PendingChange.parse(out)
+                let now = PendingChange.parse(out, existing: pendingConfirm)
                 if now == nil, let old = pendingConfirm {
                     // Settled while we were away: rolled back on timeout, or
                     // kept from another device. Show whatever is there now.
@@ -2167,9 +2172,13 @@ public final class RouterService {
         }
     }
 
-    func confirmPending() async {
+    func confirmPending(id: UUID? = nil) async {
         let generation = sessionID
         guard let p = pendingConfirm else { return }
+        if let id, p.id != id {
+            // Stale window action: ID does not match active pending change.
+            return
+        }
         let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
@@ -2177,18 +2186,26 @@ public final class RouterService {
             }
         }
         guard generation == sessionID else { return }
-        setPending(nil)
+        if let current = pendingConfirm, (id == nil || current.id == id) {
+            setPending(nil)
+        }
         if !ok { await reloadAfterRollback() }
     }
 
-    func revertPending() async {
+    func revertPending(id: UUID? = nil) async {
         let generation = sessionID
         guard let p = pendingConfirm else { return }
+        if let id, p.id != id {
+            // Stale window action: ID does not match active pending change.
+            return
+        }
         _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
             _ = try await ssh.helper("safe-rollback")
         }
         guard generation == sessionID else { return }
-        setPending(nil)
+        if let current = pendingConfirm, (id == nil || current.id == id) {
+            setPending(nil)
+        }
         await reloadAfterRollback()
     }
 
@@ -2198,7 +2215,7 @@ public final class RouterService {
         guard let p else { return }
         pendingTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(p.deadline.timeIntervalSinceNow, 0) + 3))
-            guard !Task.isCancelled, let self, self.pendingConfirm == p else { return }
+            guard !Task.isCancelled, let self, self.pendingConfirm?.id == p.id else { return }
             self.pendingConfirm = nil
             self.note(.info, "Роутер вернул прежние настройки", p.titles.joined(separator: "; ") + " — изменения не подтвердили вовремя")
             await self.reloadAfterRollback()
@@ -2307,8 +2324,28 @@ public final class RouterService {
 
     // MARK: Helpers
 
-    /// Wraps a router action: shows the busy banner, records the outcome in the
-    /// activity log, flashes a success toast. Returns whether it succeeded.
+    /// Sets the command stage and keeps busy/success/error indicators in sync.
+    func setCommandStage(_ stage: CommandExecutionStage) {
+        commandStage = stage
+        switch stage {
+        case .idle:
+            isBusy = false
+            busyText = ""
+        case .executing(let desc):
+            isBusy = true
+            busyText = desc
+        case .verifying(let desc):
+            isBusy = true
+            busyText = desc
+        case .success(let desc):
+            isBusy = false
+            flashSuccess(desc)
+        case .error(let desc):
+            isBusy = false
+            lastError = desc
+        }
+    }
+
     @discardableResult
     private func busy(_ title: String, _ text: String, celebrate: Bool = true, _ work: () async throws -> Void) async -> Bool {
         let generation = sessionID
@@ -2316,13 +2353,25 @@ public final class RouterService {
         guard !isBusy else {
             let msg = "уже выполняется другая команда"
             lastError = msg
+            commandStage = .error(description: msg)
             note(.fail, title, msg)
             return false
         }
         isBusy = true
         busyText = text
+        commandStage = .executing(description: text)
         lastError = nil
-        defer { if generation == sessionID { isBusy = false; busyText = "" } }
+        defer {
+            if generation == sessionID {
+                isBusy = false
+                busyText = ""
+                if case .executing = commandStage {
+                    commandStage = .idle
+                } else if case .verifying = commandStage {
+                    commandStage = .idle
+                }
+            }
+        }
         let started = Date()
         do {
             try await RouterOperation.$session.withValue(generation) { try await work() }
@@ -2330,7 +2379,10 @@ public final class RouterService {
             if celebrate {
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 note(.ok, title, "выполнено за \(ms < 1000 ? "\(ms) мс" : String(format: "%.1f с", Double(ms) / 1000))")
+                commandStage = .success(description: title)
                 flashSuccess(title)
+            } else {
+                commandStage = .idle
             }
             return true
         } catch {
@@ -2340,9 +2392,13 @@ public final class RouterService {
     }
 
     private func fail(_ title: String, _ error: Error) {
-        guard !(error is CancellationError) else { return }
+        guard !(error is CancellationError) else {
+            commandStage = .idle
+            return
+        }
         let msg = friendly(error.localizedDescription)
         lastError = msg
+        commandStage = .error(description: msg)
         note(.fail, title, msg)
     }
 
@@ -2354,10 +2410,14 @@ public final class RouterService {
     private func flashSuccess(_ text: String) {
         successTask?.cancel()
         lastSuccess = text
+        commandStage = .success(description: text)
         successTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             self?.lastSuccess = nil
+            if case .success = self?.commandStage {
+                self?.commandStage = .idle
+            }
         }
     }
 

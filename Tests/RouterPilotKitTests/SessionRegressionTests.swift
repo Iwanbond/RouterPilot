@@ -2888,4 +2888,123 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.status?.zapretInstalled, false)
         XCTAssertEqual(service.status?.zapretCapability, .notInstalled)
     }
+
+    @MainActor
+    func testSafeApplyConfirmWithMatchingAndStaleId() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            executedCommands.append(cmd)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let validID = UUID()
+        let staleID = UUID()
+        service.pendingConfirm = PendingChange(id: validID, titles: ["Смена Wi-Fi"], deadline: Date().addingTimeInterval(60))
+
+        // 1. Stale window action with mismatched ID must be rejected
+        await service.confirmPending(id: staleID)
+        XCTAssertFalse(executedCommands.contains { $0.contains("safe-confirm") }, "Stale window ID must not trigger safe-confirm")
+        XCTAssertEqual(service.pendingConfirm?.id, validID, "Pending change must remain untouched when stale ID is supplied")
+
+        // 2. Action with matching active pending ID must execute safe-confirm and clear pending change
+        executedCommands.removeAll()
+        await service.confirmPending(id: validID)
+        XCTAssertTrue(executedCommands.contains { $0.contains("safe-confirm") }, "Matching window ID must execute safe-confirm")
+        XCTAssertNil(service.pendingConfirm, "Pending change must be cleared after confirmed apply")
+    }
+
+    @MainActor
+    func testSafeApplyRevertWithMatchingAndStaleId() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            executedCommands.append(cmd)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let validID = UUID()
+        let staleID = UUID()
+        service.pendingConfirm = PendingChange(id: validID, titles: ["Смена DHCP"], deadline: Date().addingTimeInterval(60))
+
+        // 1. Stale window action with mismatched ID must be rejected
+        await service.revertPending(id: staleID)
+        XCTAssertFalse(executedCommands.contains { $0.contains("safe-rollback") }, "Stale window ID must not trigger safe-rollback")
+        XCTAssertEqual(service.pendingConfirm?.id, validID, "Pending change must remain untouched when stale ID is supplied")
+
+        // 2. Action with matching active pending ID must execute safe-rollback and clear pending change
+        executedCommands.removeAll()
+        await service.revertPending(id: validID)
+        XCTAssertTrue(executedCommands.contains { $0.contains("safe-rollback") }, "Matching window ID must execute safe-rollback")
+        XCTAssertNil(service.pendingConfirm, "Pending change must be cleared after rollback")
+    }
+
+    @MainActor
+    func testCommandExecutionStatesAndDuplicateProtection() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Initial state is idle
+        XCTAssertEqual(service.commandStage, .idle)
+        XCTAssertFalse(service.isBusy)
+
+        // 2. setCommandStage updates busy state and description
+        service.setCommandStage(.executing(description: "Обновляю маршруты…"))
+        XCTAssertEqual(service.commandStage, .executing(description: "Обновляю маршруты…"))
+        XCTAssertTrue(service.isBusy)
+        XCTAssertEqual(service.busyText, "Обновляю маршруты…")
+
+        // 3. Verification stage
+        service.setCommandStage(.verifying(description: "Проверяю отклик…"))
+        XCTAssertEqual(service.commandStage, .verifying(description: "Проверяю отклик…"))
+        XCTAssertTrue(service.isBusy)
+        XCTAssertEqual(service.busyText, "Проверяю отклик…")
+
+        // 4. Duplicate command triggers while busy are rejected
+        service.commandRunner = { _, cmd, _ in
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.setMode(.direct)
+        XCTAssertEqual(service.lastError, "уже выполняется другая команда")
+        XCTAssertEqual(service.commandStage, .error(description: "уже выполняется другая команда"))
+
+        // 5. Success stage
+        service.setCommandStage(.success(description: "Маршруты обновлены"))
+        XCTAssertEqual(service.commandStage, .success(description: "Маршруты обновлены"))
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.lastSuccess, "Маршруты обновлены")
+
+        // 6. Error stage
+        service.setCommandStage(.error(description: "Сбой связи"))
+        XCTAssertEqual(service.commandStage, .error(description: "Сбой связи"))
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.lastError, "Сбой связи")
+    }
+
+    func testPendingChangeParsePreservesExistingId() {
+        let raw1 = "armed=1\nremaining=80\ntitle=Wi-Fi 5 GHz\n"
+        let p1 = PendingChange.parse(raw1)
+        XCTAssertNotNil(p1)
+        guard let p1 else { return }
+        XCTAssertEqual(p1.titles, ["Wi-Fi 5 GHz"])
+
+        // Preserves ID when titles match
+        let raw2 = "armed=1\nremaining=70\ntitle=Wi-Fi 5 GHz\n"
+        let p2 = PendingChange.parse(raw2, existing: p1)
+        XCTAssertNotNil(p2)
+        XCTAssertEqual(p2?.id, p1.id, "Existing ID must be preserved across periodic syncs when titles match")
+
+        // Generates new ID when titles change
+        let raw3 = "armed=1\nremaining=90\ntitle=DHCP Pool\n"
+        let p3 = PendingChange.parse(raw3, existing: p1)
+        XCTAssertNotNil(p3)
+        XCTAssertNotEqual(p3?.id, p1.id, "New change with different titles must get a new ID")
+    }
 }
