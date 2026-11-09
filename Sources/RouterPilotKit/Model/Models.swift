@@ -1649,13 +1649,28 @@ struct RebootSchedule: Equatable {
     static let weekdays = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
 }
 
+public enum CommandExecutionStage: Equatable, Sendable {
+    case idle
+    case executing(description: String)
+    case verifying(description: String)
+    case success(description: String)
+    case error(description: String)
+}
+
 /// Changes the router will undo by itself at `deadline` unless the user keeps them.
-struct PendingChange: Equatable {
-    var titles: [String]
-    var deadline: Date
+public struct PendingChange: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public var titles: [String]
+    public var deadline: Date
+
+    public init(id: UUID = UUID(), titles: [String], deadline: Date) {
+        self.id = id
+        self.titles = titles
+        self.deadline = deadline
+    }
 
     /// Parses `safe-status`; nil when nothing is waiting for confirmation.
-    static func parse(_ s: String, now: Date = Date()) -> PendingChange? {
+    public static func parse(_ s: String, now: Date = Date(), existing: PendingChange? = nil) -> PendingChange? {
         var armed = false
         var remaining = 0
         var titles: [String] = []
@@ -1670,7 +1685,13 @@ struct PendingChange: Equatable {
             }
         }
         guard armed, remaining > 0 else { return nil }
-        return PendingChange(titles: titles, deadline: now.addingTimeInterval(TimeInterval(remaining)))
+        let id: UUID
+        if let existing, existing.titles == titles {
+            id = existing.id
+        } else {
+            id = UUID()
+        }
+        return PendingChange(id: id, titles: titles, deadline: now.addingTimeInterval(TimeInterval(remaining)))
     }
 }
 
