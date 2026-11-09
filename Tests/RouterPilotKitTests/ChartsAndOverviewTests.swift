@@ -411,4 +411,181 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(pointsConfig.count, 5)
         XCTAssertFalse(pointsConfig.showsSeconds)
     }
+
+    func testDeviceRateZeroVsMissingVsStale() {
+        let now = Date()
+
+        // 1. Active traffic (>0)
+        let active = DeviceRate(mac: "aa:bb:cc:dd:ee:01", ip: "192.168.1.10", rxRate: 1_500_000, txRate: 250_000, timestamp: now, isStale: false)
+        XCTAssertTrue(active.hasActiveTraffic)
+        XCTAssertFalse(active.isZeroTraffic)
+        XCTAssertFalse(active.isUnsupported)
+        XCTAssertFalse(active.isStale)
+        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
+        XCTAssertEqual(active.formattedTxRate, "244 КБ/с")
+
+        // 2. Zero traffic (0)
+        let zero = DeviceRate(mac: "aa:bb:cc:dd:ee:02", ip: "192.168.1.11", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+        XCTAssertFalse(zero.hasActiveTraffic)
+        XCTAssertTrue(zero.isZeroTraffic)
+        XCTAssertFalse(zero.isUnsupported)
+        XCTAssertFalse(zero.isStale)
+        XCTAssertEqual(zero.formattedRxRate, "0 Б/с")
+        XCTAssertEqual(zero.formattedTxRate, "0 Б/с")
+
+        // 3. Unsupported / missing measurement (null)
+        let missing = DeviceRate(mac: "aa:bb:cc:dd:ee:03", ip: "192.168.1.12", rxRate: nil, txRate: nil, timestamp: now, isStale: false)
+        XCTAssertFalse(missing.hasActiveTraffic)
+        XCTAssertFalse(missing.isZeroTraffic)
+        XCTAssertTrue(missing.isUnsupported)
+        XCTAssertFalse(missing.isStale)
+        XCTAssertEqual(missing.formattedRxRate, "—")
+        XCTAssertEqual(missing.formattedTxRate, "—")
+
+        // 4. Stale measurement
+        let stale = DeviceRate(mac: "aa:bb:cc:dd:ee:04", ip: "192.168.1.13", rxRate: nil, txRate: nil, timestamp: now, isStale: true)
+        XCTAssertTrue(stale.isStale)
+    }
+
+    @MainActor
+    func testDeviceRateDeltaCalculationAndRollover() {
+        let service = RouterService()
+        let d1 = LANDevice(ip: "192.168.1.50", mac: "aa:bb:cc:dd:ee:50", hostname: "phone", bypass: false, blocked: false, online: true)
+        let d2 = LANDevice(ip: "192.168.1.51", mac: "aa:bb:cc:dd:ee:51", hostname: "laptop", bypass: false, blocked: false, online: true)
+        let wired = LANDevice(ip: "192.168.1.52", mac: "aa:bb:cc:dd:ee:52", hostname: "desktop", bypass: false, blocked: false, online: true, link: "lan1")
+        service.devices = [d1, d2, wired]
+
+        let t0 = Date(timeIntervalSince1970: 1700000000)
+        let s0 = StatsSample(
+            time: t0, load1: 0.1, cpuBusy: 100, cpuIdle: 900, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 1000, tx: 2000),
+                "aa:bb:cc:dd:ee:51": (rx: 5000, tx: 5000)
+            ]
+        )
+
+        let t1 = t0.addingTimeInterval(2.0)
+        let s1 = StatsSample(
+            time: t1, load1: 0.1, cpuBusy: 120, cpuIdle: 980, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 3000, tx: 6000), // drx=2000, dtx=4000 -> rxRate=1000, txRate=2000
+                "aa:bb:cc:dd:ee:51": (rx: 5000, tx: 5000)  // drx=0, dtx=0 -> rxRate=0, txRate=0
+            ]
+        )
+
+        service.updateDeviceRates(sample: s1, previous: s0, dt: 2.0)
+
+        // Verify active traffic
+        let r1 = service.rate(for: d1)
+        XCTAssertNotNil(r1)
+        XCTAssertEqual(r1?.rxRate, 1000)
+        XCTAssertEqual(r1?.txRate, 2000)
+        XCTAssertTrue(r1?.hasActiveTraffic == true)
+
+        // Verify zero traffic
+        let r2 = service.rate(for: d2)
+        XCTAssertNotNil(r2)
+        XCTAssertEqual(r2?.rxRate, 0)
+        XCTAssertEqual(r2?.txRate, 0)
+        XCTAssertTrue(r2?.isZeroTraffic == true)
+
+        // Verify wired without counters is unsupported (nil)
+        let rw = service.rate(for: wired)
+        XCTAssertNotNil(rw)
+        XCTAssertNil(rw?.rxRate)
+        XCTAssertNil(rw?.txRate)
+        XCTAssertTrue(rw?.isUnsupported == true)
+
+        // Test counter rollover / reset: counters jump down from 3000/6000 to 500/800
+        let t2 = t1.addingTimeInterval(2.0)
+        let s2 = StatsSample(
+            time: t2, load1: 0.1, cpuBusy: 140, cpuIdle: 1060, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 500, tx: 800) // reset!
+            ]
+        )
+
+        service.updateDeviceRates(sample: s2, previous: s1, dt: 2.0)
+        let rRollover = service.rate(for: d1)
+        XCTAssertNotNil(rRollover)
+        XCTAssertEqual(rRollover?.rxRate, 0)
+        XCTAssertEqual(rRollover?.txRate, 0)
+    }
+
+    @MainActor
+    func testDeviceRateHistoryBufferAndCapacity() {
+        let service = RouterService()
+        let dev = LANDevice(ip: "192.168.1.99", mac: "aa:bb:cc:dd:ee:99", bypass: false, blocked: false, online: true)
+        service.devices = [dev]
+
+        let t0 = Date(timeIntervalSince1970: 1700000000)
+        var prev = StatsSample(
+            time: t0, load1: 0.1, cpuBusy: 0, cpuIdle: 1000, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 1,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:99": (rx: 0, tx: 0)]
+        )
+
+        // Append 75 samples (more than maxDeviceRatePoints = 60)
+        for i in 1...75 {
+            let now = t0.addingTimeInterval(Double(i) * 2.0)
+            let cur = StatsSample(
+                time: now, load1: 0.1, cpuBusy: 0, cpuIdle: 1000, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 1,
+                rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+                devCounters: ["aa:bb:cc:dd:ee:99": (rx: i * 1000, tx: i * 2000)]
+            )
+            service.updateDeviceRates(sample: cur, previous: prev, dt: 2.0)
+            prev = cur
+        }
+
+        let history = service.rateHistory(for: dev)
+        XCTAssertEqual(history.count, RouterService.maxDeviceRatePoints)
+        // Last point corresponds to sample 75: rxRate = (75000 - 74000) / 2 = 500 B/s
+        XCTAssertEqual(history.last?.rxRate, 500)
+        XCTAssertEqual(history.last?.txRate, 1000)
+    }
+
+    func testClientRatesResponseParsing() {
+        let json = """
+        {
+            "timestamp": 1731174000,
+            "rates": [
+                {
+                    "mac": "aa:bb:cc:dd:ee:ff",
+                    "ip": "192.168.1.100",
+                    "rx_bytes": 1000000,
+                    "tx_bytes": 2000000,
+                    "rx_rate": 10240.5,
+                    "tx_rate": 20480.0
+                },
+                {
+                    "mac": "11:22:33:44:55:66",
+                    "ip": "192.168.1.101",
+                    "rx_bytes": null,
+                    "tx_bytes": null,
+                    "rx_rate": null,
+                    "tx_rate": null
+                }
+            ]
+        }
+        """
+
+        let parsed = ClientRatesResponse.parse(json)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.timestamp, 1731174000)
+        XCTAssertEqual(parsed?.rates.count, 2)
+
+        let r1 = parsed?.rates[0]
+        XCTAssertEqual(r1?.mac, "aa:bb:cc:dd:ee:ff")
+        XCTAssertEqual(r1?.ip, "192.168.1.100")
+        XCTAssertEqual(r1?.rx_bytes, 1000000)
+        XCTAssertEqual(r1?.rx_rate, 10240.5)
+
+        let r2 = parsed?.rates[1]
+        XCTAssertEqual(r2?.mac, "11:22:33:44:55:66")
+        XCTAssertNil(r2?.rx_bytes)
+        XCTAssertNil(r2?.rx_rate)
+    }
 }

@@ -853,6 +853,84 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
+/// Real-time traffic rate for a LAN device, computed from byte counter deltas.
+public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
+    public var id: String { mac.isEmpty ? (ip.isEmpty ? UUID().uuidString : ip) : mac.lowercased() }
+    public let mac: String
+    public let ip: String
+    /// Download rate in bytes per second (nil if measurement unsupported/missing).
+    public let rxRate: Double?
+    /// Upload rate in bytes per second (nil if measurement unsupported/missing).
+    public let txRate: Double?
+    public let timestamp: Date
+    public let isStale: Bool
+
+    public var hasActiveTraffic: Bool {
+        (rxRate ?? 0) > 0 || (txRate ?? 0) > 0
+    }
+
+    public var isZeroTraffic: Bool {
+        rxRate == 0 && txRate == 0
+    }
+
+    public var isUnsupported: Bool {
+        rxRate == nil && txRate == nil
+    }
+
+    public var formattedRxRate: String {
+        guard let rxRate else { return "—" }
+        return Format.rate(rxRate)
+    }
+
+    public var formattedTxRate: String {
+        guard let txRate else { return "—" }
+        return Format.rate(txRate)
+    }
+
+    public init(mac: String, ip: String, rxRate: Double?, txRate: Double?, timestamp: Date, isStale: Bool = false) {
+        self.mac = mac
+        self.ip = ip
+        self.rxRate = rxRate
+        self.txRate = txRate
+        self.timestamp = timestamp
+        self.isStale = isStale
+    }
+}
+
+/// A point in the per-device rate history for sparkline / chart rendering.
+public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
+    public let id: UUID
+    public let timestamp: Date
+    public let rxRate: Double?
+    public let txRate: Double?
+
+    public init(id: UUID = UUID(), timestamp: Date, rxRate: Double?, txRate: Double?) {
+        self.id = id
+        self.timestamp = timestamp
+        self.rxRate = rxRate
+        self.txRate = txRate
+    }
+}
+
+/// Response payload from helper subcommand `client-rates`.
+public struct ClientRatesResponse: Codable, Sendable {
+    public struct Entry: Codable, Sendable {
+        public let mac: String
+        public let ip: String
+        public let rx_bytes: Int?
+        public let tx_bytes: Int?
+        public let rx_rate: Double?
+        public let tx_rate: Double?
+    }
+    public let timestamp: TimeInterval
+    public let rates: [Entry]
+
+    public static func parse(_ text: String) -> ClientRatesResponse? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ClientRatesResponse.self, from: data)
+    }
+}
+
 /// One bridge port that is not a Wi‑Fi radio. The speed is the link speed, not throughput.
 struct LANPort: Identifiable, Hashable {
     let name: String
@@ -1286,12 +1364,23 @@ struct StatsSample {
     let wifiBusyMAC: String
     let wifiBusyRX: Int
     let wifiBusyTX: Int
+    let devCounters: [String: (rx: Int, tx: Int)]
 
     static func parse(_ text: String) -> StatsSample? {
         var kv: [String: String] = [:]
+        var devCounters: [String: (rx: Int, tx: Int)] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
-            kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
+            let k = String(line[..<eq])
+            let v = String(line[line.index(after: eq)...])
+            if k == "dev_counter" {
+                let parts = v.split(separator: "|")
+                if parts.count >= 3, let rx = Int(parts[1]), let tx = Int(parts[2]) {
+                    devCounters[String(parts[0]).lowercased()] = (rx: rx, tx: tx)
+                }
+                continue
+            }
+            kv[k] = v
         }
         guard let ts = TimeInterval(kv["ts"] ?? "") else { return nil }
         var rx: [String: Int] = [:], tx: [String: Int] = [:]
@@ -1314,7 +1403,8 @@ struct StatsSample {
             wanDevice: kv["wan_dev"] ?? "",
             wifiBusyMAC: (kv["wifi_busy_mac"] ?? "").lowercased(),
             wifiBusyRX: Int(kv["wifi_busy_rx"] ?? "") ?? 0,
-            wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0
+            wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0,
+            devCounters: devCounters
         )
     }
 }
@@ -1906,6 +1996,19 @@ public enum Format {
         if d >= 1_048_576 { return String(format: "%.1f МБ", d / 1_048_576) }
         if d >= 1024 { return String(format: "%.0f КБ", d / 1024) }
         return "\(b) Б"
+    }
+
+    public static func rate(_ bytesPerSecond: Double) -> String {
+        let b = max(0, bytesPerSecond)
+        if b >= 1_048_576 {
+            return String(format: "%.1f МБ/с", b / 1_048_576)
+        } else if b >= 1024 {
+            return String(format: "%.0f КБ/с", b / 1024)
+        } else if b > 0 {
+            return "\(Int(b)) Б/с"
+        } else {
+            return "0 Б/с"
+        }
     }
 
     public static func mbit(_ v: Double) -> String {

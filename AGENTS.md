@@ -88,6 +88,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `Models.swift`: parsed router state and pure logic:
   - `InternetState`, `TunnelStatus` (alive = fresh handshake + answering probe), `HousePath`, `ModeApply` (incl. `.noTunnels`);
   - `InterfaceKind`, `ProtectionReason`, `InterfaceProtection`, `NetworkInterfaceInfo`;
+  - `DeviceRate` (rx/tx rates, zero vs missing vs stale distinction), `DeviceRatePoint` (sparklines/history), `ClientRatesResponse`;
   - `CapabilityState` (`unknown`, `installed`, `notInstalled`) disentangling zapret/package installation capability from running process state;
   - `RouterStatus.parse(kv)`: tunnel discovery, `isValidTunnelName` `^[A-Za-z0-9_.-]{1,15}$`, probe age/freshness, interfaces, legacy mode migration (`migratedFrom`);
   - `reading` (watchdog vs default route, via `named()`), `settled(for:)`, `modeApply(for:)`, card/path headlines;
@@ -120,7 +121,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `StatusView`, `DesktopOverview`, `MobileOverview`: router/tunnel cards (desktop and mobile overview).
 - `InterfacesListView`: network interfaces (WAN, LAN, tunnels, other). `InterfaceEditView`: network interface editor. `TunnelEditView`: AmneziaWG/WireGuard tunnel editor with auto-derived Curve25519 public key. `InternetRootView`: iOS Internet tab root.
 - `ModeView`: routing modes. `RulesView`: split domains. `RulesImportSheet`: safe client-side rules import by HTTPS URL or text with diff calculation and Merge/Replace modes. `DNSView`: DNS + adblock. `KeysView`: AWG keys/tunnels.
-- `DesktopDevices`, `MobileDevices`, `DeviceArt`, `DeviceLimitsEditor`: devices and limits.
+- `DesktopDevices`, `MobileDevices`, `DeviceArt`, `DeviceLimitsEditor`, `DeviceTrafficView`: devices, limits, live traffic rates and sparklines.
 - `WiFiView`, `WiFiAirView`: Wi-Fi. `LANView`: DHCP/leases. `SystemView`: system settings.
 - `DiagnosticsView`: ping/trace/lookup/path, plus diagnostic report card. `JournalView`: router command log, activity log, error journal, and diagnostic report export sheet. `DiagnosticReportSheet`: native diagnostic report preview, native `ShareLink`, and `.fileExporter`.
 - `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
@@ -129,10 +130,11 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
 
 ### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)
-Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `clients-json`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`, `iface-list`.
+Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`, `device-info`, `clients-json`, `client-rates`, `domains`, `dns`, `leases`, `settings`, `caps`, `usage`, `journal`, `keys`, `ctl-list`, `adblock`, `diag`, `wifi-air`, `wifi-scan`, `safe-status`, `cmdlog`, `iface-list`.
 
 | Subcommand | Purpose |
 |---|---|
+| `client-rates` | Query per-device rx/tx traffic counters and computed rates (B/s) with delta timestamps, counter rollover protection, and zero vs missing distinction. |
 | `iface-list`, `iface-up <name>`, `iface-down <name>`, `iface-delete <name>`, `iface-set <name>` | Network interfaces: query list (JSON matching `NetworkInterfaceInfo`), up, down (anti-lockout protected), delete (anti-lockout and system protected), set (strict validation, secrets via stdin). |
 | `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, `zapret_installed`/`zapret`, tunnels + handshakes, cached probe file, legacy awg0/awg1 force migration (`migrated_from`). Never runs the probe itself. |
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
