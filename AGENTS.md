@@ -183,7 +183,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 
 ### Tests
 - `Tests/RouterPilotKitTests/ModelRegressionTests.swift`: pure parsing/logic. Covers `RouterStatus.parse`, tunnel names, `reading`/`settled`/`modeApply` (incl. no-tunnels), `parseDefaultGateway`, stats/usage parsing.
-- `Tests/RouterPilotKitTests/InterfacesAndNavigationTests.swift`: interfaces JSON decoding & fallback generation, `Page.interfaces` and `MobileTab.internet` navigation properties.
+- `Tests/RouterPilotKitTests/InterfacesAndNavigationTests.swift`: interfaces JSON decoding & fallback generation, operational state and tunnel reachability differentiation, available actions per interface state, `Page.interfaces` and `MobileTab.internet` navigation properties.
 - `Tests/RouterPilotKitTests/ChartsAndOverviewTests.swift`: `RatePoint` calculations, `SpeedFilter` modes, `UsageReport` 7-day/30-day/monthly windows and series, independent WAN internet state vs tunnel state.
 - `Tests/RouterPilotKitTests/InterfaceAndTunnelEditTests.swift`: validations for `InterfaceEditView`, Curve25519 public key derivation and copy for `TunnelEditView`, absence of "VPN" in UI strings.
 - `Tests/RouterPilotKitTests/RulesImportAndDNSTests.swift`: rules import (HTTPS-only, 1MB limit, 50k lines, 253 chars, comment stripping, sanitization, diff calculation), DHCP navigation mapping, DNS port 53 redirect, and unified terminology.

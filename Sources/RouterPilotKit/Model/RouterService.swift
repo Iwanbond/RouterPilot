@@ -2180,7 +2180,7 @@ public final class RouterService {
 
     @discardableResult
     public func ifaceUp(_ name: String) async -> Bool {
-        let ok = await guarded(["network"], "Подъём интерфейса \(name)", "Поднимаю интерфейс \(name)…") {
+        let ok = await busy("Подъём интерфейса \(name)", "Поднимаю интерфейс \(name)…") {
             _ = try await ssh.helper(["iface-up", name])
         }
         await loadInterfaces()
@@ -2190,7 +2190,7 @@ public final class RouterService {
 
     @discardableResult
     public func ifaceDown(_ name: String) async -> Bool {
-        let ok = await guarded(["network"], "Остановка интерфейса \(name)", "Останавливаю интерфейс \(name)…") {
+        let ok = await busy("Остановка интерфейса \(name)", "Останавливаю интерфейс \(name)…") {
             _ = try await ssh.helper(["iface-down", name])
         }
         await loadInterfaces()

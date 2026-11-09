@@ -2517,19 +2517,21 @@ final class SessionRegressionTests: XCTestCase {
         await service.refresh()
         XCTAssertEqual(service.status?.interfaces.count, 2)
 
-        // Test ifaceUp
+        // Test ifaceUp (runtime one-shot operation: direct execution, no Safe Apply rollback banner)
         executedCommands.removeAll()
         let upResult = await service.ifaceUp("wan")
         XCTAssertTrue(upResult)
         XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-up wan") })
-        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot ifup must not arm Safe Apply or show rollback banner")
 
-        // Test ifaceDown
+        // Test ifaceDown (runtime one-shot operation: direct execution, no Safe Apply rollback banner)
         executedCommands.removeAll()
         let downResult = await service.ifaceDown("wan")
         XCTAssertTrue(downResult)
         XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-down wan") })
-        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot ifdown must not arm Safe Apply or show rollback banner")
 
         // Test ifaceSet with password
         executedCommands.removeAll()
@@ -2557,6 +2559,47 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") && $0.command.contains("firewall") })
         // Password removed from Keychain on delete
         XCTAssertNil(service.interfacePassword(interface: "wan"))
+    }
+
+    @MainActor
+    func testIfaceUpAndDownDoNotArmSafeApply() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [(command: String, stdin: String)] = []
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            return SSHResult(code: 0, out: "[]", err: "")
+        }
+
+        // 1. ifaceUp executes directly without arming Safe Apply
+        executedCommands.removeAll()
+        let upOk = await service.ifaceUp("awg0")
+        XCTAssertTrue(upOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-up awg0") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot iface-up must not set pendingConfirm or trigger Safe Apply banner")
+
+        // 2. ifaceDown executes directly without arming Safe Apply
+        executedCommands.removeAll()
+        let downOk = await service.ifaceDown("awg0")
+        XCTAssertTrue(downOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-down awg0") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot iface-down must not set pendingConfirm or trigger Safe Apply banner")
+
+        // 3. Persistent config change (ifaceSet) continues to arm Safe Apply
+        executedCommands.removeAll()
+        let setOk = await service.ifaceSet("wan", params: ["proto": "dhcp"])
+        XCTAssertTrue(setOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-set wan") })
+        XCTAssertNotNil(service.pendingConfirm, "UCI config mutation must arm Safe Apply and set pendingConfirm")
     }
 
     @MainActor
