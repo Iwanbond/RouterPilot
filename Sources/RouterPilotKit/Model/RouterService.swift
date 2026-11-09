@@ -1099,7 +1099,6 @@ public final class RouterService {
             status?.migratedFrom = h.migratedFrom
             status?.fullTunnel = h.fullTunnel
             status?.defaultDevice = h.defaultDevice
-            status?.watchdogRunning = h.watchdogRunning
             status?.zapretRunning = h.zapretRunning
             status?.cronRunning = h.cronRunning
             status?.ruReachable = h.ruReachable
@@ -1672,15 +1671,6 @@ public final class RouterService {
         }
     }
 
-    func restartWatchdog() async {
-        _ = await busy("Перезапуск сторожа", "Перезапускаю сторож…") {
-            _ = try await ssh.helper("restart-watchdog")
-            try? await Task.sleep(for: .seconds(2))
-            await loadJournal()
-            await refresh()
-        }
-    }
-
     // MARK: Settings
 
     /// Pages opening together share one request, and an answer younger than
@@ -1876,32 +1866,6 @@ public final class RouterService {
     func setTimeZone(_ tz: TimeZoneChoice) async {
         _ = await busy("Часовой пояс: \(tz.title)", "Меняю часовой пояс…") {
             _ = try await ssh.helper("set-timezone", tz.zonename, tz.tz)
-            await loadSettings(force: true)
-        }
-    }
-
-    func setWatchdogEnabled(_ on: Bool) async {
-        let title = on ? "Сторож включён" : "Сторож выключен"
-        let ok = await busy(title, on ? "Включаю сторож…" : "Выключаю сторож…", celebrate: false) {
-            let out = try await ssh.helper("set-watchdog", on ? "on" : "off")
-            guard Self.value("watchdog", in: out) == (on ? "1" : "0") else {
-                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
-            }
-            if connection != .disconnected { await pollHealth() }
-            await loadSettings(force: true)
-            if let running = status?.watchdogRunning, running != on {
-                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
-            }
-        }
-        if ok {
-            note(.ok, title, "")
-            flashSuccess(title)
-        }
-    }
-
-    func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
-        _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
-            _ = try await ssh.helper("set-watchdog-params", String(interval), String(fails), String(oks))
             await loadSettings(force: true)
         }
     }

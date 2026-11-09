@@ -1208,8 +1208,8 @@ write_block_nft() {
 # and the built-in PSN set in @direct4) follow the tunnel. The list files are
 # not deleted; deleting this chain (auto, or any pin) turns the same list
 # back on. Still direct: mail ports (the tunnel drops them) and devices
-# switched to "direct" (routed by source address, not by mark). The watchdog,
-# failover and DNS rules are not touched.
+# switched to "direct" (routed by source address, not by mark).
+# DNS rules are not touched.
 FULL_RULES='iifname != "br-lan" return
 meta mark != 0x200 return
 tcp dport { 143, 465, 587, 993, 995 } return
@@ -1736,6 +1736,10 @@ ${d}_probe=unknown
 					break
 				fi
 			done
+			if [ "$p_ok" -eq 1 ]; then
+				any_alive=1
+				[ -z "$answering_tun" ] && answering_tun="$d"
+			fi
 			per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
 probe_${d}_ok=${p_ok}
 "
@@ -1758,10 +1762,30 @@ probe_${d}_ok=${p_ok}
 		echo "probe_tunnel_ok=$tok"
 		printf '%s' "$per_tun_lines"
 	} > "$tmp" && mv "$tmp" "$PROBE_FILE"
-}
-
-watchdog_count() {
-	ps w 2>/dev/null | grep -c '[f]ailover.sh' || true
+	# Automatic failover to provider when all tunnels stop in auto mode,
+	# and automatic failback when an active tunnel answers again.
+	if [ -z "$(read_ifname_file /etc/vpnsplit/force)" ] && [ ! -f "$FULL_NFT" ]; then
+		if [ "${any_alive:-0}" -eq 0 ]; then
+			case "$dev" in
+				wan|direct|"") ;;
+				*)
+					echo "direct" > /tmp/vpnsplit.active
+					/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+					[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true
+					sync_zapret direct
+					drop_lan_flows
+					;;
+			esac
+		elif [ "$dev" = direct ] || [ "$dev" = wan ]; then
+			if [ -n "$answering_tun" ]; then
+				echo "$answering_tun" > /tmp/vpnsplit.active
+				/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+				[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true
+				sync_zapret "$answering_tun"
+				drop_lan_flows
+			fi
+		fi
+	fi
 }
 
 case "$CMD" in
@@ -1842,7 +1866,6 @@ health)
 	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
-	echo "watchdog=$(watchdog_count)"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
 	tuns=$(list_tunnels)
@@ -1895,7 +1918,6 @@ status)
 	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
-	echo "watchdog=$(watchdog_count)"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
@@ -1997,7 +2019,7 @@ probe_${d}_ok=${p_ok}
 	echo "probe_age=0"
 	echo "probe_mtime=$now"
 	cat "$PROBE_FILE"
-	# An empty watchdog file is an unknown path. Do not pretend it is awg0.
+	# An empty active path file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
 	else
@@ -3040,13 +3062,6 @@ journal)
 	tail -n 300 /overlay/persistlog/failover.log 2>/dev/null
 	;;
 
-restart-watchdog)
-	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-	n=$(watchdog_count)
-	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-	echo "watchdog=$n"
-	;;
-
 # ---- settings -------------------------------------------------------------
 
 settings)
@@ -3081,11 +3096,9 @@ settings)
 	echo "dhcp_start=$(uci -q get dhcp.lan.start)"
 	echo "dhcp_limit=$(uci -q get dhcp.lan.limit)"
 	echo "dhcp_lease=$(uci -q get dhcp.lan.leasetime)"
-	if /etc/init.d/vpnfailover enabled 2>/dev/null; then echo "watchdog_enabled=1"; else echo "watchdog_enabled=0"; fi
 	if [ -n "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" ]; then echo "password=1"; else echo "password=0"; fi
 	echo "ssh_port=$(uci -q get dropbear.@dropbear[0].Port)"
 	echo "ssh_wan=$(uci -q get dropbear.@dropbear[0].Interface | grep -c wan)"
-	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
 	echo "caps_key=$(caps_key)"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
@@ -3104,7 +3117,6 @@ settings)
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
-	sed -n 's/^\(INTERVAL\|FAILS_NEEDED\|OK_NEEDED\)=\([0-9]*\).*/wd_\1=\2/p' /etc/vpnsplit/failover.sh
 	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
 	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
 	;;
@@ -3301,23 +3313,6 @@ EOS
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
 	echo ok
-	;;
-
-set-watchdog-params)
-	# set-watchdog-params <interval s> <misses before switching> <successes before returning>
-	iv=$1; fl=$2; ok=$3
-	case "$iv$fl$ok" in *[!0-9]*|"") echo "numbers only" >&2; exit 1 ;; esac
-	[ "$iv" -ge 10 ] && [ "$iv" -le 60 ] || { echo "interval must be 10..60 s" >&2; exit 1; }
-	[ "$fl" -ge 2 ] && [ "$fl" -le 6 ] || { echo "misses must be 2..6" >&2; exit 1; }
-	[ "$ok" -ge 2 ] && [ "$ok" -le 6 ] || { echo "successes must be 2..6" >&2; exit 1; }
-	F=/etc/vpnsplit/failover.sh
-	mkdir -p /root/pilot-backups
-	cp $F /root/pilot-backups/failover.sh.$(date +%Y%m%d-%H%M%S)
-	sed -i "s/^INTERVAL=[0-9]*/INTERVAL=$iv/; s/^FAILS_NEEDED=[0-9]*/FAILS_NEEDED=$fl/; s/^OK_NEEDED=[0-9]*/OK_NEEDED=$ok/" $F
-	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-	n=$(watchdog_count)
-	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-	echo "watchdog=$n"
 	;;
 
 set-reboot-schedule)
@@ -3524,13 +3519,12 @@ update-zapret)
 	;;
 
 set-mode)
-	# Routing policy (not the watchdog program itself):
+	# Routing policy:
 	# auto  split tunneling: VPN plus the saved direct list; clears force pin
 	# full  split tunneling off (RU and the saved list via VPN); list files stay; clears force pin
-	# <tunnel> | wan | direct  path pinned by hand; watchdog will not switch while pinned
+	# <tunnel> | wan | direct  path pinned by hand; auto routing will not switch while pinned
 	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
 	# is still honoured until another mode is picked.)
-	# Failover between tunnels is the separate custom watchdog (failover.sh).
 	m=$1
 	case "$m" in
 		auto|full|wan|direct) ;;
@@ -3564,7 +3558,7 @@ set-mode)
 	esac
 	after=$(read_ifname_file /etc/vpnsplit/force)
 	rm -f "$MIGRATED_FILE" 2>/dev/null || true
-	# Apply the chosen path immediately instead of waiting up to 60s for failover.sh.
+	# Apply the chosen path and routing state immediately.
 	cur_state=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)
 	target_state="$cur_state"
@@ -3572,30 +3566,68 @@ set-mode)
 		wan|direct) target_state="$m" ;;
 		auto|full)
 			all_tuns=$(list_tunnels)
-			case " $all_tuns " in
-				*" $cur_state "*) target_state="$cur_state" ;;
-				*)
+			if [ -z "$all_tuns" ]; then
+				if [ "$m" = "auto" ]; then
+					target_state="direct"
+				else
 					target_state=""
+				fi
+			else
+				chosen=""
+				if [ -n "$cur_state" ]; then
+					case " $all_tuns " in
+						*" $cur_state "*)
+							_hs=$(awg show "$cur_state" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+							if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
+								_hs=$(wg show "$cur_state" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+							fi
+							if [ -n "$_hs" ] && [ "$_hs" -gt 0 ] && [ $((now - _hs)) -lt 180 ]; then
+								chosen="$cur_state"
+							fi
+							;;
+					esac
+				fi
+				if [ -z "$chosen" ]; then
 					for _t in $all_tuns; do
 						_hs=$(awg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 						if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
 							_hs=$(wg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 						fi
 						if [ -n "$_hs" ] && [ "$_hs" -gt 0 ] && [ $((now - _hs)) -lt 180 ]; then
-							target_state="$_t"
+							chosen="$_t"
 							break
 						fi
 					done
-					if [ -z "$target_state" ]; then
-						for _t in $all_tuns; do
-							if [ -d "/sys/class/net/$_t" ]; then
-								target_state="$_t"
-								break
-							fi
-						done
+				fi
+				if [ -z "$chosen" ]; then
+					if [ -n "$cur_state" ] && [ -d "/sys/class/net/$cur_state" ]; then
+						case " $all_tuns " in *" $cur_state "*) chosen="$cur_state" ;; esac
 					fi
-					;;
-			esac
+				fi
+				if [ -z "$chosen" ]; then
+					for _t in $all_tuns; do
+						if [ -d "/sys/class/net/$_t" ]; then
+							chosen="$_t"
+							break
+						fi
+					done
+				fi
+				if [ -n "$chosen" ]; then
+					target_state="$chosen"
+				else
+					# If all tunnels are stopped or inactive:
+					# in full mode, keep first tunnel (or cur_state);
+					# in auto mode, failover directly to provider (direct)
+					if [ "$m" = "auto" ]; then
+						target_state="direct"
+					else
+						case " $all_tuns " in
+							*" $cur_state "*) target_state="$cur_state" ;;
+							*) target_state="${all_tuns%% *}" ;;
+						esac
+					fi
+				fi
+			fi
 			;;
 		*) target_state="$m" ;;
 	esac
@@ -3638,7 +3670,6 @@ set-mode)
 	fi
 	echo "mode=$m"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
-	echo "watchdog=$(watchdog_count)"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	;;
 
@@ -3737,26 +3768,6 @@ set-timezone)
 	/etc/init.d/system reload >/dev/null 2>&1
 	echo "$tz" > /tmp/TZ
 	echo "router_time=$(date '+%H:%M %d.%m.%Y')"
-	;;
-
-set-watchdog)
-	case "$1" in
-		on)
-			/etc/init.d/vpnfailover enable || { echo "watchdog enable failed" >&2; exit 1; }
-			/etc/init.d/vpnfailover start || { echo "watchdog start failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-			echo "watchdog=1"
-			;;
-		off)
-			/etc/init.d/vpnfailover stop || { echo "watchdog stop failed" >&2; exit 1; }
-			/etc/init.d/vpnfailover disable || { echo "watchdog disable failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -eq 0 ] || { echo "watchdog still running" >&2; exit 1; }
-			echo "watchdog=0"
-			;;
-		*) echo "on or off" >&2; exit 1 ;;
-	esac
 	;;
 
 restart-wifi)

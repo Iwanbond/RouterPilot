@@ -94,7 +94,7 @@ struct TunnelStatus: Identifiable {
     }
 }
 
-/// Where the house is sending traffic right now. An empty watchdog file is
+/// Where the house is sending traffic right now. An empty active path file is
 /// `.unknown`, never the main tunnel.
 enum HousePath: Equatable {
     case tunnel(String)
@@ -109,7 +109,7 @@ enum HousePath: Equatable {
     }
 }
 
-/// Card text while a mode change has been written but the watchdog file has
+/// Card text while a mode change has been written but the active path has
 /// not caught up. A dead tunnel is not reported as a failed command.
 enum ModeApply: Equatable {
     case none
@@ -135,7 +135,7 @@ struct RouterStatus {
     var uptimeSeconds = 0
     var memAvailKB = 0
     var tempC: Int?
-    /// Watchdog file. Empty means the file was empty — not `awg0`.
+    /// Active path file (/tmp/vpnsplit.active). Empty means the file was empty — not `awg0`.
     var activePath = ""
     /// Non-empty when the user pinned the path by hand (awg0 | awg1 | wan | direct).
     var forcedMode = ""
@@ -174,7 +174,7 @@ struct RouterStatus {
         return age >= 0 && age <= Self.maxProbeAge
     }
 
-    /// Route the screens should show. When the watchdog file and the default
+    /// Route the screens should show. When the active path and the default
     /// route both name a path and disagree, the route wins.
     var reading: (shown: HousePath, mismatchNote: String?) {
         let watch = Self.named(activePath, tunnels: tunnels, isRoute: false)
@@ -195,7 +195,7 @@ struct RouterStatus {
                     return (Self.house(route), "маршрут и туннель не совпали")
                 }
                 // In split routing (auto), default route on physical WAN is normal for non-VPN traffic.
-                // The watchdog/active path names the active tunnel for split domains.
+                // The active path names the active tunnel for split domains.
                 // It is NOT a route mismatch.
                 if forcedMode.isEmpty || forcedMode == watch {
                     return (Self.house(watch), nil)
@@ -203,7 +203,7 @@ struct RouterStatus {
                 return (Self.house(route), "маршрут и туннель не совпали")
             }
             if watchDirect && !routeDirect {
-                // Watchdog says direct, but kernel default route points to a tunnel.
+                // Active path says direct, but kernel default route points to a tunnel.
                 return (Self.house(route), "маршрут и туннель не совпали")
             }
             if watch != route {
@@ -255,7 +255,7 @@ struct RouterStatus {
         }
     }
 
-    /// Path line under the headline. The route wins when it disagrees with the watchdog file.
+    /// Path line under the headline. The route wins when it disagrees with the active path file.
     func cardPathLine(modeApply: ModeApply) -> String {
         switch modeApply {
         case .applying: return "применяю режим"
@@ -269,7 +269,7 @@ struct RouterStatus {
         }
     }
 
-    /// Tunnel the screens should talk about: the path actually shown, not a stale watchdog name.
+    /// Tunnel the screens should talk about: the path actually shown, not a stale active path name.
     var shownTunnel: TunnelStatus? {
         guard case .tunnel(let id) = reading.shown else { return nil }
         return tunnels.first { $0.id == id }
@@ -310,7 +310,7 @@ struct RouterStatus {
 
     var anyTunnelAlive: Bool { tunnels.contains { tunnelAlive($0.id) } }
 
-    /// The watchdog file matches the mode the user asked for.
+    /// The active path matches the mode the user asked for.
     func settled(for mode: PathMode) -> Bool {
         if reading.mismatchNote != nil { return false }
         let onAnyTunnel: Bool = {
@@ -883,8 +883,8 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
-/// Routing policy (split / full / pinned path). Independent of the watchdog
-/// program: `auto` means **split tunneling**, not “let the watchdog decide”.
+/// Routing policy (split / full / pinned path).
+/// `auto` means **split tunneling**.
 struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendable, ExpressibleByStringLiteral {
     let rawValue: String
 
@@ -932,7 +932,7 @@ struct PathMode: RawRepresentable, Hashable, Identifiable, CaseIterable, Sendabl
         return modes
     }
 
-    /// Path is pinned with a force file; the watchdog will not change tunnels
+    /// Path is pinned with a force file; routing will not change tunnels
     /// until the pin is cleared (`auto` / `full`).
     var isManual: Bool { self != .auto && self != .full }
 

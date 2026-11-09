@@ -1490,4 +1490,30 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(barRec?.isCurrent == true)
         XCTAssertTrue(barRec?.isRecommended == true)
     }
+
+    func testRoutingWithoutWatchdogFailoverToProviderAndSettledState() {
+        // Issue #15: Routing works without external watchdog dependencies.
+        // When all tunnels fail or are stopped, failover to provider sets activePath = direct.
+        let status = RouterStatus.parse("""
+        state=direct
+        default_dev=wan
+        wan_dev=wan
+        probe_age=10
+        tunnels=awg0
+        awg0_present=0
+        awg0_hs_age=-1
+        awg0_probe=0
+        probe_awg0_ok=0
+        probe_ru=1
+        wan_state=ok
+        """)
+        XCTAssertEqual(status.reading.shown, .direct("direct"))
+        XCTAssertNil(status.reading.mismatchNote)
+        XCTAssertTrue(status.isDirect)
+        XCTAssertFalse(status.anyTunnelAlive)
+        // In auto mode, falling back to direct when no tunnel is alive is considered settled:
+        XCTAssertTrue(status.settled(for: .auto))
+        XCTAssertEqual(status.glanceHeadline, "туннель отключён")
+        XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
+    }
 }

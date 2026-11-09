@@ -21,7 +21,7 @@
 - No hardcoded internet-check targets (IPs, public DNS). Use the router's own config: WAN gateway, ISP DNS, user-set DNS. If nothing is available, report `unknown`, never invent an address.
 - Unknown is not down. Stale or missing data must show as unknown, never as a false failure or a false recovery.
 - Tunnel names are dynamic (any valid name), never hardcode `awg0`/`awg1`. Validate names with `^[A-Za-z0-9_.-]{1,15}$` and quote every shell substitution. Tunnels are identified by UCI configuration (proto `amneziawg|wireguard|openvpn|wg|tun`, peer, private_key) and kernel characteristics (`awg show`, `wg show`, `tun_flags`), supporting names without digits (`awg`) or custom names (`antizapret`).
-- The watchdog is optional and may be absent. `set-mode` does not require `/etc/init.d/vpnfailover` to apply routing. The route, nftables rules and active state are the sources of truth for the active connection. In `auto` (split routing), default route via WAN is normal for non-VPN domains and does not conflict with active split tunnels.
+- External watchdog dependencies (/etc/init.d/vpnfailover, /etc/vpnsplit/failover.sh) are completely removed. Routing is managed directly: `set-mode` applies routing policies immediately, and `probe` handles health and automatic failover to provider (`direct`) when all tunnels are stopped or inactive. The route, nftables rules and active state (`/tmp/vpnsplit.active`) are the sources of truth for the active connection. In `auto` (split routing), default route via WAN is normal for non-VPN domains and does not conflict with active split tunnels.
 - Three independent concepts must remain separate: provider internet reachability, VPN tunnel reachability, and tunnel usage by routing. VPN status changes must not trigger internet outage/recovery alerts.
 - Unified terminology: use «туннель» instead of «VPN» across UI copy, headlines, statuses and notifications («Туннель работает», «Туннель отключён», «Туннель не отвечает», «Всё через туннель», «Без туннеля»). Active routing tag («активен») is only shown when the selected tunnel is alive; an unresponsive tunnel shows «не отвечает», avoiding false active states.
 - Never show or log passwords, keys or secrets (router, Wi-Fi, VPN, SSH) in UI, logs or tests.
@@ -134,8 +134,8 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
 | `status` | Full status: system info, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`), legacy awg0/awg1 force migration (`migrated_from`). |
 | `stats` | Cheap counters for live charts (interfaces, CPU, mem, Wi-Fi leader). |
-| `settings` / `caps` | Current mode/watchdog/settings / hardware capabilities, legacy awg0/awg1 force migration (`migrated_from`). |
-| `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. |
+| `settings` / `caps` | Current mode/settings / hardware capabilities, legacy awg0/awg1 force migration (`migrated_from`). |
+| `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. Automatic failover to provider (`direct`) when all tunnels are stopped. |
 | `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |
 | `dns`, `set-dns` | Resolvers in `/etc/vpnsplit/dns.conf`, regenerates `dns-mode.sh`. |
 | `domains`, `set-domains`, `set-bypass` | Split-tunnel domain lists. |
@@ -145,7 +145,6 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `wifi-air`, `wifi-scan`, `set-wifi`, `restart-wifi` | Wi-Fi air, scan, SSID/key (key only via stdin). |
 | `adblock`, `set-adblock` | Ad blocking. |
 | `set-password`, `set-hostname`, `set-timezone`, `set-leds`, `set-reboot-schedule`, `reboot`, `backup`, `update-zapret` | System. |
-| `set-watchdog`, `set-watchdog-params`, `restart-watchdog` | Optional failover watchdog (`/etc/vpnsplit/failover.sh`). May be absent. |
 | `usage` | vnstat totals. |
 | `diag ping\|trace\|lookup\|path <host> [if]` | Diagnostics. The interface name is whitelisted. |
 | `safe-arm`, `safe-timer`, `safe-confirm`, `safe-rollback`, `safe-status` | Snapshot + auto-rollback of risky config changes (`/tmp/pilot-safe`). |
@@ -153,7 +152,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 
 **Router files the helper owns**
 - `/tmp`: `pilot-probe`, `pilot-probe.lock` (mkdir lock, stale after 30 s), `vpnsplit.active`, `pilot-exitip`, `pilot-cmdlog`, `pilot-ctl`, `pilot-safe/`, `pilot-mdns`, `pilot-devinfo`, `pilot-dhcp-vendor`, `pilot-wifi-*`, `pilot-migrated-from`.
-- `/etc/vpnsplit/`: `pilot.sh`, `force`, `dns.conf`, `dns-mode.sh`, `tunnel-routes.sh`, `failover.sh`, `zapret-lastresort.sh`, `secrets/`, `device-names`, `device-models`, `device-rules`, `blocked-ips`, `blocked-macs`, `timezones`.
+- `/etc/vpnsplit/`: `pilot.sh`, `force`, `dns.conf`, `dns-mode.sh`, `tunnel-routes.sh`, `zapret-lastresort.sh`, `secrets/`, `device-names`, `device-models`, `device-rules`, `blocked-ips`, `blocked-macs`, `timezones`.
 - `/etc/nftables.d/35-pilot-block.nft`, `36-pilot-fullvpn.nft`.
 - `/etc/crontabs/root` (lines tagged `# pilot-probe`, `# pilot-ctl`).
 - `/root/pilot-backups/`.

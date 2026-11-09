@@ -184,7 +184,7 @@ class HelperTests(unittest.TestCase):
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
-        for name in ('cron','system','vpnfailover','dnsmasq','network'):
+        for name in ('cron','system','dnsmasq','network'):
             p=services/name
             if name == 'cron':
                 p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
@@ -509,10 +509,28 @@ class HelperTests(unittest.TestCase):
         self.assertIn('ip rule still present', kept.stderr)
         self.assertIn('192.0.2.50', f.read_text())
 
-    def test_watchdog_init_refusal_is_not_success(self):
-        (self.root/'services'/'vpnfailover').write_text('#!/bin/sh\nexit 1\n')
-        result=self.run_helper('set-watchdog','on',ok=False)
-        self.assert_no_success(result)
+    def test_watchdog_commands_removed(self):
+        for cmd in ('set-watchdog', 'restart-watchdog', 'set-watchdog-params'):
+            result = self.run_helper(cmd, 'on', ok=False)
+            self.assertNotIn('watchdog=', result.stdout)
+
+    def test_probe_failover_to_provider_when_all_tunnels_stop(self):
+        # Issue #15: In auto mode, when all tunnels are inactive or fail probe,
+        # probe automatically fails over to provider (direct).
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.awg0.proto'] = 'amneziawg'
+        db['network.awg0.dns'] = '198.51.100.10'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        (self.bin / 'awg').write_text('#!/bin/sh\necho "peer 0"\n')
+        (self.bin / 'awg').chmod(0o755)
+        (self.root / 'active').write_text('awg0\n')
+        (self.router / 'force').unlink(missing_ok=True)
+        # Tunnels do not answer (only WAN answers)
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
 
     def test_ifup_nonzero_is_not_success(self):
         self.env['IFUP_FAIL']='1'
