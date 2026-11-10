@@ -502,4 +502,48 @@ final class InterfacesAndNavigationTests: XCTestCase {
         ]
         XCTAssertTrue(statusWithUpTunnel.hasUpTunnels)
     }
+
+    /// Both the status text and iface-list are already on disk. Restoring them
+    /// used to assign `status?.interfaces` while still reading `status`, which
+    /// aborts with an exclusivity conflict. Cached rows stay stale.
+    @MainActor
+    func testRestoreCacheWithStatusAndIfaceListDoesNotCrashAndKeepsInterfacesStale() {
+        let host = "10.9.8.7"
+        let statusText = """
+        hostname=openwrt
+        wan_dev=wan
+        wan_gw=192.168.1.1
+        wan_state=ok
+        tunnels=awg0
+        awg0_present=1
+        awg0_addr=10.8.0.2/24
+        """
+        let ifaceList = """
+        [{"name":"wan","device":"eth0","isUp":true,"proto":"dhcp","zone":"wan","isVPN":false},{"name":"lan","device":"br-lan","isUp":true,"proto":"static","ipAddress":"192.168.1.1","zone":"lan","isVPN":false},{"name":"awg0","device":"awg0","isUp":true,"proto":"amneziawg","zone":"vpn","isVPN":true}]
+        """
+        var cache = RouterCache()
+        cache.helper = RouterHelperScript.version
+        cache.store("status", statusText)
+        cache.store("iface-list", ifaceList)
+        cache.save(host: host)
+        defer {
+            let safe = host.replacingOccurrences(of: "[^A-Za-z0-9.-]", with: "_", options: .regularExpression)
+            if let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+                let url = base.appendingPathComponent("RouterPilot", isDirectory: true).appendingPathComponent("router-\(safe).json")
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+
+        let suite = "RouterPilotRestoreCache-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(host, forKey: "routerHost")
+        let service = RouterService(defaults: defaults)
+        service.restoreCache()
+
+        let interfaces = service.status?.interfaces ?? []
+        XCTAssertEqual(Set(interfaces.map(\.name)), Set(["wan", "lan", "awg0"]))
+        XCTAssertTrue(interfaces.allSatisfy(\.isStale))
+        XCTAssertTrue(service.statusFromCache)
+    }
 }

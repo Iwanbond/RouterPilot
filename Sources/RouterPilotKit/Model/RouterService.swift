@@ -340,7 +340,7 @@ public final class RouterService {
     }
 
     /// Fills the pages from the last session with this router.
-    private func restoreCache() {
+    func restoreCache() {
         guard cacheHost != host else { return }
         cacheHost = host
         cache = RouterCache.load(host: host)
@@ -374,11 +374,17 @@ public final class RouterService {
         if let t = cache["iface-list"], let data = t.data(using: .utf8),
            let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
             let staleDecoded = decoded.map { var c = $0; c.isStale = true; return c }
-            status?.interfaces = RouterStatus.mergeInterfaces(
-                existing: status?.interfaces ?? [],
+            // Read `status` before the assignment. `status` is a computed
+            // @Observable property, so `status?.interfaces = f(status...)`
+            // holds a modify access open while the right-hand side reads it
+            // and traps with an exclusivity conflict.
+            let existingInterfaces = status?.interfaces ?? []
+            let merged = RouterStatus.mergeInterfaces(
+                existing: existingInterfaces,
                 incoming: staleDecoded,
                 isFullList: false
-            )
+            ).map { var c = $0; c.isStale = true; return c }
+            status?.interfaces = merged
         }
         if let t = cache["devices"] {
             let at = cache.times["devices"] ?? Date()
@@ -502,11 +508,13 @@ public final class RouterService {
         if let fp = hostKeyFingerprint(for: h),
            let cached = InterfaceCache.load(fingerprint: fp), !cached.isEmpty {
             let staleCached = cached.map { var c = $0; c.isStale = true; return c }
-            status?.interfaces = RouterStatus.mergeInterfaces(
-                existing: status?.interfaces ?? [],
+            let existingInterfaces = status?.interfaces ?? []
+            let merged = RouterStatus.mergeInterfaces(
+                existing: existingInterfaces,
                 incoming: staleCached,
                 isFullList: false
-            )
+            ).map { var c = $0; c.isStale = true; return c }
+            status?.interfaces = merged
         }
         Keychain.delete(for: h)
         password = nil
