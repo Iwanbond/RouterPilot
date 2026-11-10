@@ -88,3 +88,5 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 ## Connection security
 
 The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). The password is stored in the system Keychain when you choose to remember it. On the first connection you confirm the SSH host key; if that key later changes, login is blocked until you accept the new key.
+
+<!-- Sample note: documentation-only marker for the Cursor In Review list. -->
