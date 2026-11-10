@@ -10,7 +10,6 @@ struct DiagnosticsView: View {
             VStack(alignment: .leading, spacing: 16) {
                 PathCheckCard()
                 NetToolsCard()
-                DiagnosticReportCard()
             }
             .padding(compact ? 16 : 20)
         }
@@ -221,32 +220,5 @@ private struct NetToolsCard: View {
         defer { running = false }
         output = ""
         output = await service.diagnose(tool, host: host, via: tool == "lookup" ? "" : via) ?? ""
-    }
-}
-
-private struct DiagnosticReportCard: View {
-    @Environment(RouterService.self) private var service
-    @State private var activeReport: DiagnosticReport?
-    @State private var showReportSheet = false
-
-    var body: some View {
-        Card(title: "Диагностический отчёт") {
-            Text("Сформировать подробный отчёт о состоянии роутера, сети и последних ошибках для отправки разработчикам или поддержки. Все пароли и ключи маскируются автоматически.")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Button {
-                    activeReport = service.generateDiagnosticReport()
-                    showReportSheet = true
-                } label: {
-                    Label("Создать отчёт", systemImage: "doc.text.magnifyingglass")
-                }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .sheet(isPresented: $showReportSheet) {
-            if let report = activeReport {
-                DiagnosticReportSheet(report: report)
-            }
-        }
     }
 }

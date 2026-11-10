@@ -10,16 +10,22 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
-                    if s.hasUpTunnels {
-                        AdaptiveStack {
-                            ForEach(s.tunnels.filter { $0.present }) { t in
-                                tunnelCard(t, active: s.shownTunnel?.id == t.id)
-                            }
+                    if s.tunnels.isEmpty {
+                        Text(s.tunnelsMissingTitle)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    AdaptiveStack {
+                        ForEach(s.tunnels) { t in
+                            tunnelCard(t, active: s.shownTunnel?.id == t.id)
                         }
                     }
-                    routerCard(s)
                     AdaptiveStack {
-                        NowCard(page: $page)
+                        routerCard(s)
+                        guardsCard(s)
+                    }
+                    AdaptiveStack {
+                        nowCard
                         dnsCard(s)
                     }
                 }
@@ -60,14 +66,14 @@ struct StatusView: View {
                 Spacer(minLength: 0)
                 if !compact {
                     VStack(alignment: .trailing, spacing: 4) {
-                        Text("Внешний").font(.caption).foregroundStyle(.secondary)
+                        Text("Внешний адрес").font(.caption).foregroundStyle(.secondary)
                         Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
                     }
                 }
             }
             if compact {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Внешний").foregroundStyle(.secondary)
+                    Text("Внешний адрес").foregroundStyle(.secondary)
                     Spacer()
                     Text(s.exitIP.isEmpty ? "—" : s.exitIP).monospaced().textSelection(.enabled)
                 }
@@ -77,7 +83,7 @@ struct StatusView: View {
                 AdaptiveStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                        Text("Путь закреплён вручную, пока закрепление не снимете.")
+                        Text("Путь закреплён вручную — программа-сторож не сменит туннель, пока закрепление не снимете.")
                             .font(.callout)
                     }
                     Button("Режим работы…") { page = .mode }
@@ -90,7 +96,7 @@ struct StatusView: View {
 
     static func pathDetail(_ s: RouterStatus) -> String {
         if case .unknown = s.reading.shown {
-            return "Активный туннель не определён и маршрут по умолчанию не называет путь."
+            return "Файл сторожа пуст и маршрут по умолчанию не называет путь."
         }
         let shown = s.reading.shown.name
         if !s.forcedMode.isEmpty {
@@ -109,7 +115,7 @@ struct StatusView: View {
                 ? "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую."
                 : "Оба туннеля молчат, zapret не запущен."
         case "awg1":
-            return "Основной туннель недоступен, активен запасной туннель."
+            return "Основной туннель упал, работает запасной. Программа-сторож вернёт основной, когда тот оживёт (это не смена режима «Автоматически»)."
         default:
             return s.fullTunnel
                 ? "Всё через туннель, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств."
@@ -136,7 +142,7 @@ struct StatusView: View {
                     Spacer()
                 }
                 row("Сервер", t.endpoint)
-                row("Адрес в туннеле", t.address)
+                row("Адрес", t.address)
                 row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
                 row("Зонд", probeText(t))
                 row("Трафик", "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
@@ -151,7 +157,32 @@ struct StatusView: View {
             row("Свободно памяти", Format.megabytes(s.memAvailKB))
             if let t = s.tempC { row("Температура", "\(t) °C") }
             row("Маршрут по умолчанию", s.defaultDevice)
-            row("Интернет", s.internetState.title)
+        }
+    }
+
+    private func guardsCard(_ s: RouterStatus) -> some View {
+        Card(title: "Сторож и защита") {
+            HStack(spacing: 8) {
+                StatusDot(ok: s.watchdogRunning)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Сторож туннелей")
+                    Text("отдельная программа на роутере").font(.caption2).foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Text(s.watchdogRunning ? "работает" : "остановлен").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                StatusDot(ok: !s.zapretRunning, neutral: !s.zapretRunning)
+                Text("zapret")
+                Spacer()
+                Text(s.zapretRunning ? "включён" : "выключен").foregroundStyle(.secondary)
+            }
+            HStack(spacing: 8) {
+                StatusDot(ok: s.internetState == .ok, neutral: s.internetState == .unknown)
+                Text("Интернет")
+                Spacer()
+                Text(s.internetState.title).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -163,6 +194,19 @@ struct StatusView: View {
             row("Остальное", global.isEmpty ? "—" : global.joined(separator: ", "))
             Button("Настроить DNS и блокировку рекламы…") { page = .dns }
                 .buttonStyle(.link).font(.callout)
+        }
+    }
+
+    private var nowCard: some View {
+        Card(title: "Сейчас") {
+            let last = service.rates.last
+            row("Приём", last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
+            row("Отдача", last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
+            row("в сети", service.onlineCountText)
+            #if os(macOS)
+            Button("Графики и потребление…") { page = .traffic }
+                .buttonStyle(.link).font(.callout)
+            #endif
         }
     }
 
@@ -187,32 +231,5 @@ struct StatusView: View {
             parts.append("обновлено " + d.formatted(date: .omitted, time: .standard))
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-}
-
-private struct NowCard: View {
-    @Environment(RouterService.self) private var service
-    @Binding var page: Page
-
-    var body: some View {
-        Card(title: "Сейчас") {
-            let last = service.rates.last
-            row("Приём", last.map { Format.mbit($0.wanDown) } ?? "—")
-            row("Отдача", last.map { Format.mbit($0.wanUp) } ?? "—")
-            row("в сети", service.onlineCountText)
-            #if os(macOS)
-            Button("Графики и потребление…") { page = .traffic }
-                .buttonStyle(.link).font(.callout)
-            #endif
-        }
-    }
-
-    private func row(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(k).foregroundStyle(.secondary)
-            Spacer()
-            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
-        }
-        .font(.callout)
     }
 }

@@ -14,6 +14,7 @@ struct RouterPilotApp: App {
             ContentView()
                 .environment(service)
                 .frame(minWidth: 980, minHeight: 560)
+                .task { await service.start() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     Task { await service.didWake() }
                 }
@@ -37,6 +38,7 @@ struct RouterPilotApp: App {
         MenuBarExtra("RouterPilot", systemImage: "wifi.router") {
             MenuBarStatus(loginNote: LoginItem.note)
                 .environment(service)
+                .task { await service.start() }
         }
         .menuBarExtraStyle(.window)
     }

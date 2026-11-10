@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 
 /// Device lists of the Network tab that are not a Wi‑Fi band.
@@ -31,8 +32,6 @@ enum DeviceGroup: String, Hashable {
         }
     }
 }
-
-#if os(iOS)
 
 extension RouterService {
     /// Devices on this Wi‑Fi network now. Falls back to the band for a
@@ -80,13 +79,6 @@ struct DeviceNameRow: View {
         }
         if !device.staticName.isEmpty {
             parts.append("адрес закреплён")
-        }
-        if let rate = service.rate(for: device), device.online {
-            if rate.hasActiveTraffic {
-                parts.append("↓ \(rate.formattedRxRate) ↑ \(rate.formattedTxRate)")
-            } else if rate.isZeroTraffic {
-                parts.append("0 Б/с")
-            }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -145,7 +137,6 @@ struct DeviceListScreen: View {
     @Environment(RouterService.self) private var service
     let group: DeviceGroup
     @State private var filter = ""
-    @State private var cachedShown: [LANDevice] = []
 
     var body: some View {
         List {
@@ -217,28 +208,14 @@ struct DeviceListScreen: View {
             }
         }
         .loadWhenConnected { await service.loadSplit() }
-        .onAppear { updateCachedShown() }
-        .onChange(of: service.devices) { _, _ in updateCachedShown() }
-        .onChange(of: filter) { _, _ in updateCachedShown() }
     }
 
     private var shown: [LANDevice] {
-        if cachedShown.isEmpty && !service.devices.isEmpty && filter.isEmpty {
-            return computeShown()
-        }
-        return cachedShown
-    }
-
-    private func computeShown() -> [LANDevice] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         return service.devices.filter { d in
             group.contains(d)
                 && (q.isEmpty || d.displayName.lowercased().contains(q) || d.ip.contains(q) || d.mac.lowercased().contains(q))
         }.byName
-    }
-
-    private func updateCachedShown() {
-        cachedShown = computeShown()
     }
 
     private var emptyTitle: String {
@@ -359,7 +336,6 @@ struct DeviceScreen: View {
                 header(d)
                 nameSection(d)
                 connectionSection(d)
-                trafficSection(d)
                 internetSection(d)
                 if !d.mac.isEmpty { limitsSection(d) }
                 if !d.online { forgetSection(d) }
@@ -524,19 +500,6 @@ struct DeviceScreen: View {
                 Text("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново.")
             } else if d.online, d.isWired {
                 Text("Время подключения для кабеля роутер не записывает.")
-            }
-        }
-    }
-
-    private func trafficSection(_ d: LANDevice) -> some View {
-        Section {
-            DeviceTrafficView(device: d)
-                .padding(.vertical, 2)
-        } header: {
-            Text("Трафик")
-        } footer: {
-            if d.online && !d.isWired {
-                Text("Обновляется каждые 3 секунды по данным радиомодуля Wi‑Fi.")
             }
         }
     }

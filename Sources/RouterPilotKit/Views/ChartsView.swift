@@ -1,94 +1,6 @@
 import SwiftUI
 import Charts
 
-/// Dynamic time axis stride configuration for charts to avoid overlapping labels.
-public struct ChartTimeAxisConfig: Equatable, Sendable {
-    public let component: Calendar.Component
-    public let count: Int
-    public let showsSeconds: Bool
-
-    public var stepSeconds: TimeInterval {
-        switch component {
-        case .second: return TimeInterval(count)
-        case .minute: return TimeInterval(count * 60)
-        case .hour: return TimeInterval(count * 3600)
-        case .day: return TimeInterval(count * 86400)
-        default: return TimeInterval(count)
-        }
-    }
-
-    public init(component: Calendar.Component, count: Int, showsSeconds: Bool) {
-        self.component = component
-        self.count = count
-        self.showsSeconds = showsSeconds
-    }
-
-    /// Approximate number of interval steps across the given time span.
-    public func tickCount(for span: TimeInterval) -> Int {
-        guard stepSeconds > 0 else { return 0 }
-        return max(1, Int((span / stepSeconds).rounded()))
-    }
-
-    /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
-    public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
-        let s = max(0, span)
-        if s < 90 {
-            // Short spans (< 90 s): stride by 15 or 30 seconds with mm:ss format.
-            if s <= 60 {
-                return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
-            } else {
-                return ChartTimeAxisConfig(component: .second, count: 30, showsSeconds: true)
-            }
-        } else if s <= 15 * 60 {
-            // Medium spans (2–15 min): stride by 2–3 minutes with HH:mm format.
-            if s <= 10 * 60 {
-                return ChartTimeAxisConfig(component: .minute, count: 2, showsSeconds: false)
-            } else {
-                return ChartTimeAxisConfig(component: .minute, count: 3, showsSeconds: false)
-            }
-        } else if s < 3600 {
-            // Longer spans (15–60 min): stride by 5–10 minutes with HH:mm format.
-            if s <= 30 * 60 {
-                return ChartTimeAxisConfig(component: .minute, count: 5, showsSeconds: false)
-            } else {
-                return ChartTimeAxisConfig(component: .minute, count: 10, showsSeconds: false)
-            }
-        } else {
-            // Extended spans (>= 1 hour): stride by 15–30 minutes or 1 hour with HH:mm format.
-            if s <= 90 * 60 {
-                return ChartTimeAxisConfig(component: .minute, count: 15, showsSeconds: false)
-            } else if s <= 3 * 3600 {
-                return ChartTimeAxisConfig(component: .minute, count: 30, showsSeconds: false)
-            } else if s <= 6 * 3600 {
-                return ChartTimeAxisConfig(component: .hour, count: 1, showsSeconds: false)
-            } else if s <= 12 * 3600 {
-                return ChartTimeAxisConfig(component: .hour, count: 2, showsSeconds: false)
-            } else {
-                return ChartTimeAxisConfig(component: .hour, count: 4, showsSeconds: false)
-            }
-        }
-    }
-
-    static func configuration(for points: [RatePoint]) -> ChartTimeAxisConfig {
-        guard let first = points.first?.time, let last = points.last?.time else {
-            return configuration(for: 0)
-        }
-        return configuration(for: max(0, last.timeIntervalSince(first)))
-    }
-
-    @AxisContentBuilder
-    static func axisMarks(for points: [RatePoint]) -> some AxisContent {
-        let config = configuration(for: points)
-        AxisMarks(values: .stride(by: config.component, count: config.count)) { _ in
-            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-            AxisValueLabel(
-                format: config.showsSeconds ? .dateTime.minute().second() : .dateTime.hour().minute(),
-                centered: false
-            )
-        }
-    }
-}
-
 /// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
     @Environment(RouterService.self) private var service
@@ -108,30 +20,24 @@ struct SpeedChart: View {
                 waiting
             } else {
                 VStack(spacing: 8) {
-                    switch filter {
-                    case .vpn:
-                        downloadRow("Приём", points: service.rates, showTunnel: true, showDirect: false)
-                    case .direct:
-                        downloadRow("Приём (оценка)", points: service.rates, showTunnel: false, showDirect: true)
-                    case .upload:
-                        uploadRow("Отдача", points: service.rates)
-                    case .all:
-                        downloadRow("Приём", points: service.rates, showTunnel: true, showDirect: true)
-                        uploadRow("Отдача", points: service.rates)
+                    if filter != .upload {
+                        speedRow("Приём", points: service.rates, up: false)
                     }
+                    speedRow("Отдача", points: service.rates, up: true)
                 }
-                let vpn = legend("Туннель", .green, last.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
-                let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))" } ?? "—")
-                let upload = legend("Отдача", .blue, last.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
-                let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
+                let vpn = legend("Туннель", .green, last.map { "↓ \(Format.mbit($0.vpnDown))  ↑ \(Format.mbit($0.vpnUp))" } ?? "—")
+                let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))  ↑ \(Format.mbit($0.directUp))" } ?? "—")
+                let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей.")
                     .font(.caption).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload)
+                        if filter != .direct { vpn }
+                        if filter != .vpn { direct }
                         Spacer(); note
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload)
+                        if filter != .direct { vpn }
+                        if filter != .vpn { direct }
                         note
                     }
                 }
@@ -139,31 +45,17 @@ struct SpeedChart: View {
         }
     }
 
-    @ViewBuilder
-    private func legendItems(vpn: some View, direct: some View, upload: some View) -> some View {
-        switch filter {
-        case .vpn:
-            vpn
-        case .direct:
-            direct
-        case .upload:
-            upload
-        case .all:
-            vpn
-            direct
-            upload
-        }
-    }
-
-    private func downloadRow(_ title: String, points: [RatePoint], showTunnel: Bool, showDirect: Bool) -> some View {
+    private func speedRow(_ title: String, points: [RatePoint], up: Bool) -> some View {
         let known = points.filter(\.speedKnown)
         let peak = known.reduce(0.0) { acc, p in
             var v = acc
-            if showTunnel {
-                v = max(v, p.vpnDown < 0.0005 ? 0 : p.vpnDown)
+            if filter != .direct {
+                let raw = up ? p.vpnUp : p.vpnDown
+                v = max(v, raw < 0.0005 ? 0 : raw)
             }
-            if showDirect {
-                v = max(v, p.directDown < 0.0005 ? 0 : p.directDown)
+            if filter != .vpn {
+                let raw = up ? p.directUp : p.directDown
+                v = max(v, raw < 0.0005 ? 0 : raw)
             }
             return v
         }
@@ -172,8 +64,8 @@ struct SpeedChart: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
                 ForEach(known) { p in
-                    if showTunnel {
-                        let raw = p.vpnDown
+                    if filter != .direct {
+                        let raw = up ? p.vpnUp : p.vpnDown
                         LineMark(
                             x: .value("Время", p.time),
                             y: .value("Мбит/с", raw < 0.0005 ? 0 : raw),
@@ -182,8 +74,8 @@ struct SpeedChart: View {
                         .foregroundStyle(Color.green)
                         .interpolationMethod(.linear)
                     }
-                    if showDirect {
-                        let raw = p.directDown
+                    if filter != .vpn {
+                        let raw = up ? p.directUp : p.directDown
                         LineMark(
                             x: .value("Время", p.time),
                             y: .value("Мбит/с", raw < 0.0005 ? 0 : raw),
@@ -203,44 +95,18 @@ struct SpeedChart: View {
                     }
                 }
             }
-            .chartXAxis { ChartTimeAxisConfig.axisMarks(for: points) }
+            .chartXAxis { timeAxis(points) }
             .chartPlotStyle { $0.background(.clear) }
             .frame(height: compact ? 70 : 80)
         }
     }
 
-    private func uploadRow(_ title: String, points: [RatePoint]) -> some View {
-        let known = points.filter(\.speedKnown)
-        let peak = known.reduce(0.0) { acc, p in
-            max(acc, p.wanUp < 0.0005 ? 0 : p.wanUp)
-        }
-        let yMax = max(0.05, peak * 1.15)
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Chart {
-                ForEach(known) { p in
-                    let raw = p.wanUp
-                    LineMark(
-                        x: .value("Время", p.time),
-                        y: .value("Мбит/с", raw < 0.0005 ? 0 : raw),
-                        series: .value("Путь", "upload-\(p.segment)")
-                    )
-                    .foregroundStyle(Color.blue)
-                    .interpolationMethod(.linear)
-                }
-            }
-            .chartYScale(domain: 0...yMax)
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(Format.mbit(d)).font(.caption2) }
-                    }
-                }
-            }
-            .chartXAxis { ChartTimeAxisConfig.axisMarks(for: points) }
-            .chartPlotStyle { $0.background(.clear) }
-            .frame(height: compact ? 70 : 80)
+    private func timeAxis(_ points: [RatePoint]) -> some AxisContent {
+        let span = points.last.map { $0.time.timeIntervalSince(points.first?.time ?? $0.time) } ?? 0
+        let short = span < 120
+        return AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+            AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute(), centered: false)
         }
     }
 
@@ -316,7 +182,12 @@ struct LoadChart: View {
                     }
                 }
                 .chartXAxis {
-                    ChartTimeAxisConfig.axisMarks(for: service.rates)
+                    let span = service.rates.last.map { $0.time.timeIntervalSince(service.rates.first?.time ?? $0.time) } ?? 0
+                    let short = span < 120
+                    AxisMarks(values: .stride(by: short ? .second : .minute, count: short ? 30 : 2)) { _ in
+                        AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                        AxisValueLabel(format: short ? .dateTime.minute().second() : .dateTime.hour().minute())
+                    }
                 }
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
@@ -355,10 +226,9 @@ struct UsageChart: View {
             HStack {
                 Picker("", selection: $range) {
                     Text("7 дней").tag(0)
-                    Text("30 дней").tag(1)
                     Text("По месяцам").tag(2)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 220)
                 Spacer(minLength: 8)
                 Button {
                     Task { await service.loadUsage() }
@@ -375,7 +245,7 @@ struct UsageChart: View {
                         .frame(maxWidth: .infinity, minHeight: 60)
                 } else {
                     usageBars(rows, u)
-                    if range == 0 {
+                    if range != 2 {
                         Text("Окно — 7 дней, листать можно по дням за последний месяц.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -419,13 +289,12 @@ struct UsageChart: View {
     @ViewBuilder
     private func usageBars(_ rows: [Row], _ u: UsageReport) -> some View {
         let pick = dayPick(u)
-        let peak = rows.map(\.bytes).max() ?? 1
+        let peak = rows.reduce(into: [String: Int]()) { $0[$1.label, default: 0] += $1.bytes }.values.max() ?? 1
         let chart = Chart(rows, id: \.id) { r in
             BarMark(
                 x: .value("Период", r.label),
                 y: .value("Байт", r.bytes)
             )
-            .position(by: .value("Путь", r.kind))
             .foregroundStyle(by: .value("Путь", r.kind))
             .opacity(selected == nil || selected == r.label ? 1 : 0.35)
             .annotation(position: .top, alignment: .center, spacing: 4) {
@@ -448,7 +317,9 @@ struct UsageChart: View {
         .chartLegend(position: .top, alignment: .leading)
         .chartPlotStyle { $0.background(.clear) }
         .frame(height: 180)
-        if range == 0, let anchor = rows.last?.label {
+        if range == 2 {
+            chart
+        } else if let anchor = rows.last?.label {
             chart
                 .chartScrollableAxes(.horizontal)
                 .chartXVisibleDomain(length: 7)
@@ -516,14 +387,26 @@ struct UsageChart: View {
 
     private func series(_ u: UsageReport) -> [Row] {
         let monthly = range == 2
+        let wanName = accountedProvider(u)
+        let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly, knownTunnels: tunnelIDs)
         let keep = monthly ? 12 : 30
-        let items = u.series(provider: accountedProvider(u), byMonth: monthly, limit: keep, knownTunnels: tunnelIDs)
+        let periods = wan.suffix(keep)
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         var out: [Row] = []
-        for item in items {
-            let label = f.string(from: item.date)
-            out.append(Row(id: label + "v", label: label, kind: "Туннель", bytes: item.vpnBytes))
-            out.append(Row(id: label + "d", label: label, kind: "Напрямую", bytes: item.directBytes))
+        for p in periods {
+            var counted = false
+            var vpn = 0
+            for t in tunnels {
+                if let match = t.first(where: { $0.date == p.date }) {
+                    counted = true
+                    vpn += match.total
+                }
+            }
+            let direct = counted ? max(0, p.total - vpn) : 0
+            let label = f.string(from: p.date)
+            out.append(Row(id: label + "v", label: label, kind: "Туннель", bytes: counted ? vpn : 0))
+            out.append(Row(id: label + "d", label: label, kind: "Напрямую", bytes: direct))
         }
         return out
     }
@@ -539,11 +422,22 @@ struct UsageChart: View {
     /// Date formatting stays outside `@ViewBuilder`: assigning `locale` is `Void`, not a view.
     private func dayPick(_ u: UsageReport) -> DayPick? {
         let monthly = range == 2
+        let wanName = accountedProvider(u)
+        let wan = (monthly ? u.monthly[wanName] : u.daily[wanName]) ?? []
+        let tunnels = u.tunnelSeries(provider: wanName, byMonth: monthly, knownTunnels: tunnelIDs)
         let keep = monthly ? 12 : 30
-        let items = u.series(provider: accountedProvider(u), byMonth: monthly, limit: keep, knownTunnels: tunnelIDs)
+        let periods = Array(wan.suffix(keep))
         let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
-        guard let sel = selected, let item = items.first(where: { f.string(from: $0.date) == sel }) else { return nil }
-        return DayPick(label: sel, tunnelCounted: item.vpnBytes > 0 || item.directBytes > 0, vpn: item.vpnBytes, direct: item.directBytes, sum: item.totalBytes)
+        guard let sel = selected, let p = periods.first(where: { f.string(from: $0.date) == sel }) else { return nil }
+        var tunnelCounted = false
+        var vpn = 0
+        for t in tunnels {
+            if let match = t.first(where: { $0.date == p.date }) {
+                tunnelCounted = true
+                vpn += match.total
+            }
+        }
+        return DayPick(label: sel, tunnelCounted: tunnelCounted, vpn: vpn, direct: max(0, p.total - vpn), sum: p.total)
     }
 
     @ViewBuilder
@@ -579,14 +473,17 @@ struct UsageChart: View {
 
     private func totals(_ u: UsageReport) -> some View {
         let monthly = range == 2
-        let limit = range == 0 ? 7 : (range == 1 ? 30 : 12)
-        let slice = u.window(provider: accountedProvider(u), byMonth: monthly, limit: limit, knownTunnels: tunnelIDs)
+        let slice = u.window(provider: accountedProvider(u), byMonth: monthly, knownTunnels: tunnelIDs)
         let columns = HStack(alignment: .top, spacing: 24) {
             total("Через туннель", slice.vpnRx, slice.vpnTx, .green)
             total("Напрямую", slice.directRx, slice.directTx, .orange)
             total("Всего", slice.wanRx, slice.wanTx, .secondary)
         }
-        let note = Text("«Напрямую» — провайдер минус туннели за каждый период (оценка).")
+        let scope = monthly ? "За месяцы на графике." : "За дни на графике: окно 7 суток, в сумме до 30."
+        let upload = slice.directTx == 0 && slice.vpnTx > slice.wanTx
+            ? " Отдача туннеля за эти периоды больше отдачи провайдера, поэтому остаток «напрямую» по отдаче пуст."
+            : ""
+        let note = Text("\(scope) «Напрямую» — провайдер минус туннели за каждый период.\(upload)")
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 24) { columns; Spacer(); note.frame(maxWidth: 260) }

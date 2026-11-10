@@ -3,7 +3,6 @@ import SwiftUI
 enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case traffic = "Трафик"
-    case interfaces = "Интерфейсы"
     case mode = "Режим работы"
     case tunnels = "Туннели"
     case rules = "Сайты и правила"
@@ -22,7 +21,6 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .status: return "gauge.with.dots.needle.33percent"
         case .traffic: return "chart.xyaxis.line"
-        case .interfaces: return "rectangle.stack"
         case .mode: return "point.3.connected.trianglepath.dotted"
         case .tunnels: return "lock.shield"
         case .rules: return "arrow.triangle.branch"
@@ -43,7 +41,6 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .status: await service.refresh()
         case .traffic: await service.loadUsage()
-        case .interfaces: await service.refresh()
         case .mode: await service.loadSettings(); await service.refresh()
         case .tunnels: await service.loadKeys(); await service.refresh()
         case .rules: await service.loadSplit()
@@ -69,8 +66,8 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns, .lan]
-        case .home: return [.devices, .wifi]
+        case .internet: return [.mode, .tunnels, .rules, .dns]
+        case .home: return [.devices, .wifi, .lan]
         case .router: return [.system, .diagnostics, .journal]
         }
     }
@@ -88,109 +85,6 @@ public struct ContentView: View {
     }
 }
 
-struct AutoConnectConnectingView: View {
-    @Environment(RouterService.self) private var service
-
-    var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                ProgressView()
-                    .controlSize(.large)
-
-                VStack(spacing: 6) {
-                    Text("Подключение к \(service.host)…")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.primary)
-
-                    Text("Восстановление сохранённого подключения")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 32)
-            #if os(macOS)
-            .frame(maxWidth: 400)
-            .glassCard()
-            #endif
-
-            Button("Отмена") {
-                service.disconnect()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .accessibilityIdentifier("autoConnect.cancel")
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
-    }
-}
-
-struct AutoConnectFailedView: View {
-    @Environment(RouterService.self) private var service
-    let message: String
-
-    var body: some View {
-        VStack(spacing: 24) {
-            Spacer()
-
-            VStack(spacing: 16) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 40))
-                    .foregroundStyle(.orange)
-
-                VStack(spacing: 6) {
-                    Text("Не удалось подключиться к \(service.host)")
-                        .font(.title3.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.primary)
-
-                    if !message.isEmpty {
-                        Text(message)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .padding(.top, 2)
-                    }
-                }
-
-                HStack(spacing: 12) {
-                    Button("Выбрать роутер") {
-                        service.disconnect()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("autoConnect.selectRouter")
-
-                    Button("Повторить") {
-                        Task {
-                            await service.connect()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .accessibilityIdentifier("autoConnect.retry")
-                }
-                .padding(.top, 8)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 32)
-            #if os(macOS)
-            .frame(maxWidth: 440)
-            .glassCard()
-            #endif
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
-    }
-}
-
 #if os(macOS)
 /// One sheet of glass for the whole window. The sidebar is drawn by hand so
 /// it shares the same background as the content instead of getting its own
@@ -199,8 +93,6 @@ private struct DesktopRoot: View {
     @Environment(RouterService.self) private var service
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
-    @State private var failureReport: DiagnosticReport?
-    @State private var showFailureReportSheet = false
 
     private var page: Page {
         get {
@@ -218,26 +110,10 @@ private struct DesktopRoot: View {
         service.connection == .connected
     }
 
-    private var isAutoConnecting: Bool {
-        service.canAutoConnect && (service.connection == .connecting || !service.didStart)
-    }
-
-    private var isAutoConnectFailed: Bool {
-        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged {
-            return true
-        }
-        return false
-    }
-
     var body: some View {
         Group {
             if isConnected {
                 connectedWorkspace
-            } else if isAutoConnecting {
-                AutoConnectConnectingView()
-                    .task { await service.start() }
-            } else if isAutoConnectFailed, case .failed(let why) = service.connection {
-                AutoConnectFailedView(message: why)
             } else {
                 NavigationStack {
                     RouterSelectionView()
@@ -249,30 +125,6 @@ private struct DesktopRoot: View {
         }
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
-        .alert(
-            service.pendingActionFailure?.title ?? "Ошибка выполнения",
-            isPresented: Binding(
-                get: { service.pendingActionFailure != nil },
-                set: { if !$0 { service.pendingActionFailure = nil } }
-            ),
-            presenting: service.pendingActionFailure
-        ) { failure in
-            Button("Создать отчёт") {
-                failureReport = service.generateDiagnosticReport(for: failure.event)
-                service.pendingActionFailure = nil
-                showFailureReportSheet = true
-            }
-            Button("Отмена", role: .cancel) {
-                service.dismissPendingFailure()
-            }
-        } message: { failure in
-            Text(failure.message)
-        }
-        .sheet(isPresented: $showFailureReportSheet) {
-            if let report = failureReport {
-                DiagnosticReportSheet(report: report)
-            }
-        }
         .onAppear {
             if pageRaw == Page.connection.rawValue {
                 pageRaw = Page.status.rawValue
@@ -292,7 +144,6 @@ private struct DesktopRoot: View {
                 switch page {
                 case .status: DesktopOverview(page: pageBinding)
                 case .traffic: TrafficView()
-                case .interfaces: InterfacesListView()
                 case .mode: ModeView()
                 case .tunnels: KeysView()
                 case .rules: RulesView()
@@ -455,17 +306,6 @@ struct BusyBanner: View {
         service.pendingConfirm != nil || service.isBusy || service.lastSuccess != nil || service.lastError != nil
     }
 
-    private var stageDescription: (title: String, text: String) {
-        switch service.commandStage {
-        case .verifying(let desc):
-            return ("Проверка", desc.isEmpty ? "Проверяю результат…" : desc)
-        case .executing(let desc):
-            return ("Выполнение", desc.isEmpty ? (service.busyText.isEmpty ? "Выполняю команду…" : service.busyText) : desc)
-        default:
-            return ("Выполнение", service.busyText.isEmpty ? "Выполняю команду…" : service.busyText)
-        }
-    }
-
     var body: some View {
         // Empty overlay must not sit over the system tab bar — it blocks
         // Liquid Glass from sampling the scrolling content underneath.
@@ -473,79 +313,37 @@ struct BusyBanner: View {
             VStack(spacing: 8) {
                 SafeApplyBanner()
                 if service.isBusy {
-                    let stage = stageDescription
-                    HStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.small)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(stage.title)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            Text(stage.text)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                        }
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(service.busyText)
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(stage.title): \(stage.text)")
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .floatingGlass(in: Capsule())
                 }
                 if let ok = service.lastSuccess, !service.isBusy {
                     HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityHidden(true)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                         Text("Готово: \(ok)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(Color.green.opacity(0.3), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .floatingGlass(in: Capsule())
                     .frame(maxWidth: 560)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Успешно: \(ok)")
                 }
-                if let err = service.lastError, !service.isBusy {
+                if let err = service.lastError {
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-                        Text(err)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(err).textSelection(.enabled)
                         Spacer(minLength: 0)
                         Button {
                             service.lastError = nil
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Закрыть сообщение об ошибке")
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .floatingGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .frame(maxWidth: 560)
-                    .accessibilityElement(children: .contain)
                 }
             }
             .padding(16)

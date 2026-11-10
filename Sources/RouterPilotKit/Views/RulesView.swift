@@ -18,9 +18,6 @@ struct RulesView: View {
     @State private var vpnDraft: [String] = []
     @State private var newDirect = ""
     @State private var newVPN = ""
-    @State private var showLists = false
-    @State private var showImport = false
-    @State private var importTarget: TargetList = .direct
 
     var body: some View {
         domains
@@ -30,31 +27,6 @@ struct RulesView: View {
                     directDraft = service.domains
                     vpnDraft = service.vpnDomains
                 }
-            }
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        showImport = true
-                    } label: {
-                        Label("Импорт правил…", systemImage: "arrow.down.doc")
-                    }
-                }
-            }
-            .sheet(isPresented: $showImport) {
-                RulesImportSheet(
-                    directCurrent: directDraft,
-                    vpnCurrent: vpnDraft,
-                    initialTarget: importTarget,
-                    onApply: { updatedList, target in
-                        showLists = true
-                        switch target {
-                        case .direct:
-                            directDraft = updatedList
-                        case .vpn:
-                            vpnDraft = updatedList
-                        }
-                    }
-                )
             }
     }
 
@@ -68,60 +40,36 @@ struct RulesView: View {
 
     private var dirty: Bool { directDraft != service.domains || vpnDraft != service.vpnDomains }
 
-    private var isRulesEmpty: Bool {
-        directDraft.isEmpty && vpnDraft.isEmpty && service.domains.isEmpty && service.vpnDomains.isEmpty
-    }
-
     private var domains: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д. Проверить, как сейчас открывается сайт, можно в разделе «\(diagnosticsPlace)».")
                     .font(.callout).foregroundStyle(.secondary)
                     .padding(.trailing, compact ? 0 : 30)
-                if isRulesEmpty && !showLists {
-                    emptyStateCard
-                } else {
-                    HStack {
-                        Spacer()
-                        Button {
-                            showImport = true
-                        } label: {
-                            Label("Импорт правил…", systemImage: "arrow.down.doc")
-                        }
-                        .buttonStyle(.bordered)
+                AdaptiveStack {
+                    domainList(
+                        title: "Напрямую, мимо туннеля",
+                        icon: "arrow.up.right", tint: .orange,
+                        hint: service.settings?.mode == .full
+                            ? "Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком."
+                            : "Для сервисов, которые не любят адрес туннеля: банки, госуслуги, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля.",
+                        draft: $directDraft, field: $newDirect
+                    )
+                    domainList(
+                        title: "Через туннель принудительно",
+                        icon: "lock.shield", tint: .green,
+                        hint: "Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером).",
+                        draft: $vpnDraft, field: $newVPN
+                    )
+                }
+                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
+                    Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
+                        .disabled(!dirty)
+                    Button("Сохранить на роутер") {
+                        Task { await service.saveDomainLists(direct: directDraft, vpn: vpnDraft) }
                     }
-                    AdaptiveStack {
-                        domainList(
-                            title: "Список: Через провайдера",
-                            icon: "arrow.up.right", tint: .orange,
-                            hint: service.settings?.mode == .full
-                                ? "Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком."
-                                : "Для сервисов, которые не любят адрес туннеля: банки, госуслуги, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля.",
-                            draft: $directDraft, field: $newDirect
-                        )
-                        domainList(
-                            title: "Список: Через туннель",
-                            icon: "lock.shield", tint: .green,
-                            hint: "Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером).",
-                            draft: $vpnDraft, field: $newVPN
-                        )
-                    }
-                    ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
-                        Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
-                            .disabled(!dirty)
-                        Button("Сохранить на роутер") {
-                            Task { await service.saveDomainLists(direct: directDraft, vpn: vpnDraft) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!dirty || service.isBusy)
-                    }
-                    if isRulesEmpty {
-                        Button("Свернуть списки") {
-                            showLists = false
-                        }
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!dirty || service.isBusy)
                 }
                 if !service.builtinDomains.isEmpty {
                     Card(title: "Встроенные правила", trailing: "менять из приложения нельзя") {
@@ -139,9 +87,9 @@ struct RulesView: View {
                         Bullet("Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — туннель эти порты не пропускает.")
                         Bullet("Устройства с переключателем «Напрямую» \(devicesPlace).")
                         Bullet(service.settings?.mode == .full
-                               ? "Список «Через провайдера» и встроенные правила сохранены, но в режиме «Всё через туннель» не действуют."
-                               : "Сайты из списка «Через провайдера» выше и встроенные правила — пока включено раздельное туннелирование.")
-                        Bullet("Всё остальное идёт в активный туннель.")
+                               ? "Список «Напрямую» и встроенные правила сохранены, но в режиме «Всё через туннель» не действуют."
+                               : "Сайты из списка «Напрямую» выше и встроенные правила — пока включено раздельное туннелирование.")
+                        Bullet("Всё остальное идёт в активный туннель AmneziaWG.")
                     }
                     Card(title: "Как работает DNS") {
                         Bullet("Зоны .ru, .su, .рф резолвятся через серверы провайдера напрямую.")
@@ -152,42 +100,6 @@ struct RulesView: View {
                 }
             }
             .padding(compact ? 16 : 20)
-        }
-    }
-
-    private var emptyStateCard: some View {
-        Card(title: "Правила маршрутизации") {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 12) {
-                    Text("Пользовательские правила для отдельных сайтов пока не добавлены")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Импорт правил…") {
-                        showImport = true
-                    }
-                    .buttonStyle(.bordered)
-                    Button("Добавить правило") {
-                        showLists = true
-                    }
-                    .buttonStyle(.bordered)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Пользовательские правила для отдельных сайтов пока не добавлены")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Button("Импорт правил…") {
-                            showImport = true
-                        }
-                        .buttonStyle(.bordered)
-                        Button("Добавить правило") {
-                            showLists = true
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
         }
     }
 

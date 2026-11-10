@@ -138,53 +138,18 @@ public final class SSHSessionPool: @unchecked Sendable {
     /// Pins the presented key and no other. Returns false when there is nothing to pin.
     @discardableResult
     public static func pinPresented(host: String) -> Bool {
-        let pinned = HostKeyPin.pinPresented(host: host)
-        if pinned, let fp = pinnedHostKeyFingerprint(host: host) {
-            setLastKnownHost(host, forFingerprint: fp)
-        }
-        return pinned
+        HostKeyPin.pinPresented(host: host)
     }
 
     /// Pins the presented key and no other. Returns false when there is nothing to pin.
     @discardableResult
     public static func pinPresentedHostKey(host: String) -> Bool {
-        pinPresented(host: host)
+        HostKeyPin.pinPresented(host: host)
     }
 
     public static func presentedHostKeyFingerprint(host: String) -> String? {
         guard let presented = presentedHostKey(host: host) else { return nil }
         return dropbearFingerprint(openSSHPublicKey: presented)
-    }
-
-    /// The SHA256 fingerprint of the pinned host key for `host`.
-    public static func pinnedHostKeyFingerprint(host: String) -> String? {
-        guard let pinned = pinnedHostKey(host: host) else { return nil }
-        return dropbearFingerprint(openSSHPublicKey: pinned)
-    }
-
-    /// Returns the SHA256 host key fingerprint for `host` (pinned if known, otherwise presented).
-    public static func hostKeyFingerprint(host: String) -> String? {
-        pinnedHostKeyFingerprint(host: host) ?? presentedHostKeyFingerprint(host: host)
-    }
-
-    /// Remembers the router identity mapping between a SHA256 fingerprint and the last known host address.
-    public static func setLastKnownHost(_ host: String, forFingerprint fingerprint: String) {
-        let trimmedFP = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedFP.isEmpty else { return }
-        UserDefaults.standard.set(host, forKey: "routerIdentity.host.\(trimmedFP)")
-        UserDefaults.standard.set(trimmedFP, forKey: "routerIdentity.fingerprint.\(host)")
-    }
-
-    /// Returns the last known host address for a SHA256 host key fingerprint.
-    public static func lastKnownHost(forFingerprint fingerprint: String) -> String? {
-        let trimmedFP = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedFP.isEmpty else { return nil }
-        return UserDefaults.standard.string(forKey: "routerIdentity.host.\(trimmedFP)")
-    }
-
-    /// Returns the remembered fingerprint for a given host address.
-    public static func rememberedFingerprint(forHost host: String) -> String? {
-        UserDefaults.standard.string(forKey: "routerIdentity.fingerprint.\(host)")
     }
 
     /// The `Fingerprint:` value printed by `dropbearkey -y`.

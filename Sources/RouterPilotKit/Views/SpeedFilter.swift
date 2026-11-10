@@ -20,26 +20,26 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         case .vpn: return p.vpnDown
         case .direct: return p.directDown
         case .upload: return 0
-        case .all: return p.wanDown
+        case .all: return p.vpnDown + p.directDown
         }
     }
 
     func up(_ p: RatePoint) -> Double {
         switch self {
-        case .vpn: return 0
-        case .direct: return 0
-        case .upload: return p.wanUp
-        case .all: return p.wanUp
+        case .vpn: return p.vpnUp
+        case .direct: return p.directUp
+        case .upload: return p.vpnUp + p.directUp
+        case .all: return p.vpnUp + p.directUp
         }
     }
 
     func nowText(_ p: RatePoint?) -> String {
         guard let p else { return "—" }
         switch self {
-        case .vpn: return "↓ \(Format.mbit(p.vpnDown))"
-        case .direct: return "↓ \(Format.mbit(p.directDown))"
-        case .upload: return "↑ \(Format.mbit(p.wanUp))"
-        case .all: return "↓ \(Format.mbit(p.wanDown))  ↑ \(Format.mbit(p.wanUp))"
+        case .vpn: return "↓ \(Format.mbit(p.vpnDown))  ↑ \(Format.mbit(p.vpnUp))"
+        case .direct: return "↓ \(Format.mbit(p.directDown))  ↑ \(Format.mbit(p.directUp))"
+        case .upload: return "↑ \(Format.mbit(p.vpnUp + p.directUp))"
+        case .all: return "↓ \(Format.mbit(p.vpnDown + p.directDown))  ↑ \(Format.mbit(p.vpnUp + p.directUp))"
         }
     }
 }
@@ -66,14 +66,14 @@ struct OverviewSpeedMini: View {
         let last = service.rates.last
         HStack(spacing: 20) {
             Label {
-                Text(last.map { Format.mbit($0.wanDown) } ?? "—")
+                Text(last.map { Format.mbit($0.vpnDown + $0.directDown) } ?? "—")
                     .font(.callout.monospacedDigit().weight(.semibold))
             } icon: {
                 Image(systemName: "arrow.down")
                     .foregroundStyle(.secondary)
             }
             Label {
-                Text(last.map { Format.mbit($0.wanUp) } ?? "—")
+                Text(last.map { Format.mbit($0.vpnUp + $0.directUp) } ?? "—")
                     .font(.callout.monospacedDigit().weight(.semibold))
             } icon: {
                 Image(systemName: "arrow.up")
@@ -85,7 +85,7 @@ struct OverviewSpeedMini: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("overview.speed")
         .accessibilityLabel(last.map {
-            "Приём \(Format.mbit($0.wanDown)), отдача \(Format.mbit($0.wanUp))"
+            "Приём \(Format.mbit($0.vpnDown + $0.directDown)), отдача \(Format.mbit($0.vpnUp + $0.directUp))"
         } ?? "Скорость ещё не измерена")
     }
 }

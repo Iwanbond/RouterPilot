@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 import XCTest
 @testable import RouterPilotKit
 @testable import RouterPilotSSH
@@ -101,8 +100,8 @@ final class ModelRegressionTests: XCTestCase {
             "через туннель, кроме прямого доступа, почты и списка «Напрямую»"
         )
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\nfull=1\n")
-        XCTAssertEqual(mismatch.reading.mismatchNote, "маршрут и туннель не совпали")
-        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("маршрут и туннель не совпали"), true)
+        XCTAssertEqual(mismatch.reading.mismatchNote, "сторож и маршрут не совпали")
+        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("сторож и маршрут не совпали"), true)
         let autoSplit = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
         XCTAssertNil(autoSplit.reading.mismatchNote)
 
@@ -223,7 +222,7 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertTrue(status.anyTunnelAlive)
         XCTAssertEqual(status.reading.shown, .direct("wan"))
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
 
         // While watchdog and default route disagree, settled(for: mode) is false for any mode:
         XCTAssertFalse(status.settled(for: .full))
@@ -288,7 +287,7 @@ final class ModelRegressionTests: XCTestCase {
         status.activePath = "wan"
         status.defaultDevice = "awg1"
         XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
         // Mismatch refuses settled state:
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
@@ -308,7 +307,7 @@ final class ModelRegressionTests: XCTestCase {
         status.defaultDevice = "direct"
         XCTAssertEqual(status.reading.shown, .direct("direct"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
         XCTAssertFalse(status.settled(for: .wan))
@@ -348,7 +347,7 @@ final class ModelRegressionTests: XCTestCase {
 
     func testPhysicalWANDeviceMismatchWithWatchdogRefusesSettled() {
         // В режиме full: сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
-        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "маршрут и туннель не совпали",
+        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "сторож и маршрут не совпали",
         // и не «применено» (settled(for: .auto) == false, settled(for: .awg0) == false, settled(for: .direct) == false, modeApply != .none);
         var status = RouterStatus()
         status.activePath = "awg0"
@@ -359,7 +358,7 @@ final class ModelRegressionTests: XCTestCase {
         ]
         XCTAssertEqual(status.reading.shown, .direct("wan"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertFalse(status.settled(for: .auto))
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .direct))
@@ -370,7 +369,7 @@ final class ModelRegressionTests: XCTestCase {
         let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nfull=1\ntunnels=awg0\nawg0_present=1\n")
         XCTAssertEqual(parsed.reading.shown, .direct("wan"))
         XCTAssertTrue(parsed.isDirect)
-        XCTAssertEqual(parsed.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(parsed.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertFalse(parsed.settled(for: .auto))
         XCTAssertFalse(parsed.settled(for: .awg0))
         XCTAssertFalse(parsed.settled(for: .direct))
@@ -468,106 +467,6 @@ final class ModelRegressionTests: XCTestCase {
         let spacedI1Config = realConfig.replacingOccurrences(of: "<b 0x1234><rd 4><b 0xabcd>", with: "<b 0x1234> <rd 4> <b 0xabcd>")
         let parsedSpaced = AWGConfig.parse(spacedI1Config)
         XCTAssertTrue(parsedSpaced.isComplete)
-        XCTAssertEqual(parsed.paramsSummary, "Jc 4 · Jmin 40-50 · Jmax 70-100 · S1 15-30 · S2 20-40 · H1 1-10")
-        XCTAssertEqual(parsed.keysSummary, "приватный и публичный есть")
-    }
-
-    func testAWGConfigParamsSummary() {
-        let text1 = """
-        [Interface]
-        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
-        Address = 10.10.0.2/32
-        Jc = 4
-        Jmin = 40
-        Jmax = 70
-        [Peer]
-        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
-        Endpoint = 203.0.113.41:51820
-        """
-        let cfg1 = AWGConfig.parse(text1)
-        XCTAssertTrue(cfg1.isComplete)
-        XCTAssertEqual(cfg1.paramsSummary, "Jc 4 · Jmin 40 · Jmax 70")
-        XCTAssertEqual(cfg1.keysSummary, "приватный и публичный есть")
-
-        let text2 = """
-        [Interface]
-        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
-        Address = 10.10.0.2/32
-        Jc = 4
-        [Peer]
-        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
-        Endpoint = 203.0.113.41:51820
-        """
-        let cfg2 = AWGConfig.parse(text2)
-        XCTAssertEqual(cfg2.paramsSummary, "Jc 4")
-
-        let text3 = """
-        [Interface]
-        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
-        Address = 10.10.0.2/32
-        Jc = 4
-        Jmin = 40
-        Jmax = 71
-        S1 = 15
-        S2 = 20
-        H1 = 1
-        H2 = 2
-        [Peer]
-        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
-        Endpoint = 203.0.113.41:51820
-        """
-        let cfg3 = AWGConfig.parse(text3)
-        XCTAssertEqual(cfg3.paramsSummary, "Jc 4 · Jmin 40 · Jmax 71 · S1 15 · S2 20 · H1 1 · H2 2")
-
-        let textWithPsk = text1 + "\nPresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=\n"
-        let cfgPsk = AWGConfig.parse(textWithPsk)
-        XCTAssertEqual(cfgPsk.keysSummary, "приватный, публичный и preshared есть")
-
-        let emptyCfg = AWGConfig(
-            address: "",
-            endpoint: "",
-            jc: "",
-            hasPrivateKey: false,
-            hasPublicKey: false,
-            hasPresharedKey: false,
-            hasHeaderKey: false,
-            raw: "",
-            parseProblems: []
-        )
-        XCTAssertEqual(emptyCfg.paramsSummary, "")
-        XCTAssertEqual(emptyCfg.keysSummary, "нет ключей")
-    }
-
-    func testAWGConfigCurve25519PublicKeyDerivation() {
-        let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
-        let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
-
-        let derived = AWGConfig.derivePublicKey(fromPrivateKeyBase64: privBase64)
-        XCTAssertEqual(derived, expectedPubBase64)
-
-        // With leading/trailing whitespace and newlines
-        let derivedSpaced = AWGConfig.derivePublicKey(fromPrivateKeyBase64: " \n\(privBase64)\r\n ")
-        XCTAssertEqual(derivedSpaced, expectedPubBase64)
-
-        // Dynamic key generation matches Curve25519.KeyAgreement.PrivateKey
-        let key = Curve25519.KeyAgreement.PrivateKey()
-        let dynPriv = key.rawRepresentation.base64EncodedString()
-        let dynPub = key.publicKey.rawRepresentation.base64EncodedString()
-        XCTAssertEqual(AWGConfig.derivePublicKey(fromPrivateKeyBase64: dynPriv), dynPub)
-
-        // Invalid / non-32-byte keys return nil
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: ""))
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "not-base64!"))
-        // 16 bytes decoded
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "AQIDBAUGBwgJCgsMDQ4PEA=="))
-        // 31 bytes decoded
-        let data31 = Data(repeating: 1, count: 31).base64EncodedString()
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: data31))
-        // 33 bytes decoded
-        let data33 = Data(repeating: 1, count: 33).base64EncodedString()
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: data33))
-        // Non-base64 string
-        XCTAssertNil(AWGConfig.derivePublicKey(fromPrivateKeyBase64: "$(reboot)"))
     }
 
     func testWiFiValidatorSpecialCharactersAndNewlines() {
@@ -918,29 +817,13 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(PathMode.direct.isManual)
         XCTAssertFalse(PathMode.direct.isTunnel)
 
-        // availableModes: base modes are auto, full, direct
+        // availableModes
         let tunnels = [
             TunnelStatus(id: "wg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
             TunnelStatus(id: "wg-home", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        // 1. By default (zapretInstalled: false / omitted): contains [.auto, .full, .direct]
-        let defaultModes = PathMode.availableModes(tunnels: tunnels, current: .auto)
-        XCTAssertEqual(defaultModes, [.auto, .full, .direct])
-
-        // 2. With zapretInstalled: true: contains .wan
-        let zapretModes = PathMode.availableModes(tunnels: tunnels, zapretInstalled: true, current: .auto)
-        XCTAssertEqual(zapretModes, [.auto, .full, .direct, .wan])
-
-        // 3. Does NOT contain awg0, awg1 or dynamic tunnel names even if tunnels exist or if passed as current
-        for legacyCurrent: PathMode in [.awg0, .awg1, PathMode.tunnel("wg0"), PathMode.tunnel("wg-home"), PathMode.tunnel("custom")] {
-            let modesWithLegacy = PathMode.availableModes(tunnels: tunnels, zapretInstalled: false, current: legacyCurrent)
-            XCTAssertFalse(modesWithLegacy.contains(legacyCurrent))
-            XCTAssertFalse(modesWithLegacy.contains(.awg0))
-            XCTAssertFalse(modesWithLegacy.contains(.awg1))
-            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg0")))
-            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg-home")))
-            XCTAssertEqual(modesWithLegacy, [.auto, .full, .direct])
-        }
+        let modes = PathMode.availableModes(tunnels: tunnels, current: .auto)
+        XCTAssertEqual(modes.map(\.rawValue), ["auto", "full", "wg0", "wg-home", "wan", "direct"])
 
         var status = RouterStatus()
         status.tunnels = tunnels
@@ -1209,7 +1092,7 @@ final class ModelRegressionTests: XCTestCase {
         default_dev=pppoe-wan
         full=1
         """)
-        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "сторож и маршрут не совпали")
         XCTAssertFalse(s9FullMismatch.settled(for: .full))
 
         // 9d. Full согласован: маршрут через awg0
@@ -1265,337 +1148,5 @@ final class ModelRegressionTests: XCTestCase {
         }()
         XCTAssertEqual(tagText, "не отвечает")
         XCTAssertNotEqual(tagText, "активен")
-    }
-
-    func testNetworkInterfaceClassificationAndProtection() {
-        // 1. Classification by protocol (case insensitive, whitespace trimmed)
-        let awgIface = NetworkInterfaceInfo(name: "awg0", proto: " amneziawg \n", zone: nil, isVPN: false)
-        XCTAssertEqual(awgIface.kind, .vpn)
-        XCTAssertEqual(awgIface.kind.title, "Туннель")
-
-        let wgIface = NetworkInterfaceInfo(name: "wg-home", proto: "WireGuard", zone: "wan", isVPN: false)
-        XCTAssertEqual(wgIface.kind, .vpn)
-
-        let ovpnIface = NetworkInterfaceInfo(name: "vpn0", proto: "openvpn", zone: "lan", isVPN: false)
-        XCTAssertEqual(ovpnIface.kind, .vpn)
-
-        // 2. Classification by isVPN flag (overrides non-VPN proto and zone)
-        let vpnFlagged = NetworkInterfaceInfo(name: "custom_tun", proto: "static", zone: "lan", isVPN: true)
-        XCTAssertEqual(vpnFlagged.kind, .vpn)
-
-        // 3. Classification by firewall zone
-        let wanIface = NetworkInterfaceInfo(name: "eth1", proto: "dhcp", zone: "wan", isVPN: false)
-        XCTAssertEqual(wanIface.kind, .wan)
-        XCTAssertEqual(wanIface.kind.title, "WAN")
-
-        let wan6Iface = NetworkInterfaceInfo(name: "eth1_6", proto: "dhcpv6", zone: "WAN6", isVPN: false)
-        XCTAssertEqual(wan6Iface.kind, .wan)
-
-        let lanIface = NetworkInterfaceInfo(name: "br-lan", proto: "static", zone: "lan", isVPN: false)
-        XCTAssertEqual(lanIface.kind, .lan)
-        XCTAssertEqual(lanIface.kind.title, "LAN")
-
-        let vpnZoneIface = NetworkInterfaceInfo(name: "anyif", proto: "none", zone: "vpn", isVPN: false)
-        XCTAssertEqual(vpnZoneIface.kind, .vpn)
-
-        let guestIface = NetworkInterfaceInfo(name: "guest_br", proto: "static", zone: "guest", isVPN: false)
-        XCTAssertEqual(guestIface.kind, .other)
-        XCTAssertEqual(guestIface.kind.title, "Другой")
-
-        let noZoneIface = NetworkInterfaceInfo(name: "dummy0", proto: "none", zone: nil, isVPN: false)
-        XCTAssertEqual(noZoneIface.kind, .other)
-
-        let emptyZoneIface = NetworkInterfaceInfo(name: "dummy1", proto: "none", zone: "", isVPN: false)
-        XCTAssertEqual(emptyZoneIface.kind, .other)
-
-        // 4. Strict classification: names with substrings like "lan" or "wan" MUST NOT be heuristic-classified!
-        let wlanIface = NetworkInterfaceInfo(name: "wlan0", proto: "none", zone: nil, isVPN: false)
-        XCTAssertEqual(wlanIface.kind, .other) // NOT .lan, NOT .wan
-
-        let wlanWanZone = NetworkInterfaceInfo(name: "wlan0-sta", proto: "dhcp", zone: "wan", isVPN: false)
-        XCTAssertEqual(wlanWanZone.kind, .wan)
-
-        let wanSubstrLanZone = NetworkInterfaceInfo(name: "wan_backup", proto: "static", zone: "lan", isVPN: false)
-        XCTAssertEqual(wanSubstrLanZone.kind, .lan)
-
-        let lanSubstrOther = NetworkInterfaceInfo(name: "lan_switch", proto: "none", zone: "custom_switch", isVPN: false)
-        XCTAssertEqual(lanSubstrOther.kind, .other)
-
-        // 5. InterfaceProtection defaults and custom values
-        let defaultProt = InterfaceProtection()
-        XCTAssertFalse(defaultProt.isActiveSession)
-        XCTAssertFalse(defaultProt.isDefaultGateway)
-        XCTAssertFalse(defaultProt.isSystemCore)
-        XCTAssertTrue(defaultProt.canDown)
-        XCTAssertTrue(defaultProt.canDelete)
-        XCTAssertTrue(defaultProt.reasons.isEmpty)
-
-        let protected = InterfaceProtection(
-            isActiveSession: true,
-            isDefaultGateway: true,
-            isSystemCore: true,
-            canDown: false,
-            canDelete: false,
-            reasons: [.activeSSHSession, .defaultGateway, .systemCore]
-        )
-        XCTAssertTrue(protected.isActiveSession)
-        XCTAssertTrue(protected.isDefaultGateway)
-        XCTAssertTrue(protected.isSystemCore)
-        XCTAssertFalse(protected.canDown)
-        XCTAssertFalse(protected.canDelete)
-        XCTAssertEqual(protected.reasons, [.activeSSHSession, .defaultGateway, .systemCore])
-        XCTAssertEqual(ProtectionReason.activeSSHSession.rawValue, "active_ssh_session")
-        XCTAssertEqual(ProtectionReason.defaultGateway.rawValue, "default_gateway")
-        XCTAssertEqual(ProtectionReason.systemCore.rawValue, "system_core")
-        XCTAssertEqual(ProtectionReason.dhcpServer.rawValue, "dhcp_server")
-    }
-
-    func testLegacyModeMigrationInRouterStatus() {
-        // 1. Router confirms migration: migrated_from=awg0 with empty force
-        let sAwg0 = RouterStatus.parse("""
-        migrated_from=awg0
-        state=awg0
-        force=
-        default_dev=awg0
-        tunnels=awg0
-        awg0_present=1
-        awg0_hs_age=10
-        probe_awg0_ok=1
-        """)
-        XCTAssertEqual(sAwg0.forcedMode, "")
-        XCTAssertEqual(sAwg0.migratedFrom, "awg0")
-        XCTAssertTrue(sAwg0.settled(for: .auto))
-
-        // 2. Router confirms migration: migrated_from=awg1 with empty force
-        let sAwg1 = RouterStatus.parse("""
-        migrated_from=awg1
-        state=awg1
-        force=
-        """)
-        XCTAssertEqual(sAwg1.forcedMode, "")
-        XCTAssertEqual(sAwg1.migratedFrom, "awg1")
-
-        // 3. Unmigrated router reporting force=awg0 without migrated_from:
-        // Client must NOT fake forcedMode="" or fabricate migratedFrom
-        let sUnmigratedAwg0 = RouterStatus.parse("""
-        state=awg0
-        force=awg0
-        """)
-        XCTAssertEqual(sUnmigratedAwg0.forcedMode, "awg0")
-        XCTAssertNil(sUnmigratedAwg0.migratedFrom)
-
-        // 4. Unmigrated router reporting force=awg1 without migrated_from:
-        let sUnmigratedAwg1 = RouterStatus.parse("""
-        state=awg1
-        force=awg1
-        """)
-        XCTAssertEqual(sUnmigratedAwg1.forcedMode, "awg1")
-        XCTAssertNil(sUnmigratedAwg1.migratedFrom)
-
-        // 5. force=direct -> remains direct, not migrated
-        let sDirect = RouterStatus.parse("""
-        state=direct
-        force=direct
-        """)
-        XCTAssertEqual(sDirect.forcedMode, "direct")
-        XCTAssertNil(sDirect.migratedFrom)
-
-        // 6. force=wan -> remains wan, not migrated
-        let sWan = RouterStatus.parse("""
-        state=wan
-        force=wan
-        """)
-        XCTAssertEqual(sWan.forcedMode, "wan")
-        XCTAssertNil(sWan.migratedFrom)
-
-        // 7. RouterSettings.parse parses migrated_from
-        let settings = RouterSettings.parse("""
-        mode=auto
-        migrated_from=awg0
-        """)
-        XCTAssertEqual(settings.migratedFrom, "awg0")
-        XCTAssertEqual(settings.mode, .auto)
-    }
-
-    func testWiFiAirRecommendationAndChannelCalculations() {
-        // Frequency and channel calculations
-        XCTAssertEqual(WiFiAir.frequency(1, band: "2g"), 2412)
-        XCTAssertEqual(WiFiAir.frequency(6, band: "2g"), 2437)
-        XCTAssertEqual(WiFiAir.frequency(11, band: "2g"), 2462)
-        XCTAssertEqual(WiFiAir.frequency(14, band: "2g"), 2484)
-        XCTAssertEqual(WiFiAir.frequency(36, band: "5g"), 5180)
-        XCTAssertEqual(WiFiAir.frequency(40, band: "5g"), 5200)
-        XCTAssertEqual(WiFiAir.frequency(52, band: "5g"), 5260)
-        XCTAssertEqual(WiFiAir.frequency(149, band: "5g"), 5745)
-
-        XCTAssertEqual(WiFiAir.channelNumber(2412), 1)
-        XCTAssertEqual(WiFiAir.channelNumber(2437), 6)
-        XCTAssertEqual(WiFiAir.channelNumber(2484), 14)
-        XCTAssertEqual(WiFiAir.channelNumber(5180), 36)
-        XCTAssertEqual(WiFiAir.channelNumber(5260), 52)
-        XCTAssertEqual(WiFiAir.channelNumber(5745), 149)
-
-        // Radio recommendation when current channel is clean
-        let cleanChannels = [
-            WiFiAir.Channel(number: 36, freq: 5180, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
-            WiFiAir.Channel(number: 40, freq: 5200, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
-            WiFiAir.Channel(number: 44, freq: 5220, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
-            WiFiAir.Channel(number: 48, freq: 5240, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
-            WiFiAir.Channel(number: 52, freq: 5260, maxPower: 20, disabled: false, noIR: false, dfs: false, dfsState: "", widths: [20]),
-        ]
-        let radioClean = WiFiAir.Radio(
-            id: 1, iface: "wlan1", band: "5g", freq: 5180, channel: 36, width: 20,
-            centerFreq: 5180, country: "US", noise: -95, load: nil,
-            channels: cleanChannels, neighbours: [], survey: []
-        )
-        let recClean = radioClean.recommendation()
-        XCTAssertNotNil(recClean)
-        XCTAssertEqual(recClean?.channel, 36)
-        XCTAssertTrue(recClean?.isCurrent == true)
-
-        // Radio recommendation when current channel has heavy neighbor load
-        let crowdedNeighbours = [
-            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:01", ssid: "Neighbor1", freq: 5180, signal: -45, primary: 36, width: 20, center: 36, seenMs: 100),
-            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:02", ssid: "Neighbor2", freq: 5180, signal: -50, primary: 36, width: 20, center: 36, seenMs: 100),
-            WiFiAir.Neighbour(bssid: "aa:bb:cc:dd:ee:03", ssid: "Neighbor3", freq: 5200, signal: -55, primary: 40, width: 20, center: 40, seenMs: 100),
-        ]
-        let radioBusy = WiFiAir.Radio(
-            id: 1, iface: "wlan1", band: "5g", freq: 5180, channel: 36, width: 20,
-            centerFreq: 5180, country: "US", noise: -95,
-            load: WiFiAir.Load(busy: 80, rx: 70, tx: 5, windowMs: 1000),
-            channels: cleanChannels, neighbours: crowdedNeighbours, survey: []
-        )
-        let recBusy = radioBusy.recommendation()
-        XCTAssertNotNil(recBusy)
-        XCTAssertFalse(recBusy?.isCurrent == true)
-        // Recommended channel should be one of the free channels (e.g. 44, 48, 52)
-        XCTAssertTrue([44, 48, 52].contains(recBusy?.channel))
-
-        // Chart bars verification
-        let bars = radioBusy.chart()
-        let bar36 = bars.first { $0.channel == 36 }
-        let bar40 = bars.first { $0.channel == 40 }
-        let barRec = bars.first { $0.channel == recBusy?.channel }
-
-        XCTAssertNotNil(bar36)
-        XCTAssertTrue(bar36?.isCurrent == true)
-        XCTAssertFalse(bar36?.isRecommended == true)
-
-        XCTAssertNotNil(bar40)
-        XCTAssertFalse(bar40?.isCurrent == true)
-        XCTAssertFalse(bar40?.isRecommended == true)
-        XCTAssertTrue((bar40?.score ?? 0) > 0 || (bar40?.networks ?? 0) > 0)
-
-        XCTAssertNotNil(barRec)
-        XCTAssertFalse(barRec?.isCurrent == true)
-        XCTAssertTrue(barRec?.isRecommended == true)
-    }
-
-    func testRoutingWithoutWatchdogFailoverToProviderAndSettledState() {
-        // Issue #15: Routing works without external watchdog dependencies.
-        // When all tunnels fail or are stopped, failover to provider sets activePath = direct.
-        let status = RouterStatus.parse("""
-        state=direct
-        default_dev=wan
-        wan_dev=wan
-        probe_age=10
-        tunnels=awg0
-        awg0_present=0
-        awg0_hs_age=-1
-        awg0_probe=0
-        probe_awg0_ok=0
-        probe_ru=1
-        wan_state=ok
-        """)
-        XCTAssertEqual(status.reading.shown, .direct("direct"))
-        XCTAssertNil(status.reading.mismatchNote)
-        XCTAssertTrue(status.isDirect)
-        XCTAssertFalse(status.anyTunnelAlive)
-        // In auto mode, falling back to direct when no tunnel is alive is considered settled:
-        XCTAssertTrue(status.settled(for: .auto))
-        XCTAssertEqual(status.glanceHeadline, "туннель отключён")
-        XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
-    }
-
-    func testZapretCapabilityStatesAndAvailableModes() {
-        // Issue #16: Disentangle capability (installed/notInstalled/unknown) from running state.
-        // 1. CapabilityState enum properties
-        XCTAssertTrue(CapabilityState.installed.isInstalled)
-        XCTAssertFalse(CapabilityState.installed.isUnknown)
-        XCTAssertEqual(CapabilityState.installed.boolValue, true)
-
-        XCTAssertFalse(CapabilityState.notInstalled.isInstalled)
-        XCTAssertFalse(CapabilityState.notInstalled.isUnknown)
-        XCTAssertEqual(CapabilityState.notInstalled.boolValue, false)
-
-        XCTAssertFalse(CapabilityState.unknown.isInstalled)
-        XCTAssertTrue(CapabilityState.unknown.isUnknown)
-        XCTAssertNil(CapabilityState.unknown.boolValue)
-
-        // 2. RouterStatus.parse: all 5 states
-        // Unknown / absent:
-        let sUnknown = RouterStatus.parse("zapret=0")
-        XCTAssertNil(sUnknown.zapretInstalled)
-        XCTAssertEqual(sUnknown.zapretCapability, .unknown)
-        XCTAssertFalse(sUnknown.zapretRunning)
-
-        // Installed + stopped:
-        let sStopped = RouterStatus.parse("zapret_installed=1\nzapret=0")
-        XCTAssertEqual(sStopped.zapretInstalled, true)
-        XCTAssertEqual(sStopped.zapretCapability, .installed)
-        XCTAssertFalse(sStopped.zapretRunning)
-
-        // Installed + running:
-        let sRunning = RouterStatus.parse("zapret_installed=1\nzapret=1")
-        XCTAssertEqual(sRunning.zapretInstalled, true)
-        XCTAssertEqual(sRunning.zapretCapability, .installed)
-        XCTAssertTrue(sRunning.zapretRunning)
-
-        // Not installed:
-        let sNotInstalled = RouterStatus.parse("zapret_installed=0\nzapret=0")
-        XCTAssertEqual(sNotInstalled.zapretInstalled, false)
-        XCTAssertEqual(sNotInstalled.zapretCapability, .notInstalled)
-        XCTAssertFalse(sNotInstalled.zapretRunning)
-
-        // Running without confirmed installation (must NOT infer installed from running):
-        let sRogue = RouterStatus.parse("zapret=1")
-        XCTAssertNil(sRogue.zapretInstalled)
-        XCTAssertEqual(sRogue.zapretCapability, .unknown)
-        XCTAssertTrue(sRogue.zapretRunning)
-
-        // Explicitly not installed even if process is running:
-        let sNotInstRunning = RouterStatus.parse("zapret_installed=0\nzapret=1")
-        XCTAssertEqual(sNotInstRunning.zapretInstalled, false)
-        XCTAssertEqual(sNotInstRunning.zapretCapability, .notInstalled)
-        XCTAssertTrue(sNotInstRunning.zapretRunning)
-
-        // 3. RouterSettings.parse: capability states
-        let setUnknown = RouterSettings.parse("mode=auto")
-        XCTAssertNil(setUnknown.zapretInstalled)
-        XCTAssertEqual(setUnknown.zapretCapability, .unknown)
-
-        let setInstalled = RouterSettings.parse("mode=auto\nzapret_installed=1")
-        XCTAssertEqual(setInstalled.zapretInstalled, true)
-        XCTAssertEqual(setInstalled.zapretCapability, .installed)
-
-        let setNotInstalled = RouterSettings.parse("mode=auto\nzapret_installed=0")
-        XCTAssertEqual(setNotInstalled.zapretInstalled, false)
-        XCTAssertEqual(setNotInstalled.zapretCapability, .notInstalled)
-
-        // 4. PathMode.availableModes
-        // When unknown (nil): includes .wan so UI can show loading/disabled state without hiding
-        XCTAssertEqual(PathMode.availableModes(zapretInstalled: nil), [.auto, .full, .direct, .wan])
-
-        // When installed (true): includes .wan
-        XCTAssertEqual(PathMode.availableModes(zapretInstalled: true), [.auto, .full, .direct, .wan])
-
-        // When not installed (false): excludes .wan
-        XCTAssertEqual(PathMode.availableModes(zapretInstalled: false), [.auto, .full, .direct])
-
-        // When not installed (false) but current mode is .wan: preserves .wan
-        XCTAssertEqual(PathMode.availableModes(zapretInstalled: false, current: .wan), [.auto, .full, .direct, .wan])
-
-        // Default (omitted): preserves [.auto, .full, .direct]
-        XCTAssertEqual(PathMode.availableModes(), [.auto, .full, .direct])
     }
 }

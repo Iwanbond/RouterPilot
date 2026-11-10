@@ -12,12 +12,10 @@ struct DesktopOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode })
-                    OverviewSpeedCard(openTraffic: { page = .traffic })
                     LoadCard { page = .traffic }
                     AdaptiveStack {
-                        if s.hasUpTunnels {
-                            tunnelsCard(s)
-                        }
+                        tunnelsCard(s)
+                        protectionCard(s)
                         dnsCard(s)
                     }
                     if service.statusFromCache {
@@ -81,6 +79,16 @@ struct DesktopOverview: View {
         }
     }
 
+    private func protectionCard(_ s: RouterStatus) -> some View {
+        Card(title: "Сторож и защита") {
+            flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
+            flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
+            flag("Интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
+            Button("Журнал сторожа…") { page = .journal }
+                .buttonStyle(.link).font(.callout)
+        }
+    }
+
     private func dnsCard(_ s: RouterStatus) -> some View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
@@ -100,6 +108,16 @@ struct DesktopOverview: View {
         let state = t.alive ? "живой" : "не отвечает"
         if let ping = t.pingText { return "\(state), \(t.handshakeText), пинг \(ping)" }
         return "\(state), \(t.handshakeText)"
+    }
+
+    private func flag(_ title: String, _ value: String, ok: Bool, neutral: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            StatusDot(ok: ok, neutral: neutral)
+            Text(title)
+            Spacer(minLength: 6)
+            Text(value).foregroundStyle(.secondary)
+        }
+        .font(.callout)
     }
 }
 
@@ -149,13 +167,27 @@ private struct RouterVPNHeroCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Button(action: openRouter) {
-                HStack(spacing: 18) {
-                    art.frame(width: 150, height: 86)
-                    titles
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 20) {
+                        art.frame(width: 170, height: 96)
+                        titles
+                        Spacer(minLength: 16)
+                        stats
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    HStack(spacing: 18) {
+                        art.frame(width: 150, height: 86)
+                        VStack(alignment: .leading, spacing: 12) {
+                            titles
+                            stats
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -164,7 +196,7 @@ private struct RouterVPNHeroCard: View {
             .help("Система роутера")
             .accessibilityIdentifier("overview.router")
 
-            stats
+            OverviewSpeedMini()
 
             Divider().opacity(0.35)
 
@@ -178,7 +210,8 @@ private struct RouterVPNHeroCard: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(headline).font(.headline)
                         Text(pathLine).foregroundStyle(.secondary)
-                        pingAndExitRow
+                        pingLine
+                        exitLine
                         if service.modeApply == .none {
                             Text(StatusView.pathDetail(status))
                                 .font(.caption)
@@ -187,7 +220,7 @@ private struct RouterVPNHeroCard: View {
                                 .padding(.top, 2)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -199,24 +232,6 @@ private struct RouterVPNHeroCard: View {
             .buttonStyle(.plain)
             .help("Режим работы")
             .accessibilityIdentifier("overview.vpnStatus")
-
-            Divider().opacity(0.35)
-
-            HStack(alignment: .center, spacing: 10) {
-                StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Интернет: \(status.internetState.title)")
-                        .font(.callout.weight(.medium))
-                    let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
-                    let gw = status.wanGateway.isEmpty ? "" : " · шлюз \(status.wanGateway)"
-                    Text("\(wan)\(gw)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("overview.internetStatus")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -259,32 +274,10 @@ private struct RouterVPNHeroCard: View {
     }
 
     private var stats: some View {
-        let temp = status.tempC.map { "\($0) °C" } ?? "—"
-        let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
-        let online = service.onlineCountText
-        return VStack(spacing: 6) {
-            InfoRow("Температура", temp, monospaced: true)
-            InfoRow("Свободно памяти", mem, monospaced: true)
-            InfoRow("Устройств в сети", online, monospaced: true)
-        }
-    }
-
-    @ViewBuilder private var pingAndExitRow: some View {
-        if service.modeApply != .none {
-            exitLine
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    pingLine
-                    Spacer(minLength: 8)
-                    exitLine
-                        .multilineTextAlignment(.trailing)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    pingLine
-                    exitLine
-                }
-            }
+        HStack(spacing: 22) {
+            Stat(title: "Температура", value: status.tempC.map { "\($0) °C" } ?? "—")
+            Stat(title: "Свободно памяти", value: status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—")
+            Stat(title: "в сети", value: service.onlineCountText)
         }
     }
 
@@ -308,17 +301,16 @@ private struct RouterVPNHeroCard: View {
 
     @ViewBuilder private var exitLine: some View {
         if status.exitIP.isEmpty {
-            Text("Внешний: —").font(.callout).foregroundStyle(.secondary)
+            Text("Внешний адрес не определён").foregroundStyle(.secondary)
         } else {
             let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
             Group {
                 if let country {
-                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
+                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
                 } else {
-                    Text("Внешний: ") + ip
+                    ip
                 }
             }
-            .font(.callout)
             .textSelection(.enabled)
         }
     }

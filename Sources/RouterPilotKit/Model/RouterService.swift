@@ -85,25 +85,11 @@ public final class RouterService {
         guard !trimmed.isEmpty else { return }
         self.host = trimmed
         hostKeyProbeRevision += 1
-        explicitlyDisconnected = false
-    }
-
-    /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
-    public var currentHostKeyFingerprint: String? {
-        SSHSessionPool.hostKeyFingerprint(host: host)
-    }
-
-    /// Returns the SHA256 host key fingerprint for the given host or current router.
-    public func hostKeyFingerprint(for targetHost: String? = nil) -> String? {
-        SSHSessionPool.hostKeyFingerprint(host: targetHost ?? host)
     }
 
     public func removeKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let fp = hostKeyFingerprint(for: trimmed) {
-            InterfaceCache.remove(fingerprint: fp)
-        }
         knownHosts.removeAll { $0 == trimmed || $0 == h }
         discovered.removeAll { $0.host == trimmed || $0.host == h }
         SSHSessionPool.shared.drop(host: trimmed)
@@ -167,18 +153,12 @@ public final class RouterService {
     var isScanning = false
     var isBusy = false
     var busyText = ""
-    var commandStage: CommandExecutionStage = .idle
     var lastError: String?
     var lastSuccess: String?
     var keyResult: KeyApplyResult?
     var activity: [ActivityEntry] = []
-    var errorJournal: [ErrorJournalEvent] = []
-    var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
     var rates: [RatePoint] = []
-    var deviceRates: [String: DeviceRate] = [:]
-    var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
-    static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
     var leases: [StaticLease] = []
@@ -210,7 +190,7 @@ public final class RouterService {
     private var countedProbeMtime: Int?
     private var pendingMode: PathMode?
     private var chartSegment = 0
-    public private(set) var didStart = false
+    private var didStart = false
     private var countryIP = ""
     private var countryTask: Task<Void, Never>?
     private var devicePollTask: Task<Void, Never>?
@@ -277,8 +257,7 @@ public final class RouterService {
         splitTask?.cancel(); splitTask = nil
         pendingTask?.cancel(); pendingTask = nil
         successTask?.cancel(); successTask = nil
-        pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
-        pendingActionFailure = nil
+        pendingConfirm = nil; lastSuccess = nil; lastError = nil
         isBusy = false; busyText = ""
         connection = .disconnected
     }
@@ -288,7 +267,6 @@ public final class RouterService {
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
-        deviceRates = [:]; deviceRateHistory = [:]
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
@@ -298,11 +276,8 @@ public final class RouterService {
         WidgetSnapshotStore.clear()
     }
 
-    public var canAutoConnect: Bool {
+    private var canAutoConnect: Bool {
         if explicitlyDisconnected || hostKeyChanged { return false }
-        if commandRunner == nil, !SSHSessionPool.isHostKeyApproved(host: host) {
-            return false
-        }
         switch SSHSessionPool.hostKeyVerdict(host: host) {
         case .differs:
             return false
@@ -347,38 +322,11 @@ public final class RouterService {
         capsText = cache["caps"] ?? ""
         capsUpdatedAt = cache.times["caps"]
         settingsLoadedAt = nil
-        if let t = cache["settings"] {
-            settings = RouterSettings.parse(t + "\n" + capsText)
-            if let inst = settings?.zapretInstalled {
-                status?.zapretInstalled = inst
-            }
-        }
-        var cachedInterfaces: [NetworkInterfaceInfo] = []
-        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host),
-           let list = InterfaceCache.load(fingerprint: fp), !list.isEmpty {
-            cachedInterfaces = list.map { var c = $0; c.isStale = true; return c }
-        }
+        if let t = cache["settings"] { settings = RouterSettings.parse(t + "\n" + capsText) }
         if let t = cache["status"] {
-            status = RouterStatus.parse(t, existingInterfaces: cachedInterfaces)
+            status = RouterStatus.parse(t)
             lastRefresh = cache.times["status"]
             statusFromCache = true
-        } else if !cachedInterfaces.isEmpty {
-            if status == nil {
-                var s = RouterStatus()
-                s.interfaces = cachedInterfaces
-                status = s
-            } else {
-                status?.interfaces = cachedInterfaces
-            }
-        }
-        if let t = cache["iface-list"], let data = t.data(using: .utf8),
-           let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) {
-            let staleDecoded = decoded.map { var c = $0; c.isStale = true; return c }
-            status?.interfaces = RouterStatus.mergeInterfaces(
-                existing: status?.interfaces ?? [],
-                incoming: staleDecoded,
-                isFullList: false
-            )
         }
         if let t = cache["devices"] {
             let at = cache.times["devices"] ?? Date()
@@ -421,12 +369,7 @@ public final class RouterService {
             idleDuration = Date().timeIntervalSince(lastActiveAt)
         }
         lastActiveAt = Date()
-        guard didStart, idleDuration > 5 else {
-            if connection != .connected && canAutoConnect && !needsPassword && !hostKeyChanged {
-                await resumeAfterPause(attempts: 2)
-            }
-            return
-        }
+        guard didStart, idleDuration > 5 else { return }
         await resumeAfterPause(attempts: 2)
     }
     #endif
@@ -447,8 +390,6 @@ public final class RouterService {
         guard didStart, idleDuration > 15 else {
             if connection == .connected {
                 await syncPending(attempts: 1)
-            } else if canAutoConnect && !needsPassword && !hostKeyChanged {
-                await resumeAfterPause(attempts: 2)
             }
             return
         }
@@ -468,8 +409,6 @@ public final class RouterService {
         case .failed where !needsPassword && !hostKeyChanged && canAutoConnect:
             await connect()
         case .connecting where !needsPassword && !hostKeyChanged && canAutoConnect:
-            await connect()
-        case .disconnected where !needsPassword && !hostKeyChanged && canAutoConnect:
             await connect()
         default: break
         }
@@ -498,15 +437,6 @@ public final class RouterService {
             lastError = "Не удалось сохранить ключ роутера. Связка ключей недоступна."
             note(.fail, "Ключ роутера \(h)", lastError ?? "")
             return
-        }
-        if let fp = hostKeyFingerprint(for: h),
-           let cached = InterfaceCache.load(fingerprint: fp), !cached.isEmpty {
-            let staleCached = cached.map { var c = $0; c.isStale = true; return c }
-            status?.interfaces = RouterStatus.mergeInterfaces(
-                existing: status?.interfaces ?? [],
-                incoming: staleCached,
-                isFullList: false
-            )
         }
         Keychain.delete(for: h)
         password = nil
@@ -678,7 +608,7 @@ public final class RouterService {
 
     /// Connects with the stored or typed password. If we have no password,
     /// stops with `needsPassword` without touching the network.
-    public func connect(with typed: String? = nil) async {
+    func connect(with typed: String? = nil) async {
         explicitlyDisconnected = false
         invalidateSession()
         let generation = sessionID
@@ -690,7 +620,7 @@ public final class RouterService {
     private func connectSession(with typed: String?, generation: UUID) async {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
-            deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
+            deviceInfo = [:]; vendorHook = false
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -772,18 +702,9 @@ public final class RouterService {
             startStats()
         } catch {
             guard !(error is CancellationError) else { return }
-            let rawMsg = error.localizedDescription
-            connection = .failed(rawMsg)
-            lastError = rawMsg
-            note(.fail, "Подключение к \(host)", rawMsg)
-            _ = recordError(
-                category: .ssh,
-                functionName: "connect",
-                operationStage: "ssh_connect",
-                outcome: rawMsg.contains("timed out") ? .timeout : .confirmedFailure,
-                errorMessage: rawMsg,
-                diagnosticContext: ["router": host]
-            )
+            connection = .failed(error.localizedDescription)
+            lastError = error.localizedDescription
+            note(.fail, "Подключение к \(host)", error.localizedDescription)
             stopPolling()
         }
     }
@@ -823,7 +744,7 @@ public final class RouterService {
         return true
     }
 
-    public func disconnect() {
+    func disconnect() {
         explicitlyDisconnected = true
         invalidateSession()
         if commandRunner == nil {
@@ -960,111 +881,8 @@ public final class RouterService {
         if !speedKnown {
             chartSegment += 1
         }
-        updateDeviceRates(sample: s, previous: p, dt: dt)
         previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
-    }
-
-    func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval) {
-        guard dt >= 0.5, dt <= 120 else { return }
-        let now = s.time
-        let onlineDevices = devices.filter(\.online)
-        let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
-
-        for d in devices {
-            let mac = d.mac.lowercased()
-            let id = d.id
-            if !d.online {
-                if let existing = deviceRates[id], !existing.isStale {
-                    deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
-                }
-                continue
-            }
-            guard !mac.isEmpty, let cur = s.devCounters[mac] else {
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-                continue
-            }
-            guard let prev = p.devCounters[mac] else {
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-                continue
-            }
-            let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-            let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-            let rxRate = Double(drx) / dt
-            let txRate = Double(dtx) / dt
-            let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
-            deviceRates[id] = rate
-
-            var hist = deviceRateHistory[id] ?? []
-            hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
-            if hist.count > Self.maxDeviceRatePoints {
-                hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-            }
-            deviceRateHistory[id] = hist
-        }
-
-        for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
-            let id = "mac:\(mac)"
-            if let prev = p.devCounters[mac] {
-                let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-                let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-                let rxRate = Double(drx) / dt
-                let txRate = Double(dtx) / dt
-                let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-
-                var hist = deviceRateHistory[id] ?? []
-                hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
-                if hist.count > Self.maxDeviceRatePoints {
-                    hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-                }
-                deviceRateHistory[id] = hist
-            } else {
-                deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
-            }
-        }
-    }
-
-    func rate(for device: LANDevice) -> DeviceRate? {
-        deviceRates[device.id] ?? (!device.mac.isEmpty ? deviceRates["mac:\(device.mac.lowercased())"] : nil)
-    }
-
-    func rateHistory(for device: LANDevice) -> [DeviceRatePoint] {
-        deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
-    }
-
-    public func loadClientRates() async {
-        do {
-            let out = try await ssh.helper("client-rates", timeout: 4, lane: "stats")
-            guard let resp = ClientRatesResponse.parse(out) else { return }
-            let now = Date(timeIntervalSince1970: resp.timestamp)
-            for entry in resp.rates {
-                let mac = entry.mac.lowercased()
-                let key = entry.ip.isEmpty ? "mac:\(mac)" : entry.ip
-                let isOnline = devices.first(where: { $0.id == key || (!mac.isEmpty && $0.mac.lowercased() == mac) })?.online ?? true
-                let rate = DeviceRate(
-                    mac: entry.mac,
-                    ip: entry.ip,
-                    rxRate: entry.rx_rate,
-                    txRate: entry.tx_rate,
-                    timestamp: now,
-                    isStale: !isOnline
-                )
-                deviceRates[key] = rate
-                if let rx = entry.rx_rate, let tx = entry.tx_rate {
-                    var hist = deviceRateHistory[key] ?? []
-                    hist.append(DeviceRatePoint(timestamp: now, rxRate: rx, txRate: tx))
-                    if hist.count > Self.maxDeviceRatePoints {
-                        hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-                    }
-                    deviceRateHistory[key] = hist
-                }
-            }
-        } catch {
-            // Stats lane transient error handled silently
-        }
     }
 
     private func noteBusyWiFi(_ s: StatsSample) {
@@ -1169,10 +987,7 @@ public final class RouterService {
         do {
             let out = try await ssh.helper("status", timeout: 25, lane: "status")
             guard generation == sessionID, connection != .disconnected else { return }
-            let currentIfaces = status?.interfaces ?? []
-            let fallbackCached = currentIfaces.isEmpty ? (currentHostKeyFingerprint.flatMap { InterfaceCache.load(fingerprint: $0) } ?? []) : []
-            let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
-            status = RouterStatus.parse(out, existingInterfaces: existingIfaces)
+            status = RouterStatus.parse(out)
             lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
@@ -1186,9 +1001,6 @@ public final class RouterService {
                 note(.info, "Связь с роутером есть", "")
             }
             connection = .connected
-            if status != nil {
-                await loadInterfaces()
-            }
             pollFailures = 0
             healthFailures = 0
             if linkNote == Self.unreachableNote { linkNote = nil }
@@ -1260,22 +1072,16 @@ public final class RouterService {
     }
 
     func mergeHealth(_ text: String) {
-        let currentIfaces = status?.interfaces ?? []
-        let fallbackCached = currentIfaces.isEmpty ? (currentHostKeyFingerprint.flatMap { InterfaceCache.load(fingerprint: $0) } ?? []) : []
-        let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
-        let h = RouterStatus.parse(text, existingInterfaces: existingIfaces)
+        let h = RouterStatus.parse(text)
         if status == nil {
             status = h
         } else {
             status?.activePath = h.activePath
             status?.forcedMode = h.forcedMode
-            status?.migratedFrom = h.migratedFrom
             status?.fullTunnel = h.fullTunnel
             status?.defaultDevice = h.defaultDevice
+            status?.watchdogRunning = h.watchdogRunning
             status?.zapretRunning = h.zapretRunning
-            if let inst = h.zapretInstalled {
-                status?.zapretInstalled = inst
-            }
             status?.cronRunning = h.cronRunning
             status?.ruReachable = h.ruReachable
             status?.internetState = h.internetState
@@ -1311,32 +1117,6 @@ public final class RouterService {
                 }
             }
             status?.tunnels = tunnels
-            if var ifaces = status?.interfaces {
-                for t in tunnels {
-                    if let idx = ifaces.firstIndex(where: { $0.name == t.id }) {
-                        let current = ifaces[idx]
-                        ifaces[idx] = NetworkInterfaceInfo(
-                            name: current.name,
-                            device: current.device,
-                            isUp: t.alive,
-                            proto: current.proto,
-                            ipAddress: t.address.isEmpty ? current.ipAddress : t.address,
-                            netmask: current.netmask,
-                            gateway: current.gateway,
-                            dnsServers: current.dnsServers,
-                            zone: current.zone,
-                            isVPN: current.isVPN,
-                            rxBytes: current.rxBytes,
-                            txBytes: current.txBytes,
-                            uptime: current.uptime,
-                            protection: current.protection,
-                            isStale: current.isStale,
-                            lastConfirmedAt: current.lastConfirmedAt
-                        )
-                    }
-                }
-                status?.interfaces = ifaces
-            }
         }
         if let mode = pendingMode, let status {
             modeApply = status.modeApply(for: mode)
@@ -1623,11 +1403,8 @@ public final class RouterService {
         }
     }
 
-    func saveDNS(ru: [String], global: [String], redirect53: Bool? = nil) async {
-        var body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
-        if let redirect53 {
-            body += "redirect53=\(redirect53 ? "1" : "0")\n"
-        }
+    func saveDNS(ru: [String], global: [String]) async {
+        let body = "ru=\(ru.joined(separator: " "))\nglobal=\(global.joined(separator: " "))\n"
         _ = await busy("DNS: через провайдера \(ru.count), через туннель \(global.count)", "Применяю DNS… dnsmasq перезапустится") {
             _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
             await loadDNS()
@@ -1858,18 +1635,18 @@ public final class RouterService {
 
     func loadJournal() async {
         do {
-            journal = try await ssh.helper("cmdlog")
+            journal = try await ssh.helper("journal")
         } catch {
-            fail("Журнал команд", error)
+            fail("Журнал сторожа", error)
         }
     }
 
-    func clearJournal() async {
-        do {
-            _ = try await ssh.helper("cmdlog-clear")
-            journal = ""
-        } catch {
-            fail("Очистка журнала команд", error)
+    func restartWatchdog() async {
+        _ = await busy("Перезапуск сторожа", "Перезапускаю сторож…") {
+            _ = try await ssh.helper("restart-watchdog")
+            try? await Task.sleep(for: .seconds(2))
+            await loadJournal()
+            await refresh()
         }
     }
 
@@ -1915,12 +1692,6 @@ public final class RouterService {
                 remember("caps", capsText)
             }
             settings = RouterSettings.parse(text + "\n" + capsText)
-            if let inst = settings?.zapretInstalled {
-                status?.zapretInstalled = inst
-            }
-            if let mf = settings?.migratedFrom, status?.migratedFrom == nil {
-                status?.migratedFrom = mf
-            }
             settingsLoadedAt = Date()
             remember("settings", text)
         } catch {
@@ -1955,9 +1726,6 @@ public final class RouterService {
             if status == nil { status = RouterStatus.parse(reply) }
             if let state = Self.value("state", in: reply) { status?.activePath = state }
             if let zapretVal = Self.value("zapret", in: reply) { status?.zapretRunning = (Int(zapretVal) ?? 0) > 0 }
-            if let instVal = Self.value("zapret_installed", in: reply), !instVal.isEmpty {
-                status?.zapretInstalled = instVal == "1"
-            }
             if let fullVal = Self.value("full", in: reply) { status?.fullTunnel = fullVal == "1" }
             pendingMode = mode
             if connection != .disconnected { await pollHealth() }
@@ -2074,6 +1842,32 @@ public final class RouterService {
     func setTimeZone(_ tz: TimeZoneChoice) async {
         _ = await busy("Часовой пояс: \(tz.title)", "Меняю часовой пояс…") {
             _ = try await ssh.helper("set-timezone", tz.zonename, tz.tz)
+            await loadSettings(force: true)
+        }
+    }
+
+    func setWatchdogEnabled(_ on: Bool) async {
+        let title = on ? "Сторож включён" : "Сторож выключен"
+        let ok = await busy(title, on ? "Включаю сторож…" : "Выключаю сторож…", celebrate: false) {
+            let out = try await ssh.helper("set-watchdog", on ? "on" : "off")
+            guard Self.value("watchdog", in: out) == (on ? "1" : "0") else {
+                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
+            }
+            if connection != .disconnected { await pollHealth() }
+            await loadSettings(force: true)
+            if let running = status?.watchdogRunning, running != on {
+                throw SSHError.failed(on ? "Сторож не запустился." : "Сторож всё ещё работает.")
+            }
+        }
+        if ok {
+            note(.ok, title, "")
+            flashSuccess(title)
+        }
+    }
+
+    func setWatchdogParams(interval: Int, fails: Int, oks: Int) async {
+        _ = await busy("Сторож: проверка раз в \(interval) с, переключение после \(fails) промахов, возврат после \(oks) успехов", "Меняю настройки сторожа…") {
+            _ = try await ssh.helper("set-watchdog-params", String(interval), String(fails), String(oks))
             await loadSettings(force: true)
         }
     }
@@ -2255,11 +2049,7 @@ public final class RouterService {
         }
         guard generation == sessionID else { return false }
         if ok {
-            setCommandStage(.verifying(description: "Проверяю настройки роутера…"))
             await syncPending(attempts: dropped ? 10 : 1)
-            if case .verifying = commandStage {
-                setCommandStage(.idle)
-            }
         } else if armed {
             // The router rejected the values before changing anything.
             if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
@@ -2275,7 +2065,7 @@ public final class RouterService {
         for i in 0..<max(attempts, 1) {
             guard generation == sessionID else { return }
             if let out = try? await ssh.helper("safe-status") {
-                let now = PendingChange.parse(out, existing: pendingConfirm)
+                let now = PendingChange.parse(out)
                 if now == nil, let old = pendingConfirm {
                     // Settled while we were away: rolled back on timeout, or
                     // kept from another device. Show whatever is there now.
@@ -2291,13 +2081,9 @@ public final class RouterService {
         }
     }
 
-    func confirmPending(id: UUID? = nil) async {
+    func confirmPending() async {
         let generation = sessionID
         guard let p = pendingConfirm else { return }
-        if let id, p.id != id {
-            // Stale window action: ID does not match active pending change.
-            return
-        }
         let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
@@ -2305,26 +2091,18 @@ public final class RouterService {
             }
         }
         guard generation == sessionID else { return }
-        if let current = pendingConfirm, (id == nil || current.id == id) {
-            setPending(nil)
-        }
+        setPending(nil)
         if !ok { await reloadAfterRollback() }
     }
 
-    func revertPending(id: UUID? = nil) async {
+    func revertPending() async {
         let generation = sessionID
         guard let p = pendingConfirm else { return }
-        if let id, p.id != id {
-            // Stale window action: ID does not match active pending change.
-            return
-        }
         _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
             _ = try await ssh.helper("safe-rollback")
         }
         guard generation == sessionID else { return }
-        if let current = pendingConfirm, (id == nil || current.id == id) {
-            setPending(nil)
-        }
+        setPending(nil)
         await reloadAfterRollback()
     }
 
@@ -2334,7 +2112,7 @@ public final class RouterService {
         guard let p else { return }
         pendingTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(p.deadline.timeIntervalSinceNow, 0) + 3))
-            guard !Task.isCancelled, let self, self.pendingConfirm?.id == p.id else { return }
+            guard !Task.isCancelled, let self, self.pendingConfirm == p else { return }
             self.pendingConfirm = nil
             self.note(.info, "Роутер вернул прежние настройки", p.titles.joined(separator: "; ") + " — изменения не подтвердили вовремя")
             await self.reloadAfterRollback()
@@ -2350,121 +2128,10 @@ public final class RouterService {
         await loadLeases()
     }
 
-    // MARK: - Interface Passwords
-
-    @discardableResult
-    public func saveInterfacePassword(_ password: String, interface: String) -> Bool {
-        guard !host.isEmpty else { return false }
-        return Keychain.saveInterfacePassword(password, host: host, interface: interface)
-    }
-
-    public func interfacePassword(interface: String) -> String? {
-        guard !host.isEmpty else { return nil }
-        return Keychain.interfacePassword(host: host, interface: interface)
-    }
-
-    public func interfacePassword(_ interface: String) -> String? {
-        interfacePassword(interface: interface)
-    }
-
-    public func removeInterfacePassword(interface: String) {
-        guard !host.isEmpty else { return }
-        Keychain.removeInterfacePassword(host: host, interface: interface)
-    }
-
-    public func removeInterfacePassword(_ interface: String) {
-        removeInterfacePassword(interface: interface)
-    }
-
-    // MARK: - Network Interfaces
-
-    public func loadInterfaces() async {
-        guard let out = try? await ssh.helper("iface-list") else { return }
-        guard let data = out.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) else {
-            return
-        }
-        let merged = RouterStatus.mergeInterfaces(
-            existing: status?.interfaces ?? [],
-            incoming: decoded,
-            isFullList: true
-        )
-        status?.interfaces = merged
-        remember("iface-list", out)
-        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
-            InterfaceCache.save(merged, forFingerprint: fp)
-        }
-    }
-
-    @discardableResult
-    public func ifaceUp(_ name: String) async -> Bool {
-        let ok = await busy("Подъём интерфейса \(name)", "Поднимаю интерфейс \(name)…") {
-            _ = try await ssh.helper(["iface-up", name])
-        }
-        await loadInterfaces()
-        await refresh()
-        return ok
-    }
-
-    @discardableResult
-    public func ifaceDown(_ name: String) async -> Bool {
-        let ok = await busy("Остановка интерфейса \(name)", "Останавливаю интерфейс \(name)…") {
-            _ = try await ssh.helper(["iface-down", name])
-        }
-        await loadInterfaces()
-        await refresh()
-        return ok
-    }
-
-    @discardableResult
-    public func ifaceDelete(_ name: String) async -> Bool {
-        let ok = await guarded(["network", "firewall"], "Удаление интерфейса \(name)", "Удаляю интерфейс \(name)…") {
-            _ = try await ssh.helper(["iface-delete", name])
-        }
-        removeInterfacePassword(interface: name)
-        await loadInterfaces()
-        await refresh()
-        return ok
-    }
-
-    @discardableResult
-    public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
-        let stdinText = params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined(separator: "\n") + "\n"
-        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
-            _ = try await ssh.helper(["iface-set", name], stdin: Data(stdinText.utf8))
-        }
-        if let pw = params["password"], !pw.isEmpty {
-            saveInterfacePassword(pw, interface: name)
-        }
-        await loadInterfaces()
-        await refresh()
-        return ok
-    }
-
     // MARK: Helpers
 
-    /// Sets the command stage and keeps busy/success/error indicators in sync.
-    func setCommandStage(_ stage: CommandExecutionStage) {
-        commandStage = stage
-        switch stage {
-        case .idle:
-            isBusy = false
-            busyText = ""
-        case .executing(let desc):
-            isBusy = true
-            busyText = desc
-        case .verifying(let desc):
-            isBusy = true
-            busyText = desc
-        case .success(let desc):
-            isBusy = false
-            flashSuccess(desc)
-        case .error(let desc):
-            isBusy = false
-            lastError = desc
-        }
-    }
-
+    /// Wraps a router action: shows the busy banner, records the outcome in the
+    /// activity log, flashes a success toast. Returns whether it succeeded.
     @discardableResult
     private func busy(_ title: String, _ text: String, celebrate: Bool = true, _ work: () async throws -> Void) async -> Bool {
         let generation = sessionID
@@ -2472,25 +2139,13 @@ public final class RouterService {
         guard !isBusy else {
             let msg = "уже выполняется другая команда"
             lastError = msg
-            commandStage = .error(description: msg)
             note(.fail, title, msg)
             return false
         }
         isBusy = true
         busyText = text
-        commandStage = .executing(description: text)
         lastError = nil
-        defer {
-            if generation == sessionID {
-                isBusy = false
-                busyText = ""
-                if case .executing = commandStage {
-                    commandStage = .idle
-                } else if case .verifying = commandStage {
-                    commandStage = .idle
-                }
-            }
-        }
+        defer { if generation == sessionID { isBusy = false; busyText = "" } }
         let started = Date()
         do {
             try await RouterOperation.$session.withValue(generation) { try await work() }
@@ -2498,10 +2153,7 @@ public final class RouterService {
             if celebrate {
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 note(.ok, title, "выполнено за \(ms < 1000 ? "\(ms) мс" : String(format: "%.1f с", Double(ms) / 1000))")
-                commandStage = .success(description: title)
                 flashSuccess(title)
-            } else {
-                commandStage = .idle
             }
             return true
         } catch {
@@ -2510,161 +2162,11 @@ public final class RouterService {
         }
     }
 
-    public func clearErrorJournal() {
-        errorJournal.removeAll()
-    }
-
-    public func dismissPendingFailure() {
-        pendingActionFailure = nil
-    }
-
-    func allKnownSecrets() -> [String] {
-        var list: [String] = []
-        if let p = password, !p.isEmpty { list.append(p) }
-        if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
-        if let ifaces = status?.interfaces {
-            for iface in ifaces {
-                if let pw = interfacePassword(interface: iface.name), !pw.isEmpty {
-                    list.append(pw)
-                }
-            }
-        }
-        return list
-    }
-
-    @discardableResult
-    public func recordError(
-        category: ErrorCategory,
-        functionName: String,
-        operationStage: String,
-        outcome: ErrorOutcome,
-        errorMessage: String,
-        diagnosticContext: [String: String] = [:]
-    ) -> ErrorJournalEvent {
-        let event = ErrorJournalEvent(
-            category: category,
-            functionName: functionName,
-            operationStage: operationStage,
-            outcome: outcome,
-            errorMessage: errorMessage,
-            diagnosticContext: diagnosticContext,
-            knownSecrets: allKnownSecrets()
-        )
-        errorJournal.append(event)
-        if errorJournal.count > 500 { errorJournal.removeFirst(errorJournal.count - 500) }
-        return event
-    }
-
-    public func generateDiagnosticReport(for event: ErrorJournalEvent? = nil) -> DiagnosticReport {
-        let activitySnippet = activity.suffix(50).map { entry in
-            "[\(entry.time.formatted(date: .omitted, time: .standard))] [\(entry.kind)] \(entry.title)\(entry.detail.isEmpty ? "" : " — " + entry.detail)"
-        }.joined(separator: "\n")
-
-        let cmdlogSnippet = journal.isEmpty ? "Роутер недоступен (офлайн) или журнал команд пуст" : journal.split(whereSeparator: \.isNewline).suffix(60).joined(separator: "\n")
-
-        let connState: String
-        switch connection {
-        case .connected: connState = "Подключён (connected)"
-        case .connecting: connState = "Подключение (connecting)"
-        case .disconnected: connState = "Отключён (disconnected)"
-        case .failed(let why): connState = "Сбой подключения: \(why)"
-        }
-
-        let modelStr: String
-        if let m = settings?.model, !m.isEmpty {
-            modelStr = m
-        } else if let h = status?.hostname, !h.isEmpty {
-            modelStr = h
-        } else {
-            modelStr = "Недоступно (офлайн)"
-        }
-
-        let fwStr: String
-        if let fw = settings?.firmware, !fw.isEmpty {
-            fwStr = fw
-        } else {
-            fwStr = "Недоступно (офлайн)"
-        }
-
-        return DiagnosticReport(
-            appVersion: AppBuildInfo.version,
-            appBuild: AppBuildInfo.build,
-            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            routerHost: host.isEmpty ? "не указан" : host,
-            routerModel: modelStr,
-            routerFirmware: fwStr,
-            connectionState: connState,
-            targetError: event,
-            recentErrors: errorJournal,
-            sanitizedCmdlogSnippet: cmdlogSnippet,
-            sanitizedActivitySnippet: activitySnippet,
-            knownSecrets: allKnownSecrets()
-        )
-    }
-
-    private func categorize(_ title: String) -> ErrorCategory {
-        let t = title.lowercased()
-        if t.contains("wi-fi") || t.contains("wi‑fi") || t.contains("эфир") {
-            return .wifi
-        }
-        if t.contains("интерфейс") || t.contains("iface") {
-            return .interfaces
-        }
-        if t.contains("режим") || t.contains("домен") || t.contains("туннел") || t.contains("маршрут") {
-            return .mode
-        }
-        if t.contains("dns") || t.contains("реклам") || t.contains("adblock") {
-            return .dns
-        }
-        if t.contains("ssh") || t.contains("подключен") {
-            return .ssh
-        }
-        if t.contains("парол") || t.contains("перезагрузк") || t.contains("индикатор") || t.contains("копи") || t.contains("настройк") || t.contains("систем") {
-            return .system
-        }
-        return .general
-    }
-
     private func fail(_ title: String, _ error: Error) {
-        guard !(error is CancellationError) else {
-            commandStage = .idle
-            return
-        }
+        guard !(error is CancellationError) else { return }
         let msg = friendly(error.localizedDescription)
         lastError = msg
-        commandStage = .error(description: msg)
         note(.fail, title, msg)
-
-        let cat = categorize(title)
-        let rawErr = error.localizedDescription
-        let outcome: ErrorOutcome
-        if rawErr.contains("timed out") || rawErr.contains("Operation timed out") || rawErr.contains("Connection timed out") {
-            outcome = .timeout
-        } else {
-            outcome = .confirmedFailure
-        }
-
-        let connDesc: String
-        switch connection {
-        case .connected: connDesc = "connected"
-        case .connecting: connDesc = "connecting"
-        case .disconnected: connDesc = "disconnected"
-        case .failed(let why): connDesc = "failed: \(why)"
-        }
-
-        let event = recordError(
-            category: cat,
-            functionName: title,
-            operationStage: "execution",
-            outcome: outcome,
-            errorMessage: msg,
-            diagnosticContext: [
-                "router": host,
-                "connection": connDesc,
-                "rawError": rawErr
-            ]
-        )
-        pendingActionFailure = ActionFailure(title: title, message: msg, event: event)
     }
 
     private func note(_ kind: ActivityEntry.Kind, _ title: String, _ detail: String) {
@@ -2675,14 +2177,10 @@ public final class RouterService {
     private func flashSuccess(_ text: String) {
         successTask?.cancel()
         lastSuccess = text
-        commandStage = .success(description: text)
         successTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             self?.lastSuccess = nil
-            if case .success = self?.commandStage {
-                self?.commandStage = .idle
-            }
         }
     }
 

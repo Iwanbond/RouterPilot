@@ -131,7 +131,7 @@ public struct ConnectView: View {
         .pageBackground()
         .navigationTitle(currentHost.isEmpty ? "Подключение" : currentHost)
         #if os(iOS)
-        .toolbarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.inline)
         #endif
         .onAppear {
             if !initialHost.isEmpty {

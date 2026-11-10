@@ -12,12 +12,14 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) })
-                    OverviewSpeedCard(openTraffic: { open(.traffic) })
-                    MobileLoadCard()
-                    if s.hasUpTunnels {
-                        tunnelsCard(s)
+                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.vpn) })
+                    NavigationLink(value: MobileRoute.page(.traffic)) {
+                        LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("overview.traffic")
+                    tunnelsCard(s)
+                    protectionCard(s)
                     dnsCard(s)
                     freshness
                     if let d = service.lastRefresh {
@@ -55,6 +57,11 @@ struct MobileOverview: View {
         if let note = service.linkNote {
             Text(note).font(.footnote).foregroundStyle(.orange)
         }
+    }
+
+    private var loadSummary: String {
+        guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
+        return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
     }
 
     private func tunnelsCard(_ s: RouterStatus) -> some View {
@@ -99,6 +106,14 @@ struct MobileOverview: View {
         return "\(state), \(t.handshakeText)"
     }
 
+    private func protectionCard(_ s: RouterStatus) -> some View {
+        Card(title: "Сторож и защита") {
+            flag("Сторож (программа)", s.watchdogRunning ? "работает" : "остановлен", ok: s.watchdogRunning)
+            flag("zapret", s.zapretRunning ? "включён" : "выключен", ok: true, neutral: !s.zapretRunning)
+            flag("Интернет", s.internetState.title, ok: s.internetState == .ok, neutral: s.internetState == .unknown)
+        }
+    }
+
     private func dnsCard(_ s: RouterStatus) -> some View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
@@ -116,6 +131,16 @@ struct MobileOverview: View {
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.dns")
         }
+    }
+
+    private func flag(_ title: String, _ value: String, ok: Bool, neutral: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            StatusDot(ok: ok, neutral: neutral)
+            Text(title)
+            Spacer(minLength: 8)
+            Text(value).foregroundStyle(.secondary)
+        }
+        .font(.callout)
     }
 }
 
@@ -154,6 +179,7 @@ private struct RouterVPNCard: View {
             .accessibilityIdentifier("overview.router")
 
             stats
+            OverviewSpeedMini()
 
             Button(action: openVPN) {
                 HStack(alignment: .top, spacing: 12) {
@@ -165,35 +191,17 @@ private struct RouterVPNCard: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(headline).font(.subheadline.weight(.semibold))
                         Text(pathLine).font(.footnote).foregroundStyle(.secondary)
-                        pingAndExitRow
+                        pingLine
+                        exitLine
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Spacer(minLength: 8)
                     Chevron()
-                        .padding(.top, 2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("overview.vpnStatus")
-
-            Divider().opacity(0.35)
-
-            HStack(alignment: .center, spacing: 10) {
-                StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Интернет: \(status.internetState.title)")
-                        .font(.subheadline)
-                    let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
-                    let gw = status.wanGateway.isEmpty ? "" : " · шлюз \(status.wanGateway)"
-                    Text("\(wan)\(gw)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("overview.internetStatus")
         }
         .cardPadding()
         .glassCard()
@@ -237,28 +245,16 @@ private struct RouterVPNCard: View {
         let temp = status.tempC.map { "\($0) °C" } ?? "—"
         let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
         let online = service.onlineCountText
-        return VStack(spacing: 6) {
-            InfoRow("Температура", temp, monospaced: true)
-            InfoRow("Свободно памяти", mem, monospaced: true)
-            InfoRow("Устройств в сети", online, monospaced: true)
-        }
-    }
-
-    @ViewBuilder private var pingAndExitRow: some View {
-        if service.modeApply != .none {
-            exitLine
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline) {
-                    pingLine
-                    Spacer(minLength: 8)
-                    exitLine
-                        .multilineTextAlignment(.trailing)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    pingLine
-                    exitLine
-                }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                StatTile(title: "Температура", value: temp)
+                StatTile(title: "Свободно памяти", value: mem)
+                StatTile(title: "в сети", value: online)
+            }
+            VStack(spacing: 6) {
+                InfoRow("Температура", temp)
+                InfoRow("Свободно памяти", mem)
+                InfoRow("в сети", online)
             }
         }
     }
@@ -283,14 +279,14 @@ private struct RouterVPNCard: View {
 
     @ViewBuilder private var exitLine: some View {
         if status.exitIP.isEmpty {
-            Text("Внешний: —").font(.footnote).foregroundStyle(.secondary)
+            Text("Внешний адрес не определён").font(.footnote).foregroundStyle(.secondary)
         } else {
             let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
             Group {
                 if let country {
-                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
+                    Text("\(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
                 } else {
-                    Text("Внешний: ") + ip
+                    ip
                 }
             }
             .font(.footnote)
@@ -312,6 +308,21 @@ private struct RouterVPNCard: View {
     private var tint: Color {
         if status.activePath == "direct" { return .red }
         return status.isDirect || tunnelDown ? .orange : .green
+    }
+}
+
+private struct StatTile: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.callout.weight(.semibold)).monospacedDigit()
+            Text(title).font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -360,23 +371,6 @@ private struct Chevron: View {
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.tertiary)
             .accessibilityHidden(true)
-    }
-}
-
-private struct MobileLoadCard: View {
-    @Environment(RouterService.self) private var service
-
-    var body: some View {
-        NavigationLink(value: MobileRoute.page(.traffic)) {
-            LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("overview.traffic")
-    }
-
-    private var loadSummary: String {
-        guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
-        return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
     }
 }
 #endif

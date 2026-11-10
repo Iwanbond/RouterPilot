@@ -1,10 +1,9 @@
 import Foundation
-import CryptoKit
 
 /// The same LF/CRLF, ASCII-key grammar is enforced by parse_awg on the router.
 /// Preserve the original portable file (sections, comments and other options);
 /// the helper snapshots and validates consumed fields before applying them.
-public struct AWGConfig {
+struct AWGConfig {
     static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
     private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey", "HeaderProtectionKey"]
     private static let numberFields: Set<String> = [
@@ -13,59 +12,15 @@ public struct AWGConfig {
         "RejectAfterTime", "KeepaliveTimeout", "MaxHandshakeAttempts", "PersistentKeepalive",
         "ContentPaddingAddition"
     ]
-    static let awgParamKeys = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4"]
     let address: String
     let endpoint: String
     let jc: String
-    let paramsSummary: String
-    public let publicKey: String
     let hasPrivateKey: Bool
     let hasPublicKey: Bool
     let hasPresharedKey: Bool
     let hasHeaderKey: Bool
     let raw: String
     let parseProblems: [String]
-
-    init(
-        address: String,
-        endpoint: String,
-        jc: String,
-        paramsSummary: String = "",
-        publicKey: String = "",
-        hasPrivateKey: Bool,
-        hasPublicKey: Bool,
-        hasPresharedKey: Bool,
-        hasHeaderKey: Bool,
-        raw: String,
-        parseProblems: [String]
-    ) {
-        self.address = address
-        self.endpoint = endpoint
-        self.jc = jc
-        self.paramsSummary = paramsSummary
-        self.publicKey = publicKey
-        self.hasPrivateKey = hasPrivateKey
-        self.hasPublicKey = hasPublicKey
-        self.hasPresharedKey = hasPresharedKey
-        self.hasHeaderKey = hasHeaderKey
-        self.raw = raw
-        self.parseProblems = parseProblems
-    }
-
-    var keysSummary: String {
-        if hasPrivateKey && hasPublicKey {
-            if hasPresharedKey {
-                return "приватный, публичный и preshared есть"
-            }
-            return "приватный и публичный есть"
-        } else if hasPrivateKey {
-            return "только приватный"
-        } else if hasPublicKey {
-            return "только публичный"
-        } else {
-            return "нет ключей"
-        }
-    }
 
     var isComplete: Bool { problems.isEmpty }
 
@@ -116,16 +71,10 @@ public struct AWGConfig {
             if kv[key] != nil { errors.append("повторное поле \(key)") }
             kv[key] = val
         }
-        let summary = awgParamKeys.compactMap { key -> String? in
-            guard let val = kv[key], !val.isEmpty else { return nil }
-            return "\(key) \(val)"
-        }.joined(separator: " · ")
         return AWGConfig(
             address: kv["Address"] ?? "",
             endpoint: kv["Endpoint"] ?? "",
             jc: kv["Jc"] ?? "",
-            paramsSummary: summary,
-            publicKey: kv["PublicKey"] ?? "",
             hasPrivateKey: !(kv["PrivateKey"] ?? "").isEmpty,
             hasPublicKey: !(kv["PublicKey"] ?? "").isEmpty,
             hasPresharedKey: !(kv["PresharedKey"] ?? "").isEmpty,
@@ -133,14 +82,6 @@ public struct AWGConfig {
             raw: text,
             parseProblems: errors
         )
-    }
-
-    public static func isValidBase64Key32(_ key: String) -> Bool {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
-            return false
-        }
-        return true
     }
 
     static func validEndpoint(_ value: String) -> Bool {
@@ -161,16 +102,5 @@ public struct AWGConfig {
             func alnum(_ c: UInt8) -> Bool { (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) }
             return !b.isEmpty && b.count <= 63 && alnum(b[0]) && alnum(b[b.count - 1]) && b.allSatisfy { alnum($0) || $0 == 45 }
         }
-    }
-
-    public static func derivePublicKey(fromPrivateKeyBase64 privateKey: String) -> String? {
-        let trimmed = privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
-            return nil
-        }
-        guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data) else {
-            return nil
-        }
-        return key.publicKey.rawRepresentation.base64EncodedString()
     }
 }
