@@ -2219,6 +2219,221 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testZeroTouchRouterHostKeyFingerprintIdentityAndExplicitDisconnect() async {
+        let testHost = "192.168.99.1"
+        let customDefaults = UserDefaults(suiteName: "test.router.identity.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let samplePubKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyFingerprintTest0000000000 root@openwrt"
+        let expectedFingerprint = SSHSessionPool.dropbearFingerprint(openSSHPublicKey: samplePubKey)
+        XCTAssertNotNil(expectedFingerprint)
+        XCTAssertTrue(expectedFingerprint!.hasPrefix("SHA256:"))
+
+        // 1. Record and pin presented key
+        SSHSessionPool.recordPresentedHostKey(samplePubKey, host: testHost)
+        XCTAssertEqual(SSHSessionPool.presentedHostKeyFingerprint(host: testHost), expectedFingerprint)
+
+        let pinSuccess = SSHSessionPool.pinPresented(host: testHost)
+        XCTAssertTrue(pinSuccess)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKeyFingerprint(host: testHost), expectedFingerprint)
+        XCTAssertEqual(SSHSessionPool.hostKeyFingerprint(host: testHost), expectedFingerprint)
+        XCTAssertEqual(SSHSessionPool.lastKnownHost(forFingerprint: expectedFingerprint!), testHost)
+
+        // 2. Test RouterService identity and fingerprint tracking
+        let service = RouterService(defaults: customDefaults)
+        service.selectRouter(testHost)
+        XCTAssertEqual(service.host, testHost)
+        XCTAssertEqual(service.currentHostKeyFingerprint, expectedFingerprint)
+        XCTAssertEqual(service.hostKeyFingerprint(for: testHost), expectedFingerprint)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        // 3. User disconnects
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false when explicitlyDisconnected")
+
+        // 4. Discovery scan or cold start must not auto-connect
+        XCTAssertFalse(service.canAutoConnect)
+
+        // 5. User manually selects router -> resets explicitlyDisconnected
+        service.selectRouter(testHost)
+        XCTAssertFalse(service.explicitlyDisconnected)
+    }
+
+    @MainActor
+    func testAutoReconnectionPersistsAcrossProcessTerminationWhenNotExplicitlyDisconnected() async {
+        let testHost = "192.168.10.1"
+        let customDefaults = UserDefaults(suiteName: "test.auto.reconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoReconnectSampleHostKey000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        let pinned = SSHSessionPool.pinPresented(host: testHost)
+        XCTAssertTrue(pinned)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: testHost))
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { h, cmd, stdin in
+            commandCalls += 1
+            if cmd.contains("pilot.sh") || cmd.contains("mkdir -p /etc/vpnsplit") {
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok=1\n", err: "")
+        }
+
+        // 1. Given an active session connected with saved password
+        let service1 = RouterService(defaults: customDefaults)
+        service1.host = testHost
+        service1.rememberPassword = true
+        service1.commandRunner = runner
+
+        await service1.connect(with: "correct-password-123")
+        XCTAssertEqual(service1.connection, .connected)
+        XCTAssertFalse(service1.explicitlyDisconnected)
+        XCTAssertFalse(customDefaults.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+        let callsAfterConnect = commandCalls
+        XCTAssertGreaterThan(callsAfterConnect, 0)
+
+        // 2. Simulate process termination without calling disconnect()
+        // Instantiate a new RouterService on the same UserDefaults/Keychain
+        let service2 = RouterService(defaults: customDefaults)
+        service2.host = testHost
+        service2.rememberPassword = true
+        service2.commandRunner = runner
+
+        XCTAssertFalse(service2.explicitlyDisconnected, "Auto-reconnection intent must persist when user did not tap Disconnect")
+        XCTAssertTrue(service2.canAutoConnect, "canAutoConnect must be true on relaunch when credentials and approved host key exist")
+
+        // 3. Trigger auto-connect on launch (start)
+        await service2.start()
+
+        // 4. Assert seamless auto-reconnect to .connected state
+        XCTAssertEqual(service2.connection, .connected)
+        XCTAssertFalse(service2.explicitlyDisconnected)
+        XCTAssertGreaterThan(commandCalls, callsAfterConnect, "Auto-connect must execute SSH connectSession")
+    }
+
+    @MainActor
+    func testExplicitDisconnectSuppressesAutoConnectImmediately() async {
+        let testHost = "192.168.10.2"
+        let customDefaults = UserDefaults(suiteName: "test.explicit.disconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExplicitDisconnectSampleHostKey0000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        _ = SSHSessionPool.pinPresented(host: testHost)
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            return SSHResult(code: 0, out: "installed\n", err: "")
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.commandRunner = runner
+
+        await service.connect(with: "pass123")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        // 1. User explicitly disconnects
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false immediately after disconnect()")
+        XCTAssertTrue(customDefaults.bool(forKey: "explicitlyDisconnected.\(testHost)"))
+
+        // 2. Cold relaunch must not auto-connect
+        let coldService = RouterService(defaults: customDefaults)
+        coldService.host = testHost
+        coldService.rememberPassword = true
+        coldService.commandRunner = runner
+
+        XCTAssertTrue(coldService.explicitlyDisconnected)
+        XCTAssertFalse(coldService.canAutoConnect)
+
+        let callsBeforeStart = commandCalls
+        await coldService.start()
+        XCTAssertEqual(coldService.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsBeforeStart, "start() must not attempt auto-connect when explicitlyDisconnected is true")
+    }
+
+    @MainActor
+    func testForegroundDidBecomeActiveReconnectsWhenCanAutoConnect() async {
+        let testHost = "192.168.10.3"
+        let customDefaults = UserDefaults(suiteName: "test.active.reconnect.\(UUID().uuidString)")!
+        defer {
+            customDefaults.removePersistentDomain(forName: customDefaults.description)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIActiveReconnectSampleHostKey000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        _ = SSHSessionPool.pinPresented(host: testHost)
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            return SSHResult(code: 0, out: "installed\n", err: "")
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.commandRunner = runner
+
+        await service.connect(with: "pass456")
+        XCTAssertEqual(service.connection, .connected)
+
+        // Simulate connection dropped (e.g. suspended in background) while canAutoConnect is true
+        service.connection = .disconnected
+        XCTAssertTrue(service.canAutoConnect)
+        XCTAssertFalse(service.explicitlyDisconnected)
+
+        let callsBeforeActive = commandCalls
+        await service.didBecomeActive()
+
+        // didBecomeActive should automatically re-establish connection
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertGreaterThan(commandCalls, callsBeforeActive)
+
+        // But when explicitly disconnected, didBecomeActive must NOT reconnect
+        service.disconnect()
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect)
+
+        let callsAfterDisconnect = commandCalls
+        await service.didBecomeActive()
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsAfterDisconnect)
+    }
+
+    @MainActor
     func testMergeHealthUpdatesRuReachable() async {
         let service = RouterService()
         var initial = RouterStatus()
@@ -2366,5 +2581,578 @@ final class SessionRegressionTests: XCTestCase {
         await held.finish(SSHResult(code: 0, out: "vendor_hook=0\n", err: ""))
         await pending.value
         XCTAssertTrue(service.deviceInfo.isEmpty)
+    }
+
+    @MainActor
+    func testInterfacePasswordKeychainStorage() {
+        let host1 = "192.168.1.1"
+        let host2 = "192.168.2.1"
+        let iface1 = "wan"
+        let iface2 = "wan6"
+
+        // Clean initial state
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface1))
+
+        // Save password
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan_1", host: host1, interface: iface1))
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface1), "secret_wan_1")
+
+        // Isolation across interfaces and hosts
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface2))
+        XCTAssertNil(Keychain.interfacePassword(host: host2, interface: iface1))
+
+        // Save password on different interface and host
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan_2", host: host2, interface: iface1))
+        XCTAssertTrue(Keychain.saveInterfacePassword("secret_wan6_1", host: host1, interface: iface2))
+        XCTAssertEqual(Keychain.interfacePassword(host: host2, interface: iface1), "secret_wan_2")
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface2), "secret_wan6_1")
+
+        // Overwrite password
+        XCTAssertTrue(Keychain.saveInterfacePassword("new_secret_wan_1", host: host1, interface: iface1))
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface1), "new_secret_wan_1")
+
+        // Remove password
+        Keychain.removeInterfacePassword(host: host1, interface: iface1)
+        XCTAssertNil(Keychain.interfacePassword(host: host1, interface: iface1))
+        // Others remain intact
+        XCTAssertEqual(Keychain.interfacePassword(host: host2, interface: iface1), "secret_wan_2")
+        XCTAssertEqual(Keychain.interfacePassword(host: host1, interface: iface2), "secret_wan6_1")
+
+        // RouterService wrappers
+        let service = RouterService()
+        service.host = host1
+        XCTAssertNil(service.interfacePassword(interface: iface1))
+        XCTAssertTrue(service.saveInterfacePassword("service_pw", interface: iface1))
+        XCTAssertEqual(service.interfacePassword(interface: iface1), "service_pw")
+        XCTAssertEqual(service.interfacePassword(iface1), "service_pw")
+        service.removeInterfacePassword(interface: iface1)
+        XCTAssertNil(service.interfacePassword(interface: iface1))
+        XCTAssertNil(service.interfacePassword(iface1))
+    }
+
+    @MainActor
+    func testInterfaceMutationsAndRefresh() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("mode=auto\nstate=wan\n")
+
+        let ifaceListJSON = """
+        [
+          {
+            "name": "wan",
+            "device": "eth0",
+            "isUp": true,
+            "proto": "pppoe",
+            "ipAddress": "198.51.100.2",
+            "protection": { "canDelete": false, "canDown": true, "isDefaultGateway": true }
+          },
+          {
+            "name": "lan",
+            "device": "br-lan",
+            "isUp": true,
+            "proto": "static",
+            "ipAddress": "192.168.1.1",
+            "protection": { "canDelete": false, "canDown": false, "isActiveSession": true }
+          }
+        ]
+        """
+
+        var executedCommands: [(command: String, stdin: String)] = []
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: ifaceListJSON, err: "")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Test loadInterfaces directly
+        await service.loadInterfaces()
+        XCTAssertEqual(service.status?.interfaces.count, 2)
+        XCTAssertEqual(service.status?.interfaces.first?.name, "wan")
+        XCTAssertEqual(service.status?.interfaces.first?.proto, "pppoe")
+        XCTAssertEqual(service.status?.interfaces.first?.ipAddress, "198.51.100.2")
+
+        // Test refresh() calls loadInterfaces()
+        service.status?.interfaces = []
+        await service.refresh()
+        XCTAssertEqual(service.status?.interfaces.count, 2)
+
+        // Test refresh() with failing iface-list preserves previously known interfaces as stale (Issue #6)
+        service.commandRunner = { host, command, stdin in
+            if command.contains("iface-list") {
+                return SSHResult(code: 1, out: "", err: "command failed")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.refresh()
+        XCTAssertEqual(service.status?.interfaces.count, 2, "Transient iface-list failure must not truncate known interfaces")
+        let staleLAN = service.status?.interfaces.first(where: { $0.name == "lan" })
+        XCTAssertNotNil(staleLAN)
+        XCTAssertTrue(staleLAN?.isStale == true, "lan must be preserved as stale")
+
+        // Restore runner
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: ifaceListJSON, err: "")
+            }
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Test ifaceUp (runtime one-shot operation: direct execution, no Safe Apply rollback banner)
+        executedCommands.removeAll()
+        let upResult = await service.ifaceUp("wan")
+        XCTAssertTrue(upResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-up wan") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot ifup must not arm Safe Apply or show rollback banner")
+
+        // Test ifaceDown (runtime one-shot operation: direct execution, no Safe Apply rollback banner)
+        executedCommands.removeAll()
+        let downResult = await service.ifaceDown("wan")
+        XCTAssertTrue(downResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-down wan") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot ifdown must not arm Safe Apply or show rollback banner")
+
+        // Test ifaceSet with password
+        executedCommands.removeAll()
+        let setResult = await service.ifaceSet("wan", params: [
+            "proto": "pppoe",
+            "username": "alice",
+            "password": "alice-pppoe-secret"
+        ])
+        XCTAssertTrue(setResult)
+        XCTAssertTrue(executedCommands.contains { entry in
+            entry.command.contains("iface-set wan") &&
+            entry.stdin.contains("password=alice-pppoe-secret") &&
+            entry.stdin.contains("proto=pppoe") &&
+            entry.stdin.contains("username=alice")
+        })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") && $0.command.contains("firewall") })
+        // Password saved in Keychain
+        XCTAssertEqual(service.interfacePassword(interface: "wan"), "alice-pppoe-secret")
+
+        // Test ifaceDelete
+        executedCommands.removeAll()
+        let deleteResult = await service.ifaceDelete("wan")
+        XCTAssertTrue(deleteResult)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-delete wan") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") && $0.command.contains("network") && $0.command.contains("firewall") })
+        // Password removed from Keychain on delete
+        XCTAssertNil(service.interfacePassword(interface: "wan"))
+    }
+
+    @MainActor
+    func testIfaceUpAndDownDoNotArmSafeApply() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [(command: String, stdin: String)] = []
+        service.commandRunner = { host, command, stdin in
+            let input = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            executedCommands.append((command, input))
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            return SSHResult(code: 0, out: "[]", err: "")
+        }
+
+        // 1. ifaceUp executes directly without arming Safe Apply
+        executedCommands.removeAll()
+        let upOk = await service.ifaceUp("awg0")
+        XCTAssertTrue(upOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-up awg0") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot iface-up must not set pendingConfirm or trigger Safe Apply banner")
+
+        // 2. ifaceDown executes directly without arming Safe Apply
+        executedCommands.removeAll()
+        let downOk = await service.ifaceDown("awg0")
+        XCTAssertTrue(downOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-down awg0") })
+        XCTAssertFalse(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertNil(service.pendingConfirm, "One-shot iface-down must not set pendingConfirm or trigger Safe Apply banner")
+
+        // 3. Persistent config change (ifaceSet) continues to arm Safe Apply
+        executedCommands.removeAll()
+        let setOk = await service.ifaceSet("wan", params: ["proto": "dhcp"])
+        XCTAssertTrue(setOk)
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("safe-arm") })
+        XCTAssertTrue(executedCommands.contains { $0.command.contains("iface-set wan") })
+        XCTAssertNotNil(service.pendingConfirm, "UCI config mutation must arm Safe Apply and set pendingConfirm")
+    }
+
+    @MainActor
+    func testLegacyModeMigrationStatusAndSettings() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Router health returns confirmed migrated_from
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\nforce=\nmigrated_from=awg0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.migratedFrom, "awg0")
+        XCTAssertEqual(service.status?.forcedMode, "")
+
+        // 2. Unmigrated router returning force=awg0 without migrated_from does not fabricate migratedFrom
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\nforce=awg0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.forcedMode, "awg0")
+        XCTAssertNil(service.status?.migratedFrom)
+
+        // 3. Router settings returns confirmed migrated_from
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("settings") {
+                return SSHResult(code: 0, out: "mode=auto\nmigrated_from=awg1\n", err: "")
+            }
+            if cmd.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=abc\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSettings(force: true)
+        XCTAssertEqual(service.settings?.migratedFrom, "awg1")
+        XCTAssertEqual(service.status?.migratedFrom, "awg1")
+    }
+
+    @MainActor
+    func testZapretCapabilityInService() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Health with zapret_installed=1
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=direct\ndefault_dev=wan\nzapret_installed=1\nzapret=0\nprobe_age=1\nprobe_mtime=1000\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.zapretInstalled, true)
+        XCTAssertEqual(service.status?.zapretCapability, .installed)
+        XCTAssertFalse(service.status?.zapretRunning ?? true)
+
+        // 2. Subsequent health without zapret_installed (partial answer) does not clear or assume false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") {
+                return SSHResult(code: 0, out: "hostname=openwrt\nstate=direct\ndefault_dev=wan\nzapret=1\nprobe_age=2\nprobe_mtime=1001\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.pollHealth()
+        XCTAssertEqual(service.status?.zapretInstalled, true) // Preserved!
+        XCTAssertEqual(service.status?.zapretCapability, .installed)
+        XCTAssertTrue(service.status?.zapretRunning ?? false)
+
+        // 3. Settings with zapret_installed=0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("settings") {
+                return SSHResult(code: 0, out: "mode=auto\nzapret_installed=0\n", err: "")
+            }
+            if cmd.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=abc\nzapret_installed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSettings(force: true)
+        XCTAssertEqual(service.settings?.zapretInstalled, false)
+        XCTAssertEqual(service.settings?.zapretCapability, .notInstalled)
+        XCTAssertEqual(service.status?.zapretInstalled, false)
+        XCTAssertEqual(service.status?.zapretCapability, .notInstalled)
+    }
+
+    @MainActor
+    func testSafeApplyConfirmWithMatchingAndStaleId() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            executedCommands.append(cmd)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let validID = UUID()
+        let staleID = UUID()
+        service.pendingConfirm = PendingChange(id: validID, titles: ["Смена Wi-Fi"], deadline: Date().addingTimeInterval(60))
+
+        // 1. Stale window action with mismatched ID must be rejected
+        await service.confirmPending(id: staleID)
+        XCTAssertFalse(executedCommands.contains { $0.contains("safe-confirm") }, "Stale window ID must not trigger safe-confirm")
+        XCTAssertEqual(service.pendingConfirm?.id, validID, "Pending change must remain untouched when stale ID is supplied")
+
+        // 2. Action with matching active pending ID must execute safe-confirm and clear pending change
+        executedCommands.removeAll()
+        await service.confirmPending(id: validID)
+        XCTAssertTrue(executedCommands.contains { $0.contains("safe-confirm") }, "Matching window ID must execute safe-confirm")
+        XCTAssertNil(service.pendingConfirm, "Pending change must be cleared after confirmed apply")
+    }
+
+    @MainActor
+    func testSafeApplyRevertWithMatchingAndStaleId() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var executedCommands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            executedCommands.append(cmd)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let validID = UUID()
+        let staleID = UUID()
+        service.pendingConfirm = PendingChange(id: validID, titles: ["Смена DHCP"], deadline: Date().addingTimeInterval(60))
+
+        // 1. Stale window action with mismatched ID must be rejected
+        await service.revertPending(id: staleID)
+        XCTAssertFalse(executedCommands.contains { $0.contains("safe-rollback") }, "Stale window ID must not trigger safe-rollback")
+        XCTAssertEqual(service.pendingConfirm?.id, validID, "Pending change must remain untouched when stale ID is supplied")
+
+        // 2. Action with matching active pending ID must execute safe-rollback and clear pending change
+        executedCommands.removeAll()
+        await service.revertPending(id: validID)
+        XCTAssertTrue(executedCommands.contains { $0.contains("safe-rollback") }, "Matching window ID must execute safe-rollback")
+        XCTAssertNil(service.pendingConfirm, "Pending change must be cleared after rollback")
+    }
+
+    @MainActor
+    func testCommandExecutionStatesAndDuplicateProtection() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        // 1. Initial state is idle
+        XCTAssertEqual(service.commandStage, .idle)
+        XCTAssertFalse(service.isBusy)
+
+        // 2. setCommandStage updates busy state and description
+        service.setCommandStage(.executing(description: "Обновляю маршруты…"))
+        XCTAssertEqual(service.commandStage, .executing(description: "Обновляю маршруты…"))
+        XCTAssertTrue(service.isBusy)
+        XCTAssertEqual(service.busyText, "Обновляю маршруты…")
+
+        // 3. Verification stage
+        service.setCommandStage(.verifying(description: "Проверяю отклик…"))
+        XCTAssertEqual(service.commandStage, .verifying(description: "Проверяю отклик…"))
+        XCTAssertTrue(service.isBusy)
+        XCTAssertEqual(service.busyText, "Проверяю отклик…")
+
+        // 4. Duplicate command triggers while busy are rejected
+        service.commandRunner = { _, cmd, _ in
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.setMode(.direct)
+        XCTAssertEqual(service.lastError, "уже выполняется другая команда")
+        XCTAssertEqual(service.commandStage, .error(description: "уже выполняется другая команда"))
+
+        // 5. Success stage
+        service.setCommandStage(.success(description: "Маршруты обновлены"))
+        XCTAssertEqual(service.commandStage, .success(description: "Маршруты обновлены"))
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.lastSuccess, "Маршруты обновлены")
+
+        // 6. Error stage
+        service.setCommandStage(.error(description: "Сбой связи"))
+        XCTAssertEqual(service.commandStage, .error(description: "Сбой связи"))
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.lastError, "Сбой связи")
+    }
+
+    func testPendingChangeParsePreservesExistingId() {
+        let raw1 = "armed=1\nremaining=80\ntitle=Wi-Fi 5 GHz\n"
+        let p1 = PendingChange.parse(raw1)
+        XCTAssertNotNil(p1)
+        guard let p1 else { return }
+        XCTAssertEqual(p1.titles, ["Wi-Fi 5 GHz"])
+
+        // Preserves ID when titles match
+        let raw2 = "armed=1\nremaining=70\ntitle=Wi-Fi 5 GHz\n"
+        let p2 = PendingChange.parse(raw2, existing: p1)
+        XCTAssertNotNil(p2)
+        XCTAssertEqual(p2?.id, p1.id, "Existing ID must be preserved across periodic syncs when titles match")
+
+        // Generates new ID when titles change
+        let raw3 = "armed=1\nremaining=90\ntitle=DHCP Pool\n"
+        let p3 = PendingChange.parse(raw3, existing: p1)
+        XCTAssertNotNil(p3)
+        XCTAssertNotEqual(p3?.id, p1.id, "New change with different titles must get a new ID")
+    }
+
+    // MARK: - Issue #8: Error Journal and Diagnostic Reports
+
+    func testErrorJournalAndReportSanitizesAllSecrets() {
+        let rawPrivateWGKey = "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY="
+        let rawHexKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let rawWiFiKey = "SuperSecretWiFiPassword99!"
+        let rawPPPoEPass = "SecretPPPoEUserPass!"
+        let rawToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+        let knownSecretPass = "knownVerySecretAdminPassword"
+
+        // 1. ErrorJournalEvent sanitization
+        let msg = "Failed on iface-set: password=\(rawPPPoEPass) and psk=\(rawWiFiKey), PrivateKey = \(rawPrivateWGKey), hex: \(rawHexKey), Bearer \(rawToken)"
+        let context = [
+            "config": "option password '\(knownSecretPass)'",
+            "key": rawPrivateWGKey
+        ]
+
+        let event = ErrorJournalEvent(
+            category: .interfaces,
+            functionName: "iface-set with password=\(rawPPPoEPass)",
+            operationStage: "mutation",
+            outcome: .confirmedFailure,
+            errorMessage: msg,
+            diagnosticContext: context,
+            knownSecrets: [knownSecretPass]
+        )
+
+        // Verify ErrorJournalEvent sanitized fields
+        XCTAssertFalse(event.errorMessage.contains(rawPPPoEPass), "PPPoE password must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawWiFiKey), "Wi-Fi password must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawPrivateWGKey), "WireGuard private key must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawHexKey), "Hex key must be stripped")
+        XCTAssertFalse(event.errorMessage.contains(rawToken), "Bearer token must be stripped")
+        XCTAssertFalse(event.functionName.contains(rawPPPoEPass), "Function name must be sanitized")
+        XCTAssertFalse(event.diagnosticContext["config"]?.contains(knownSecretPass) ?? true, "Known secret must be stripped from context")
+        XCTAssertFalse(event.diagnosticContext["key"]?.contains(rawPrivateWGKey) ?? true, "Key must be stripped from context")
+
+        // 2. DiagnosticReport export text sanitization
+        let report = DiagnosticReport(
+            appVersion: "1.0",
+            appBuild: "100",
+            osVersion: "macOS 14.0",
+            routerHost: "192.168.1.1",
+            routerModel: "GL-MT3000",
+            routerFirmware: "OpenWrt 23.05",
+            connectionState: "connected",
+            targetError: event,
+            recentErrors: [event],
+            sanitizedCmdlogSnippet: "cmd=iface-set | args=password=\(rawPPPoEPass) key=\(rawPrivateWGKey)",
+            sanitizedActivitySnippet: "Saved Wi-Fi key: \(rawWiFiKey)",
+            knownSecrets: [knownSecretPass, rawWiFiKey, rawPPPoEPass, rawPrivateWGKey]
+        )
+
+        let exported = report.exportableText
+        XCTAssertFalse(exported.contains(rawPPPoEPass), "Exported report must not contain PPPoE password")
+        XCTAssertFalse(exported.contains(rawWiFiKey), "Exported report must not contain Wi-Fi key")
+        XCTAssertFalse(exported.contains(rawPrivateWGKey), "Exported report must not contain private key")
+        XCTAssertFalse(exported.contains(rawHexKey), "Exported report must not contain hex key")
+        XCTAssertFalse(exported.contains(rawToken), "Exported report must not contain bearer token")
+        XCTAssertFalse(exported.contains(knownSecretPass), "Exported report must not contain admin password")
+        XCTAssertTrue(exported.contains("=== RouterPilot Diagnostic Report ==="), "Report must have standard header")
+        XCTAssertTrue(exported.contains("GL-MT3000"), "Report must include router model")
+    }
+
+    @MainActor
+    func testUserActionFailureFlowDismissDoesNotRetry() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+
+        var commandCount = 0
+        service.commandRunner = { _, cmd, _ in
+            commandCount += 1
+            if cmd.contains("set-mode") {
+                return SSHResult(code: 1, out: "", err: "Connection timed out")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // 1. Action failure occurs
+        await service.setMode(.direct)
+        XCTAssertFalse(service.isBusy, "Busy state must be cleared immediately upon failure (control returned)")
+        XCTAssertNotNil(service.pendingActionFailure, "Pending action failure alert must be presented")
+        XCTAssertEqual(service.errorJournal.count, 1, "Error event must be recorded in errorJournal")
+        XCTAssertEqual(service.errorJournal.first?.outcome, .timeout, "Timed out error must map to .timeout outcome")
+
+        let countAtFailure = commandCount
+        XCTAssertGreaterThan(countAtFailure, 0)
+
+        // 2. User presses 'Отмена': prompt dismissed without repeating commands
+        service.dismissPendingFailure()
+        XCTAssertNil(service.pendingActionFailure, "Dismissing failure must clear pendingActionFailure")
+        XCTAssertEqual(commandCount, countAtFailure, "Dismissing failure ('Отмена') must not retry or execute additional commands")
+    }
+
+    @MainActor
+    func testDiagnosticReportGenerationWhenOffline() {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .disconnected
+        service.status = nil
+        service.settings = nil
+
+        // Record offline error event
+        _ = service.recordError(
+            category: .ssh,
+            functionName: "connect",
+            operationStage: "ssh_handshake",
+            outcome: .confirmedFailure,
+            errorMessage: "No route to host (192.168.1.1)",
+            diagnosticContext: ["attempt": "1"]
+        )
+
+        // Generate report while router is completely offline
+        let report = service.generateDiagnosticReport()
+        XCTAssertEqual(report.routerModel, "Недоступно (офлайн)")
+        XCTAssertEqual(report.routerFirmware, "Недоступно (офлайн)")
+        XCTAssertTrue(report.connectionState.contains("Отключён"), "Connection state must reflect disconnected")
+        XCTAssertEqual(report.recentErrors.count, 1)
+
+        let exported = report.exportableText
+        XCTAssertTrue(exported.contains("=== RouterPilot Diagnostic Report ==="))
+        XCTAssertTrue(exported.contains("Router Address: 192.168.1.1"))
+        XCTAssertTrue(exported.contains("Router Model: Недоступно (офлайн)"))
+        XCTAssertTrue(exported.contains("No route to host"))
+        XCTAssertTrue(exported.contains("=== End of Report ==="))
+    }
+
+    @MainActor
+    func testRouterSwitchClearsDeviceRates() {
+        let service = RouterService()
+        let d = LANDevice(ip: "192.168.1.20", mac: "aa:bb:cc:dd:ee:20", bypass: false, blocked: false, online: true)
+        service.devices = [d]
+
+        let now = Date()
+        service.deviceRates["192.168.1.20"] = DeviceRate(mac: "aa:bb:cc:dd:ee:20", ip: "192.168.1.20", rxRate: 5000, txRate: 1000, timestamp: now)
+        service.deviceRateHistory["192.168.1.20"] = [DeviceRatePoint(timestamp: now, rxRate: 5000, txRate: 1000)]
+
+        XCTAssertNotNil(service.rate(for: d))
+        XCTAssertFalse(service.rateHistory(for: d).isEmpty)
+
+        // Switching routers / clearing data
+        service.disconnect()
+
+        XCTAssertNil(service.rate(for: d))
+        XCTAssertTrue(service.rateHistory(for: d).isEmpty)
     }
 }

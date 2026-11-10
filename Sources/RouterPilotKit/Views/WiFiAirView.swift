@@ -15,7 +15,7 @@ struct ChannelLoadCard: View {
     private var radio: WiFiAir.Radio? { service.air?.radios.first { $0.id == id } }
 
     var body: some View {
-        Card(title: "Загрузка каналов", trailing: trailing) {
+        Card(title: "ЗАГРУЗКА КАНАЛОВ", trailing: trailing) {
             if let r = radio, r.channel > 0 {
                 content(r)
             } else if service.air == nil || measuring {
@@ -43,28 +43,49 @@ struct ChannelLoadCard: View {
     private func content(_ r: WiFiAir.Radio) -> some View {
         let rec = r.recommendation()
         let bars = r.chart()
-        let best = rec?.isCurrent == true
 
-        chart(bars, best: best)
+        chart(bars)
         if let s = selected, let bar = bars.first(where: { String($0.channel) == s }) {
             Text(Self.describe(bar)).font(.caption).foregroundStyle(.secondary)
         } else {
-            legend(r, bars: bars, rec: rec, best: best)
+            legend(r, bars: bars, rec: rec)
         }
 
-        if let rec {
+        if let rec, rec.isCurrent {
             Label {
                 Text(rec.reason).fixedSize(horizontal: false, vertical: true)
             } icon: {
-                Image(systemName: rec.isCurrent ? "checkmark.circle.fill" : "arrow.right.circle.fill")
+                Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             }
             .font(.callout)
         }
 
-        ViewThatFits(in: .horizontal) {
-            HStack { actions(r, rec: rec) }
-            VStack(alignment: .leading, spacing: 8) { actions(r, rec: rec) }
+        VStack(spacing: 10) {
+            if let rec, !rec.isCurrent {
+                Button {
+                    askMove = true
+                } label: {
+                    Text("Перейти на канал \(rec.channel)")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .buttonBorderShape(.roundedRectangle(radius: 14))
+                .accessibilityIdentifier("wifi.air.move")
+            }
+
+            HStack {
+                if !r.scanned {
+                    Button("Сканировать все каналы…") { askScan = true }
+                        .accessibilityIdentifier("wifi.air.scan")
+                }
+                Spacer()
+                Button("Обновить") { Task { await measure() } }
+                    .accessibilityIdentifier("wifi.air.refresh")
+            }
+            .font(.callout)
         }
         .disabled(service.isBusy || measuring)
         .confirmationDialog("Перейти на канал \(rec?.channel ?? 0)?", isPresented: $askMove, titleVisibility: .visible) {
@@ -94,19 +115,12 @@ struct ChannelLoadCard: View {
 
     // MARK: Chart
 
-    private func chart(_ bars: [WiFiAir.Radio.ChannelLoad], best: Bool) -> some View {
+    private func chart(_ bars: [WiFiAir.Radio.ChannelLoad]) -> some View {
         let labelled = Set(bars.indices.filter { bars.count <= 14 || $0 % 4 == 0 }.map { String(bars[$0].channel) })
         return Chart(bars) { bar in
-            // A free channel has no bar to colour, so its whole column is tinted.
-            if bar.isRecommended || (best && bar.isCurrent) {
-                RectangleMark(x: .value("Канал", String(bar.channel)), yStart: .value("", 0), yEnd: .value("", 100))
-                    .foregroundStyle(Color.green.opacity(0.15))
-                    .cornerRadius(3)
-                    .accessibilityHidden(true)
-            }
-            BarMark(x: .value("Канал", String(bar.channel)), y: .value("Загрузка", max(bar.score, 3)))
-                .foregroundStyle(color(bar, best: best))
-                .cornerRadius(3)
+            BarMark(x: .value("Канал", String(bar.channel)), y: .value("Загрузка", max(bar.score, 6)))
+                .foregroundStyle(color(bar))
+                .clipShape(.rect(cornerRadius: 4))
                 .opacity(selected == nil || selected == String(bar.channel) ? 1 : 0.45)
                 .accessibilityLabel("Канал \(bar.channel)")
                 .accessibilityValue(Self.describe(bar))
@@ -133,24 +147,21 @@ struct ChannelLoadCard: View {
         .accessibilityIdentifier("wifi.air.chart")
     }
 
-    private func color(_ bar: WiFiAir.Radio.ChannelLoad, best: Bool) -> Color {
+    private func color(_ bar: WiFiAir.Radio.ChannelLoad) -> Color {
         if !bar.allowed { return Color.secondary.opacity(0.15) }
-        if bar.isRecommended || (best && bar.isCurrent) { return .green }
         if bar.isCurrent { return .accentColor }
-        if bar.score >= 60 { return .orange }
-        if bar.score >= 30 { return .yellow }
-        return Color.secondary.opacity(0.4)
+        if bar.isRecommended { return .green }
+        if bar.score > 0 || bar.networks > 0 { return .orange }
+        return Color.secondary.opacity(0.3)
     }
 
-    private func legend(_ r: WiFiAir.Radio, bars: [WiFiAir.Radio.ChannelLoad], rec: WiFiAir.Radio.Recommendation?, best: Bool) -> some View {
+    private func legend(_ r: WiFiAir.Radio, bars: [WiFiAir.Radio.ChannelLoad], rec: WiFiAir.Radio.Recommendation?) -> some View {
         FlowRow(spacing: 12) {
-            if best {
-                dot(.green, "Сейчас \(r.channel), \(rec?.measured == true ? "лучший" : "менять незачем")")
-            } else {
-                dot(.accentColor, "Сейчас \(r.channel)")
-                if let rec { dot(.green, "Свободнее \(rec.channel)") }
+            dot(.accentColor, "Сейчас \(r.channel)")
+            if let rec, !rec.isCurrent {
+                dot(.green, "Свободнее \(rec.channel)")
             }
-            if bars.contains(where: { !$0.isCurrent && !$0.isRecommended && $0.allowed && $0.score >= 30 }) {
+            if bars.contains(where: { !$0.isCurrent && !$0.isRecommended && $0.allowed && ($0.score > 0 || $0.networks > 0) }) {
                 dot(.orange, "Заняты соседями")
             }
         }
@@ -159,27 +170,12 @@ struct ChannelLoadCard: View {
     }
 
     private func dot(_ c: Color, _ text: String) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             Circle().fill(c).frame(width: 8, height: 8)
             Text(text)
         }
     }
 
-    @ViewBuilder
-    private func actions(_ r: WiFiAir.Radio, rec: WiFiAir.Radio.Recommendation?) -> some View {
-        if let rec, !rec.isCurrent {
-            Button("Перейти на канал \(rec.channel)…") { askMove = true }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .accessibilityIdentifier("wifi.air.move")
-        }
-        if !r.scanned {
-            Button("Сканировать все каналы…") { askScan = true }
-                .accessibilityIdentifier("wifi.air.scan")
-        }
-        Button("Обновить") { Task { await measure() } }
-            .accessibilityIdentifier("wifi.air.refresh")
-    }
 
     private func moveNote(_ r: WiFiAir.Radio, rec: WiFiAir.Radio.Recommendation?) -> String {
         var s = "Wi‑Fi \(r.bandTitle) перейдёт на канал \(rec?.channel ?? 0)"

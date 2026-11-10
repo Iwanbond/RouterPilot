@@ -53,6 +53,7 @@ struct DesktopDevices: View {
     @AppStorage("devicesSource") private var sourceRaw = "all"
     @State private var selection: String?
     @State private var filter = ""
+    @State private var cachedShown: [LANDevice] = []
 
     private var source: DeviceSource { DeviceSource(raw: sourceRaw) }
     private var radios: [WiFiRadio] { service.settings?.radios ?? [] }
@@ -82,7 +83,13 @@ struct DesktopDevices: View {
             await service.loadSplit()
             await service.loadLimits()
         }
-        .onChange(of: sourceRaw) { _, _ in filter = "" }
+        .onAppear { updateCachedShown() }
+        .onChange(of: service.devices) { _, _ in updateCachedShown() }
+        .onChange(of: filter) { _, _ in updateCachedShown() }
+        .onChange(of: sourceRaw) { _, _ in
+            filter = ""
+            updateCachedShown()
+        }
     }
 
     private var hairline: some View {
@@ -148,12 +155,23 @@ struct DesktopDevices: View {
     // MARK: Device list
 
     private var shown: [LANDevice] {
+        if cachedShown.isEmpty && !service.devices.isEmpty && filter.isEmpty {
+            return computeShown()
+        }
+        return cachedShown
+    }
+
+    private func computeShown() -> [LANDevice] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         let list = service.devices.filter { d in
             source.contains(d, radios: radios)
                 && (q.isEmpty || d.displayName.lowercased().contains(q) || d.ip.contains(q) || d.mac.lowercased().contains(q))
         }
         return Self.byName(list)
+    }
+
+    private func updateCachedShown() {
+        cachedShown = computeShown()
     }
 
     private var deviceList: some View {
@@ -318,6 +336,17 @@ struct DesktopDevices: View {
                 }
             }
             Spacer(minLength: 6)
+            if let rate = service.rate(for: d), d.online {
+                if rate.hasActiveTraffic {
+                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if rate.isZeroTraffic {
+                    Text("0 Б/с")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
             if !d.staticName.isEmpty {
                 Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
             }
@@ -404,6 +433,7 @@ struct DesktopDeviceDetail: View {
                 header
                 nameCard
                 connectionCard
+                trafficCard
                 internetCard
                 if !d.mac.isEmpty { limitsCard }
                 if !d.online { forgetCard }
@@ -569,6 +599,12 @@ struct DesktopDeviceDetail: View {
                 Text("Время подключения для кабеля роутер не записывает.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var trafficCard: some View {
+        Card(title: "Трафик") {
+            DeviceTrafficView(device: d)
         }
     }
 

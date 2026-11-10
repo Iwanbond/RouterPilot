@@ -4,26 +4,50 @@ struct JournalView: View {
     @Environment(RouterService.self) private var service
     @State private var tab = 0
     @State private var loaded = false
+    @State private var selectedReport: DiagnosticReport?
+    @State private var showReportSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Picker("", selection: $tab) {
-                    Text("Сторож на роутере").tag(0)
-                    Text("Команды приложения").tag(1)
+                    Text("Ошибки").tag(0)
+                    Text("Команды на роутере").tag(1)
+                    Text("Команды приложения").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(maxWidth: 360)
+                .frame(maxWidth: 420)
+
                 Spacer(minLength: 8)
+
+                Button {
+                    selectedReport = service.generateDiagnosticReport()
+                    showReportSheet = true
+                } label: {
+                    Label("Создать отчёт", systemImage: "doc.text.magnifyingglass")
+                }
+                .labelStyle(AdaptiveLabelStyle())
+                .buttonStyle(.borderedProminent)
+
                 if tab == 0 {
                     Button {
-                        Task { await service.restartWatchdog() }
+                        service.clearErrorJournal()
                     } label: {
-                        Label("Перезапустить сторож", systemImage: "arrow.triangle.2.circlepath")
+                        Label("Очистить", systemImage: "trash")
                     }
                     .labelStyle(AdaptiveLabelStyle())
-                    .disabled(service.connection != .connected || service.isBusy)
+                    .disabled(service.errorJournal.isEmpty)
+                } else if tab == 1 {
+                    Button {
+                        Task {
+                            await service.clearJournal()
+                        }
+                    } label: {
+                        Label("Очистить", systemImage: "trash")
+                    }
+                    .labelStyle(AdaptiveLabelStyle())
+                    .disabled(service.connection != .connected || service.isBusy || service.journal.isEmpty)
                 } else {
                     Button {
                         service.activity.removeAll()
@@ -36,7 +60,13 @@ struct JournalView: View {
             }
             .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
 
-            if tab == 0 { watchdogJournal } else { activityLog }
+            if tab == 0 {
+                errorJournalView
+            } else if tab == 1 {
+                cmdlogJournal
+            } else {
+                activityLog
+            }
         }
         .task {
             if service.connection == .connected {
@@ -47,30 +77,106 @@ struct JournalView: View {
         .onChange(of: service.connection) { _, new in
             if new == .connected, !loaded { Task { await service.loadJournal(); loaded = true } }
         }
+        .sheet(isPresented: $showReportSheet) {
+            if let report = selectedReport {
+                DiagnosticReportSheet(report: report)
+            }
+        }
     }
 
-    #if os(iOS)
-    private static let systemPlace = "Роутер → Система"
-    #else
-    private static let systemPlace = "Система"
-    #endif
+    // MARK: Error Journal
 
-    // MARK: Watchdog journal (from the router)
-
-    private var watchdogJournal: some View {
+    private var errorJournalView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Журнал программы-сторожа на роутере (не режим «Автоматически»). Время по часам роутера (пояс — в «\(Self.systemPlace)»). Переключения туннелей пишутся сразу, «heartbeat» раз в 15 минут.")
+            Text("Журнал зафиксированных ошибок операций. Все пароли, токены и приватные ключи автоматически замаскированы.")
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+
+            if service.errorJournal.isEmpty {
+                ContentUnavailableView("Ошибок не зафиксировано", systemImage: "checkmark.shield", description: Text("Все операции роутера завершились успешно"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(service.errorJournal) { err in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(err.category.rawValue)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Color.orange.opacity(0.15), in: Capsule())
+                                    Text(err.outcome.localizedDescription)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(err.iso8601Timestamp)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(err.functionName)
+                                    .font(.headline)
+                                Text(err.errorMessage)
+                                    .font(.callout)
+                                    .foregroundStyle(.red)
+                                    .textSelection(.enabled)
+
+                                if !err.diagnosticContext.isEmpty {
+                                    HStack(spacing: 8) {
+                                        ForEach(err.diagnosticContext.keys.sorted(), id: \.self) { k in
+                                            Text("\(k): \(err.diagnosticContext[k] ?? "")")
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+
+                                HStack {
+                                    Spacer()
+                                    Button {
+                                        selectedReport = service.generateDiagnosticReport(for: err)
+                                        showReportSheet = true
+                                    } label: {
+                                        Label("Создать отчёт по ошибке", systemImage: "doc.text")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(12)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
+                }
+            }
+        }
+    }
+
+    // MARK: Router command log (from the router)
+
+    private struct LogEntry: Identifiable {
+        let id: Int
+        let text: String
+    }
+
+    private var entries: [LogEntry] {
+        lines.enumerated().map { LogEntry(id: $0.offset, text: $0.element) }
+    }
+
+    private var cmdlogJournal: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Журнал выполненных команд на роутере (/tmp/pilot-cmdlog). Секретные параметры замаскированы.")
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            Text(line)
+                        ForEach(entries) { entry in
+                            Text(entry.text)
                                 .font(.system(.callout, design: .monospaced))
-                                .foregroundStyle(color(for: line))
+                                .foregroundStyle(color(for: entry.text))
                                 .textSelection(.enabled)
-                                .id(i)
+                                .id(entry.id)
                         }
                     }
                     .padding(.horizontal, 20).padding(.bottom, 20)
@@ -92,10 +198,9 @@ struct JournalView: View {
     }
 
     private func color(for line: String) -> Color {
-        if line.contains("switched to wan") || line.contains("both tunnels down") { return .red }
-        if line.contains("switched to awg1") || line.contains("lost Russian") || line.contains("manual mode") { return .orange }
-        if line.contains("switched to awg0") || line.contains("reach Russian resources again") { return .green }
-        if line.contains("heartbeat") { return .secondary }
+        if line.contains("failed") || line.contains("error") { return .red }
+        if line.contains("warning") { return .orange }
+        if line.contains("ok") { return .green }
         return .primary
     }
 

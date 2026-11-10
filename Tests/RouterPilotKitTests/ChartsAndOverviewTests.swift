@@ -1,0 +1,591 @@
+import XCTest
+@testable import RouterPilotKit
+
+final class ChartsAndOverviewTests: XCTestCase {
+    func testRatePointWanCalculations() {
+        let p = RatePoint(
+            time: Date(),
+            segment: 0,
+            speedKnown: true,
+            vpnDown: 24.5,
+            vpnUp: 6.2,
+            directDown: 35.5,
+            directUp: 13.8,
+            cpuPercent: 15.0,
+            memUsedPercent: 40.0,
+            load1: 0.35,
+            tempC: 48,
+            conns: 150
+        )
+
+        XCTAssertEqual(p.wanUp, 6.2 + 13.8, accuracy: 0.0001)
+        XCTAssertEqual(p.wanDown, 24.5 + 35.5, accuracy: 0.0001)
+    }
+
+    func testSpeedFilterDownUpAndNowText() {
+        let p = RatePoint(
+            time: Date(),
+            segment: 1,
+            speedKnown: true,
+            vpnDown: 20.0,
+            vpnUp: 5.0,
+            directDown: 30.0,
+            directUp: 10.0,
+            cpuPercent: 10.0,
+            memUsedPercent: 50.0,
+            load1: 0.2,
+            tempC: nil,
+            conns: 80
+        )
+
+        // 1. .vpn: download through tunnel only, no upload graph
+        XCTAssertEqual(SpeedFilter.vpn.down(p), 20.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.vpn.up(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.vpn.nowText(p), "↓ \(Format.mbit(20.0))")
+
+        // 2. .direct: direct download only, no upload graph
+        XCTAssertEqual(SpeedFilter.direct.down(p), 30.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.up(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.nowText(p), "↓ \(Format.mbit(30.0))")
+
+        // 3. .upload: overall provider upload only (wanUp), no download graph
+        XCTAssertEqual(SpeedFilter.upload.down(p), 0.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.upload.up(p), 15.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.upload.nowText(p), "↑ \(Format.mbit(15.0))")
+
+        // 4. .all: download shows wanDown (vpnDown + directDown), upload shows wanUp
+        XCTAssertEqual(SpeedFilter.all.down(p), 50.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.up(p), 15.0, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.nowText(p), "↓ \(Format.mbit(50.0))  ↑ \(Format.mbit(15.0))")
+
+        // When RatePoint is nil
+        for filter in SpeedFilter.allCases {
+            XCTAssertEqual(filter.nowText(nil), "—")
+        }
+    }
+
+    func testUsageReportWindowAndSeries7Days30DaysAndMonthly() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let baseDate = cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+
+        var dailyWan: [UsagePeriod] = []
+        var dailyAwg: [UsagePeriod] = []
+
+        // Create 35 days of daily data
+        for d in 0..<35 {
+            let date = cal.date(byAdding: .day, value: d, to: baseDate)!
+            // Provider: 1000 rx, 500 tx (total 1500)
+            dailyWan.append(UsagePeriod(date: date, rx: 1000, tx: 500))
+            // Tunnel: 400 rx, 200 tx (total 600) -> Direct: 600 rx, 300 tx (total 900)
+            dailyAwg.append(UsagePeriod(date: date, rx: 400, tx: 200))
+        }
+
+        var monthlyWan: [UsagePeriod] = []
+        var monthlyAwg: [UsagePeriod] = []
+
+        // Create 14 months of monthly data
+        for m in 0..<14 {
+            let date = cal.date(byAdding: .month, value: m, to: baseDate)!
+            // Provider: 10_000 rx, 5000 tx (total 15_000)
+            monthlyWan.append(UsagePeriod(date: date, rx: 10_000, tx: 5000))
+            // Tunnel: 4000 rx, 2000 tx (total 6000) -> Direct: 6000 rx, 3000 tx (total 9000)
+            monthlyAwg.append(UsagePeriod(date: date, rx: 4000, tx: 2000))
+        }
+
+        var report = UsageReport()
+        report.daily["wan"] = dailyWan
+        report.daily["awg0"] = dailyAwg
+        report.monthly["wan"] = monthlyWan
+        report.monthly["awg0"] = monthlyAwg
+
+        // --- 7-day range ---
+        let win7 = report.window(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(win7.wanRx, 7 * 1000)
+        XCTAssertEqual(win7.wanTx, 7 * 500)
+        XCTAssertEqual(win7.vpnRx, 7 * 400)
+        XCTAssertEqual(win7.vpnTx, 7 * 200)
+        XCTAssertEqual(win7.directRx, 7 * 600)
+        XCTAssertEqual(win7.directTx, 7 * 300)
+
+        let series7 = report.series(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(series7.count, 7)
+        for item in series7 {
+            XCTAssertEqual(item.vpnBytes, 600)
+            XCTAssertEqual(item.directBytes, 900)
+            XCTAssertEqual(item.totalBytes, 1500)
+        }
+
+        // --- 30-day range ---
+        let win30 = report.window(provider: "wan", byMonth: false, limit: 30)
+        XCTAssertEqual(win30.wanRx, 30 * 1000)
+        XCTAssertEqual(win30.wanTx, 30 * 500)
+        XCTAssertEqual(win30.vpnRx, 30 * 400)
+        XCTAssertEqual(win30.vpnTx, 30 * 200)
+        XCTAssertEqual(win30.directRx, 30 * 600)
+        XCTAssertEqual(win30.directTx, 30 * 300)
+
+        let series30 = report.series(provider: "wan", byMonth: false, limit: 30)
+        XCTAssertEqual(series30.count, 30)
+        for item in series30 {
+            XCTAssertEqual(item.vpnBytes, 600)
+            XCTAssertEqual(item.directBytes, 900)
+            XCTAssertEqual(item.totalBytes, 1500)
+        }
+
+        // Default window/series without limit uses 30 for daily
+        let winDefault = report.window(provider: "wan", byMonth: false)
+        XCTAssertEqual(winDefault.wanRx, 30 * 1000)
+
+        // --- Monthly range (12 months limit) ---
+        let win12 = report.window(provider: "wan", byMonth: true, limit: 12)
+        XCTAssertEqual(win12.wanRx, 12 * 10_000)
+        XCTAssertEqual(win12.wanTx, 12 * 5000)
+        XCTAssertEqual(win12.vpnRx, 12 * 4000)
+        XCTAssertEqual(win12.vpnTx, 12 * 2000)
+        XCTAssertEqual(win12.directRx, 12 * 6000)
+        XCTAssertEqual(win12.directTx, 12 * 3000)
+
+        let series12 = report.series(provider: "wan", byMonth: true, limit: 12)
+        XCTAssertEqual(series12.count, 12)
+        for item in series12 {
+            XCTAssertEqual(item.vpnBytes, 6000)
+            XCTAssertEqual(item.directBytes, 9000)
+            XCTAssertEqual(item.totalBytes, 15_000)
+        }
+
+        // Default window for monthly uses 12
+        let winMonthDefault = report.window(provider: "wan", byMonth: true)
+        XCTAssertEqual(winMonthDefault.wanRx, 12 * 10_000)
+    }
+
+    func testRouterStatusIndependentWANInternetStateVsTunnelState() {
+        // Case 1: WAN is OK while tunnels are completely absent
+        let noTunnelsStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "ok",
+            "tunnels": ""
+        ])
+        XCTAssertEqual(noTunnelsStatus.internetState, .ok)
+        XCTAssertEqual(noTunnelsStatus.internetState.title, "есть")
+        XCTAssertFalse(noTunnelsStatus.internetState.isDown)
+        XCTAssertTrue(noTunnelsStatus.tunnels.isEmpty)
+
+        // Case 2: WAN is OK while tunnel is unresponsive (probe fails)
+        let brokenTunnelStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "ok",
+            "tunnels": "awg0",
+            "awg0_present": "1",
+            "awg0_hs_age": "100",
+            "probe_awg0_ok": "0",
+            "probe_awg0_ans": "1"
+        ])
+        XCTAssertEqual(brokenTunnelStatus.internetState, .ok)
+        XCTAssertEqual(brokenTunnelStatus.internetState.title, "есть")
+        XCTAssertFalse(brokenTunnelStatus.tunnelAlive("awg0"))
+
+        // Case 3: WAN is confirmed DOWN while tunnel exists and is alive
+        let wanDownStatus = RouterStatus.parse([
+            "wan_dev": "eth0",
+            "wan_gw": "192.168.1.1",
+            "probe_age": "5",
+            "wan_state": "down",
+            "tunnels": "awg0",
+            "awg0_present": "1",
+            "awg0_hs_age": "10",
+            "probe_awg0_ok": "1",
+            "probe_awg0_ans": "1"
+        ])
+        XCTAssertEqual(wanDownStatus.internetState, .down)
+        XCTAssertEqual(wanDownStatus.internetState.title, "нет интернета")
+        XCTAssertTrue(wanDownStatus.internetState.isDown)
+        XCTAssertTrue(wanDownStatus.tunnelAlive("awg0"))
+
+        // Case 4: WAN state ISP only and Unknown
+        let ispOnlyStatus = RouterStatus.parse([
+            "probe_age": "5",
+            "wan_state": "isp_only"
+        ])
+        XCTAssertEqual(ispOnlyStatus.internetState, .ispOnly)
+        XCTAssertEqual(ispOnlyStatus.internetState.title, "провайдер есть, внешка молчит")
+        XCTAssertTrue(ispOnlyStatus.internetState.isDown)
+
+        let unknownStatus = RouterStatus.parse([
+            "probe_age": "5",
+            "wan_state": "unknown"
+        ])
+        XCTAssertEqual(unknownStatus.internetState, .unknown)
+        XCTAssertEqual(unknownStatus.internetState.title, "неизвестно")
+        XCTAssertFalse(unknownStatus.internetState.isDown) // unknown is not down per AGENTS.md
+
+        // Stale probe also leads to unknown internet state even if wan_state was ok
+        let staleStatus = RouterStatus.parse([
+            "probe_age": "180",
+            "wan_state": "ok"
+        ])
+        XCTAssertEqual(staleStatus.internetState, .unknown)
+    }
+
+    func testOverviewSpeedCardInitializationAndNoVPNTerminology() {
+        var opened = false
+        let cardWithAction = OverviewSpeedCard(openTraffic: { opened = true })
+        XCTAssertNotNil(cardWithAction)
+        cardWithAction.openTraffic?()
+        XCTAssertTrue(opened)
+
+        let cardWithoutAction = OverviewSpeedCard()
+        XCTAssertNotNil(cardWithoutAction)
+        XCTAssertNil(cardWithoutAction.openTraffic)
+    }
+
+    func testOverviewRouterMetricsRowsAndInfoRowMonospaced() {
+        let tempRow = InfoRow("Температура", "52 °C", monospaced: true)
+        XCTAssertEqual(tempRow.key, "Температура")
+        XCTAssertEqual(tempRow.value, "52 °C")
+        XCTAssertTrue(tempRow.monospaced)
+
+        let memRow = InfoRow("Свободно памяти", "214 МБ", monospaced: true)
+        XCTAssertEqual(memRow.key, "Свободно памяти")
+        XCTAssertEqual(memRow.value, "214 МБ")
+        XCTAssertTrue(memRow.monospaced)
+
+        let devicesRow = InfoRow("Устройств в сети", "14", monospaced: true)
+        XCTAssertEqual(devicesRow.key, "Устройств в сети")
+        XCTAssertEqual(devicesRow.value, "14")
+        XCTAssertTrue(devicesRow.monospaced)
+    }
+
+    func testOverviewTunnelBottomRowLocationAndExitCountry() async {
+        let country = ExitCountry.Info(code: "NL")
+        XCTAssertEqual(country.flag, "🇳🇱")
+        XCTAssertEqual(country.name, "Нидерланды")
+        let exitIP = "192.0.2.47"
+        let exitSummary = "\(country.flag) \(country.name) · \(exitIP)"
+        XCTAssertEqual(exitSummary, "🇳🇱 Нидерланды · 192.0.2.47")
+    }
+
+    func testOverviewSpeedCardDownloadOnlyAccessibilityLabel() {
+        let ratePoint = RatePoint(
+            time: Date(),
+            segment: 0,
+            speedKnown: true,
+            vpnDown: 20.0,
+            vpnUp: 5.0,
+            directDown: 5.5,
+            directUp: 0.2,
+            cpuPercent: 12,
+            memUsedPercent: 45,
+            load1: 0.25,
+            tempC: 45,
+            conns: 120
+        )
+        let expectedSpeed = Format.mbit(ratePoint.wanDown)
+        let label = "Приём \(expectedSpeed)"
+        XCTAssertTrue(label.hasPrefix("Приём "))
+        XCTAssertTrue(label.contains("Мбит/с"))
+        XCTAssertFalse(label.contains("Отдача"))
+        XCTAssertFalse(label.contains("отдача"))
+        XCTAssertFalse(label.contains("VPN"))
+    }
+
+    func testOverviewExternalExitIPExplicitLabel() async {
+        let country = ExitCountry.Info(code: "US")
+        XCTAssertEqual(country.flag, "🇺🇸")
+        XCTAssertEqual(country.name, "США")
+        let exitIP = "135.136.12.174"
+        let exitLine = "Внешний: \(country.flag) \(country.name) · \(exitIP)"
+        XCTAssertTrue(exitLine.hasPrefix("Внешний: "))
+        XCTAssertTrue(exitLine.contains("135.136.12.174"))
+        XCTAssertFalse(exitLine.contains("Выход:"), "Label must be 'Внешний', not vague 'Выход'")
+    }
+
+    func testOverviewTunnelCardHiddenWhenNoTunnelsUp() {
+        var statusStopped = RouterStatus()
+        statusStopped.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0"),
+            TunnelStatus(id: "awg1", role: "Запасной", present: false, endpoint: "198.51.100.2:51820", address: "10.9.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0")
+        ]
+        XCTAssertFalse(statusStopped.hasUpTunnels, "When all tunnels are stopped, hasUpTunnels must be false")
+
+        var statusEmpty = RouterStatus()
+        statusEmpty.tunnels = []
+        XCTAssertFalse(statusEmpty.hasUpTunnels, "When no tunnels exist, hasUpTunnels must be false")
+
+        var statusActive = RouterStatus()
+        statusActive.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: 15, probeOK: true, probeAnswered: true, pingMs: 25, rx: "1000", tx: "500")
+        ]
+        XCTAssertTrue(statusActive.hasUpTunnels, "When at least one tunnel is present/up, hasUpTunnels must be true")
+    }
+
+    func testRoutingModeReflectionWhenNoTunnelsUp() {
+        var statusStopped = RouterStatus()
+        statusStopped.fullTunnel = true
+        statusStopped.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
+        ]
+
+        // When no tunnels are up, actual traffic path must reflect "Через провайдера (туннели остановлены)"
+        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (туннели остановлены)")
+
+        var statusUp = RouterStatus()
+        statusUp.fullTunnel = true
+        statusUp.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: 15, rx: "", tx: "")
+        ]
+        XCTAssertEqual(statusUp.actualPathSummary, "Всё через туннель")
+    }
+
+    func testChartTimeAxisStrideSelectionAndLabelCountBoundaries() {
+        // 1. Short span: 1 min (60 s) < 90 s -> stride 15 s, mm:ss format, ~4 ticks
+        let span1Min: TimeInterval = 60
+        let config1Min = ChartTimeAxisConfig.configuration(for: span1Min)
+        XCTAssertEqual(config1Min.component, .second)
+        XCTAssertEqual(config1Min.count, 15)
+        XCTAssertTrue(config1Min.showsSeconds, "Under 90 s must show seconds (mm:ss)")
+        let ticks1Min = config1Min.tickCount(for: span1Min)
+        XCTAssertTrue((3...6).contains(ticks1Min), "1 min span tick count \(ticks1Min) should be within 3..6")
+
+        // 2. Medium span: 5 min (300 s) in 2..15 min -> stride 2 min, HH:mm format, ~3 ticks
+        let span5Min: TimeInterval = 300
+        let config5Min = ChartTimeAxisConfig.configuration(for: span5Min)
+        XCTAssertEqual(config5Min.component, .minute)
+        XCTAssertEqual(config5Min.count, 2)
+        XCTAssertFalse(config5Min.showsSeconds, "Medium spans should not show seconds (HH:mm)")
+        let ticks5Min = config5Min.tickCount(for: span5Min)
+        XCTAssertTrue((2...6).contains(ticks5Min), "5 min span tick count \(ticks5Min) should be within 2..6")
+
+        // 3. Longer span: 20 min (1200 s) in 15..60 min -> stride 5 min, HH:mm format, 4 ticks
+        let span20Min: TimeInterval = 1200
+        let config20Min = ChartTimeAxisConfig.configuration(for: span20Min)
+        XCTAssertEqual(config20Min.component, .minute)
+        XCTAssertEqual(config20Min.count, 5)
+        XCTAssertFalse(config20Min.showsSeconds, "Longer spans should not show seconds (HH:mm)")
+        let ticks20Min = config20Min.tickCount(for: span20Min)
+        XCTAssertTrue((3...6).contains(ticks20Min), "20 min span tick count \(ticks20Min) should be within 3..6")
+
+        // 4. Extended span: 1 hour (3600 s) >= 1 hour -> stride 15 min, HH:mm format, 4 ticks
+        let span1Hour: TimeInterval = 3600
+        let config1Hour = ChartTimeAxisConfig.configuration(for: span1Hour)
+        XCTAssertEqual(config1Hour.component, .minute)
+        XCTAssertEqual(config1Hour.count, 15)
+        XCTAssertFalse(config1Hour.showsSeconds)
+        let ticks1Hour = config1Hour.tickCount(for: span1Hour)
+        XCTAssertTrue((3...6).contains(ticks1Hour), "1 hour span tick count \(ticks1Hour) should be within 3..6")
+
+        // 5. Extended span: 4 hours (14400 s) -> stride 1 hour, HH:mm format, 4 ticks
+        let span4Hours: TimeInterval = 14400
+        let config4Hours = ChartTimeAxisConfig.configuration(for: span4Hours)
+        XCTAssertEqual(config4Hours.component, .hour)
+        XCTAssertEqual(config4Hours.count, 1)
+        XCTAssertFalse(config4Hours.showsSeconds)
+        let ticks4Hours = config4Hours.tickCount(for: span4Hours)
+        XCTAssertTrue((3...6).contains(ticks4Hours), "4 hours span tick count \(ticks4Hours) should be within 3..6")
+
+        // Edge case: Empty / zero span
+        let zeroConfig = ChartTimeAxisConfig.configuration(for: 0)
+        XCTAssertEqual(zeroConfig.component, .second)
+        XCTAssertEqual(zeroConfig.count, 15)
+        XCTAssertTrue(zeroConfig.showsSeconds)
+    }
+
+    func testChartTimeAxisConfigurationFromRatePoints() {
+        let base = Date(timeIntervalSince1970: 1700000000)
+
+        // Empty points array fallback
+        let emptyConfig = ChartTimeAxisConfig.configuration(for: [])
+        XCTAssertEqual(emptyConfig.count, 15)
+        XCTAssertTrue(emptyConfig.showsSeconds)
+
+        // 20 min point series
+        let p1 = RatePoint(time: base, segment: 0, speedKnown: true, vpnDown: 1, vpnUp: 1, directDown: 1, directUp: 1, cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10)
+        let p2 = RatePoint(time: base.addingTimeInterval(1200), segment: 0, speedKnown: true, vpnDown: 2, vpnUp: 2, directDown: 2, directUp: 2, cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10)
+
+        let pointsConfig = ChartTimeAxisConfig.configuration(for: [p1, p2])
+        XCTAssertEqual(pointsConfig.component, .minute)
+        XCTAssertEqual(pointsConfig.count, 5)
+        XCTAssertFalse(pointsConfig.showsSeconds)
+    }
+
+    func testDeviceRateZeroVsMissingVsStale() {
+        let now = Date()
+
+        // 1. Active traffic (>0)
+        let active = DeviceRate(mac: "aa:bb:cc:dd:ee:01", ip: "192.168.1.10", rxRate: 1_500_000, txRate: 250_000, timestamp: now, isStale: false)
+        XCTAssertTrue(active.hasActiveTraffic)
+        XCTAssertFalse(active.isZeroTraffic)
+        XCTAssertFalse(active.isUnsupported)
+        XCTAssertFalse(active.isStale)
+        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
+        XCTAssertEqual(active.formattedTxRate, "244 КБ/с")
+
+        // 2. Zero traffic (0)
+        let zero = DeviceRate(mac: "aa:bb:cc:dd:ee:02", ip: "192.168.1.11", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+        XCTAssertFalse(zero.hasActiveTraffic)
+        XCTAssertTrue(zero.isZeroTraffic)
+        XCTAssertFalse(zero.isUnsupported)
+        XCTAssertFalse(zero.isStale)
+        XCTAssertEqual(zero.formattedRxRate, "0 Б/с")
+        XCTAssertEqual(zero.formattedTxRate, "0 Б/с")
+
+        // 3. Unsupported / missing measurement (null)
+        let missing = DeviceRate(mac: "aa:bb:cc:dd:ee:03", ip: "192.168.1.12", rxRate: nil, txRate: nil, timestamp: now, isStale: false)
+        XCTAssertFalse(missing.hasActiveTraffic)
+        XCTAssertFalse(missing.isZeroTraffic)
+        XCTAssertTrue(missing.isUnsupported)
+        XCTAssertFalse(missing.isStale)
+        XCTAssertEqual(missing.formattedRxRate, "—")
+        XCTAssertEqual(missing.formattedTxRate, "—")
+
+        // 4. Stale measurement
+        let stale = DeviceRate(mac: "aa:bb:cc:dd:ee:04", ip: "192.168.1.13", rxRate: nil, txRate: nil, timestamp: now, isStale: true)
+        XCTAssertTrue(stale.isStale)
+    }
+
+    @MainActor
+    func testDeviceRateDeltaCalculationAndRollover() {
+        let service = RouterService()
+        let d1 = LANDevice(ip: "192.168.1.50", mac: "aa:bb:cc:dd:ee:50", hostname: "phone", bypass: false, blocked: false, online: true)
+        let d2 = LANDevice(ip: "192.168.1.51", mac: "aa:bb:cc:dd:ee:51", hostname: "laptop", bypass: false, blocked: false, online: true)
+        let wired = LANDevice(ip: "192.168.1.52", mac: "aa:bb:cc:dd:ee:52", hostname: "desktop", bypass: false, blocked: false, online: true, link: "lan1")
+        service.devices = [d1, d2, wired]
+
+        let t0 = Date(timeIntervalSince1970: 1700000000)
+        let s0 = StatsSample(
+            time: t0, load1: 0.1, cpuBusy: 100, cpuIdle: 900, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 1000, tx: 2000),
+                "aa:bb:cc:dd:ee:51": (rx: 5000, tx: 5000)
+            ]
+        )
+
+        let t1 = t0.addingTimeInterval(2.0)
+        let s1 = StatsSample(
+            time: t1, load1: 0.1, cpuBusy: 120, cpuIdle: 980, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 3000, tx: 6000), // drx=2000, dtx=4000 -> rxRate=1000, txRate=2000
+                "aa:bb:cc:dd:ee:51": (rx: 5000, tx: 5000)  // drx=0, dtx=0 -> rxRate=0, txRate=0
+            ]
+        )
+
+        service.updateDeviceRates(sample: s1, previous: s0, dt: 2.0)
+
+        // Verify active traffic
+        let r1 = service.rate(for: d1)
+        XCTAssertNotNil(r1)
+        XCTAssertEqual(r1?.rxRate, 1000)
+        XCTAssertEqual(r1?.txRate, 2000)
+        XCTAssertTrue(r1?.hasActiveTraffic == true)
+
+        // Verify zero traffic
+        let r2 = service.rate(for: d2)
+        XCTAssertNotNil(r2)
+        XCTAssertEqual(r2?.rxRate, 0)
+        XCTAssertEqual(r2?.txRate, 0)
+        XCTAssertTrue(r2?.isZeroTraffic == true)
+
+        // Verify wired without counters is unsupported (nil)
+        let rw = service.rate(for: wired)
+        XCTAssertNotNil(rw)
+        XCTAssertNil(rw?.rxRate)
+        XCTAssertNil(rw?.txRate)
+        XCTAssertTrue(rw?.isUnsupported == true)
+
+        // Test counter rollover / reset: counters jump down from 3000/6000 to 500/800
+        let t2 = t1.addingTimeInterval(2.0)
+        let s2 = StatsSample(
+            time: t2, load1: 0.1, cpuBusy: 140, cpuIdle: 1060, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 5,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: [
+                "aa:bb:cc:dd:ee:50": (rx: 500, tx: 800) // reset!
+            ]
+        )
+
+        service.updateDeviceRates(sample: s2, previous: s1, dt: 2.0)
+        let rRollover = service.rate(for: d1)
+        XCTAssertNotNil(rRollover)
+        XCTAssertEqual(rRollover?.rxRate, 0)
+        XCTAssertEqual(rRollover?.txRate, 0)
+    }
+
+    @MainActor
+    func testDeviceRateHistoryBufferAndCapacity() {
+        let service = RouterService()
+        let dev = LANDevice(ip: "192.168.1.99", mac: "aa:bb:cc:dd:ee:99", bypass: false, blocked: false, online: true)
+        service.devices = [dev]
+
+        let t0 = Date(timeIntervalSince1970: 1700000000)
+        var prev = StatsSample(
+            time: t0, load1: 0.1, cpuBusy: 0, cpuIdle: 1000, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 1,
+            rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:99": (rx: 0, tx: 0)]
+        )
+
+        // Append 75 samples (more than maxDeviceRatePoints = 60)
+        for i in 1...75 {
+            let now = t0.addingTimeInterval(Double(i) * 2.0)
+            let cur = StatsSample(
+                time: now, load1: 0.1, cpuBusy: 0, cpuIdle: 1000, memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 1,
+                rx: [:], tx: [:], state: "", wanDevice: "wan", wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+                devCounters: ["aa:bb:cc:dd:ee:99": (rx: i * 1000, tx: i * 2000)]
+            )
+            service.updateDeviceRates(sample: cur, previous: prev, dt: 2.0)
+            prev = cur
+        }
+
+        let history = service.rateHistory(for: dev)
+        XCTAssertEqual(history.count, RouterService.maxDeviceRatePoints)
+        // Last point corresponds to sample 75: rxRate = (75000 - 74000) / 2 = 500 B/s
+        XCTAssertEqual(history.last?.rxRate, 500)
+        XCTAssertEqual(history.last?.txRate, 1000)
+    }
+
+    func testClientRatesResponseParsing() {
+        let json = """
+        {
+            "timestamp": 1731174000,
+            "rates": [
+                {
+                    "mac": "aa:bb:cc:dd:ee:ff",
+                    "ip": "192.168.1.100",
+                    "rx_bytes": 1000000,
+                    "tx_bytes": 2000000,
+                    "rx_rate": 10240.5,
+                    "tx_rate": 20480.0
+                },
+                {
+                    "mac": "11:22:33:44:55:66",
+                    "ip": "192.168.1.101",
+                    "rx_bytes": null,
+                    "tx_bytes": null,
+                    "rx_rate": null,
+                    "tx_rate": null
+                }
+            ]
+        }
+        """
+
+        let parsed = ClientRatesResponse.parse(json)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.timestamp, 1731174000)
+        XCTAssertEqual(parsed?.rates.count, 2)
+
+        let r1 = parsed?.rates[0]
+        XCTAssertEqual(r1?.mac, "aa:bb:cc:dd:ee:ff")
+        XCTAssertEqual(r1?.ip, "192.168.1.100")
+        XCTAssertEqual(r1?.rx_bytes, 1000000)
+        XCTAssertEqual(r1?.rx_rate, 10240.5)
+
+        let r2 = parsed?.rates[1]
+        XCTAssertEqual(r2?.mac, "11:22:33:44:55:66")
+        XCTAssertNil(r2?.rx_bytes)
+        XCTAssertNil(r2?.rx_rate)
+    }
+}

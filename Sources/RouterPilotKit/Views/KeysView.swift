@@ -9,11 +9,23 @@ struct KeysView: View {
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .store
-    @State private var pending: (config: AWGConfig, name: String)?
+    @State private var pending: PendingImport?
     @State private var readError: String?
-    @State private var confirmUse: (key: SavedKey, iface: String)?
+    @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
     @State private var loaded = false
+
+    struct PendingImport: Identifiable {
+        let id = UUID()
+        let config: AWGConfig
+        let name: String
+    }
+
+    struct PendingUse: Identifiable {
+        let id = UUID()
+        let key: SavedKey
+        let iface: String
+    }
 
     enum ImportMode {
         case apply(String)   // put on this tunnel right away
@@ -46,7 +58,7 @@ struct KeysView: View {
                         }
                         Text("Сервер \(r.endpoint), адрес \(r.address).").font(.callout)
                         if !r.ok {
-                            Text("Конфигурация записана, но сервер не отвечает. Программа-сторож не станет использовать этот туннель, пока нет рукопожатия.")
+                            Text("Конфигурация записана, но сервер не отвечает. Туннель не будет использоваться для маршрутизации, пока нет рукопожатия.")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -72,48 +84,58 @@ struct KeysView: View {
             case .failure(let e): readError = e.localizedDescription
             }
         }
-        .sheet(isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
-            if let p = pending {
-                switch importMode {
-                case .apply(let iface):
-                    ConfirmKeySheet(title: "Поставить эту конфигурацию на \(ifaceName(iface)) туннель?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: isPrimary(iface), action: "Поставить") {
-                        let cfg = p.config, name = p.name
-                        pending = nil
-                        Task { await service.applyKey(cfg, to: iface, originalName: name) }
-                    } cancel: { pending = nil }
-                case .store:
-                    ConfirmKeySheet(title: "Сохранить конфигурацию на роутере?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: false, action: "Сохранить") {
-                        let cfg = p.config, name = p.name
-                        pending = nil
-                        Task { await service.saveKeyOnly(cfg, originalName: name) }
-                    } cancel: { pending = nil }
-                }
+        .sheet(item: $pending) { p in
+            switch importMode {
+            case .apply(let iface):
+                let tunnel = "\(ifaceName(iface)) туннель"
+                ConfirmKeySheet(
+                    title: "Поставить эту конфигурацию на \(tunnel)?",
+                    rows: rows(for: p.config, file: p.name),
+                    isPrimary: isPrimary(iface),
+                    tunnelName: tunnel,
+                    action: "Поставить"
+                ) {
+                    let cfg = p.config, name = p.name
+                    pending = nil
+                    Task { await service.applyKey(cfg, to: iface, originalName: name) }
+                } cancel: { pending = nil }
+            case .store:
+                ConfirmKeySheet(
+                    title: "Сохранить конфигурацию на роутере?",
+                    rows: rows(for: p.config, file: p.name),
+                    isPrimary: false,
+                    action: "Сохранить"
+                ) {
+                    let cfg = p.config, name = p.name
+                    pending = nil
+                    Task { await service.saveKeyOnly(cfg, originalName: name) }
+                } cancel: { pending = nil }
             }
         }
-        .sheet(isPresented: Binding(get: { confirmUse != nil }, set: { if !$0 { confirmUse = nil } })) {
-            if let c = confirmUse {
-                ConfirmKeySheet(title: "Переключить \(ifaceName(c.iface)) туннель на «\(c.key.title)»?",
-                                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
-                                isPrimary: isPrimary(c.iface), action: "Переключить") {
-                    let k = c.key, i = c.iface
-                    confirmUse = nil
-                    Task { await service.useKey(k, on: i) }
-                } cancel: { confirmUse = nil }
-            }
+        .sheet(item: $confirmUse) { c in
+            let tunnel = "\(ifaceName(c.iface)) туннель"
+            ConfirmKeySheet(
+                title: "Переключить \(tunnel) на «\(c.key.title)»?",
+                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
+                isPrimary: isPrimary(c.iface),
+                tunnelName: tunnel,
+                action: "Переключить"
+            ) {
+                let k = c.key, i = c.iface
+                confirmUse = nil
+                Task { await service.useKey(k, on: i) }
+            } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
             confirmDelete.map { "Удалить «\($0.title)» с роутера?" } ?? "",
-            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+            item: $confirmDelete,
             titleVisibility: .visible
-        ) {
+        ) { k in
             Button("Удалить", role: .destructive) {
-                if let k = confirmDelete { Task { await service.deleteKey(k) } }
-                confirmDelete = nil
+                Task { await service.deleteKey(k) }
             }
-            Button("Отмена", role: .cancel) { confirmDelete = nil }
-        } message: {
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
             Text("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново.")
         }
     }
@@ -229,7 +251,7 @@ struct KeysView: View {
     private func keyActions(_ k: SavedKey) -> some View {
         let tunnels = service.status?.tunnels ?? []
         ForEach(tunnels) { t in
-            Button("→ \(t.role.lowercased())") { confirmUse = (k, t.id) }
+            Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
@@ -262,17 +284,20 @@ struct KeysView: View {
             readError = "Это не похоже на конфиг AmneziaWG: " + cfg.problems.joined(separator: ", ") + "."
             return
         }
-        pending = (cfg, url.lastPathComponent)
+        pending = PendingImport(config: cfg, name: url.lastPathComponent)
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
-        [
+        var r: [(String, String)] = [
             ("Файл", file),
             ("Сервер", c.endpoint),
             ("Адрес в туннеле", c.address),
-            ("Параметры AWG", "Jc \(c.jc)" + (c.hasHeaderKey ? ", защита заголовка" : "")),
-            ("Ключи", c.hasPresharedKey ? "приватный, пира, preshared" : "приватный, пира"),
         ]
+        if !c.paramsSummary.isEmpty {
+            r.append(("Параметры AWG", c.paramsSummary))
+        }
+        r.append(("Ключи", c.keysSummary))
+        return r
     }
 
     private func ifaceName(_ i: String) -> String {
@@ -289,52 +314,5 @@ struct KeysView: View {
             Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
         }
         .font(.callout)
-    }
-}
-
-struct ConfirmKeySheet: View {
-    let title: String
-    let rows: [(String, String)]
-    let isPrimary: Bool
-    let action: String
-    let confirm: () -> Void
-    let cancel: () -> Void
-
-    init(title: String, rows: [(String, String)], isPrimary: Bool = false, action: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
-        self.title = title
-        self.rows = rows
-        self.isPrimary = isPrimary
-        self.action = action
-        self.confirm = confirm
-        self.cancel = cancel
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title3.weight(.semibold))
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                    GridRow {
-                        Text(r.0).foregroundStyle(.secondary)
-                        Text(r.1).monospaced().lineLimit(2).truncationMode(.middle)
-                    }
-                }
-            }
-            if isPrimary {
-                Label("Основной туннель перезапустится, интернет пропадёт на несколько секунд.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            HStack {
-                Spacer()
-                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
-                Button(action, action: confirm).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(22)
-        #if os(macOS)
-        .frame(width: 480)
-        #else
-        .presentationDetents([.medium, .large])
-        #endif
     }
 }

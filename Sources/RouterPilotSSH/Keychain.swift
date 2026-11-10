@@ -75,6 +75,28 @@ public enum Keychain {
         #endif
     }
 
+    // MARK: - Interface Passwords
+
+    public static let interfacePasswordService = "RouterPilot.interface-password"
+
+    public static func interfacePassword(host: String, interface: String) -> String? {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: interfacePasswordService, account: account)
+        return get(service: interfacePasswordService, account: account)
+    }
+
+    @discardableResult
+    public static func saveInterfacePassword(_ password: String, host: String, interface: String) -> Bool {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: interfacePasswordService, account: account)
+        return set(password, service: interfacePasswordService, account: account)
+    }
+
+    public static func removeInterfacePassword(host: String, interface: String) {
+        let account = "\(host):\(interface)"
+        remove(service: interfacePasswordService, account: account)
+    }
+
     // MARK: - Host Keys
 
     public static func pinnedHostKey(for host: String) -> String? {

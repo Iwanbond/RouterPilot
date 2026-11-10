@@ -71,6 +71,8 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 
 `swift test` covers model and session parsing in `RouterPilotKit`. The Python tests run the helper offline with fake router commands. They do not connect to a router.
 
+For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](file:///Users/vanya/Documents/RouterPilot/docs/ACCEPTANCE_MATRIX_PR4.md).
+
 ## Project layout
 
 - `Package.swift` — Swift package: libraries, Mac executable, tests.

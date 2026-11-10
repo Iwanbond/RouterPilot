@@ -78,9 +78,9 @@ private struct DHCPCard: View {
             }
         }
         .onAppear(perform: seed)
-        .onChange(of: settings.dhcpStart) { _, _ in seed() }
-        .onChange(of: settings.dhcpLimit) { _, _ in seed() }
-        .onChange(of: settings.dhcpLease) { _, _ in seed() }
+        .onChange(of: settings.dhcpStart) { _, _ in if !dirty { seed() } }
+        .onChange(of: settings.dhcpLimit) { _, _ in if !dirty { seed() } }
+        .onChange(of: settings.dhcpLease) { _, _ in if !dirty { seed() } }
         .onChange(of: start) { _, s in if s + limit - 1 > 254 { limit = 254 - s + 1 } }
     }
 

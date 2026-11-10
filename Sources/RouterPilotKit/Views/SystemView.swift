@@ -121,7 +121,7 @@ struct RouterIdentityCard: View {
                         applyZone
                     }
                 }
-                Text("Время на роутере: \(s.routerTime). От пояса зависят журнал программы-сторожа и время плановой перезагрузки.")
+                Text("Время на роутере: \(s.routerTime). От пояса зависят журналы и время плановой перезагрузки.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -364,29 +364,59 @@ struct RebootScheduleCard: View {
 }
 
 /// Downloads a sysupgrade settings archive: a save panel on the Mac, the
-/// Files picker or the share sheet on iOS.
+/// Files picker or the share sheet on iOS. Supports AES-GCM encryption with password.
 struct BackupCard: View {
     @Environment(RouterService.self) private var service
     @State private var savedTo: String?
+    @State private var encrypt = true
+    @State private var password = ""
+    @State private var showPassword = false
+
+    @State private var showRestoreSheet = false
+    @State private var pendingRestoreData: Data?
+    @State private var pendingRestoreFilename: String = ""
+    @State private var restorePassword = ""
+    @State private var showRestoreSecret = false
+    @State private var restoreStatus: String?
+
     #if os(iOS)
     @State private var archive: BackupArchive?
     @State private var exporting = false
+    @State private var importing = false
     #endif
 
     var body: some View {
         Card(title: "Резервная копия") {
-            Text("Архив всех настроек роутера: сеть, Wi‑Fi, конфигурации туннелей, программа-сторож, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование).")
+            Text("Архив всех настроек роутера: сеть, Wi‑Fi, конфигурации туннелей, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование).")
                 .font(.callout).foregroundStyle(.secondary)
             Label("В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте.", systemImage: "key.fill")
                 .font(.caption).foregroundStyle(.orange)
+
+            Toggle("Защитить архив паролем (AES-GCM)", isOn: $encrypt)
+            if encrypt {
+                SecretField(
+                    prompt: "Пароль для шифрования архива",
+                    text: $password,
+                    kind: .newPassword,
+                    revealed: $showPassword,
+                    showsToggle: true
+                )
+            }
+
             #if os(macOS)
-            HStack {
+            HStack(spacing: 12) {
                 Button {
                     Task { await save() }
                 } label: {
                     Label("Сохранить на Mac…", systemImage: "square.and.arrow.down")
                 }
                 .disabled(service.connection != .connected || service.isBusy)
+
+                Button {
+                    chooseFileToRestore()
+                } label: {
+                    Label("Восстановить из .rpbackup…", systemImage: "lock.open.fill")
+                }
                 Spacer()
             }
             #else
@@ -398,9 +428,34 @@ struct BackupCard: View {
             if let savedTo {
                 Text("Сохранено: \(savedTo)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
+            if let restoreStatus {
+                Text(restoreStatus).font(.caption).foregroundStyle(.green).textSelection(.enabled)
+            }
+        }
+        .sheet(isPresented: $showRestoreSheet) {
+            restoreSheetView
         }
         #if os(iOS)
-        .fileExporter(isPresented: $exporting, document: archive, contentType: .gzip,
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .item]) { result in
+            switch result {
+            case .success(let url):
+                guard url.startAccessingSecurityScopedResource() else { return }
+                defer { url.stopAccessingSecurityScopedResource() }
+                do {
+                    let data = try Data(contentsOf: url)
+                    pendingRestoreData = data
+                    let base = url.deletingPathExtension().lastPathComponent
+                    pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+                    restorePassword = ""
+                    showRestoreSheet = true
+                } catch {
+                    service.lastError = "Не удалось прочитать файл: \(error.localizedDescription)"
+                }
+            case .failure(let error):
+                service.lastError = "Ошибка выбора файла: \(error.localizedDescription)"
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: archive, contentType: .data,
                       defaultFilename: archive?.filename) { result in
             switch result {
             case .success(let url): savedTo = url.lastPathComponent
@@ -418,32 +473,128 @@ struct BackupCard: View {
         #endif
     }
 
-    private static var filename: String {
+    private var restoreSheetView: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Введите пароль для расшифровки файла «\(pendingRestoreFilename)»:")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                SecretField(
+                    prompt: "Пароль архива",
+                    text: $restorePassword,
+                    kind: .password,
+                    revealed: $showRestoreSecret,
+                    showsToggle: true
+                )
+
+                HStack {
+                    Button("Отмена") {
+                        showRestoreSheet = false
+                        pendingRestoreData = nil
+                    }
+                    Spacer()
+                    Button("Расшифровать") {
+                        Task { await decryptAndSave() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(restorePassword.isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 320)
+            .navigationTitle("Расшифровка архива")
+        }
+    }
+
+    private var filename: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
-        return "router-backup-\(f.string(from: Date())).tar.gz"
+        let ext = encrypt ? "rpbackup" : "tar.gz"
+        return "router-backup-\(f.string(from: Date())).\(ext)"
+    }
+
+    private func prepareBackupData() async -> (Data, String)? {
+        guard let raw = await service.downloadBackup() else { return nil }
+        if encrypt {
+            guard !password.isEmpty else {
+                service.lastError = "Задайте пароль для шифрования архива."
+                return nil
+            }
+            do {
+                let enc = try BackupCrypto.encrypt(data: raw, password: password)
+                return (enc, filename)
+            } catch {
+                service.lastError = "Ошибка шифрования: \(error.localizedDescription)"
+                return nil
+            }
+        }
+        return (raw, filename)
+    }
+
+    private func decryptAndSave() async {
+        guard let data = pendingRestoreData else { return }
+        do {
+            let decrypted = try BackupCrypto.decrypt(encryptedData: data, password: restorePassword)
+            showRestoreSheet = false
+            pendingRestoreData = nil
+            #if os(macOS)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = pendingRestoreFilename
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            try decrypted.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            restoreStatus = "Архив расшифрован: \(url.path)"
+            #else
+            archive = BackupArchive(data: decrypted, filename: pendingRestoreFilename)
+            exporting = true
+            restoreStatus = "Архив успешно расшифрован."
+            #endif
+        } catch {
+            service.lastError = error.localizedDescription
+        }
     }
 
     #if os(macOS)
     private func save() async {
-        guard let data = await service.downloadBackup() else { return }
+        guard let (data, name) = await prepareBackupData() else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = Self.filename
+        panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             savedTo = url.path
+            restoreStatus = nil
         } catch {
             service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
+        }
+    }
+
+    private func chooseFileToRestore() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            pendingRestoreData = data
+            let base = url.deletingPathExtension().lastPathComponent
+            pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+            restorePassword = ""
+            showRestoreSheet = true
+        } catch {
+            service.lastError = "Не удалось прочитать файл: \(error.localizedDescription)"
         }
     }
     #else
     @ViewBuilder private var iosButtons: some View {
         Button {
             Task {
-                if archive == nil { await download() }
+                await download()
                 if archive != nil { exporting = true }
             }
         } label: {
@@ -455,19 +606,17 @@ struct BackupCard: View {
             ShareLink(item: url) {
                 Label("Отправить…", systemImage: "square.and.arrow.up")
             }
-        } else {
-            Button {
-                Task { await download() }
-            } label: {
-                Label("Скачать для отправки", systemImage: "square.and.arrow.up")
-            }
-            .disabled(service.connection != .connected || service.isBusy)
+        }
+        Button {
+            importing = true
+        } label: {
+            Label("Восстановить из .rpbackup…", systemImage: "lock.open.fill")
         }
     }
 
     private func download() async {
-        guard let data = await service.downloadBackup() else { return }
-        archive = BackupArchive(data: data, filename: Self.filename)
+        guard let (data, name) = await prepareBackupData() else { return }
+        archive = BackupArchive(data: data, filename: name)
     }
     #endif
 }
@@ -477,7 +626,7 @@ struct BackupCard: View {
 /// share sheet needs a real file, so a copy goes to the temporary folder
 /// (readable by this app only) and is replaced on the next download.
 struct BackupArchive: FileDocument, Equatable {
-    static var readableContentTypes: [UTType] { [.gzip] }
+    static var readableContentTypes: [UTType] { [.gzip, .data] }
     let data: Data
     let filename: String
     let temporaryURL: URL?

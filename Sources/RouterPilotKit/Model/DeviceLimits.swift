@@ -39,12 +39,30 @@ struct DeviceLimits: Equatable {
         }
     }
 
-    struct Window: Equatable, Hashable {
+    struct Window: Equatable, Hashable, Identifiable {
+        var id: UUID = UUID()
         /// ISO weekdays 1 (Mon) … 7 (Sun).
         var days: Set<Int>
         /// Minutes since midnight; `end` up to 1440.
         var start: Int
         var end: Int
+
+        init(id: UUID = UUID(), days: Set<Int>, start: Int, end: Int) {
+            self.id = id
+            self.days = days
+            self.start = start
+            self.end = end
+        }
+
+        static func == (lhs: Window, rhs: Window) -> Bool {
+            lhs.days == rhs.days && lhs.start == rhs.start && lhs.end == rhs.end
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(days)
+            hasher.combine(start)
+            hasher.combine(end)
+        }
 
         var spec: String {
             days.sorted().map(String.init).joined() + "@" + Self.hhmm(start) + "-" + Self.hhmm(end)
