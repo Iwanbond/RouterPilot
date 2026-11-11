@@ -1803,6 +1803,133 @@ probe_${d}_ok=${p_ok}
 	fi
 }
 
+# LAN port-53 hijack is a firewall redirect, not the old nftables file.
+# It counts only from lan, on port 53, landing on the router itself.
+# A forward to some other host is left untouched.
+dns53_port() {
+	for _p in $1; do
+		case "$_p" in
+			53|53-53) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+dns53_local_dest() {
+	[ -n "$1" ] || return 0
+	_own="$(uci -q get network.lan.ipaddr) $(uci -q get network.lan.ip6addr)"
+	for _dip in $1; do
+		_dip=${_dip%%/*}
+		_hit=0
+		for _cand in $_own; do
+			_cand=${_cand%%/*}
+			[ "$_cand" = "$_dip" ] && _hit=1 && break
+		done
+		[ "$_hit" = 1 ] || return 1
+	done
+	return 0
+}
+
+dns53_each() {
+	_i=0
+	while uci -q get "firewall.@redirect[$_i]" >/dev/null 2>&1; do
+		_src=$(uci -q get "firewall.@redirect[$_i].src")
+		_sport=$(uci -q get "firewall.@redirect[$_i].src_dport")
+		_dport=$(uci -q get "firewall.@redirect[$_i].dest_port")
+		_dip=$(uci -q get "firewall.@redirect[$_i].dest_ip")
+		_tgt=$(uci -q get "firewall.@redirect[$_i].target")
+		_lan=0
+		for _z in $_src; do
+			[ "$_z" = lan ] && _lan=1
+		done
+		_port_ok=0
+		if dns53_port "$_sport"; then
+			if [ -z "$_dport" ] || dns53_port "$_dport"; then
+				_port_ok=1
+			fi
+		fi
+		_tgt_ok=0
+		case "$_tgt" in
+			""|DNAT|dnat|REDIRECT|redirect) _tgt_ok=1 ;;
+		esac
+		if [ "$_lan" = 1 ] && [ "$_port_ok" = 1 ] && [ "$_tgt_ok" = 1 ] && dns53_local_dest "$_dip"; then
+			echo "$_i"
+		fi
+		_i=$((_i + 1))
+	done
+}
+
+dns53_is_on() {
+	_en=$(uci -q get "firewall.@redirect[$1].enabled")
+	case "$_en" in
+		0|no|off|false|disabled) return 1 ;;
+	esac
+	return 0
+}
+
+dns53_active() {
+	_on=0
+	for _idx in $(dns53_each); do
+		if dns53_is_on "$_idx"; then
+			_on=1
+			break
+		fi
+	done
+	echo "$_on"
+}
+
+dns53_section_ok() {
+	case "$1" in
+		""|*[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	return 0
+}
+
+dns53_create_one() {
+	_pref=$1
+	_family=$2
+	_title=$3
+	if uci -q get "firewall.$_pref" >/dev/null 2>&1; then
+		_id=$(uci add firewall redirect) || return 1
+	else
+		_id=$_pref
+		uci set "firewall.$_id=redirect" || return 1
+	fi
+	dns53_section_ok "$_id" || { echo "bad firewall section id" >&2; return 1; }
+	uci_set_safe "firewall.$_id.name" "$_title" || return 1
+	uci set "firewall.$_id.src=lan" || return 1
+	uci_set_safe "firewall.$_id.proto" "tcp udp" || return 1
+	uci set "firewall.$_id.src_dport=53" || return 1
+	uci set "firewall.$_id.dest_port=53" || return 1
+	uci set "firewall.$_id.target=DNAT" || return 1
+	uci set "firewall.$_id.family=$_family" || return 1
+	uci set "firewall.$_id.enabled=1" || return 1
+}
+
+dns53_ensure() {
+	_n=0
+	for _idx in $(dns53_each); do
+		uci set "firewall.@redirect[$_idx].enabled=1" || return 1
+		_n=$((_n + 1))
+	done
+	if [ "$_n" -eq 0 ]; then
+		dns53_create_one dnshijack ipv4 Intercept-DNS || return 1
+		dns53_create_one dnshijack6 ipv6 Intercept-DNS6 || return 1
+	fi
+}
+
+dns53_disable() {
+	for _idx in $(dns53_each); do
+		uci set "firewall.@redirect[$_idx].enabled=0" || return 1
+	done
+}
+
+dns53_apply() {
+	uci commit firewall || { echo "could not commit firewall" >&2; return 1; }
+	rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null || true
+	fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
+}
+
 case "$CMD" in
 
 stats)
@@ -2896,27 +3023,30 @@ set-domains)
 dns)
 	RU_DNS=""
 	GLOBAL_DNS=""
-	REDIRECT53="0"
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
 	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
 	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	echo "ru=$RU_DNS"
 	echo "global=$GLOBAL_DNS"
-	echo "redirect53=${REDIRECT53:-0}"
+	echo "redirect53=$(dns53_active)"
 	echo "mode=$(cat /tmp/vpnsplit.dns-mode 2>/dev/null)"
 	echo "active=$(uci -q get dhcp.@dnsmasq[0].server)"
 	;;
 
 set-dns)
 	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>  [redirect53=0|1]
+	# When redirect53 is present, enable or disable the LAN hijack in
+	# /etc/config/firewall and drop /etc/nftables.d/34-pilot-dns53.nft.
 	RU=""; GL=""; REDIRECT=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	REDIRECT_SET=0
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d '\r')
 		k=${line%%=*}; v=${line#*=}
 		v=$(echo "$v" | tr -s ' ,' '  ' | sed 's/^ *//; s/ *$//')
 		case "$k" in
 		redirect53|redirect)
+			REDIRECT_SET=1
 			case "$v" in 1|true|on) REDIRECT=1 ;; *) REDIRECT=0 ;; esac
 			;;
 		ru|global)
@@ -2929,18 +3059,18 @@ set-dns)
 	done
 	[ -n "$RU" ] || RU=$(wan_dns)
 	[ -n "$GL" ] || GL=$(tunnel_dns)
-	[ -n "$REDIRECT" ] || REDIRECT="${REDIRECT53:-0}"
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
 	mkdir -p /root/pilot-backups
 	[ -f /etc/vpnsplit/dns.conf ] && cp /etc/vpnsplit/dns.conf /root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)
-	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\nREDIRECT53="%s"\n' "$RU" "$GL" "$REDIRECT" > /etc/vpnsplit/dns.conf
-	if [ "$REDIRECT" = "1" ]; then
-		if [ -d /etc/nftables.d ]; then
-			printf '%s\n' 'chain pilot_dns_redirect { type nat hook prerouting priority dstnat - 5; policy accept; meta l4proto { tcp, udp } th dport 53 redirect; }' > /etc/nftables.d/34-pilot-dns53.nft
+	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\n' "$RU" "$GL" > /etc/vpnsplit/dns.conf
+	if [ "$REDIRECT_SET" = 1 ]; then
+		if [ "$REDIRECT" = 1 ]; then
+			dns53_ensure || { echo "could not enable DNS intercept" >&2; exit 1; }
+		else
+			dns53_disable || { echo "could not disable DNS intercept" >&2; exit 1; }
 		fi
-	else
-		rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null
+		dns53_apply || exit 1
 	fi
 	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
 	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
