@@ -153,6 +153,7 @@ public struct ConnectView: View {
         .onDisappear {
             probeTask?.cancel()
             probeTask = nil
+            service.cancelHostKeyProbe(for: currentHost)
         }
         .onChange(of: service.host) { _, newHost in
             let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,6 +174,9 @@ public struct ConnectView: View {
             passwordField = ""
             service.password = nil
             probeTask?.cancel()
+            if !oldTrimmed.isEmpty {
+                service.cancelHostKeyProbe(for: oldTrimmed)
+            }
             let target = currentHost
             guard !target.isEmpty else { return }
             probeTask = Task {
@@ -221,6 +225,8 @@ public enum HostKeyState: Sendable, Equatable {
     case needsApproval
     case differs
     case awaitingResponse
+    /// The check finished without a key. This is not a host-key change.
+    case unavailable(String)
 }
 
 private struct HostKeyVerificationCard: View {
@@ -304,6 +310,26 @@ private struct HostKeyVerificationCard: View {
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+
+                case .unavailable(let message):
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .foregroundStyle(.orange)
+                                .font(.title3)
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                        }
+                        Button("Проверить снова") {
+                            Task { await service.probeHostKey(for: host, force: true) }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("connect.retryHostKey")
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 GroupBox {
@@ -341,7 +367,7 @@ private struct HostKeyVerificationCard: View {
                                     Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
                                 case .needsRegistration, .needsApproval:
                                     Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
-                                case .awaitingResponse:
+                                case .awaitingResponse, .unavailable:
                                     Image(systemName: "clock").foregroundStyle(.secondary)
                                 }
                                 Text(presentedFingerprint ?? (status == .verified ? (pinnedFingerprint ?? "Подтверждён") : "Ожидание ответа…"))

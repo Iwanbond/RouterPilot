@@ -7,6 +7,27 @@ private enum RouterOperation {
 }
 
 /// What a presented SSH host key allows before a session is restored.
+private final class HostKeyProbeResume: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<RouterService.HostKeyProbeOutcome, Never>?
+
+    init(_ continuation: CheckedContinuation<RouterService.HostKeyProbeOutcome, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: RouterService.HostKeyProbeOutcome) {
+        lock.lock()
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(returning: value)
+    }
+}
+
+private final class HostKeyProbeTimer: @unchecked Sendable {
+    var task: Task<Void, Never>?
+}
+
 public enum HostKeyGate: Equatable, Sendable {
     /// Presented key matches the approved pin for this address.
     case matchesApprovedPin
@@ -82,6 +103,13 @@ public final class RouterService {
     }
     #endif
     private var probingHosts = Set<String>()
+    private var probeTasks: [String: Task<Void, Never>] = [:]
+    private var probeGeneration: [String: Int] = [:]
+    private var hostKeyProbeFailures: [String: String] = [:]
+    /// How long a host-key probe may run before it becomes a timeout, not a hang.
+    @ObservationIgnored var hostKeyProbeTimeout: Duration = .seconds(8)
+    public static let hostKeyProbeTimeoutMessage = "Роутер не ответил вовремя. Ключ не проверен. Это не смена ключа."
+    public static let hostKeyProbeUnavailableMessage = "Роутер недоступен. Ключ не проверен. Это не смена ключа."
 
     public func recordKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -649,43 +677,125 @@ public final class RouterService {
         }
     }
 
+    /// Stops an in-flight check so the next one is not a no-op and the UI leaves the spinner.
+    public func cancelHostKeyProbe(for targetHost: String) {
+        let h = targetHost.trimmingCharacters(in: .whitespaces)
+        guard !h.isEmpty else { return }
+        probeGeneration[h, default: 0] += 1
+        probeTasks[h]?.cancel()
+        probeTasks[h] = nil
+        probingHosts.remove(h)
+        dropHostSessions(h)
+        hostKeyProbeRevision += 1
+    }
+
     /// Queries the router's SSH port to learn its host key before the user enters a password.
+    /// A stuck check is cancelled. Every call ends in a key result or a timeout / unavailability error.
     public func probeHostKey(for targetHost: String, force: Bool = true) async {
         guard !Task.isCancelled else { return }
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
-        if isProbingHostKey(for: h) { return }
-
+        probeGeneration[h, default: 0] += 1
+        let generation = probeGeneration[h] ?? 1
+        probeTasks[h]?.cancel()
         probingHosts.insert(h)
-        defer {
+        hostKeyProbeFailures[h] = nil
+        hostKeyProbeRevision += 1
+
+        let task = Task { @MainActor in
+            await self.finishHostKeyProbe(h, force: force, generation: generation)
+        }
+        probeTasks[h] = task
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor in
+                if self.probeGeneration[h] == generation {
+                    self.cancelHostKeyProbe(for: h)
+                }
+            }
+        }
+        if probeGeneration[h] == generation {
             probingHosts.remove(h)
+            probeTasks[h] = nil
             hostKeyProbeRevision += 1
         }
+    }
 
+    private func finishHostKeyProbe(_ h: String, force: Bool, generation: Int) async {
+        guard probeGeneration[h] == generation, !Task.isCancelled else { return }
         if force {
             SSHSessionPool.clearPresentedHostKey(host: h)
-            hostKeyProbeRevision += 1
         }
-
         self.host = h
         // An open session never presents its key again. Drop it or the probe
-        // rides the old handshake, the new key is not recorded, and the
-        // password field stays disabled.
+        // rides the old handshake and a later check waits on that socket.
         dropHostSessions(h)
-        if let probeHostKeyRunner {
-            if let presentedKey = await probeHostKeyRunner(h) {
-                recordPresentedHostKey(presentedKey, for: h)
-                localNetworkAccessGranted = true
-            }
-            _ = adoptSameProfilePin(for: h)
-            return
-        }
-        guard !Task.isCancelled else { return }
-        _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false)
-        if SSHSessionPool.presentedHostKey(host: h) != nil {
+        let outcome = await awaitHostKeyProbe(h, generation: generation)
+        guard probeGeneration[h] == generation, !Task.isCancelled else { return }
+        switch outcome {
+        case .presented(let key):
+            recordPresentedHostKey(key, for: h)
             localNetworkAccessGranted = true
+            hostKeyProbeFailures[h] = nil
+            _ = adoptSameProfilePin(for: h)
+        case .alreadyPresented:
+            localNetworkAccessGranted = true
+            hostKeyProbeFailures[h] = nil
+            _ = adoptSameProfilePin(for: h)
+        case .unavailable:
+            hostKeyProbeFailures[h] = Self.hostKeyProbeUnavailableMessage
+        case .timedOut:
+            dropHostSessions(h)
+            hostKeyProbeFailures[h] = Self.hostKeyProbeTimeoutMessage
         }
-        _ = adoptSameProfilePin(for: h)
+    }
+
+    private enum HostKeyProbeOutcome: Sendable {
+        case presented(String)
+        case alreadyPresented
+        case unavailable
+        case timedOut
+    }
+
+    private func awaitHostKeyProbe(_ h: String, generation: Int) async -> HostKeyProbeOutcome {
+        let timeout = hostKeyProbeTimeout
+        let timer = HostKeyProbeTimer()
+        let outcome: HostKeyProbeOutcome = await withCheckedContinuation { continuation in
+            let gate = HostKeyProbeResume(continuation)
+            let work = Task { @MainActor in
+                let read = await self.readPresentedHostKey(h)
+                guard self.probeGeneration[h] == generation else {
+                    gate.resume(.timedOut)
+                    return
+                }
+                gate.resume(read)
+            }
+            timer.task = Task {
+                try? await Task.sleep(for: timeout)
+                await MainActor.run {
+                    work.cancel()
+                    self.dropHostSessions(h)
+                    gate.resume(.timedOut)
+                }
+            }
+        }
+        timer.task?.cancel()
+        return outcome
+    }
+
+    private func readPresentedHostKey(_ h: String) async -> HostKeyProbeOutcome {
+        if let probeHostKeyRunner {
+            if let presentedKey = await probeHostKeyRunner(h), !presentedKey.isEmpty {
+                return .presented(presentedKey)
+            }
+            return .unavailable
+        }
+        _ = try? await ssh.run("exit 0", connectTimeout: 3, timeout: 5, retry: false)
+        if let presented = SSHSessionPool.presentedHostKey(host: h), !presented.isEmpty {
+            return .alreadyPresented
+        }
+        return .unavailable
     }
 
     /// Records a presented host key (e.g. from probe or test seam) and triggers state update.
@@ -772,6 +882,9 @@ public final class RouterService {
         }
 
         guard let pr = presentedHostKey(for: h) else {
+            if let message = hostKeyProbeFailures[h] {
+                return .unavailable(message)
+            }
             return .awaitingResponse
         }
 

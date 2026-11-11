@@ -1872,14 +1872,15 @@ final class SessionRegressionTests: XCTestCase {
         let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIProbeDropKeyMaterial1234567890"
         var commandRanAfterDrop = false
         service.commandRunner = { target, cmd, _ in
-            if cmd == "exit 0" {
-                commandRanAfterDrop = dropped == [target]
+            if cmd == "exit 0" || cmd.hasSuffix("exit 0") {
+                commandRanAfterDrop = dropped.contains(target)
                 _ = service.recordPresentedHostKey(key, for: target)
             }
             return SSHResult(code: 0, out: "", err: "")
         }
         await service.probeHostKey(for: host, force: true)
-        XCTAssertEqual(dropped, [host])
+        XCTAssertFalse(dropped.isEmpty)
+        XCTAssertTrue(dropped.allSatisfy { $0 == host })
         XCTAssertTrue(commandRanAfterDrop)
         XCTAssertEqual(service.presentedHostKey(for: host), key)
     }
@@ -3211,5 +3212,49 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNotEqual(service.connection, .connected)
         XCTAssertTrue(service.hostKeyChanged)
         XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: newHost), keyA)
+    }
+
+    @MainActor
+    func testHostKeyProbeTimesOutInsteadOfSpinning() async {
+        let service = RouterService()
+        let host = "probe-timeout-\(UUID().uuidString).invalid"
+        defer { service.forgetHostKey(for: host); service.cancelHostKeyProbe(for: host) }
+        service.hostKeyProbeTimeout = .milliseconds(200)
+        let lateKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILateTimeoutKeyMustNotPin00000000"
+        service.probeHostKeyRunner = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return lateKey
+        }
+        await service.probeHostKey(for: host, force: true)
+        XCTAssertFalse(service.isProbingHostKey(for: host))
+        XCTAssertEqual(service.hostKeyState(for: host), .unavailable(RouterService.hostKeyProbeTimeoutMessage))
+        XCTAssertFalse(service.hostKeyChanged)
+        XCTAssertFalse(service.hostKeyDiffers)
+        XCTAssertNil(service.presentedHostKey(for: host))
+        XCTAssertNil(service.pinnedHostKey(for: host))
+    }
+
+    @MainActor
+    func testCancelledHostKeyProbeDoesNotBlockTheNextCheck() async {
+        let service = RouterService()
+        let host = "probe-cancel-\(UUID().uuidString).invalid"
+        defer { service.forgetHostKey(for: host); service.cancelHostKeyProbe(for: host) }
+        service.hostKeyProbeTimeout = .seconds(30)
+        let nowKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINowKeyShouldWin11111111111111"
+        service.probeHostKeyRunner = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHungProbeKeyMustNotStick00000000"
+        }
+        let hung = Task { await service.probeHostKey(for: host, force: true) }
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(service.isProbingHostKey(for: host))
+        service.cancelHostKeyProbe(for: host)
+        XCTAssertFalse(service.isProbingHostKey(for: host))
+        service.probeHostKeyRunner = { _ in nowKey }
+        await service.probeHostKey(for: host, force: true)
+        XCTAssertEqual(service.presentedHostKey(for: host), nowKey)
+        XCTAssertFalse(service.isProbingHostKey(for: host))
+        XCTAssertNotEqual(service.hostKeyState(for: host), .awaitingResponse)
+        hung.cancel()
     }
 }

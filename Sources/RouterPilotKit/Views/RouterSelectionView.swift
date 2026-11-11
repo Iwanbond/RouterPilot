@@ -18,6 +18,8 @@ public struct RouterSelectionView: View {
             return "ключ не подтверждён"
         case .verified, .awaitingResponse:
             return nil
+        case .unavailable:
+            return "ключ не проверен"
         }
     }
 
