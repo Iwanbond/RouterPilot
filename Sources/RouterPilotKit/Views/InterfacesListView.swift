@@ -41,7 +41,13 @@ public struct InterfacesListView: View {
             }
         }
         .sheet(item: $editingInterface) { iface in
-            InterfaceEditView(interface: iface)
+            InterfaceEditView(interface: iface) {
+                editingInterface = nil
+            }
+        }
+        .onChange(of: service.connection) { _, newValue in
+            if case .connected = newValue { return }
+            editingInterface = nil
         }
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)

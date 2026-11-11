@@ -9,6 +9,7 @@ public struct InterfaceEditView: View {
     #endif
 
     public let interface: NetworkInterfaceInfo
+    private let onDismiss: () -> Void
 
     @State private var protoValue: String
     @State private var ipaddrValue: String
@@ -118,9 +119,11 @@ public struct InterfaceEditView: View {
         broadcast: String? = nil,
         ip6addr: String? = nil,
         ip6gw: String? = nil,
-        ip6prefix: String? = nil
+        ip6prefix: String? = nil,
+        onDismiss: @escaping () -> Void = {}
     ) {
         self.interface = interface
+        self.onDismiss = onDismiss
         let rawProto = proto ?? interface.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         _protoValue = State(initialValue: rawProto)
         _reqprefixValue = State(initialValue: reqprefix ?? interface.reqprefix ?? "auto")
@@ -248,7 +251,7 @@ public struct InterfaceEditView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Отмена") {
-                        dismiss()
+                        closeEditor()
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -324,6 +327,16 @@ public struct InterfaceEditView: View {
             }
         }
         #endif
+        .onChange(of: service.connection) { _, newValue in
+            guard isSaving else { return }
+            if case .connected = newValue { return }
+            closeEditor()
+        }
+    }
+
+    private func closeEditor() {
+        onDismiss()
+        dismiss()
     }
 
     private func seedDHCP(from s: RouterSettings) {
@@ -864,7 +877,7 @@ public struct InterfaceEditView: View {
 
         // If no changes were made, dismiss without mutating the router
         if !hasChanges {
-            dismiss()
+            closeEditor()
             return
         }
 
@@ -880,16 +893,24 @@ public struct InterfaceEditView: View {
 
         let changedParams = buildChangedParams()
         let ok = changedParams.isEmpty ? true : await service.ifaceSet(interface.name, params: changedParams)
-        if ok {
-            if isLAN && dhcpEnabled && hasDHCPChanges {
-                await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
-            }
-            isSaving = false
-            dismiss()
+        if ok, isLAN, dhcpEnabled, hasDHCPChanges {
+            await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
+        }
+        let sessionLost: Bool = {
+            if case .connected = service.connection { return false }
+            return true
+        }()
+        isSaving = false
+        if Self.shouldCloseEditor(applySucceeded: ok, sessionConnected: !sessionLost) {
+            closeEditor()
         } else {
-            isSaving = false
             validationError = service.lastError ?? "Не удалось применить настройки интерфейса"
         }
+    }
+
+    /// Apply closes the editor. A dropped session closes it too, so the next screen is not trapped under the sheet. A failed apply while the session is still up stays open.
+    public static func shouldCloseEditor(applySucceeded: Bool, sessionConnected: Bool) -> Bool {
+        applySucceeded || !sessionConnected
     }
 
     // MARK: - Validation Helpers

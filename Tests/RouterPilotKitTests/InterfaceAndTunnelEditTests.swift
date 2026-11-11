@@ -523,4 +523,10 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(changedBcast["broadcast"], "10.0.0.254")
         XCTAssertNil(changedBcast["gateway"])
     }
+
+    func testInterfaceEditorClosesAfterApplyAndAfterADroppedSession() {
+        XCTAssertTrue(InterfaceEditView.shouldCloseEditor(applySucceeded: true, sessionConnected: true))
+        XCTAssertTrue(InterfaceEditView.shouldCloseEditor(applySucceeded: false, sessionConnected: false))
+        XCTAssertFalse(InterfaceEditView.shouldCloseEditor(applySucceeded: false, sessionConnected: true))
+    }
 }
