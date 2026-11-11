@@ -423,7 +423,7 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(viewInvalidPrefix.validate(), "Некорректный запрос IPv6-префикса (auto, no или 1–64)")
 
         let viewInvalidDNS = InterfaceEditView(interface: iface, dns: "not-an-ipv6")
-        XCTAssertEqual(viewInvalidDNS.validate(), "Некорректный список DNS (укажите IPv6 через пробел)")
+        XCTAssertEqual(viewInvalidDNS.validate(), "Некорректный список DNS (нужны адреса IPv6)")
     }
 
     func testInterfaceEditViewUnsupportedProtocolPreserved() {
