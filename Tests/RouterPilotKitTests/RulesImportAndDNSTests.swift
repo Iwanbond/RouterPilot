@@ -390,6 +390,7 @@ final class RulesImportAndDNSTests: XCTestCase {
         ))
     }
 
+    @MainActor
     func testLoadDNSReplacesTheCachedListInTheSameSession() async {
         let suite = "dns-reload-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
@@ -413,6 +414,7 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertEqual(service.dns?.ru, ["9.9.9.9", "1.1.1.1"])
     }
 
+    @MainActor
     func testSafeApplyRollbackReloadsDNSWithoutReconnect() async {
         let suite = "dns-rollback-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
