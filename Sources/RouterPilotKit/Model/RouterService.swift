@@ -751,7 +751,7 @@ public final class RouterService {
         }
     }
 
-    private enum HostKeyProbeOutcome: Sendable {
+    fileprivate enum HostKeyProbeOutcome: Sendable {
         case presented(String)
         case alreadyPresented
         case unavailable
@@ -791,7 +791,7 @@ public final class RouterService {
             }
             return .unavailable
         }
-        _ = try? await ssh.run("exit 0", connectTimeout: 3, timeout: 5, retry: false)
+        _ = try? await ssh.run("exit 0", connectTimeout: 3, retry: false, timeout: 5)
         if let presented = SSHSessionPool.presentedHostKey(host: h), !presented.isEmpty {
             return .alreadyPresented
         }
