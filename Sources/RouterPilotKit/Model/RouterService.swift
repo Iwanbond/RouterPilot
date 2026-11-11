@@ -2541,6 +2541,7 @@ public final class RouterService {
             // Stale window action: ID does not match active pending change.
             return
         }
+        guard connection == .connected else { return }
         let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {

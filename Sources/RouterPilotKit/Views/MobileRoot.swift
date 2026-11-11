@@ -154,6 +154,7 @@ struct MobileRoot: View {
                 }
             }
         }
+        .commandStatusAlerts()
         .alert(
             service.pendingActionFailure?.title ?? "Ошибка выполнения",
             isPresented: Binding(
@@ -194,7 +195,6 @@ struct MobileRoot: View {
                     MobileDestination(route: route, open: open)
                 }
         }
-        .overlay(alignment: .bottom) { BusyBanner() }
     }
 
     /// Jumps to a Mac-style page from a link inside a screen.

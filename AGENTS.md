@@ -28,6 +28,7 @@
 - UI wording: neutral, no geographic references («Через провайдера», «Через туннель», «Прямой доступ»).
 - DNS screen: «Имена .ru, .su и .рф» are resolved through the provider, «Остальные имена» through the tunnel. The badge claims that split only while a tunnel is up and the router mode is the split mode. Otherwise it says every name goes through the provider, or that the path is unknown. That screen does not say «раздельно», «резолвер», or «Port 53». The screen reloads the lists from the router on every visit, after Apply, and after Safe Apply confirm or rollback. A cached list is replaced unless the user has unsaved edits.
 - Router card: a tunnel address is «Адрес в туннеле», one prefix form. «Внешний» names the router check and its age. The tunnel block and the Internet mode switcher stay only while a tunnel interface is up, including one that is up and not answering. When none exists or every tunnel is down, the card shows the provider path and a link to the mode screen. A reading that does not say is «неизвестно», not «туннель отключён».
+- User commands and Safe Apply use the system centered alert on the window root (`commandStatusAlerts`), not a custom bottom card. Confirmation is «Отменить» (rollback) and «Продолжить» (keep). Closing the alert does not confirm. Without a session the alert says the router will roll back on its own timer, and confirm is not sent. A second command is refused while one is running. Background health polls do not open a dialog.
 - PR descriptions in English: bug → fix → expected result → test.
 
 ## UI work (screens, navigation, layout)
@@ -129,7 +130,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `DiagnosticsView`: ping/trace/lookup/path, plus diagnostic report card. `JournalView`: router command log, activity log, error journal, and diagnostic report export sheet. `DiagnosticReportSheet`: native diagnostic report preview, native `ShareLink`, and `.fileExporter`.
 - `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
 - `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
-- `MenuBarStatus`: macOS menu-bar item. `SafeApplyBanner`: native system material rollback countdown banner with pending ID tracking.
+- `MenuBarStatus`: macOS menu-bar item. `commandStatusAlerts`: system alerts for command progress, result, and Safe Apply confirmation. The router still rolls back on its own timer.
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
 
 ### Router helper (`RouterHelperScript.text` → `/etc/vpnsplit/pilot.sh`)

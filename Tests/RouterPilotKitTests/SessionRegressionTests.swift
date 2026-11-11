@@ -2919,6 +2919,91 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testSafeApplyConfirmDoesNotRunWithoutASession() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .disconnected
+        var executed: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            executed.append(cmd)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let id = UUID()
+        service.pendingConfirm = PendingChange(id: id, titles: ["Смена Wi-Fi"], deadline: Date().addingTimeInterval(60))
+        await service.confirmPending(id: id)
+        XCTAssertFalse(executed.contains { $0.contains("safe-confirm") })
+        XCTAssertEqual(service.pendingConfirm?.id, id)
+    }
+
+    func testCommandDialogIsASingleNativeState() {
+        let pending = PendingChange(titles: ["Смена режима"], deadline: Date().addingTimeInterval(87))
+        let confirm = CommandDialog.current(
+            pending: pending,
+            connected: true,
+            isBusy: false,
+            stage: .idle,
+            lastSuccess: "Готово",
+            lastError: nil,
+            hasFailureReport: false
+        )
+        XCTAssertEqual(confirm?.kind, .confirm)
+        XCTAssertEqual(confirm?.allowsConfirm, true)
+        XCTAssertTrue(confirm?.message.contains("Смена режима") == true)
+        XCTAssertTrue(confirm?.message.contains("Отменить") == true)
+        XCTAssertTrue(confirm?.message.contains("Продолжить") == true)
+        XCTAssertFalse(confirm?.message.contains("%") == true)
+        XCTAssertFalse(confirm?.title.contains("Всё работает") == true)
+
+        let offline = CommandDialog.current(
+            pending: pending,
+            connected: false,
+            isBusy: false,
+            stage: .idle,
+            lastSuccess: nil,
+            lastError: nil,
+            hasFailureReport: false
+        )
+        XCTAssertEqual(offline?.kind, .routerWillRevert)
+        XCTAssertEqual(offline?.allowsConfirm, false)
+        XCTAssertTrue(offline?.message.contains("Подтвердить без связи нельзя") == true)
+
+        let progress = CommandDialog.current(
+            pending: nil,
+            connected: true,
+            isBusy: true,
+            stage: .executing(description: "Применяю режим…"),
+            lastSuccess: nil,
+            lastError: nil,
+            hasFailureReport: false
+        )
+        XCTAssertEqual(progress?.kind, .progress)
+        XCTAssertEqual(progress?.message, "Применяю режим…")
+        XCTAssertFalse(progress?.message.contains("%") == true)
+
+        let hiddenPoll = CommandDialog.current(
+            pending: nil,
+            connected: true,
+            isBusy: false,
+            stage: .idle,
+            lastSuccess: nil,
+            lastError: nil,
+            hasFailureReport: false
+        )
+        XCTAssertNil(hiddenPoll)
+
+        let reported = CommandDialog.current(
+            pending: nil,
+            connected: true,
+            isBusy: false,
+            stage: .error(description: "сбой"),
+            lastSuccess: nil,
+            lastError: "сбой",
+            hasFailureReport: true
+        )
+        XCTAssertNil(reported, "A diagnostic report alert already covers this error")
+    }
+
+    @MainActor
     func testSafeApplyRevertWithMatchingAndStaleId() async {
         let service = RouterService()
         service.host = "192.168.1.1"

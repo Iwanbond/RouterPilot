@@ -244,9 +244,9 @@ private struct DesktopRoot: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .overlay(alignment: .bottom) { BusyBanner() }
             }
         }
+        .commandStatusAlerts()
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
         .alert(
@@ -309,7 +309,6 @@ private struct DesktopRoot: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scrollContentBackground(.hidden)
             .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
-            .overlay(alignment: .bottom) { BusyBanner() }
         }
     }
 }
@@ -444,115 +443,6 @@ struct ConnectionBadge: View {
             .onHover { hoveringDisconnect = $0 }
             .help("Завершить сессию")
             .accessibilityIdentifier("router.disconnect")
-        }
-    }
-}
-
-struct BusyBanner: View {
-    @Environment(RouterService.self) private var service
-
-    private var hasContent: Bool {
-        service.pendingConfirm != nil || service.isBusy || service.lastSuccess != nil || service.lastError != nil
-    }
-
-    private var stageDescription: (title: String, text: String) {
-        switch service.commandStage {
-        case .verifying(let desc):
-            return ("Проверка", desc.isEmpty ? "Проверяю результат…" : desc)
-        case .executing(let desc):
-            return ("Выполнение", desc.isEmpty ? (service.busyText.isEmpty ? "Выполняю команду…" : service.busyText) : desc)
-        default:
-            return ("Выполнение", service.busyText.isEmpty ? "Выполняю команду…" : service.busyText)
-        }
-    }
-
-    var body: some View {
-        // Empty overlay must not sit over the system tab bar — it blocks
-        // Liquid Glass from sampling the scrolling content underneath.
-        if hasContent {
-            VStack(spacing: 8) {
-                SafeApplyBanner()
-                if service.isBusy {
-                    let stage = stageDescription
-                    HStack(spacing: 12) {
-                        ProgressView()
-                            .controlSize(.small)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(stage.title)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(.secondary)
-                            Text(stage.text)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.separator, lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(stage.title): \(stage.text)")
-                }
-                if let ok = service.lastSuccess, !service.isBusy {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .accessibilityHidden(true)
-                        Text("Готово: \(ok)")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(2)
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(Color.green.opacity(0.3), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
-                    .frame(maxWidth: 560)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Успешно: \(ok)")
-                }
-                if let err = service.lastError, !service.isBusy {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                            .accessibilityHidden(true)
-                        Text(err)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .textSelection(.enabled)
-                        Spacer(minLength: 0)
-                        Button {
-                            service.lastError = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Закрыть сообщение об ошибке")
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.5)
-                    )
-                    .shadow(color: Color.black.opacity(0.1), radius: 8, y: 3)
-                    .frame(maxWidth: 560)
-                    .accessibilityElement(children: .contain)
-                }
-            }
-            .padding(16)
-            .animation(.default, value: service.isBusy)
-            .animation(.default, value: service.lastError)
-            .animation(.default, value: service.lastSuccess)
-            .animation(.default, value: service.pendingConfirm)
         }
     }
 }
