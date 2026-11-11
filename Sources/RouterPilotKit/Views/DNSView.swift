@@ -34,39 +34,39 @@ private struct DNSCard: View {
     @State private var seeded = false
 
     var body: some View {
-        Card(title: "DNS-серверы", trailing: service.dns.map { $0.mode == "direct" ? "сейчас: всё через провайдера" : "сейчас: раздельно" }) {
+        Card(title: "Серверы имён", trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
             if service.dns == nil {
                 HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
-                    list(title: "Провайдерские / Локальные DNS",
-                         subtitle: "Зоны .ru, .su, .рф — прямые резолверы",
+                    list(title: "Имена .ru, .su и .рф",
+                         subtitle: "Роутер спрашивает эти имена через провайдера.",
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
-                    list(title: "Резолверы через туннель",
-                         subtitle: "Глобальные резолверы",
+                    list(title: "Остальные имена",
+                         subtitle: "Роутер спрашивает их через туннель, когда туннель работает.",
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
-                Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
+                Text("Несколько адресов в списке — запас: если один сервер не отвечает, роутер спросит следующий. Когда туннель не работает, все имена временно идут через провайдера.")
                     .font(.caption).foregroundStyle(.secondary)
 
                 Divider().padding(.vertical, 4)
 
                 Toggle(isOn: $redirect53) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Перехват DNS-запросов (Port 53 redirect)")
-                        Text("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер роутера, исключая утечки DNS мимо настроенных серверов.")
+                        Text("Направлять чужие запросы имён на роутер")
+                        Text("Если устройство само спрашивает другой сервер имён, роутер отправит этот запрос на серверы из списков выше.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.switch)
 
-                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
+                ApplyBar(note: applyNote) {
                     Button("Отменить") { seed() }.disabled(!dirty)
                     Button("Применить") {
                         Task { await service.saveDNS(ru: ru, global: global, redirect53: redirect53) }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!dirty || ru.isEmpty || global.isEmpty || service.isBusy)
+                    .disabled(!dirty || listsIncomplete || service.isBusy)
                 }
             }
         }
@@ -74,6 +74,23 @@ private struct DNSCard: View {
         .onChange(of: service.dns?.ru) { _, _ in if !dirty { seed() } }
         .onChange(of: service.dns?.global) { _, _ in if !dirty { seed() } }
         .onChange(of: service.dns?.redirect53) { _, _ in if !dirty { seed() } }
+    }
+
+    /// Nil until a fresh status says whether a tunnel is up. A cached status is not that.
+    private var tunnelUp: Bool? {
+        guard let status = service.status, !service.statusFromCache else { return nil }
+        return status.confirmedTunnelUp
+    }
+
+    private var listsIncomplete: Bool {
+        DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) != nil
+    }
+
+    private var applyNote: String? {
+        if let reason = DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) {
+            return reason
+        }
+        return dirty ? "Есть несохранённые изменения" : nil
     }
 
     private var dirty: Bool {

@@ -335,6 +335,45 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertFalse(dns3.redirect53)
     }
 
+    func testDNSScreenBadgeMatchesThePathActuallyInUse() {
+        var split = DNSSettings()
+        split.ru = ["77.88.8.8"]
+        split.global = ["1.1.1.1"]
+        split.mode = "tunnel"
+        XCTAssertEqual(
+            split.currentPathBadge(tunnelUp: true),
+            "сейчас: .ru, .su и .рф через провайдера, остальное через туннель"
+        )
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: false), "сейчас: всё через провайдера")
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: nil), "сейчас: путь имён неизвестен")
+        XCTAssertFalse(split.currentPathBadge(tunnelUp: true).contains("раздельно"))
+
+        split.mode = "direct"
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: всё через провайдера")
+
+        split.mode = "tunnel"
+        split.global = []
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: всё через провайдера")
+
+        split.global = ["1.1.1.1"]
+        split.mode = "full"
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: все имена через туннель")
+
+        XCTAssertNotNil(DNSSettings.applyUnavailableReason(provider: [], tunnel: ["1.1.1.1"]))
+        XCTAssertNotNil(DNSSettings.applyUnavailableReason(provider: ["77.88.8.8"], tunnel: []))
+        XCTAssertNil(DNSSettings.applyUnavailableReason(provider: ["77.88.8.8"], tunnel: ["1.1.1.1"]))
+
+        let src = try! String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/RouterPilotKit/Views/DNSView.swift"), encoding: .utf8)
+        XCTAssertFalse(src.localizedCaseInsensitiveContains("раздельно"))
+        XCTAssertFalse(src.localizedCaseInsensitiveContains("резолвер"))
+        XCTAssertFalse(src.localizedCaseInsensitiveContains("Port 53"))
+        XCTAssertFalse(src.localizedCaseInsensitiveContains("российск"))
+    }
+
     // MARK: - 10. Unified terminology: no "VPN" in user-facing UI copy
 
     func testUnifiedTerminologyInNewViews() {

@@ -361,6 +361,15 @@ struct RouterStatus {
 
     var anyTunnelAlive: Bool { tunnels.contains { tunnelAlive($0.id) } }
 
+    /// Whether a tunnel is confirmed up. Nil when this reading does not say.
+    /// Stopped, missing, and not-yet-loaded are different: only the first two are `false`.
+    var confirmedTunnelUp: Bool? {
+        if anyTunnelAlive { return true }
+        if tunnelsMissing { return false }
+        if !tunnels.isEmpty { return false }
+        return nil
+    }
+
     /// The active path matches the mode the user asked for.
     func settled(for mode: PathMode) -> Bool {
         if reading.mismatchNote != nil { return false }
@@ -1817,6 +1826,41 @@ struct DNSSettings {
     var mode = ""        // tunnel | direct | "" (unknown yet)
     var active: [String] = []
     var redirect53 = false
+
+    /// Plain badge for the DNS screen. `tunnelUp` is nil when the router has not confirmed it.
+    /// Split is claimed only while both lists are in use, the mode is the split mode, and a tunnel is up.
+    func currentPathBadge(tunnelUp: Bool?) -> String {
+        if mode == "direct" || global.isEmpty {
+            return "сейчас: всё через провайдера"
+        }
+        if tunnelUp == false {
+            return "сейчас: всё через провайдера"
+        }
+        guard tunnelUp == true else {
+            return "сейчас: путь имён неизвестен"
+        }
+        if mode == "full" {
+            return "сейчас: все имена через туннель"
+        }
+        if mode == "tunnel" {
+            return "сейчас: .ru, .su и .рф через провайдера, остальное через туннель"
+        }
+        return "сейчас: путь имён неизвестен"
+    }
+
+    /// Why Apply cannot run, in plain language. Nil when both lists have an address.
+    static func applyUnavailableReason(provider: [String], tunnel: [String]) -> String? {
+        if provider.isEmpty && tunnel.isEmpty {
+            return "Оба списка пустые. Добавьте хотя бы один адрес в каждый — без этого Применить недоступно."
+        }
+        if provider.isEmpty {
+            return "Список «Имена .ru, .su и .рф» пуст. Добавьте адрес, который роутер спросит через провайдера. Пока список пуст, Применить недоступно."
+        }
+        if tunnel.isEmpty {
+            return "Список «Остальные имена» пуст. Добавьте адрес, который роутер спросит через туннель. Пока список пуст, Применить недоступно."
+        }
+        return nil
+    }
 
     static func parse(_ text: String) -> DNSSettings {
         var s = DNSSettings()
