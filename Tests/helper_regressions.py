@@ -17,7 +17,7 @@ MAC = "aa:bb:cc:dd:ee:ff"
 ROOT = Path(__file__).resolve().parents[1]
 WORK = None
 MOCK = r'''#!/usr/bin/env python3
-import datetime,json,os,sys,time,zoneinfo
+import datetime,json,os,re,sys,time,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
@@ -42,13 +42,40 @@ if name == 'date':
 with (root/'commands.jsonl').open('a') as log: log.write(json.dumps([name,args])+'\n')
 if name == 'uci':
     args=[x for x in args if x!='-q']; dbfile=root/'uci.json'; db=json.loads(dbfile.read_text())
+    def resolve_at(key):
+        m=re.fullmatch(r'([A-Za-z0-9_-]+)\.@([A-Za-z0-9_-]+)\[(\d+)\](?:\.(.+))?', key)
+        if not m: return key
+        config,typ,idx,opt=m.group(1),m.group(2),int(m.group(3)),m.group(4)
+        ids=[]; prefix=config+'.'
+        for k,v in db.items():
+            if not str(k).startswith(prefix): continue
+            rest=k[len(prefix):]
+            if '.' in rest or v!=typ: continue
+            ids.append(rest)
+        if idx>=len(ids): return None
+        base=prefix+ids[idx]
+        return base+'.'+opt if opt else base
+    def store_key(key):
+        if key in db: return key
+        alt=resolve_at(key)
+        return alt or key
     if args[0]=='get':
-        if args[1] not in db: sys.exit(1)
-        val=db[args[1]]
+        key=args[1]
+        if key not in db:
+            alt=resolve_at(key)
+            if not alt or alt not in db: sys.exit(1)
+            key=alt
+        val=db[key]
         if isinstance(val,list): print(' '.join(str(x) for x in val))
         else: print(val)
     elif args[0]=='set':
-        key,val=args[1].split('=',1); db[key]=val; dbfile.write_text(json.dumps(db))
+        key,val=args[1].split('=',1); db[store_key(key)]=val; dbfile.write_text(json.dumps(db))
+    elif args[0]=='add':
+        config,typ=args[1],args[2]; n=0
+        while f'{config}.cfg{n:02d}' in db: n+=1
+        sid=f'cfg{n:02d}'; db[f'{config}.{sid}']=typ; dbfile.write_text(json.dumps(db)); print(sid)
+    elif args[0]=='commit':
+        sys.exit(0)
     elif args[0]=='add_list':
         key,val=args[1].split('=',1)
         cur=db.get(key)
@@ -66,6 +93,13 @@ if name == 'uci':
                     for item in v: print(f"{k}='{item}'")
                 else:
                     print(f"{k}='{v}'")
+elif name=='fw4':
+    if os.environ.get('FW4_FAIL'):
+        sys.stderr.write('fw4 reload failed\n'); sys.exit(1)
+    if args and args[0]=='reload':
+        nft=root/'nftables'/'34-pilot-dns53.nft'
+        (root/'fw4-dns53-present').write_text('1\n' if nft.exists() else '0\n')
+    sys.exit(0)
 elif name=='ifstatus':
     f=root/'ifstatus.json'
     if f.exists():
@@ -184,7 +218,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -1260,6 +1294,188 @@ class HelperTests(unittest.TestCase):
         dns_conf2 = (self.router / 'dns.conf').read_text()
         self.assertIn('RU_DNS="195.208.4.1 195.208.5.1"\n', dns_conf2)
         self.assertIn('GLOBAL_DNS="198.51.100.99"\n', dns_conf2)
+
+    def _write_uci(self, values):
+        db = json.loads((self.root / 'uci.json').read_text())
+        db.update(values)
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+    def _hijack(self, section, enabled='1', src='lan', dest_ip=None, src_dport='53'):
+        values = {
+            f'firewall.{section}': 'redirect',
+            f'firewall.{section}.name': 'Intercept-DNS',
+            f'firewall.{section}.src': src,
+            f'firewall.{section}.proto': 'tcp udp',
+            f'firewall.{section}.src_dport': src_dport,
+            f'firewall.{section}.dest_port': '53',
+            f'firewall.{section}.target': 'DNAT',
+        }
+        if enabled is not None:
+            values[f'firewall.{section}.enabled'] = enabled
+        if dest_ip is not None:
+            values[f'firewall.{section}.dest_ip'] = dest_ip
+        return values
+
+    def _dns_flag(self, text):
+        for line in text.splitlines():
+            if line.startswith('redirect53='):
+                return line.split('=', 1)[1]
+        self.fail('dns output has no redirect53: ' + text)
+
+    def test_dns_reads_enabled_lan_hijack_not_the_conf_flag(self):
+        (self.router / 'dns.conf').write_text(
+            'RU_DNS="195.208.4.1"\nGLOBAL_DNS="198.51.100.1"\nREDIRECT53="0"\n'
+        )
+        self._write_uci(self._hijack('lan53', enabled='1'))
+        out = self.run_helper('dns').stdout
+        self.assertEqual(self._dns_flag(out), '1')
+
+    def test_dns_reads_off_when_conf_flag_is_on_but_hijack_is_disabled(self):
+        (self.router / 'dns.conf').write_text(
+            'RU_DNS="195.208.4.1"\nGLOBAL_DNS="198.51.100.1"\nREDIRECT53="1"\n'
+        )
+        self._write_uci(self._hijack('lan53', enabled='0'))
+        out = self.run_helper('dns').stdout
+        self.assertEqual(self._dns_flag(out), '0')
+
+    def test_dns_ignores_port53_forward_to_another_host(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="195.208.4.1"\nGLOBAL_DNS="198.51.100.1"\n')
+        self._write_uci({
+            'network.lan.ipaddr': '192.168.1.1',
+            **self._hijack('pihole', enabled='1', dest_ip='192.168.1.50'),
+        })
+        out = self.run_helper('dns').stdout
+        self.assertEqual(self._dns_flag(out), '0')
+
+    def test_dns_counts_hijack_whose_dest_is_the_router(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="195.208.4.1"\nGLOBAL_DNS="198.51.100.1"\n')
+        self._write_uci({
+            'network.lan.ipaddr': '192.168.1.1/24',
+            **self._hijack('lan53', enabled='1', dest_ip='192.168.1.1'),
+        })
+        out = self.run_helper('dns').stdout
+        self.assertEqual(self._dns_flag(out), '1')
+
+    def test_set_dns_off_disables_every_hijack_and_deletes_nft_before_reload(self):
+        nft_dir = self.root / 'nftables'
+        nft_dir.mkdir()
+        (nft_dir / '34-pilot-dns53.nft').write_text('chain pilot_dns_redirect { }\n')
+        (nft_dir / '32-rkn-lock.nft').write_text('chain rkn { }\n')
+        self._write_uci({
+            **self._hijack('lan53', enabled='1'),
+            **self._hijack('lan53b', enabled='1'),
+            **self._hijack('pihole', enabled='1', dest_ip='10.9.9.9'),
+            'network.lan.ipaddr': '192.168.1.1',
+        })
+        result = self.run_helper(
+            'set-dns',
+            stdin='ru=195.208.4.1\nglobal=198.51.100.1\nredirect53=0\n',
+        )
+        self.assertEqual(result.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['firewall.lan53.enabled'], '0')
+        self.assertEqual(db['firewall.lan53b.enabled'], '0')
+        self.assertEqual(db['firewall.lan53.name'], 'Intercept-DNS')
+        self.assertEqual(db['firewall.pihole.enabled'], '1')
+        self.assertEqual(db['firewall.pihole.dest_ip'], '10.9.9.9')
+        self.assertFalse((nft_dir / '34-pilot-dns53.nft').exists())
+        self.assertTrue((nft_dir / '32-rkn-lock.nft').exists())
+        self.assertEqual((self.root / 'fw4-dns53-present').read_text(), '0\n')
+        self.assertIn(['reload'], self.logged_commands('fw4'))
+        self.assertNotIn('REDIRECT53=', (self.router / 'dns.conf').read_text())
+
+    def test_set_dns_on_enables_existing_hijack_without_a_new_nft_file(self):
+        nft_dir = self.root / 'nftables'
+        nft_dir.mkdir()
+        (nft_dir / '34-pilot-dns53.nft').write_text('chain pilot_dns_redirect { }\n')
+        self._write_uci(self._hijack('custom', enabled='0'))
+        result = self.run_helper(
+            'set-dns',
+            stdin='ru=195.208.4.1\nglobal=198.51.100.1\nredirect53=1\n',
+        )
+        self.assertEqual(result.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['firewall.custom.enabled'], '1')
+        self.assertEqual(db['firewall.custom.name'], 'Intercept-DNS')
+        self.assertNotIn('firewall.dnshijack', db)
+        self.assertFalse((nft_dir / '34-pilot-dns53.nft').exists())
+        self.assertEqual((self.root / 'fw4-dns53-present').read_text(), '0\n')
+        out = self.run_helper('dns').stdout
+        self.assertEqual(self._dns_flag(out), '1')
+
+    def test_set_dns_on_creates_ipv4_and_ipv6_sections_when_none_exist(self):
+        (self.root / 'nftables').mkdir()
+        result = self.run_helper(
+            'set-dns',
+            stdin='ru=195.208.4.1\nglobal=198.51.100.1\nredirect53=1\n',
+        )
+        self.assertEqual(result.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        for section, family in (('dnshijack', 'ipv4'), ('dnshijack6', 'ipv6')):
+            self.assertEqual(db[f'firewall.{section}'], 'redirect')
+            self.assertEqual(db[f'firewall.{section}.src'], 'lan')
+            self.assertEqual(db[f'firewall.{section}.src_dport'], '53')
+            self.assertEqual(db[f'firewall.{section}.dest_port'], '53')
+            self.assertEqual(db[f'firewall.{section}.target'], 'DNAT')
+            self.assertEqual(db[f'firewall.{section}.family'], family)
+            self.assertEqual(db[f'firewall.{section}.enabled'], '1')
+            self.assertNotIn(f'firewall.{section}.dest_ip', db)
+        self.assertIn(db['firewall.dnshijack.name'], ('Intercept-DNS', 'Intercept-DNS6'))
+        self.assertFalse((self.root / 'nftables' / '34-pilot-dns53.nft').exists())
+        self.assertIn(['reload'], self.logged_commands('fw4'))
+
+    def test_set_dns_on_does_not_overwrite_a_taken_dnshijack_name(self):
+        self._write_uci({
+            'network.lan.ipaddr': '192.168.1.1',
+            **self._hijack('dnshijack', enabled='1', dest_ip='192.168.1.50'),
+            'firewall.dnshijack6': 'rule',
+            'firewall.dnshijack6.name': 'keep-me',
+        })
+        result = self.run_helper(
+            'set-dns',
+            stdin='ru=195.208.4.1\nglobal=198.51.100.1\nredirect53=1\n',
+        )
+        self.assertEqual(result.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['firewall.dnshijack.dest_ip'], '192.168.1.50')
+        self.assertEqual(db['firewall.dnshijack.enabled'], '1')
+        self.assertEqual(db['firewall.dnshijack6'], 'rule')
+        self.assertEqual(db['firewall.dnshijack6.name'], 'keep-me')
+        created = [
+            key for key, value in db.items()
+            if key.startswith('firewall.cfg') and '.' not in key[len('firewall.'):] and value == 'redirect'
+        ]
+        self.assertGreaterEqual(len(created), 2)
+        for key in created:
+            self.assertEqual(db[f'{key}.src'], 'lan')
+            self.assertEqual(db[f'{key}.family'] in ('ipv4', 'ipv6'), True)
+            self.assertNotIn(f'{key}.dest_ip', db)
+
+    def test_set_dns_without_redirect_leaves_firewall_and_nft_file(self):
+        nft_dir = self.root / 'nftables'
+        nft_dir.mkdir()
+        (nft_dir / '34-pilot-dns53.nft').write_text('chain pilot_dns_redirect { }\n')
+        self._write_uci(self._hijack('lan53', enabled='0'))
+        self.write_wan_ifstatus(
+            up=True, l3_device='pppoe-wan', address='100.64.0.10',
+            nexthop='100.64.0.1', dns=['195.208.4.1'],
+        )
+        result = self.run_helper('set-dns', stdin='global=198.51.100.1\n')
+        self.assertEqual(result.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['firewall.lan53.enabled'], '0')
+        self.assertTrue((nft_dir / '34-pilot-dns53.nft').exists())
+        self.assertEqual(self.logged_commands('fw4'), [])
+
+    def test_set_dns_reports_failure_when_fw4_reload_fails(self):
+        self.env['FW4_FAIL'] = '1'
+        result = self.run_helper(
+            'set-dns',
+            stdin='ru=195.208.4.1\nglobal=198.51.100.1\nredirect53=1\n',
+            ok=False,
+        )
+        self.assertIn('fw4 reload failed', result.stderr)
+        self.assertNotEqual(result.stdout.strip(), 'ok')
 
     def _same_device_http(self, url, ip):
         helper = self.helper.read_text()
