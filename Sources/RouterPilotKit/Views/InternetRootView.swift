@@ -19,7 +19,7 @@ struct InternetRootView: View {
 
             Section("Сейчас") {
                 currentPath
-                if service.status?.hasUpTunnels == true {
+                if service.status?.tunnelCardMode == .visible {
                     modeMenu
                 } else {
                     NavigationLink(value: MobileRoute.page(.mode)) {
@@ -27,7 +27,7 @@ struct InternetRootView: View {
                             Text("Режим работы")
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text(service.settings?.mode.title ?? "—")
+                            Text(service.status?.tunnelCardMode == .unknown ? "Путь неизвестен" : "Сейчас: через провайдера")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -113,9 +113,21 @@ struct InternetRootView: View {
                     .foregroundStyle(s.isDirect ? .orange : .green)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
-                    Text(s.cardPathLine(modeApply: service.modeApply))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if s.tunnelCardMode == .visible {
+                        Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                        Text(s.cardPathLine(modeApply: service.modeApply))
+                            .font(.footnote).foregroundStyle(.secondary)
+                        Text(s.externalAddressLine(countryName: country?.name, flag: country?.flag))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else if s.tunnelCardMode == .unknown {
+                        Text("Состояние туннеля неизвестно").font(.headline)
+                        Text("Интернет: \(s.internetState.title)")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("Интернет: \(s.internetState.title)").font(.headline)
+                        Text("Сейчас: через провайдера")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     if service.statusFromCache {
                         Text("из кэша, роутер ещё не подтвердил")
                             .font(.footnote).foregroundStyle(.orange)
@@ -123,8 +135,6 @@ struct InternetRootView: View {
                     if let note = service.linkNote {
                         Text(note).font(.footnote).foregroundStyle(.orange)
                     }
-                    Text(exitText(s))
-                        .font(.footnote).foregroundStyle(.secondary)
                 }
             }
             .padding(.vertical, 2)
@@ -134,18 +144,6 @@ struct InternetRootView: View {
             Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private func exitText(_ s: RouterStatus) -> String {
-        guard !s.exitIP.isEmpty else { return "Внешний: —" }
-        guard let country else { return "Внешний: \(s.exitIP)" }
-        let freshness: String
-        if let age = s.probeAge, age >= 0 {
-            freshness = " (\(Format.age(age)) назад)"
-        } else {
-            freshness = ""
-        }
-        return "Внешний: \(country.flag) \(country.name) · \(s.exitIP)\(freshness)"
     }
 
     private var modeMenu: some View {

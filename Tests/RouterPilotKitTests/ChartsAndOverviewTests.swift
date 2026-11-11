@@ -330,8 +330,9 @@ final class ChartsAndOverviewTests: XCTestCase {
             TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
         ]
 
-        // When no tunnels are up, actual traffic path must reflect "Через провайдера (туннели остановлены)"
-        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (туннели остановлены)")
+        // Stopped tunnels are not the path. The card stays on the provider path.
+        XCTAssertEqual(statusStopped.tunnelCardMode, .hidden)
+        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера")
 
         var statusUp = RouterStatus()
         statusUp.fullTunnel = true
@@ -339,6 +340,33 @@ final class ChartsAndOverviewTests: XCTestCase {
             TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: 15, rx: "", tx: "")
         ]
         XCTAssertEqual(statusUp.actualPathSummary, "Всё через туннель")
+        XCTAssertEqual(statusUp.tunnelCardMode, .visible)
+    }
+
+    func testTunnelCardHidesWhenNothingIsUpAndKeepsAnUnansweredTunnel() {
+        var missing = RouterStatus()
+        missing.tunnelsMissing = true
+        XCTAssertEqual(missing.tunnelCardMode, .hidden)
+
+        var unknown = RouterStatus()
+        XCTAssertEqual(unknown.tunnelCardMode, .unknown)
+        XCTAssertFalse(unknown.glanceHeadline.contains("отключён"))
+
+        var silent = RouterStatus()
+        silent.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "10.8.0.2/32", handshakeAge: 4, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        XCTAssertEqual(silent.tunnelCardMode, .visible)
+
+        var checked = RouterStatus()
+        checked.exitIP = "203.0.113.8"
+        checked.probeAge = 40
+        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · проверка роутера, 40 с назад")
+        checked.probeAge = nil
+        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · время проверки неизвестно")
+
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.8.0.2", netmask: "255.255.255.255"), "10.8.0.2/32")
+        XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.8.0.2", netmask: "/32"), "10.8.0.2/32")
     }
 
     func testChartTimeAxisStrideSelectionAndLabelCountBoundaries() {

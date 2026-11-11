@@ -38,8 +38,8 @@ struct ModeView: View {
     private func modeCard(_ s: RouterSettings) -> some View {
         let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
         let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
-        let hasUp = service.status?.hasUpTunnels ?? false
-        let showNoTunnelsFallback = !hasUp && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
+        let card = service.status?.tunnelCardMode ?? .unknown
+        let showNoTunnelsFallback = card != .visible && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
 
         return Card(title: "Куда пускать трафик") {
             if showNoTunnelsFallback {
@@ -47,13 +47,13 @@ struct ModeView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text("Туннели остановлены")
+                        Text(card == .unknown ? "Состояние туннеля неизвестно" : "Туннель не используется")
                             .font(.subheadline.weight(.semibold))
                     }
                     Text("Настроенный режим: \(s.mode.title)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("Фактический путь: Через провайдера (туннели остановлены)")
+                    Text("Фактический путь: \(service.status?.actualPathSummary ?? "Путь сейчас неизвестен")")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                 }
@@ -111,14 +111,18 @@ struct ModeView: View {
 
     @ViewBuilder
     private func modeTitle(_ m: PathMode, selected: Bool) -> some View {
-        let hasUp = service.status?.hasUpTunnels ?? false
+        let card = service.status?.tunnelCardMode ?? .unknown
         Text(m.title).fontWeight(selected ? .semibold : .regular)
-        if !hasUp && selected && (m == .full || m.isTunnel) {
-            Text("не активен: туннели остановлены")
+        if card == .unknown && selected && (m == .full || m.isTunnel || m == .auto) {
+            Text("состояние туннеля неизвестно")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if card == .hidden && selected && (m == .full || m.isTunnel) {
+            Text("не активен: сейчас через провайдера")
                 .font(.caption)
                 .foregroundStyle(.orange)
-        } else if !hasUp && selected && m == .auto {
-            Text("туннели остановлены")
+        } else if card == .hidden && selected && m == .auto {
+            Text("сейчас через провайдера")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -127,8 +131,8 @@ struct ModeView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        if m == .auto && hasUp {
-            Text("раздельно")
+        if m == .auto && card == .visible {
+            Text("часть имён через туннель")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }

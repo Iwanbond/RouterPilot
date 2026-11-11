@@ -12,7 +12,7 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) })
+                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) })
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
                     if s.hasUpTunnels {
@@ -126,6 +126,7 @@ private struct RouterVPNCard: View {
     let status: RouterStatus
     let openRouter: () -> Void
     let openVPN: () -> Void
+    let openMode: () -> Void
     @State private var country: ExitCountry.Info?
     @ScaledMetric(relativeTo: .title2) private var badge: CGFloat = 40
 
@@ -155,27 +156,45 @@ private struct RouterVPNCard: View {
 
             stats
 
-            Button(action: openVPN) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: icon)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: badge, height: badge)
-                        .background(tint.opacity(0.15), in: Circle())
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(headline).font(.subheadline.weight(.semibold))
-                        Text(pathLine).font(.footnote).foregroundStyle(.secondary)
-                        pingAndExitRow
+            if status.tunnelCardMode == .visible {
+                Button(action: openVPN) {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: icon)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .frame(width: badge, height: badge)
+                            .background(tint.opacity(0.15), in: Circle())
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(headline).font(.subheadline.weight(.semibold))
+                            Text(pathLine).font(.footnote).foregroundStyle(.secondary)
+                            pingAndExitRow
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Chevron()
+                            .padding(.top, 2)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Chevron()
-                        .padding(.top, 2)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("overview.vpnStatus")
+            } else {
+                Button(action: openMode) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Режим работы").font(.subheadline.weight(.semibold))
+                            Text(status.tunnelCardMode == .unknown ? "Состояние туннеля неизвестно" : "Сейчас: через провайдера")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Chevron()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("overview.modeLink")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("overview.vpnStatus")
 
             Divider().opacity(0.35)
 
@@ -282,19 +301,9 @@ private struct RouterVPNCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        if status.exitIP.isEmpty {
-            Text("Внешний: —").font(.footnote).foregroundStyle(.secondary)
-        } else {
-            let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
-            Group {
-                if let country {
-                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
-                } else {
-                    Text("Внешний: ") + ip
-                }
-            }
+        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
             .font(.footnote)
-        }
+            .foregroundStyle(.secondary)
     }
 
     private var activeTunnel: TunnelStatus? { status.shownTunnel }

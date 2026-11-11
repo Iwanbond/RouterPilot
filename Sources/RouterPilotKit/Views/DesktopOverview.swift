@@ -168,37 +168,57 @@ private struct RouterVPNHeroCard: View {
 
             Divider().opacity(0.35)
 
-            Button(action: openVPN) {
-                HStack(alignment: .top, spacing: 14) {
-                    Image(systemName: icon)
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 46, height: 46)
-                        .background(tint.opacity(0.15), in: Circle())
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(headline).font(.headline)
-                        Text(pathLine).foregroundStyle(.secondary)
-                        pingAndExitRow
-                        if service.modeApply == .none {
-                            Text(StatusView.pathDetail(status))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 2)
+            if status.tunnelCardMode == .visible {
+                Button(action: openVPN) {
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(systemName: icon)
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .frame(width: 46, height: 46)
+                            .background(tint.opacity(0.15), in: Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(headline).font(.headline)
+                            Text(pathLine).foregroundStyle(.secondary)
+                            pingAndExitRow
+                            if service.modeApply == .none {
+                                Text(StatusView.pathDetail(status))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 2)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 4)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 4)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Режим работы")
+                .accessibilityIdentifier("overview.vpnStatus")
+            } else {
+                Button(action: openVPN) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Режим работы").font(.headline)
+                            Text(status.tunnelCardMode == .unknown ? "Состояние туннеля неизвестно" : "Сейчас: через провайдера")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("overview.modeLink")
             }
-            .buttonStyle(.plain)
-            .help("Режим работы")
-            .accessibilityIdentifier("overview.vpnStatus")
 
             Divider().opacity(0.35)
 
@@ -307,20 +327,10 @@ private struct RouterVPNHeroCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        if status.exitIP.isEmpty {
-            Text("Внешний: —").font(.callout).foregroundStyle(.secondary)
-        } else {
-            let ip = Text(status.exitIP).monospacedDigit().foregroundStyle(.secondary)
-            Group {
-                if let country {
-                    Text("Внешний: \(country.flag) \(Text(country.name).fontWeight(.medium)) · \(ip)")
-                } else {
-                    Text("Внешний: ") + ip
-                }
-            }
+        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
             .font(.callout)
+            .foregroundStyle(.secondary)
             .textSelection(.enabled)
-        }
     }
 
     private var activeTunnel: TunnelStatus? { status.shownTunnel }

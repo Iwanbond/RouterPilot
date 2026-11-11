@@ -266,7 +266,7 @@ struct RouterStatus {
         case .tunnel(let name):
             let role = tunnels.first { $0.id == name }?.role.lowercased()
             let suffix = role != nil ? " · \(role!)" : " · \(name)"
-            return fullTunnel ? "Всё через туннель\(suffix)" : "Раздельно\(suffix)"
+            return fullTunnel ? "Всё через туннель\(suffix)" : "Часть имён через туннель\(suffix)"
         case .direct("wan"): return zapretRunning ? "Напрямую + zapret" : "Напрямую (zapret выключен)"
         case .direct("direct"): return "Напрямую, без туннеля"
         case .direct(let name): return name
@@ -327,18 +327,45 @@ struct RouterStatus {
         tunnels.contains { $0.present }
     }
 
+    /// Whether the router card should show tunnel state.
+    /// `.hidden` is confirmed: no tunnel exists, none is configured, or every tunnel is down.
+    /// `.unknown` means this reading does not say. An up tunnel that does not answer stays `.visible`.
+    public var tunnelCardMode: TunnelCardMode {
+        if tunnels.contains(where: { $0.present }) { return .visible }
+        if tunnelsMissing || !tunnels.isEmpty { return .hidden }
+        if case .unknown = reading.shown { return .unknown }
+        return .hidden
+    }
+
+    /// «Внешний» with the address, where it came from, and when it was checked.
+    public func externalAddressLine(countryName: String? = nil, flag: String? = nil) -> String {
+        let when: String
+        if let age = probeAge, age >= 0 {
+            when = "проверка роутера, \(Format.age(age)) назад"
+        } else {
+            when = "время проверки неизвестно"
+        }
+        if exitIP.isEmpty {
+            return "Внешний: неизвестно · \(when)"
+        }
+        if let countryName, let flag {
+            return "Внешний: \(flag) \(countryName) · \(exitIP) · \(when)"
+        }
+        return "Внешний: \(exitIP) · \(when)"
+    }
+
     /// Actual path of traffic taking into account tunnel presence
     public var actualPathSummary: String {
-        if !hasUpTunnels {
-            return "Через провайдера (туннели остановлены)"
-        }
-        if isDirect {
+        switch tunnelCardMode {
+        case .unknown:
+            return "Путь сейчас неизвестен"
+        case .hidden:
             return "Через провайдера"
+        case .visible:
+            if isDirect { return "Через провайдера" }
+            if fullTunnel { return "Всё через туннель" }
+            return "Часть имён через туннель"
         }
-        if fullTunnel {
-            return "Всё через туннель"
-        }
-        return "Раздельно через туннель"
     }
 
     public func tunnel(named id: String) -> TunnelStatus? {
@@ -1746,6 +1773,12 @@ struct RebootSchedule: Equatable {
     }
 
     static let weekdays = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"]
+}
+
+public enum TunnelCardMode: Equatable, Sendable {
+    case hidden
+    case unknown
+    case visible
 }
 
 public enum CommandExecutionStage: Equatable, Sendable {
