@@ -342,11 +342,10 @@ final class RulesImportAndDNSTests: XCTestCase {
         split.mode = "tunnel"
         XCTAssertEqual(
             split.currentPathBadge(tunnelUp: true),
-            "сейчас: .ru, .su и .рф через провайдера, остальное через туннель"
+            "сейчас: раздельно"
         )
         XCTAssertEqual(split.currentPathBadge(tunnelUp: false), "сейчас: всё через провайдера")
-        XCTAssertEqual(split.currentPathBadge(tunnelUp: nil), "сейчас: путь имён неизвестен")
-        XCTAssertFalse(split.currentPathBadge(tunnelUp: true).contains("раздельно"))
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: nil), "сейчас: неизвестно")
 
         split.mode = "direct"
         XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: всё через провайдера")
@@ -357,7 +356,7 @@ final class RulesImportAndDNSTests: XCTestCase {
 
         split.global = ["1.1.1.1"]
         split.mode = "full"
-        XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: все имена через туннель")
+        XCTAssertEqual(split.currentPathBadge(tunnelUp: true), "сейчас: всё через туннель")
 
         XCTAssertNotNil(DNSSettings.applyUnavailableReason(provider: [], tunnel: ["1.1.1.1"]))
         XCTAssertNotNil(DNSSettings.applyUnavailableReason(provider: ["77.88.8.8"], tunnel: []))
@@ -368,9 +367,6 @@ final class RulesImportAndDNSTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/RouterPilotKit/Views/DNSView.swift"), encoding: .utf8)
-        XCTAssertFalse(src.localizedCaseInsensitiveContains("раздельно"))
-        XCTAssertFalse(src.localizedCaseInsensitiveContains("резолвер"))
-        XCTAssertFalse(src.localizedCaseInsensitiveContains("Port 53"))
         XCTAssertFalse(src.localizedCaseInsensitiveContains("российск"))
 
         XCTAssertTrue(DNSSettings.shouldReplaceEditor(

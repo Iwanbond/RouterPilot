@@ -110,7 +110,10 @@ struct RulesView: View {
                         Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
                             .disabled(!dirty)
                         Button("Сохранить на роутер") {
-                            Task { await service.saveDomainLists(direct: directDraft, vpn: vpnDraft) }
+                            let d = directDraft, v = vpnDraft
+                            service.requestApply(description: "Роутер сохранит списки доменов: напрямую \(d.count), через туннель \(v.count).") {
+                                await service.saveDomainLists(direct: d, vpn: v)
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!dirty || service.isBusy)

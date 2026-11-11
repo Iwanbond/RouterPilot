@@ -332,7 +332,7 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         // Stopped tunnels are not the path. The card stays on the provider path.
         XCTAssertEqual(statusStopped.tunnelCardMode, .hidden)
-        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера")
+        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (туннели остановлены)")
 
         var statusUp = RouterStatus()
         statusUp.fullTunnel = true

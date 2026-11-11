@@ -41,27 +41,27 @@ private struct DNSCard: View {
     @State private var hasAdopted = false
 
     var body: some View {
-        Card(title: "Серверы имён", trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
+        Card(title: "DNS-серверы", trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
             if service.dns == nil {
                 HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
-                    list(title: "Имена .ru, .su и .рф",
-                         subtitle: "Роутер спрашивает эти имена через провайдера.",
+                    list(title: "Провайдерские / Локальные DNS",
+                         subtitle: "Зоны .ru, .su, .рф — прямые резолверы",
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
-                    list(title: "Остальные имена",
-                         subtitle: "Роутер спрашивает их через туннель, когда туннель работает.",
+                    list(title: "Резолверы через туннель",
+                         subtitle: "Глобальные резолверы",
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
-                Text("Несколько адресов в списке — запас: если один сервер не отвечает, роутер спросит следующий. Когда туннель не работает, все имена временно идут через провайдера.")
+                Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
                     .font(.caption).foregroundStyle(.secondary)
 
                 Divider().padding(.vertical, 4)
 
                 Toggle(isOn: $redirect53) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Направлять чужие запросы имён на роутер")
-                        Text("Если устройство само спрашивает другой сервер имён, роутер отправит этот запрос на серверы из списков выше.")
+                        Text("Перехват DNS-запросов (Port 53 redirect)")
+                        Text("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер роутера, исключая утечки DNS мимо настроенных серверов.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -74,6 +74,7 @@ private struct DNSCard: View {
                         let tunnel = global
                         let redirect = redirect53
                         Task {
+                            guard await service.askToApply(description: "Роутер применит новые DNS-серверы и перезапустит dnsmasq.") else { return }
                             await service.saveDNS(ru: provider, global: tunnel, redirect53: redirect)
                             if service.lastError == nil {
                                 adopt(service.dns)
@@ -255,7 +256,9 @@ private struct AdblockCard: View {
                         Button("Отменить") { seed() }.disabled(!dirty)
                         Button("Применить") {
                             let e = enabled, p = picked
-                            Task { await service.saveAdblock(enabled: e, lists: p) }
+                            service.requestApply(description: e ? "Роутер скачает списки и перезапустит DNS." : "Блокировка рекламы будет выключена.") {
+                                await service.saveAdblock(enabled: e, lists: p)
+                            }
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(!dirty || (enabled && picked.isEmpty) || service.isBusy)

@@ -20,6 +20,8 @@ public struct InterfaceEditView: View {
     @State private var passwordRevealed = false
     @State private var mtuValue: String
     @State private var enabledValue: Bool
+    /// False while up/down has not been read from the router (#34).
+    @State private var upStateKnown: Bool
     @State private var dnsAddresses: [String]
     @State private var dnsDraft = ""
     @State private var macaddrValue: String
@@ -155,8 +157,11 @@ public struct InterfaceEditView: View {
         _usernameValue = State(initialValue: username ?? "")
         _passwordValue = State(initialValue: password ?? "")
         _mtuValue = State(initialValue: mtu ?? (interface.kind == .vpn ? "1280" : "1500"))
+        // Unknown up/down is not seeded as enabled (#34); the toggle then
+        // stays off and is sent only if the user changes it.
         _enabledValue = State(initialValue: enabled ?? interface.isUp)
-        _dnsAddresses = State(initialValue: dns.map(Self.splitDNSList) ?? interface.dnsServers)
+        _upStateKnown = State(initialValue: enabled != nil || interface.isUpKnown)
+        _dnsAddresses = State(initialValue: dns.map(Self.splitDNSList) ?? NetworkInterfaceInfo.interfaceDNS(interface.dnsServers))
         _macaddrValue = State(initialValue: macaddr ?? "")
         _metricValue = State(initialValue: metric ?? "")
         _zoneValue = State(initialValue: zone ?? interface.zone ?? "")
@@ -198,7 +203,7 @@ public struct InterfaceEditView: View {
             password: "",
             mtu: interface.kind == .vpn ? "1280" : "1500",
             enabled: interface.isUp,
-            dns: interface.dnsServers.joined(separator: " "),
+            dns: Self.joinedDNSList(interface.dnsServers),
             macaddr: "",
             metric: "",
             zone: interface.zone ?? "",
@@ -289,8 +294,11 @@ public struct InterfaceEditView: View {
                 if let ip6 = fresh.ip6Address, !ip6.isEmpty { ip6addrValue = ip6 }
                 if let ip6g = fresh.ip6Gateway, !ip6g.isEmpty { ip6gwValue = ip6g }
                 if let ip6p = fresh.ip6Prefix, !ip6p.isEmpty { ip6prefixValue = ip6p }
-                enabledValue = fresh.isUp
-                if !fresh.dnsServers.isEmpty { dnsAddresses = fresh.dnsServers }
+                if fresh.isUpKnown {
+                    enabledValue = fresh.isUp
+                    upStateKnown = true
+                }
+                if !fresh.dnsServers.isEmpty { dnsAddresses = NetworkInterfaceInfo.interfaceDNS(fresh.dnsServers) }
                 if let z = fresh.zone, !z.isEmpty { zoneValue = z }
 
                 // Synchronize baseline with fresh router values
@@ -450,6 +458,10 @@ public struct InterfaceEditView: View {
                 }
 
                 Toggle("Включен", isOn: $enabledValue)
+                if !upStateKnown && enabledValue == baseline.enabled {
+                    Text("Состояние интерфейса не прочитано с роутера.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -892,8 +904,19 @@ public struct InterfaceEditView: View {
         }
 
         let changedParams = buildChangedParams()
+        let withDHCP = isLAN && dhcpEnabled && hasDHCPChanges
+        // Ask before anything is sent; «Отменить» keeps the editor open with the draft.
+        if !changedParams.isEmpty || withDHCP {
+            let asked = await service.askToApply(
+                description: "Интерфейс \(interface.name): новые параметры. \(service.applyRollbackNote)"
+            )
+            guard asked else {
+                isSaving = false
+                return
+            }
+        }
         let ok = changedParams.isEmpty ? true : await service.ifaceSet(interface.name, params: changedParams)
-        if ok, isLAN, dhcpEnabled, hasDHCPChanges {
+        if ok, withDHCP {
             await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
         }
         let sessionLost: Bool = {
@@ -980,15 +1003,16 @@ public struct InterfaceEditView: View {
     public static func splitDNSList(_ raw: String) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for part in raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
-            let address = String(part)
+        let parts = raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).map(String.init)
+        for address in NetworkInterfaceInfo.interfaceDNS(parts) {
             if seen.insert(address).inserted { out.append(address) }
         }
         return out
     }
 
+    /// Never yields a dnsmasq forward such as `/ru/77.88.8.8` (#34).
     public static func joinedDNSList(_ addresses: [String]) -> String {
-        addresses.joined(separator: " ")
+        NetworkInterfaceInfo.interfaceDNS(addresses).joined(separator: " ")
     }
 
     /// Appends a single address. Space-, comma-, or slash-joined text is rejected.

@@ -71,92 +71,48 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(lan.ip6Prefix, "2001:db8::/64")
     }
 
-    // 2. Test fallback interface generation in RouterStatus.parse when interfaces_json is absent
+    // 2. Without interfaces_json nothing is synthesized from status fields (#34).
+    // The old fallback built a fake green wan from wan_dev / wan_gw and the
+    // global dnsmasq forwards.
     func testFallbackInterfacesGeneration() {
-        // Case 1: WAN device, gateway, and tunnels present
-        let text1 = """
-        hostname=openwrt
-        wan_dev=eth1
-        wan_gw=10.0.0.1
-        wan_state=ok
-        dns=1.1.1.1 8.8.8.8
-        tunnels=awg0
-        awg0_present=1
-        awg0_addr=10.8.0.2/24
-        awg0_hs_age=10
-        awg0_probe=1
-        probe_age=5
-        probe_tunnel=awg0
-        probe_tunnel_ok=1
-        """
-        let status1 = RouterStatus.parse(text1)
-        XCTAssertEqual(status1.interfaces.count, 2)
-
-        let wan1 = status1.interfaces[0]
-        XCTAssertEqual(wan1.name, "eth1")
-        XCTAssertTrue(wan1.isUp)
-        XCTAssertEqual(wan1.proto, "dhcp")
-        XCTAssertEqual(wan1.gateway, "10.0.0.1")
-        XCTAssertEqual(wan1.dnsServers, ["1.1.1.1", "8.8.8.8"])
-        XCTAssertEqual(wan1.zone, "wan")
-        XCTAssertEqual(wan1.kind, .wan)
-        XCTAssertTrue(wan1.protection.isDefaultGateway)
-        XCTAssertFalse(wan1.protection.canDelete)
-
-        let tunnel1 = status1.interfaces[1]
-        XCTAssertEqual(tunnel1.name, "awg0")
-        XCTAssertTrue(tunnel1.isUp)
-        XCTAssertEqual(tunnel1.proto, "amneziawg")
-        XCTAssertEqual(tunnel1.ipAddress, "10.8.0.2/24")
-        XCTAssertEqual(tunnel1.zone, "vpn")
-        XCTAssertTrue(tunnel1.isVPN)
-        XCTAssertEqual(tunnel1.kind, .vpn)
-        XCTAssertTrue(tunnel1.protection.canDelete)
-
-        // Case 2: Empty wan_dev, but wan_gw present -> falls back to "wan" name
-        let text2 = """
-        hostname=openwrt
-        wan_dev=
-        wan_gw=192.168.1.1
-        wan_state=ok
-        """
-        let status2 = RouterStatus.parse(text2)
-        XCTAssertEqual(status2.interfaces.count, 1)
-        let wan2 = status2.interfaces[0]
-        XCTAssertEqual(wan2.name, "wan")
-        XCTAssertTrue(wan2.isUp)
-        XCTAssertEqual(wan2.gateway, "192.168.1.1")
-
-        // Case 3: WAN down state -> isUp is false
-        let text3 = """
-        hostname=openwrt
-        wan_dev=eth0
-        wan_gw=192.168.1.1
-        wan_state=down
-        probe_age=0
-        probe_ru=0
-        probe_gw=0
-        """
-        let status3 = RouterStatus.parse(text3)
-        XCTAssertEqual(status3.interfaces.count, 1)
-        let wan3 = status3.interfaces[0]
-        XCTAssertEqual(wan3.name, "eth0")
-        XCTAssertFalse(wan3.isUp)
-
-        // Case 4: WAN noISP state -> isUp is false
-        let text4 = """
-        hostname=openwrt
-        wan_dev=eth0
-        wan_gw=192.168.1.1
-        wan_state=no_isp
-        probe_age=5
-        probe_ru=0
-        probe_gw=0
-        """
-        let status4 = RouterStatus.parse(text4)
-        XCTAssertEqual(status4.interfaces.count, 1)
-        let wan4 = status4.interfaces[0]
-        XCTAssertFalse(wan4.isUp)
+        let texts = [
+            """
+            hostname=openwrt
+            wan_dev=eth1
+            wan_gw=10.0.0.1
+            wan_state=ok
+            dns=1.1.1.1 8.8.8.8
+            tunnels=awg0
+            awg0_present=1
+            awg0_addr=10.8.0.2/24
+            awg0_hs_age=10
+            awg0_probe=1
+            probe_age=5
+            probe_tunnel=awg0
+            probe_tunnel_ok=1
+            """,
+            """
+            hostname=openwrt
+            wan_dev=
+            wan_gw=192.168.1.1
+            wan_state=ok
+            """,
+            """
+            hostname=openwrt
+            wan_dev=eth0
+            wan_gw=192.168.1.1
+            wan_state=down
+            probe_age=0
+            probe_ru=0
+            probe_gw=0
+            """,
+        ]
+        for text in texts {
+            let status = RouterStatus.parse(text)
+            XCTAssertTrue(status.interfaces.isEmpty, "No interface may be invented without iface-list")
+        }
+        // Tunnels are still parsed; they just are not turned into interfaces.
+        XCTAssertNotNil(RouterStatus.parse(texts[0]).tunnel(named: "awg0"))
     }
 
     // 3. Test Page.interfaces properties (mobileTab == .internet, icon)
@@ -386,9 +342,13 @@ final class InterfacesAndNavigationTests: XCTestCase {
         let wanAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "wan" }))
         let awgAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "awg0" }))
         let lanAfterPoll = try XCTUnwrap(statusWithExisting.interfaces.first(where: { $0.name == "lan" }))
-        XCTAssertFalse(wanAfterPoll.isStale)
+        // A status poll has no iface-list (#34): the last real list stays as
+        // it was, with its real data; nothing is rebuilt from status fields.
+        XCTAssertEqual(statusWithExisting.interfaces, fullMerged)
+        XCTAssertFalse(lanAfterPoll.isStale)
         XCTAssertFalse(awgAfterPoll.isStale)
-        XCTAssertTrue(lanAfterPoll.isStale, "Missing lan interface must remain marked as stale")
+        XCTAssertEqual(wanAfterPoll.device, "eth0")
+        XCTAssertEqual(wanAfterPoll.ipAddress, "192.168.1.100")
 
         // Step 3: Empty partial / empty response: all interfaces preserved as stale
         let emptyPartialMerged = RouterStatus.mergeInterfaces(existing: fullMerged, incoming: [], isFullList: false)

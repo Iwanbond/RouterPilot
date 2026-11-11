@@ -5,6 +5,8 @@
 - Never change the default branch, repo visibility or permissions.
 - Do not resolve merge conflicts on your own — stop and report.
 - One commit per task item, clear message. No force-push, no history rewrite.
+- Everything pushed to GitHub is in English only: commit messages, branch names, PR titles and descriptions, PR and review comments, code comments, and new repo docs. Commit format: `type(scope): summary (#N)`, where type is `fix`, `feat`, `refactor`, `test`, `docs` or `chore` and `#N` is the issue. Only user-facing UI strings stay in Russian.
+- Before every push, check `git log <base>..HEAD` for non-English or off-format messages and fix them before pushing — once pushed, they are not rewritten.
 - Before every push, scan the diff for secrets (passwords, keys, tokens, real configs). Never commit them.
 
 ## Workflow
@@ -26,10 +28,10 @@
 - Unified terminology: use «туннель» instead of «VPN» across UI copy, headlines, statuses and notifications («Туннель работает», «Туннель отключён», «Туннель не отвечает», «Всё через туннель», «Без туннеля»). Active routing tag («активен») is only shown when the selected tunnel is alive; an unresponsive tunnel shows «не отвечает», avoiding false active states.
 - Never show or log passwords, keys or secrets (router, Wi-Fi, VPN, SSH) in UI, logs or tests.
 - UI wording: neutral, no geographic references («Через провайдера», «Через туннель», «Прямой доступ»).
-- DNS screen: «Имена .ru, .su и .рф» are resolved through the provider, «Остальные имена» through the tunnel. The badge claims that split only while a tunnel is up and the router mode is the split mode. Otherwise it says every name goes through the provider, or that the path is unknown. That screen does not say «раздельно», «резолвер», or «Port 53». The screen reloads the lists from the router on every visit, after Apply, and after Safe Apply confirm or rollback. A cached list is replaced unless the user has unsaved edits.
+- DNS screen: keep the owner's labels («DNS-серверы», «Провайдерские / Локальные DNS», «Резолверы через туннель», «Перехват DNS-запросов (Port 53 redirect)»); do not rename UI text on this screen without the owner's approval. Issue #30 is about how the components are laid out, not wording. The badge says «сейчас: раздельно» only while a tunnel is up and the router mode is the split mode; otherwise it says everything goes through the provider, or that the path is unknown. The screen reloads the lists from the router on every visit, after Apply, and after Safe Apply confirm or rollback. A cached list is replaced unless the user has unsaved edits.
 - Router card: a tunnel address is «Адрес в туннеле», one prefix form. «Внешний» names the router check and its age. The tunnel block and the Internet mode switcher stay only while a tunnel interface is up, including one that is up and not answering. When none exists or every tunnel is down, the card shows the provider path and a link to the mode screen. A reading that does not say is «неизвестно», not «туннель отключён».
 - User commands and Safe Apply use the system centered alert on the window root (`commandStatusAlerts`), not a custom bottom card. Confirmation is «Отменить» (rollback) and «Продолжить» (keep). Closing the alert does not confirm. Without a session the alert says the router will roll back on its own timer, and confirm is not sent. A second command is refused while one is running. Background health polls do not open a dialog.
-- PR descriptions in English: bug → fix → expected result → test.
+- PR descriptions in English (see Git rules): bug → fix → expected result → test.
 
 ## UI work (screens, navigation, layout)
 - Change an existing app, not generate one. Never regenerate the whole UI or a whole view file from a chat prompt or a screenshot.

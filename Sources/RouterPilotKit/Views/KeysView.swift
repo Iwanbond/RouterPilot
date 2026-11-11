@@ -168,7 +168,9 @@ struct KeysView: View {
                     Label("Из файла…", systemImage: "doc.badge.plus")
                 }
                 Button {
-                    Task { await service.restartTunnel(t.id) }
+                    service.requestApply(description: "Туннель \(t.id) будет перезапущен.") {
+                        await service.restartTunnel(t.id)
+                    }
                 } label: {
                     Label("Перезапустить", systemImage: "arrow.triangle.2.circlepath")
                 }

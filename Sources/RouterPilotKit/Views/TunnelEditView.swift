@@ -422,6 +422,10 @@ public struct TunnelEditView: View {
         }
 
         isSaving = true
+        guard await service.askToApply(description: "Туннель \(tunnel) получит новую конфигурацию и перезапустится.") else {
+            isSaving = false
+            return
+        }
         await service.applyKey(config, to: tunnel, originalName: "\(tunnel)-config")
         isSaving = false
 

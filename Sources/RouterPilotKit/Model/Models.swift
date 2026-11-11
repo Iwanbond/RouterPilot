@@ -266,7 +266,7 @@ struct RouterStatus {
         case .tunnel(let name):
             let role = tunnels.first { $0.id == name }?.role.lowercased()
             let suffix = role != nil ? " · \(role!)" : " · \(name)"
-            return fullTunnel ? "Всё через туннель\(suffix)" : "Часть имён через туннель\(suffix)"
+            return fullTunnel ? "Всё через туннель\(suffix)" : "Раздельно\(suffix)"
         case .direct("wan"): return zapretRunning ? "Напрямую + zapret" : "Напрямую (zapret выключен)"
         case .direct("direct"): return "Напрямую, без туннеля"
         case .direct(let name): return name
@@ -360,11 +360,11 @@ struct RouterStatus {
         case .unknown:
             return "Путь сейчас неизвестен"
         case .hidden:
-            return "Через провайдера"
+            return "Через провайдера (туннели остановлены)"
         case .visible:
             if isDirect { return "Через провайдера" }
             if fullTunnel { return "Всё через туннель" }
-            return "Часть имён через туннель"
+            return "Раздельно через туннель"
         }
     }
 
@@ -616,52 +616,15 @@ struct RouterStatus {
         }
 
         if s.interfaces.isEmpty {
-            let partial = synthesizePartialInterfaces(status: s)
-            if !existingInterfaces.isEmpty {
-                s.interfaces = mergeInterfaces(existing: existingInterfaces, incoming: partial, isFullList: false)
-            } else {
-                s.interfaces = partial
-            }
+            // No iface-list in this answer: keep the last real list as it is.
+            // A status poll neither confirms nor refutes it; the cache and a
+            // failed iface-list mark it stale. Nothing is synthesized from
+            // status fields (#34): the global DNS forwards and the WAN
+            // gateway are not an interface.
+            s.interfaces = existingInterfaces
         }
 
         return s
-    }
-
-    public static func synthesizePartialInterfaces(status s: RouterStatus) -> [NetworkInterfaceInfo] {
-        var list: [NetworkInterfaceInfo] = []
-        let wanName = !s.wanDevice.isEmpty ? s.wanDevice : (!s.wanGateway.isEmpty ? "wan" : "")
-        if !wanName.isEmpty {
-            let isUp = (s.internetState != .down && s.internetState != .noISP)
-            list.append(
-                NetworkInterfaceInfo(
-                    name: wanName,
-                    isUp: isUp,
-                    proto: "dhcp",
-                    gateway: s.wanGateway.isEmpty ? nil : s.wanGateway,
-                    dnsServers: s.dnsServers,
-                    zone: "wan",
-                    protection: InterfaceProtection(isDefaultGateway: true, canDelete: false),
-                    isStale: false,
-                    lastConfirmedAt: Date()
-                )
-            )
-        }
-        for t in s.tunnels {
-            list.append(
-                NetworkInterfaceInfo(
-                    name: t.id,
-                    isUp: t.alive,
-                    proto: "amneziawg",
-                    ipAddress: t.address.isEmpty ? nil : t.address,
-                    zone: "vpn",
-                    isVPN: true,
-                    protection: InterfaceProtection(canDelete: true),
-                    isStale: false,
-                    lastConfirmedAt: Date()
-                )
-            )
-        }
-        return list
     }
 
     public static func mergeInterfaces(
@@ -689,19 +652,19 @@ struct RouterStatus {
             var seenNames = Set<String>()
 
             for old in existing {
-                if let fresh = incoming.first(where: { inc in
-                    inc.name == old.name ||
-                    (inc.zone == "wan" && (old.device == inc.name || (old.kind == .wan && inc.name == "wan")))
-                }) {
+                // Match by interface name only. wan and wan6 share the wan
+                // zone but are different interfaces and must never merge (#34).
+                if let fresh = incoming.first(where: { $0.name == old.name }) {
                     seenNames.insert(fresh.name)
                     result.append(NetworkInterfaceInfo(
                         name: old.name,
                         device: fresh.device ?? old.device,
-                        isUp: fresh.isUp,
+                        isUp: fresh.upState,
                         proto: fresh.proto.isEmpty ? old.proto : fresh.proto,
                         ipAddress: fresh.ipAddress ?? old.ipAddress,
                         netmask: fresh.netmask ?? old.netmask,
                         gateway: fresh.gateway ?? old.gateway,
+                        broadcast: fresh.broadcast ?? old.broadcast,
                         dnsServers: !fresh.dnsServers.isEmpty ? fresh.dnsServers : old.dnsServers,
                         zone: fresh.zone ?? old.zone,
                         isVPN: fresh.isVPN || old.isVPN,
@@ -709,6 +672,10 @@ struct RouterStatus {
                         txBytes: fresh.txBytes ?? old.txBytes,
                         uptime: fresh.uptime ?? old.uptime,
                         protection: fresh.protection != InterfaceProtection() ? fresh.protection : old.protection,
+                        reqprefix: fresh.reqprefix ?? old.reqprefix,
+                        ip6Address: fresh.ip6Address ?? old.ip6Address,
+                        ip6Gateway: fresh.ip6Gateway ?? old.ip6Gateway,
+                        ip6Prefix: fresh.ip6Prefix ?? old.ip6Prefix,
                         isStale: false,
                         lastConfirmedAt: Date()
                     ))
@@ -1072,7 +1039,11 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var id: String { name }
     public let name: String
     public let device: String?
-    public let isUp: Bool
+    /// Up/down as read from the router; nil when it was not read (#34).
+    public let upState: Bool?
+    /// True only when the router said the interface is up. Unknown is not up.
+    public var isUp: Bool { upState == true }
+    public var isUpKnown: Bool { upState != nil }
     public let proto: String
     public let ipAddress: String?
     public let netmask: String?
@@ -1092,16 +1063,31 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var isStale: Bool
     public var lastConfirmedAt: Date?
 
-    public init(name: String, device: String? = nil, isUp: Bool = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    enum CodingKeys: String, CodingKey {
+        case name, device
+        case upState = "isUp"
+        case proto, ipAddress, netmask, gateway, broadcast, dnsServers, zone, isVPN
+        case rxBytes, txBytes, uptime, protection, reqprefix, ip6Address, ip6Gateway, ip6Prefix
+        case isStale, lastConfirmedAt
+    }
+
+    /// Per-interface DNS is plain addresses from `network.<iface>.dns`.
+    /// dnsmasq forwards such as `/ru/77.88.8.8` are global, never an interface's (#34).
+    public static func interfaceDNS(_ list: [String]) -> [String] {
+        list.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.contains("/") }
+    }
+
+    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
-        self.isUp = isUp
+        self.upState = isUp
         self.proto = proto
         self.ipAddress = ipAddress
         self.netmask = netmask
         self.gateway = gateway
         self.broadcast = broadcast
-        self.dnsServers = dnsServers
+        self.dnsServers = Self.interfaceDNS(dnsServers)
         self.zone = zone
         self.isVPN = isVPN
         self.rxBytes = rxBytes
@@ -1120,13 +1106,13 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.name = try container.decode(String.self, forKey: .name)
         self.device = try? container.decodeIfPresent(String.self, forKey: .device)
-        self.isUp = (try? container.decode(Bool.self, forKey: .isUp)) ?? true
+        self.upState = try? container.decodeIfPresent(Bool.self, forKey: .upState)
         self.proto = (try? container.decode(String.self, forKey: .proto)) ?? "dhcp"
         self.ipAddress = try? container.decodeIfPresent(String.self, forKey: .ipAddress)
         self.netmask = try? container.decodeIfPresent(String.self, forKey: .netmask)
         self.gateway = try? container.decodeIfPresent(String.self, forKey: .gateway)
         self.broadcast = try? container.decodeIfPresent(String.self, forKey: .broadcast)
-        self.dnsServers = (try? container.decode([String].self, forKey: .dnsServers)) ?? []
+        self.dnsServers = Self.interfaceDNS((try? container.decode([String].self, forKey: .dnsServers)) ?? [])
         self.zone = try? container.decodeIfPresent(String.self, forKey: .zone)
         self.isVPN = (try? container.decode(Bool.self, forKey: .isVPN)) ?? false
         self.rxBytes = try? container.decodeIfPresent(UInt64.self, forKey: .rxBytes)
@@ -1196,6 +1182,11 @@ public enum InterfaceAction: String, Codable, Sendable, Equatable {
 }
 
 extension NetworkInterfaceInfo {
+    /// State without a live answer: stale or unknown data is never shown as working (#34).
+    public var offlineState: InterfaceOperationalState {
+        upState == false ? .stopped : .unknown
+    }
+
     public func availableActions(statusConfirmed: Bool = true) -> [InterfaceAction] {
         var actions: [InterfaceAction] = []
         if isUp {
@@ -1210,7 +1201,7 @@ extension NetworkInterfaceInfo {
         if kind == .vpn {
             actions.append(.editTunnel)
         }
-        if protection.canDelete && !protection.isActiveSession && !isUp {
+        if protection.canDelete && !protection.isActiveSession && upState == false {
             actions.append(.delete)
         }
         return actions
@@ -1219,6 +1210,10 @@ extension NetworkInterfaceInfo {
 
 extension RouterStatus {
     public func interfaceState(for iface: NetworkInterfaceInfo) -> InterfaceOperationalState {
+        iface.isStale || !iface.isUpKnown ? iface.offlineState : liveState(for: iface)
+    }
+
+    private func liveState(for iface: NetworkInterfaceInfo) -> InterfaceOperationalState {
         guard iface.isUp else {
             return .stopped
         }
@@ -1870,15 +1865,15 @@ struct DNSSettings {
             return "сейчас: всё через провайдера"
         }
         guard tunnelUp == true else {
-            return "сейчас: путь имён неизвестен"
+            return "сейчас: неизвестно"
         }
         if mode == "full" {
-            return "сейчас: все имена через туннель"
+            return "сейчас: всё через туннель"
         }
         if mode == "tunnel" {
-            return "сейчас: .ru, .su и .рф через провайдера, остальное через туннель"
+            return "сейчас: раздельно"
         }
-        return "сейчас: путь имён неизвестен"
+        return "сейчас: неизвестно"
     }
 
     /// True when the editor still shows the last lists taken from the router, so a newer reading may replace it.
@@ -1902,10 +1897,10 @@ struct DNSSettings {
             return "Оба списка пустые. Добавьте хотя бы один адрес в каждый — без этого Применить недоступно."
         }
         if provider.isEmpty {
-            return "Список «Имена .ru, .su и .рф» пуст. Добавьте адрес, который роутер спросит через провайдера. Пока список пуст, Применить недоступно."
+            return "Список «Провайдерские / Локальные DNS» пуст. Добавьте адрес, который роутер спросит через провайдера. Пока список пуст, Применить недоступно."
         }
         if tunnel.isEmpty {
-            return "Список «Остальные имена» пуст. Добавьте адрес, который роутер спросит через туннель. Пока список пуст, Применить недоступно."
+            return "Список «Резолверы через туннель» пуст. Добавьте адрес, который роутер спросит через туннель. Пока список пуст, Применить недоступно."
         }
         return nil
     }

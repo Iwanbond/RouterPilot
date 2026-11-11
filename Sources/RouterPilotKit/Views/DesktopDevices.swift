@@ -363,12 +363,12 @@ struct DesktopDevices: View {
             if !d.ip.isEmpty {
                 Toggle("Всегда напрямую", isOn: Binding(
                     get: { d.bypass },
-                    set: { on in Task { await service.setBypass(d, on: on) } }
+                    set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }
                 ))
                 .disabled(service.isBusy)
                 Toggle("Доступ в интернет", isOn: Binding(
                     get: { !d.blocked },
-                    set: { on in Task { await service.setBlocked(d, on: !on) } }
+                    set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }
                 ))
                 .disabled(service.isBusy)
             }
@@ -637,9 +637,9 @@ struct DesktopDeviceDetail: View {
     private var internetCard: some View {
         Card(title: "Интернет") {
             switchRow("Всегда напрямую", "Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель».", tint: .orange, id: "device.bypass",
-                      isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
+                      isOn: Binding(get: { d.bypass }, set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }))
             switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
-                      isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
+                      isOn: Binding(get: { !d.blocked }, set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }))
             Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
                 .font(.caption).foregroundStyle(.secondary)
             if !d.blocked {

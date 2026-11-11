@@ -173,7 +173,7 @@ public struct InterfacesListView: View {
     private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
         let isExpanded = expandedInterfaceID == iface.id
         let isRestarting = restartingIface == iface.name
-        let state = service.status?.interfaceState(for: iface) ?? (iface.isUp ? (iface.kind == .vpn ? .unknown : .working) : .stopped)
+        let state = service.status?.interfaceState(for: iface) ?? iface.offlineState
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 if isRestarting {
@@ -359,9 +359,10 @@ public struct InterfacesListView: View {
             Text("Состояние интерфейса не подтверждено")
         }
 
-        if !iface.isUp {
+        if iface.upState == false {
             Button {
                 Task {
+                    guard await service.askToApply(description: "Интерфейс \(iface.name) будет \(iface.isUp ? "перезапущен" : "запущен").") else { return }
                     restartingIface = iface.name
                     await service.ifaceUp(iface.name)
                     restartingIface = nil
@@ -373,6 +374,7 @@ public struct InterfacesListView: View {
         } else {
             Button {
                 Task {
+                    guard await service.askToApply(description: "Интерфейс \(iface.name) будет \(iface.isUp ? "перезапущен" : "запущен").") else { return }
                     restartingIface = iface.name
                     await service.ifaceUp(iface.name)
                     restartingIface = nil
@@ -409,7 +411,7 @@ public struct InterfacesListView: View {
         } label: {
             Label("Удалить интерфейс", systemImage: "trash")
         }
-        .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.isUp)
+        .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.upState != false)
     }
 
     /// Standardizes IP address formatting to consistent CIDR `/prefix` notation.

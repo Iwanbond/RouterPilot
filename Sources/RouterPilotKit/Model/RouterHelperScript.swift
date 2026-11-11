@@ -4236,10 +4236,8 @@ iface-list)
 				_stat_ip6gw=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"nexthop6"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F:]*\)".*/\1/p' | head -n1)
 				valid_ipv6 "$_stat_ip6gw" && _ip6gw="$_stat_ip6gw"
 			fi
-			if [ -z "$_dns_list" ]; then
-				_stat_dns=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"dns-server"[[:space:]]*:[[:space:]]*\[\([^]]*\)\].*/\1/p' | tr -d '" ,' | xargs)
-				[ -n "$_stat_dns" ] && _dns_list="$_stat_dns"
-			fi
+			# Interface DNS is only network.<iface>.dns. DNS learned from the
+			# provider (ifstatus dns-server) is not the interface's setting.
 			_stat_uptime=$(printf '%s\n' "$_ifstat" | sed -n 's/.*"uptime"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p' | head -n1)
 			[ -n "$_stat_uptime" ] && _uptime="$_stat_uptime"
 		fi

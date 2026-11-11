@@ -1810,6 +1810,39 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(wan6_item['reqprefix'], 'auto')
         self.assertEqual(wan6_item['dnsServers'], ['2001:4860:4860::8888', '2606:4700:4700::1111'])
 
+    def test_iface_list_dns_only_from_interface_config(self):
+        # #34: dnsmasq forwards and provider-learned DNS are not interface DNS.
+        db = {
+            "network.lan": "interface",
+            "network.lan.proto": "static",
+            "network.lan.ipaddr": "192.168.1.1",
+            "network.lan.netmask": "255.255.255.0",
+            "network.lan.device": "br-lan",
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth1",
+            "dhcp.@dnsmasq[0].server": ["/ru/77.88.8.8", "/su/77.88.8.8", "/xn--p1ai/77.88.8.8", "1.1.1.1"],
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"],
+            "firewall.@zone[1].name": "wan",
+            "firewall.@zone[1].network": ["wan"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
+        data = json.loads(self.run_helper('iface-list').stdout)
+        for item in data:
+            with self.subTest(iface=item['name']):
+                self.assertEqual(item['dnsServers'], [])
+                self.assertFalse(any('/' in d for d in item['dnsServers']))
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.wan.dns'] = '8.8.8.8'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        data = json.loads(self.run_helper('iface-list').stdout)
+        by_name = {item['name']: item for item in data}
+        self.assertEqual(by_name['wan']['dnsServers'], ['8.8.8.8'])
+        self.assertEqual(by_name['lan']['dnsServers'], [])
+
     def test_iface_list_cidr_and_advanced_fields(self):
         uci_config = {
             "network.lan": "interface",

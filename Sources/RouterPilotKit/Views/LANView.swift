@@ -71,7 +71,10 @@ private struct DHCPCard: View {
                 Spacer()
                 Button("Отменить") { seed() }.disabled(!dirty)
                 Button("Применить") {
-                    Task { await service.setDHCP(start: start, limit: limit, lease: lease) }
+                    let s = start, l = limit, t = lease
+                    service.requestApply(description: "Раздача адресов: с .\(s), \(l) шт., аренда \(t). \(service.applyRollbackNote)") {
+                        await service.setDHCP(start: s, limit: l, lease: t)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!dirty || start + limit - 1 > 254 || service.isBusy)
@@ -127,7 +130,11 @@ private struct UPnPCard: View {
             if settings.upnpInstalled {
                 Toggle(isOn: Binding(
                     get: { settings.upnpEnabled },
-                    set: { on in Task { await service.setUPnP(on) } }
+                    set: { on in
+                        service.requestApply(description: (on ? "UPnP будет включён. " : "UPnP будет выключен. ") + service.applyRollbackNote) {
+                            await service.setUPnP(on)
+                        }
+                    }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Автоматический проброс портов")
@@ -255,6 +262,7 @@ private struct LeasesCard: View {
         Button("Закрепить") {
             let n = name, i = ip, m = pickMAC
             Task {
+                guard await service.askToApply(description: "\(n): закрепить адрес \(i).") else { return }
                 await service.addLease(name: n, mac: m, ip: i)
                 pickMAC = ""; name = ""; ip = ""
             }

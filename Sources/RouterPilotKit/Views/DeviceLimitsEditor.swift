@@ -90,6 +90,7 @@ struct DeviceLimitsEditor: View {
     }
 
     private func save() async {
+        guard await service.askToApply(description: "\(deviceName): роутер сохранит новые ограничения.") else { return }
         await service.setLimits(routerForm(draft), name: deviceName)
         draft = Self.phoneDraft(
             from: service.limits.limits[draft.mac.lowercased()] ?? DeviceLimits(mac: draft.mac),

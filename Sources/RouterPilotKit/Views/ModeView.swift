@@ -47,7 +47,7 @@ struct ModeView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(card == .unknown ? "Состояние туннеля неизвестно" : "Туннель не используется")
+                        Text(card == .unknown ? "Состояние туннеля неизвестно" : "Туннели остановлены")
                             .font(.subheadline.weight(.semibold))
                     }
                     Text("Настроенный режим: \(s.mode.title)")
@@ -83,7 +83,7 @@ struct ModeView: View {
         let zapretChecking = (m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil)
         return Button {
             if m == .auto {
-                Task { await service.setMode(.auto) }
+                service.requestApply(description: "Режим: \(PathMode.auto.title).") { await service.setMode(.auto) }
             } else {
                 confirmMode = m
             }
@@ -118,11 +118,11 @@ struct ModeView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else if card == .hidden && selected && (m == .full || m.isTunnel) {
-            Text("не активен: сейчас через провайдера")
+            Text("не активен: туннели остановлены")
                 .font(.caption)
                 .foregroundStyle(.orange)
         } else if card == .hidden && selected && m == .auto {
-            Text("сейчас через провайдера")
+            Text("туннели остановлены")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -132,7 +132,7 @@ struct ModeView: View {
                 .foregroundStyle(.secondary)
         }
         if m == .auto && card == .visible {
-            Text("часть имён через туннель")
+            Text("раздельно")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }

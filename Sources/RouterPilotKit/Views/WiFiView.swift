@@ -113,7 +113,10 @@ struct WiFiCard: View {
                     Button("Отменить") { draft = radio }
                 }
                 Button("Применить") {
-                    Task { await service.saveWiFi(draft) }
+                    let r = draft
+                    service.requestApply(description: "Wi‑Fi \(r.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)") {
+                        await service.saveWiFi(r)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(draft == radio || problem != nil || service.isBusy)

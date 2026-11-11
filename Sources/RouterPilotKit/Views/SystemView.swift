@@ -101,7 +101,10 @@ struct RouterIdentityCard: View {
                         .inputField(.hostname)
                         .accessibilityIdentifier("router.hostname")
                     Button("Сохранить") {
-                        Task { await service.setHostname(hostnameDraft) }
+                        let name = hostnameDraft
+                        service.requestApply(description: "Имя роутера: \(name). \(service.applyRollbackNote)") {
+                            await service.setHostname(name)
+                        }
                     }
                     .disabled(!hostnameValid || hostnameDraft == s.hostname || service.isBusy)
                 }
@@ -161,7 +164,11 @@ struct RouterIdentityCard: View {
 
     private var applyZone: some View {
         Button("Применить") {
-            if let z = zoneDraft { Task { await service.setTimeZone(z) } }
+            if let z = zoneDraft {
+                service.requestApply(description: "Часовой пояс: \(z.title).") {
+                    await service.setTimeZone(z)
+                }
+            }
         }
         .disabled(zoneDraft == nil || zoneDraft?.zonename == settings.zonename || service.isBusy)
     }
@@ -234,7 +241,11 @@ struct LEDsCard: View {
         Card(title: "Индикаторы") {
             Toggle(isOn: Binding(
                 get: { s.ledsOn },
-                set: { on in Task { await service.setLEDs(on) } }
+                set: { on in
+                    service.requestApply(description: on ? "Индикаторы на корпусе будут включены." : "Индикаторы на корпусе будут погашены.") {
+                        await service.setLEDs(on)
+                    }
+                }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Светодиоды на корпусе")
@@ -280,7 +291,9 @@ struct MaintenanceCard: View {
 
     @ViewBuilder private var buttons: some View {
         Button {
-            Task { await service.restartWiFi() }
+            service.requestApply(description: "Wi‑Fi будет перезапущен, беспроводные устройства на несколько секунд отключатся.") {
+                await service.restartWiFi()
+            }
         } label: {
             Label("Перезапустить Wi‑Fi", systemImage: "wifi")
         }
@@ -330,7 +343,9 @@ struct RebootScheduleCard: View {
                 Button("Отменить") { draft = settings.reboot }.disabled(draft == settings.reboot)
                 Button("Сохранить") {
                     let d = draft
-                    Task { await service.setRebootSchedule(d) }
+                    service.requestApply(description: "Роутер сохранит расписание перезагрузки.") {
+                        await service.setRebootSchedule(d)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(draft == settings.reboot || service.isBusy)

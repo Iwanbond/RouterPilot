@@ -236,6 +236,9 @@ public final class RouterService {
     private var deviceInfoAt: Date?
     /// Applied changes the router will roll back unless confirmed in time.
     var pendingConfirm: PendingChange?
+    /// A user change waiting for «Применить» (#9). Nothing is sent before the answer.
+    var applyRequest: ApplyRequest?
+    @ObservationIgnored private var applyAnswer: CheckedContinuation<Bool, Never>?
 
     /// How long the router waits for "keep" before restoring the old settings.
     nonisolated static let confirmSeconds = 90
@@ -321,6 +324,7 @@ public final class RouterService {
         successTask?.cancel(); successTask = nil
         pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
         pendingActionFailure = nil
+        answerApply(false)
         isBusy = false; busyText = ""
         connection = .disconnected
     }
@@ -2474,6 +2478,65 @@ public final class RouterService {
         await connect()
     }
 
+    // MARK: Ask before apply
+
+    /// The one command dialog to show now (#9): ask, progress, Safe Apply
+    /// confirm, or result.
+    func commandDialog(at now: Date = Date()) -> CommandDialog? {
+        CommandDialog.current(
+            pending: pendingConfirm,
+            connected: connection == .connected,
+            isBusy: isBusy,
+            stage: commandStage,
+            lastSuccess: lastSuccess,
+            lastError: lastError,
+            hasFailureReport: pendingActionFailure != nil,
+            ask: applyRequest,
+            now: now
+        )
+    }
+
+    /// Shows «Отменить» / «Применить» and waits. True only for «Применить».
+    /// A newer question replaces an older one, which is answered «no».
+    func askToApply(title: String = "Применить изменения?", description: String) async -> Bool {
+        answerApply(false)
+        applyRequest = ApplyRequest(title: title, message: description)
+        return await withCheckedContinuation { applyAnswer = $0 }
+    }
+
+    /// Asks first and runs `action` only after «Применить». «Отменить» sends nothing.
+    func requestApply(title: String = "Применить изменения?", description: String, action: @escaping @MainActor () async -> Void) {
+        Task { @MainActor in
+            guard await askToApply(title: title, description: description) else { return }
+            await action()
+        }
+    }
+
+    /// Added to the question for changes applied through `guarded`.
+    var applyRollbackNote: String {
+        "Если связь с роутером пропадёт, он сам вернёт прежние настройки."
+    }
+
+    func bypassQuestion(_ device: LANDevice, on: Bool) -> String {
+        on ? "\(device.displayName) (\(device.ip)) будет ходить в интернет напрямую, мимо туннеля."
+           : "\(device.displayName) (\(device.ip)) снова пойдёт через туннель."
+    }
+
+    /// `on` is the new state of «Доступ в интернет».
+    func internetQuestion(_ device: LANDevice, on: Bool) -> String {
+        on ? "\(device.displayName) (\(device.ip)): интернет будет включён."
+           : "\(device.displayName) (\(device.ip)): интернет будет выключен."
+    }
+
+    /// Answer from the dialog. A stale `id` (another question is shown now) is ignored.
+    func answerApply(_ apply: Bool, id: UUID? = nil) {
+        if let id, applyRequest?.id != id { return }
+        applyRequest = nil
+        let answer = applyAnswer
+        applyAnswer = nil
+        answer?.resume(returning: apply)
+    }
+
     // MARK: Safe apply
 
     /// Runs a change that can cut the app off from the router (Wi‑Fi, DHCP…)
@@ -2629,9 +2692,14 @@ public final class RouterService {
     // MARK: - Network Interfaces
 
     public func loadInterfaces() async {
-        guard let out = try? await ssh.helper("iface-list") else { return }
-        guard let data = out.data(using: .utf8),
+        guard let out = try? await ssh.helper("iface-list"),
+              let data = out.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([NetworkInterfaceInfo].self, from: data) else {
+            // No fresh list: what is shown is the last one read, so say so (#34).
+            let shown = status?.interfaces ?? []
+            if shown.contains(where: { !$0.isStale }) {
+                status?.interfaces = shown.map { var c = $0; c.isStale = true; return c }
+            }
             return
         }
         let merged = RouterStatus.mergeInterfaces(

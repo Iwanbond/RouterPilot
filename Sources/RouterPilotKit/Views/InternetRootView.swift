@@ -155,7 +155,7 @@ struct InternetRootView: View {
                 let checking = (m == .wan && zapretInstalled == nil)
                 Button {
                     if m == .auto {
-                        Task { await service.setMode(.auto) }
+                        service.requestApply(description: "Режим: \(PathMode.auto.title).") { await service.setMode(.auto) }
                     } else {
                         confirmMode = m
                     }

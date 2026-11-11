@@ -560,14 +560,14 @@ struct DeviceScreen: View {
         Section {
             Toggle("Всегда напрямую", isOn: Binding(
                 get: { d.bypass },
-                set: { on in Task { await service.setBypass(d, on: on) } }
+                set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }
             ))
             .tint(.orange)
             .disabled(service.isBusy)
             .accessibilityIdentifier("device.bypass")
             Toggle("Доступ в интернет", isOn: Binding(
                 get: { !d.blocked },
-                set: { on in Task { await service.setBlocked(d, on: !on) } }
+                set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }
             ))
             .tint(.green)
             .disabled(service.isBusy)
