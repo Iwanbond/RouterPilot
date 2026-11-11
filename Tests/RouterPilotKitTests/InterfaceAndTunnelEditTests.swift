@@ -79,6 +79,39 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertFalse(InterfaceEditView.isValidDNSList("256.0.0.1"))
     }
 
+    func testInterfaceDNSAddressesAreOnePerPillAndKeepOrder() {
+        let iface = NetworkInterfaceInfo(
+            name: "wan",
+            proto: "dhcp",
+            dnsServers: ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]
+        )
+        let view = InterfaceEditView(interface: iface)
+        XCTAssertEqual(view.dnsAddressList, ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"])
+        XCTAssertEqual(view.dns, "1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4")
+
+        var list = view.dnsAddressList
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("9.9.9.9", to: &list, isIPv6: false), .added)
+        XCTAssertEqual(list.last, "9.9.9.9")
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("1.1.1.1 8.8.8.8", to: &list, isIPv6: false), .invalid)
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("1.1.1.1,8.8.8.8", to: &list, isIPv6: false), .invalid)
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("1.1.1.1/32", to: &list, isIPv6: false), .invalid)
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("9.9.9.9", to: &list, isIPv6: false), .duplicate)
+        XCTAssertEqual(list, ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9"])
+
+        var full = (1...10).map { "1.1.1.\($0)" }
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("9.9.9.9", to: &full, isIPv6: false), .full)
+        XCTAssertEqual(full.count, 10)
+
+        var v6: [String] = []
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("2001:4860:4860::8888", to: &v6, isIPv6: true), .added)
+        XCTAssertEqual(InterfaceEditView.addDNSAddress("1.1.1.1", to: &v6, isIPv6: true), .invalid)
+        XCTAssertEqual(v6, ["2001:4860:4860::8888"])
+
+        let saved = InterfaceEditView(interface: iface, dns: "8.8.8.8 1.1.1.1")
+        XCTAssertEqual(saved.dnsAddressList, ["8.8.8.8", "1.1.1.1"])
+        XCTAssertEqual(saved.buildChangedParams()["dns"], "8.8.8.8 1.1.1.1")
+    }
+
     func testInterfaceEditViewBuildParamsAndValidation() {
         let iface = NetworkInterfaceInfo(
             name: "lan",

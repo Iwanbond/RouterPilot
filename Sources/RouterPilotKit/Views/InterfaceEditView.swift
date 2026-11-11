@@ -3,6 +3,7 @@ import SwiftUI
 public struct InterfaceEditView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isCompactWidth) private var compact
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
@@ -18,7 +19,8 @@ public struct InterfaceEditView: View {
     @State private var passwordRevealed = false
     @State private var mtuValue: String
     @State private var enabledValue: Bool
-    @State private var dnsValue: String
+    @State private var dnsAddresses: [String]
+    @State private var dnsDraft = ""
     @State private var macaddrValue: String
     @State private var metricValue: String
     @State private var zoneValue: String
@@ -78,7 +80,11 @@ public struct InterfaceEditView: View {
     public var password: String { passwordValue }
     public var mtu: String { mtuValue }
     public var enabled: Bool { enabledValue }
-    public var dns: String { dnsValue }
+    /// Space-joined `network.<if>.dns` value. The editor edits one address at a time.
+    public var dns: String { Self.joinedDNSList(dnsAddresses) }
+    /// Addresses in the order they will be saved.
+    public var dnsAddressList: [String] { dnsAddresses }
+    public static let maxDNSAddresses = 10
     public var macaddr: String { macaddrValue }
     public var metric: String { metricValue }
     public var zone: String { zoneValue }
@@ -147,7 +153,7 @@ public struct InterfaceEditView: View {
         _passwordValue = State(initialValue: password ?? "")
         _mtuValue = State(initialValue: mtu ?? (interface.kind == .vpn ? "1280" : "1500"))
         _enabledValue = State(initialValue: enabled ?? interface.isUp)
-        _dnsValue = State(initialValue: dns ?? interface.dnsServers.joined(separator: " "))
+        _dnsAddresses = State(initialValue: dns.map(Self.splitDNSList) ?? interface.dnsServers)
         _macaddrValue = State(initialValue: macaddr ?? "")
         _metricValue = State(initialValue: metric ?? "")
         _zoneValue = State(initialValue: zone ?? interface.zone ?? "")
@@ -281,7 +287,7 @@ public struct InterfaceEditView: View {
                 if let ip6g = fresh.ip6Gateway, !ip6g.isEmpty { ip6gwValue = ip6g }
                 if let ip6p = fresh.ip6Prefix, !ip6p.isEmpty { ip6prefixValue = ip6p }
                 enabledValue = fresh.isUp
-                if !fresh.dnsServers.isEmpty { dnsValue = fresh.dnsServers.joined(separator: " ") }
+                if !fresh.dnsServers.isEmpty { dnsAddresses = fresh.dnsServers }
                 if let z = fresh.zone, !z.isEmpty { zoneValue = z }
 
                 // Synchronize baseline with fresh router values
@@ -294,7 +300,7 @@ public struct InterfaceEditView: View {
                 baseline.ip6gw = ip6gwValue
                 baseline.ip6prefix = ip6prefixValue
                 baseline.enabled = enabledValue
-                baseline.dns = dnsValue
+                baseline.dns = Self.joinedDNSList(dnsAddresses)
                 baseline.zone = zoneValue
                 baseline.reqprefix = reqprefixValue
             }
@@ -435,14 +441,72 @@ public struct InterfaceEditView: View {
         }
     }
 
+    private var dnsEditor: some View {
+        let ipv6 = proto == "dhcpv6"
+        let atLimit = dnsAddresses.count >= Self.maxDNSAddresses
+        return VStack(alignment: .leading, spacing: 6) {
+            FieldLabel("DNS-серверы")
+            FlowRow(spacing: 6) {
+                ForEach(dnsAddresses, id: \.self) { ip in
+                    HStack(spacing: 4) {
+                        Text(ip).font(.callout.monospaced())
+                        Button {
+                            dnsAddresses.removeAll { $0 == ip }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel("Удалить \(ip)")
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.quaternary.opacity(0.6), in: Capsule())
+                }
+            }
+            if compact {
+                HStack {
+                    dnsDraftField(ipv6: ipv6)
+                    dnsAddButton(atLimit: atLimit)
+                }
+            } else {
+                HStack {
+                    dnsDraftField(ipv6: ipv6).frame(maxWidth: 220)
+                    dnsAddButton(atLimit: atLimit)
+                }
+            }
+            if atLimit {
+                Text("Можно сохранить не больше 10 адресов.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func dnsDraftField(ipv6: Bool) -> some View {
+        TextField(ipv6 ? "адрес, например 2001:4860:4860::8888" : "адрес, например 1.1.1.1", text: $dnsDraft)
+            .inputField(.address)
+            .onSubmit { commitDNSDraft() }
+    }
+
+    private func dnsAddButton(atLimit: Bool) -> some View {
+        Button("Добавить") { commitDNSDraft() }
+            .disabled(dnsDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || atLimit)
+    }
+
+    private func commitDNSDraft() {
+        switch Self.addDNSAddress(dnsDraft, to: &dnsAddresses, isIPv6: proto == "dhcpv6") {
+        case .added:
+            dnsDraft = ""
+            validationError = nil
+        case .invalid:
+            validationError = proto == "dhcpv6" ? "Нужен один IPv6-адрес." : "Нужен один IPv4-адрес."
+        case .empty, .duplicate, .full:
+            break
+        }
+    }
+
     private var advancedSection: some View {
         Card(title: "Расширенные настройки") {
             VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(proto == "dhcpv6" ? "DNS-серверы (IPv6 через пробел)" : "DNS-серверы (IPv4 через пробел)")
-                    TextField(proto == "dhcpv6" ? "2001:4860:4860::8888 2606:4700:4700::1111" : "77.88.8.8 1.1.1.1", text: $dnsValue)
-                        .inputField(.address)
-                }
+                dnsEditor
 
                 if proto != "dhcpv6" {
                     VStack(alignment: .leading, spacing: 4) {
@@ -601,9 +665,12 @@ public struct InterfaceEditView: View {
         if !trimmedMetric.isEmpty && !Self.isValidMetric(trimmedMetric) {
             return "Метрика должна быть в диапазоне 0–65535"
         }
+        if dnsAddresses.count > Self.maxDNSAddresses {
+            return "Можно сохранить не больше 10 DNS-адресов"
+        }
         let trimmedDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedDNS.isEmpty && !Self.isValidDNSList(trimmedDNS, isIPv6: proto == "dhcpv6") {
-            return proto == "dhcpv6" ? "Некорректный список DNS (укажите IPv6 через пробел)" : "Некорректный список DNS (укажите IPv4 через пробел)"
+            return proto == "dhcpv6" ? "Некорректный список DNS (нужны адреса IPv6)" : "Некорректный список DNS (нужны адреса IPv4)"
         }
         if isLAN && dhcpEnabled {
             if dhcpStart < 2 || dhcpStart > 254 {
@@ -629,7 +696,7 @@ public struct InterfaceEditView: View {
         ip6prefixValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.ip6prefix ||
         usernameValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.username ||
         passwordValue != baseline.password ||
-        dnsValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.dns ||
+        Self.joinedDNSList(dnsAddresses) != baseline.dns ||
         macaddrValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.macaddr ||
         metricValue.trimmingCharacters(in: .whitespacesAndNewlines) != baseline.metric ||
         zoneValue != baseline.zone ||
@@ -877,6 +944,46 @@ public struct InterfaceEditView: View {
         if trimmed.isEmpty || trimmed == "auto" || trimmed == "no" { return true }
         guard let num = Int(trimmed) else { return false }
         return (1...64).contains(num)
+    }
+
+    /// Result of adding one DNS address from the interface editor field.
+    public enum DNSAddressAdd: Equatable {
+        case added
+        case empty
+        case invalid
+        case duplicate
+        case full
+    }
+
+    /// Loads a saved `network.<if>.dns` value. Spaces separate stored addresses; the editor does not accept that as input.
+    public static func splitDNSList(_ raw: String) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for part in raw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }) {
+            let address = String(part)
+            if seen.insert(address).inserted { out.append(address) }
+        }
+        return out
+    }
+
+    public static func joinedDNSList(_ addresses: [String]) -> String {
+        addresses.joined(separator: " ")
+    }
+
+    /// Appends a single address. Space-, comma-, or slash-joined text is rejected.
+    @discardableResult
+    public static func addDNSAddress(_ raw: String, to list: inout [String], isIPv6: Bool, limit: Int = maxDNSAddresses) -> DNSAddressAdd {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .empty }
+        if list.count >= limit { return .full }
+        if trimmed.contains(where: { $0 == " " || $0 == "," || $0 == "/" || $0 == "\n" || $0 == "\t" }) {
+            return .invalid
+        }
+        let ok = isIPv6 ? isValidIPv6(trimmed) : isValidIPv4(trimmed)
+        guard ok else { return .invalid }
+        if list.contains(trimmed) { return .duplicate }
+        list.append(trimmed)
+        return .added
     }
 
     public static func isValidDNSList(_ str: String, isIPv6: Bool = false) -> Bool {
