@@ -206,8 +206,9 @@ struct MobileRoot: View {
     }
 }
 
-/// Screen chrome on iOS: grouped background, pull-to-refresh, title, and on
-/// tab roots the connection status button.
+/// Screen chrome on iOS: grouped background, pull-to-refresh, and title.
+/// Tab roots use the system inline-large title so it rests in the bar,
+/// just under the status bar, and collapses to the centered inline title.
 private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
     let title: String
@@ -222,7 +223,11 @@ private struct MobileScreen: ViewModifier {
             .scrollEdgeEffectStyle(.soft, for: .top)
             .refreshable { await reload() }
             .navigationTitle(title)
-            .toolbarTitleDisplayMode(root ? .large : .inline)
+            // `.large` leaves an empty toolbar row under the status bar and
+            // draws the title beneath it. `.inlineLarge` is still the system
+            // title: at rest it sits in that row, and on scroll it collapses
+            // to the centered inline title. Pushed screens stay inline.
+            .toolbarTitleDisplayMode(root ? .inlineLarge : .inline)
     }
 }
 
