@@ -372,6 +372,75 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertFalse(src.localizedCaseInsensitiveContains("резолвер"))
         XCTAssertFalse(src.localizedCaseInsensitiveContains("Port 53"))
         XCTAssertFalse(src.localizedCaseInsensitiveContains("российск"))
+
+        XCTAssertTrue(DNSSettings.shouldReplaceEditor(
+            localProvider: ["1.1.1.1"], localTunnel: ["8.8.8.8"], localRedirect: false,
+            adoptedProvider: ["1.1.1.1"], adoptedTunnel: ["8.8.8.8"], adoptedRedirect: false,
+            hasAdopted: true
+        ))
+        XCTAssertFalse(DNSSettings.shouldReplaceEditor(
+            localProvider: ["1.1.1.1", "9.9.9.9"], localTunnel: ["8.8.8.8"], localRedirect: false,
+            adoptedProvider: ["1.1.1.1"], adoptedTunnel: ["8.8.8.8"], adoptedRedirect: false,
+            hasAdopted: true
+        ))
+        XCTAssertTrue(DNSSettings.shouldReplaceEditor(
+            localProvider: [], localTunnel: [], localRedirect: false,
+            adoptedProvider: [], adoptedTunnel: [], adoptedRedirect: false,
+            hasAdopted: false
+        ))
+    }
+
+    func testLoadDNSReplacesTheCachedListInTheSameSession() async {
+        let suite = "dns-reload-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = RouterService(defaults: defaults)
+        service.host = "dns-\(UUID().uuidString).invalid"
+        var cached = DNSSettings()
+        cached.ru = ["1.1.1.1"]
+        cached.global = ["8.8.8.8"]
+        service.dns = cached
+        service.commandRunner = { _, command, _ in
+            if command.split(separator: " ").last == "dns" {
+                return SSHResult(code: 0, out: "ru=9.9.9.9 1.1.1.1\nglobal=8.8.8.8\nmode=tunnel\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        await service.loadDNS()
+        XCTAssertEqual(service.dns?.ru, ["9.9.9.9", "1.1.1.1"])
+    }
+
+    func testSafeApplyRollbackReloadsDNSWithoutReconnect() async {
+        let suite = "dns-rollback-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = RouterService(defaults: defaults)
+        service.host = "dns-rollback-\(UUID().uuidString).invalid"
+        service.connection = .connected
+        var cached = DNSSettings()
+        cached.ru = ["1.1.1.1"]
+        cached.global = ["8.8.8.8"]
+        service.dns = cached
+        service.pendingConfirm = PendingChange(titles: ["DNS"], deadline: Date().addingTimeInterval(60))
+        service.commandRunner = { _, command, _ in
+            if command.split(separator: " ").last == "dns" {
+                return SSHResult(code: 0, out: "ru=9.9.9.9\nglobal=8.8.8.8\nmode=direct\n", err: "")
+            }
+            if command.contains("safe-confirm") {
+                return SSHResult(code: 1, out: "", err: "nothing pending")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        await service.confirmPending()
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertEqual(service.dns?.ru, ["9.9.9.9"], "Rollback must publish the router's DNS list without a new session")
+        XCTAssertEqual(service.dns?.mode, "direct")
     }
 
     // MARK: - 10. Unified terminology: no "VPN" in user-facing UI copy

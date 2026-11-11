@@ -14,7 +14,10 @@ struct DNSView: View {
             }
             .padding(compact ? 16 : 20)
         }
-        .loadWhenConnected {
+        .task(id: service.connection) {
+            // Reload on every visit. A once-only load kept a list from earlier
+            // in the same session and hid a server that was already on the router.
+            guard service.connection == .connected else { return }
             await service.loadDNS()
             await service.loadAdblock()
         }
@@ -31,7 +34,11 @@ private struct DNSCard: View {
     @State private var newRU = ""
     @State private var newGlobal = ""
     @State private var redirect53 = false
-    @State private var seeded = false
+    /// Last lists taken from the router. Edits are unsaved only when the fields differ from this.
+    @State private var adoptedRU: [String] = []
+    @State private var adoptedGlobal: [String] = []
+    @State private var adoptedRedirect = false
+    @State private var hasAdopted = false
 
     var body: some View {
         Card(title: "Серверы имён", trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
@@ -63,17 +70,30 @@ private struct DNSCard: View {
                 ApplyBar(note: applyNote) {
                     Button("Отменить") { seed() }.disabled(!dirty)
                     Button("Применить") {
-                        Task { await service.saveDNS(ru: ru, global: global, redirect53: redirect53) }
+                        let provider = ru
+                        let tunnel = global
+                        let redirect = redirect53
+                        Task {
+                            await service.saveDNS(ru: provider, global: tunnel, redirect53: redirect)
+                            if service.lastError == nil {
+                                adopt(service.dns)
+                            }
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!dirty || listsIncomplete || service.isBusy)
                 }
             }
         }
-        .onAppear { if !seeded { seed() } }
-        .onChange(of: service.dns?.ru) { _, _ in if !dirty { seed() } }
-        .onChange(of: service.dns?.global) { _, _ in if !dirty { seed() } }
-        .onChange(of: service.dns?.redirect53) { _, _ in if !dirty { seed() } }
+        .onAppear { if !dirty { adopt(service.dns) } }
+        .onChange(of: routerDNSToken) { _, _ in
+            if !dirty { adopt(service.dns) }
+        }
+    }
+
+    private var routerDNSToken: String {
+        guard let d = service.dns else { return "" }
+        return d.ru.joined(separator: " ") + "\n" + d.global.joined(separator: " ") + "\n" + (d.redirect53 ? "1" : "0") + "\n" + d.mode
     }
 
     /// Nil until a fresh status says whether a tunnel is up. A cached status is not that.
@@ -94,15 +114,31 @@ private struct DNSCard: View {
     }
 
     private var dirty: Bool {
-        ru != service.dns?.ru ?? [] || global != service.dns?.global ?? [] || redirect53 != (service.dns?.redirect53 ?? false)
+        guard hasAdopted else { return false }
+        return !DNSSettings.shouldReplaceEditor(
+            localProvider: ru,
+            localTunnel: global,
+            localRedirect: redirect53,
+            adoptedProvider: adoptedRU,
+            adoptedTunnel: adoptedGlobal,
+            adoptedRedirect: adoptedRedirect,
+            hasAdopted: hasAdopted
+        )
     }
 
     private func seed() {
-        guard let d = service.dns else { return }
-        ru = d.ru
-        global = d.global
-        redirect53 = d.redirect53
-        seeded = true
+        adopt(service.dns)
+    }
+
+    private func adopt(_ settings: DNSSettings?) {
+        guard let settings else { return }
+        ru = settings.ru
+        global = settings.global
+        redirect53 = settings.redirect53
+        adoptedRU = settings.ru
+        adoptedGlobal = settings.global
+        adoptedRedirect = settings.redirect53
+        hasAdopted = true
     }
 
     private func list(title: String, subtitle: String? = nil, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {

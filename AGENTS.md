@@ -26,7 +26,7 @@
 - Unified terminology: use «туннель» instead of «VPN» across UI copy, headlines, statuses and notifications («Туннель работает», «Туннель отключён», «Туннель не отвечает», «Всё через туннель», «Без туннеля»). Active routing tag («активен») is only shown when the selected tunnel is alive; an unresponsive tunnel shows «не отвечает», avoiding false active states.
 - Never show or log passwords, keys or secrets (router, Wi-Fi, VPN, SSH) in UI, logs or tests.
 - UI wording: neutral, no geographic references («Через провайдера», «Через туннель», «Прямой доступ»).
-- DNS screen: «Имена .ru, .su и .рф» are resolved through the provider, «Остальные имена» through the tunnel. The badge claims that split only while a tunnel is up and the router mode is the split mode. Otherwise it says every name goes through the provider, or that the path is unknown. That screen does not say «раздельно», «резолвер», or «Port 53».
+- DNS screen: «Имена .ru, .su и .рф» are resolved through the provider, «Остальные имена» through the tunnel. The badge claims that split only while a tunnel is up and the router mode is the split mode. Otherwise it says every name goes through the provider, or that the path is unknown. That screen does not say «раздельно», «резолвер», or «Port 53». The screen reloads the lists from the router on every visit, after Apply, and after Safe Apply confirm or rollback. A cached list is replaced unless the user has unsaved edits.
 - PR descriptions in English: bug → fix → expected result → test.
 
 ## UI work (screens, navigation, layout)

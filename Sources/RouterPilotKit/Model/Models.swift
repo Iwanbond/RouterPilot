@@ -1848,6 +1848,21 @@ struct DNSSettings {
         return "сейчас: путь имён неизвестен"
     }
 
+    /// True when the editor still shows the last lists taken from the router, so a newer reading may replace it.
+    /// A stale cache must not count as an unsaved edit.
+    static func shouldReplaceEditor(
+        localProvider: [String],
+        localTunnel: [String],
+        localRedirect: Bool,
+        adoptedProvider: [String],
+        adoptedTunnel: [String],
+        adoptedRedirect: Bool,
+        hasAdopted: Bool
+    ) -> Bool {
+        guard hasAdopted else { return true }
+        return localProvider == adoptedProvider && localTunnel == adoptedTunnel && localRedirect == adoptedRedirect
+    }
+
     /// Why Apply cannot run, in plain language. Nil when both lists have an address.
     static func applyUnavailableReason(provider: [String], tunnel: [String]) -> String? {
         if provider.isEmpty && tunnel.isEmpty {

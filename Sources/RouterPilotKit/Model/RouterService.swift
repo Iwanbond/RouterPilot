@@ -1621,13 +1621,13 @@ public final class RouterService {
 
     // MARK: DNS
 
-    func loadDNS() async {
+    func loadDNS(reportError: Bool = true) async {
         do {
             let out = try await ssh.helper("dns")
             dns = DNSSettings.parse(out)
             remember("dns", out)
         } catch {
-            fail("Настройки DNS", error)
+            if reportError { fail("Настройки DNS", error) }
         }
     }
 
@@ -2316,7 +2316,11 @@ public final class RouterService {
         if let current = pendingConfirm, (id == nil || current.id == id) {
             setPending(nil)
         }
-        if !ok { await reloadAfterRollback() }
+        if !ok {
+            await reloadAfterRollback()
+        } else {
+            await loadDNS()
+        }
     }
 
     func revertPending(id: UUID? = nil) async {
@@ -2356,6 +2360,8 @@ public final class RouterService {
         await loadSettings(force: true)
         guard generation == sessionID else { return }
         await loadLeases()
+        guard generation == sessionID else { return }
+        await loadDNS(reportError: connection == .connected)
     }
 
     // MARK: - Interface Passwords
