@@ -3155,4 +3155,61 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(service.rate(for: d))
         XCTAssertTrue(service.rateHistory(for: d).isEmpty)
     }
+
+    @MainActor
+    func testNewAddressIsNotASavedSessionUnlessItPresentsTheApprovedProfilePin() async {
+        let oldHost = "lan-old-\(UUID().uuidString).invalid"
+        let newHost = "lan-new-\(UUID().uuidString).invalid"
+        defer {
+            SSHSessionPool.forgetHostKey(host: oldHost)
+            SSHSessionPool.forgetHostKey(host: newHost)
+            Keychain.delete(for: oldHost)
+            Keychain.delete(for: newHost)
+        }
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyFingerprintTest0000000000 root@openwrt"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoReconnectSampleHostKey000000000 root@openwrt"
+        XCTAssertNotNil(SSHSessionPool.dropbearFingerprint(openSSHPublicKey: keyA))
+        XCTAssertNotEqual(
+            SSHSessionPool.dropbearFingerprint(openSSHPublicKey: keyA),
+            SSHSessionPool.dropbearFingerprint(openSSHPublicKey: keyB)
+        )
+
+        SSHSessionPool.recordPresentedHostKey(keyA, host: oldHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: oldHost))
+        XCTAssertEqual(RouterService.hostKeyGate(for: oldHost), .matchesApprovedPin)
+
+        SSHSessionPool.recordPresentedHostKey(keyB, host: newHost)
+        XCTAssertEqual(RouterService.hostKeyGate(for: newHost), .needsConfirmation)
+        let service = RouterService()
+        XCTAssertFalse(service.adoptSameProfilePin(for: newHost))
+        XCTAssertNil(SSHSessionPool.pinnedHostKey(host: newHost))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: oldHost), keyA)
+
+        SSHSessionPool.recordPresentedHostKey(keyB, host: oldHost)
+        XCTAssertEqual(RouterService.hostKeyGate(for: oldHost), .changed)
+        XCTAssertFalse(service.adoptSameProfilePin(for: oldHost))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: oldHost), keyA, "a different key must not overwrite the pin")
+
+        SSHSessionPool.recordPresentedHostKey(keyA, host: oldHost)
+        SSHSessionPool.recordPresentedHostKey(keyA, host: newHost)
+        XCTAssertEqual(RouterService.hostKeyGate(for: newHost), .sameProfilePin)
+        XCTAssertTrue(service.adoptSameProfilePin(for: newHost))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: newHost), keyA)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: oldHost), keyA)
+        XCTAssertEqual(RouterService.hostKeyGate(for: newHost), .matchesApprovedPin)
+        XCTAssertEqual(service.hostKeyState(for: newHost), .verified)
+
+        service.host = newHost
+        service.recordPresentedHostKey(keyB, for: newHost)
+        var commands = 0
+        service.commandRunner = { _, _, _ in
+            commands += 1
+            return SSHResult(code: 0, out: "installed\n", err: "")
+        }
+        await service.connect(with: "secret")
+        XCTAssertEqual(commands, 0)
+        XCTAssertNotEqual(service.connection, .connected)
+        XCTAssertTrue(service.hostKeyChanged)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: newHost), keyA)
+    }
 }

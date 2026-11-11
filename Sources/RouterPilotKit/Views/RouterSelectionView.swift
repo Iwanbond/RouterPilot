@@ -10,6 +10,17 @@ public struct RouterSelectionView: View {
 
     public init() {}
 
+    private func trustCaption(_ host: String) -> String? {
+        switch service.hostKeyState(for: host) {
+        case .differs:
+            return "ключ изменился, подключение не сохранено"
+        case .needsRegistration, .needsApproval:
+            return "ключ не подтверждён"
+        case .verified, .awaitingResponse:
+            return nil
+        }
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -18,6 +29,21 @@ public struct RouterSelectionView: View {
                     .font(.title2.weight(.bold))
                     .padding(.bottom, 2)
                 #endif
+
+                if service.hostKeyChanged, !service.host.isEmpty {
+                    Card(title: "Ключ роутера") {
+                        Text(service.hostKeyDiffers
+                             ? "Ключ \(service.host) отличается от сохранённого. Сессия не восстановлена и новый ключ не принят. Откройте роутер и подтвердите ключ, только если это ваш роутер."
+                             : "Ключ \(service.host) ещё не подтверждён. Это не сохранённое подключение.")
+                            .font(.callout)
+                        NavigationLink(value: service.host) {
+                            Text("Проверить ключ")
+                                .fontWeight(.semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("routerSelection.reviewHostKey")
+                    }
+                }
 
                 Card(title: "Найденные роутеры") {
                     HStack {
@@ -128,6 +154,11 @@ public struct RouterSelectionView: View {
                                                 Text(label)
                                                     .font(.caption)
                                                     .foregroundStyle(.secondary)
+                                            }
+                                            if let trust = trustCaption(h) {
+                                                Text(trust)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.orange)
                                             }
                                         }
                                         Spacer()

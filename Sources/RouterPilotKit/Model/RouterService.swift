@@ -6,6 +6,20 @@ private enum RouterOperation {
     @TaskLocal static var session: UUID?
 }
 
+/// What a presented SSH host key allows before a session is restored.
+public enum HostKeyGate: Equatable, Sendable {
+    /// Presented key matches the approved pin for this address.
+    case matchesApprovedPin
+    /// This address has no pin, and the presented key is the pin already approved for this router.
+    case sameProfilePin
+    /// First key for this address, and it is not the approved profile pin.
+    case needsConfirmation
+    /// Presented key differs from the pin stored for this address.
+    case changed
+    /// The router has not presented a key.
+    case notPresented
+}
+
 enum ConnectionState: Equatable {
     case disconnected
     case connecting
@@ -300,6 +314,12 @@ public final class RouterService {
 
     public var canAutoConnect: Bool {
         if explicitlyDisconnected || hostKeyChanged { return false }
+        switch Self.hostKeyGate(for: host) {
+        case .changed, .needsConfirmation:
+            return false
+        case .notPresented, .matchesApprovedPin, .sameProfilePin:
+            break
+        }
         if commandRunner == nil, !SSHSessionPool.isHostKeyApproved(host: host) {
             return false
         }
@@ -539,6 +559,96 @@ public final class RouterService {
         hostKeyProbeRevision += 1
     }
 
+    /// Whether the presented key may reopen a saved session.
+    /// A first-seen key at a new address stays unconfirmed unless it is the pin already approved for this router.
+    public static func hostKeyGate(for host: String) -> HostKeyGate {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .notPresented }
+        switch SSHSessionPool.hostKeyVerdict(host: trimmed) {
+        case .matches:
+            return .matchesApprovedPin
+        case .differs:
+            return .changed
+        case .unknown:
+            guard let presented = SSHSessionPool.presentedHostKey(host: trimmed), !presented.isEmpty else {
+                return .notPresented
+            }
+            if Self.profilePinMatches(presented, exceptHost: trimmed) {
+                return .sameProfilePin
+            }
+            return .needsConfirmation
+        }
+    }
+
+    /// True when `presented` is the approved pin of this router, stored under another address.
+    private static func profilePinMatches(_ presented: String, exceptHost: String) -> Bool {
+        guard let fingerprint = SSHSessionPool.dropbearFingerprint(openSSHPublicKey: presented),
+              let profileHost = SSHSessionPool.lastKnownHost(forFingerprint: fingerprint),
+              profileHost != exceptHost,
+              SSHSessionPool.isHostKeyApproved(host: profileHost),
+              SSHSessionPool.pinnedHostKey(host: profileHost) == presented else {
+            return false
+        }
+        return true
+    }
+
+    /// Copies an already-approved profile pin onto a new address. Never replaces a different pin.
+    @discardableResult
+    public func adoptSameProfilePin(for targetHost: String) -> Bool {
+        let h = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.hostKeyGate(for: h) == .sameProfilePin else { return false }
+        guard SSHSessionPool.pinnedHostKey(host: h) == nil else { return false }
+        guard let presented = SSHSessionPool.presentedHostKey(host: h), !presented.isEmpty else { return false }
+        guard Keychain.savePinnedHostKey(presented, for: h) else { return false }
+        guard Keychain.setHostKeyApproved(true, for: h) else {
+            Keychain.deletePinnedHostKey(for: h)
+            return false
+        }
+        if let fingerprint = SSHSessionPool.dropbearFingerprint(openSSHPublicKey: presented) {
+            SSHSessionPool.setLastKnownHost(h, forFingerprint: fingerprint)
+        }
+        hostKeyProbeRevision += 1
+        return true
+    }
+
+    /// Checks the key before a saved session is restored. A changed or first-seen key is not a saved connection.
+    private func admitHostKeyBeforeSession() async -> Bool {
+        if commandRunner != nil {
+            switch Self.hostKeyGate(for: host) {
+            case .changed, .needsConfirmation:
+                showUntrustedHostKey()
+                return false
+            case .sameProfilePin:
+                guard adoptSameProfilePin(for: host) else {
+                    showUntrustedHostKey()
+                    return false
+                }
+                return true
+            case .matchesApprovedPin, .notPresented:
+                return true
+            }
+        }
+        await probeHostKey(for: host, force: true)
+        switch Self.hostKeyGate(for: host) {
+        case .matchesApprovedPin:
+            return true
+        case .sameProfilePin:
+            return adoptSameProfilePin(for: host)
+        case .changed, .needsConfirmation:
+            showUntrustedHostKey()
+            return false
+        case .notPresented:
+            hostKeyChanged = false
+            hostKeyDiffers = false
+            password = nil
+            needsPassword = false
+            connection = .failed("Ключ роутера не проверен: роутер не ответил. Это не смена ключа.")
+            note(.info, "Ключ роутера \(host) не проверен", "роутер не ответил")
+            stopPolling()
+            return false
+        }
+    }
+
     /// Queries the router's SSH port to learn its host key before the user enters a password.
     public func probeHostKey(for targetHost: String, force: Bool = true) async {
         guard !Task.isCancelled else { return }
@@ -567,6 +677,7 @@ public final class RouterService {
                 recordPresentedHostKey(presentedKey, for: h)
                 localNetworkAccessGranted = true
             }
+            _ = adoptSameProfilePin(for: h)
             return
         }
         guard !Task.isCancelled else { return }
@@ -574,6 +685,7 @@ public final class RouterService {
         if SSHSessionPool.presentedHostKey(host: h) != nil {
             localNetworkAccessGranted = true
         }
+        _ = adoptSameProfilePin(for: h)
     }
 
     /// Records a presented host key (e.g. from probe or test seam) and triggers state update.
@@ -648,7 +760,16 @@ public final class RouterService {
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return .awaitingResponse }
         if isProbingHostKey(for: h) { return .awaitingResponse }
-        if connection == .connected && h == host { return .verified }
+        if connection == .connected && h == host {
+            switch Self.hostKeyGate(for: h) {
+            case .changed:
+                return .differs
+            case .needsConfirmation:
+                return .needsRegistration
+            case .matchesApprovedPin, .sameProfilePin, .notPresented:
+                return .verified
+            }
+        }
 
         guard let pr = presentedHostKey(for: h) else {
             return .awaitingResponse
@@ -706,6 +827,7 @@ public final class RouterService {
         lastError = nil
         needsPassword = false
         pollFailures = 0
+        guard await admitHostKeyBeforeSession() else { return }
         let keyTrusted = SSHSessionPool.hostKeyVerdict(host: host) == .matches
         if keyTrusted {
             hostKeyChanged = false
