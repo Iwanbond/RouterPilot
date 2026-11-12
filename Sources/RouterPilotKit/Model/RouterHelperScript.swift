@@ -966,7 +966,7 @@ drop_flows() {
 
 # Drop external conntrack flows for all non-bypassed LAN clients when switching
 # routing mode (e.g. "everything through VPN" vs split tunneling), so offloaded
-# connections to Russian / direct-list sites switch immediately.
+# connections to local / direct-list sites switch immediately.
 drop_lan_flows() {
 	command -v conntrack >/dev/null 2>&1 || return 0
 	F=/etc/hotplug.d/iface/30-pc-bypass
@@ -1219,7 +1219,7 @@ write_block_nft() {
 
 # Mode "everything through VPN" turns split tunneling off. It runs after the
 # RU / direct / mail marking chains and clears the direct mark (0x200) on
-# every address, so Russian networks and the saved "direct" list (user names
+# every address, so local networks and the saved "direct" list (user names
 # and the built-in PSN set in @direct4) follow the tunnel. The list files are
 # not deleted; deleting this chain (auto, or any pin) turns the same list
 # back on. Still direct: mail ports (the tunnel drops them) and devices
@@ -2998,7 +2998,7 @@ set-domains)
 	F=/etc/dnsmasq.d/user-direct.conf
 	{
 		echo "# Managed by RouterPilot. These names bypass the tunnel."
-		echo "# Resolved through the RU resolver so the answer comes from a Russian vantage point."
+		echo "# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point."
 		list=""
 		for d in $DL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "${pfx}nftset=$list/inet#fw4#direct4"
@@ -3006,7 +3006,7 @@ set-domains)
 	F=/etc/dnsmasq.d/user-vpn.conf
 	{
 		echo "# Managed by RouterPilot. These names are forced through the tunnel"
-		echo "# even if they resolve into Russian / direct ranges."
+		echo "# even if they resolve into local / direct ranges."
 		list=""
 		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"

@@ -162,7 +162,7 @@ struct RouterStatus {
     var forcedMode = ""
     /// Records legacy mode when migrated from awg0 / awg1.
     var migratedFrom: String?
-    /// Mode «Всё через VPN»: Russian sites take the tunnel too.
+    /// Mode «Всё через VPN»: local sites take the tunnel too.
     var fullTunnel = false
     var defaultDevice = ""
     var watchdogRunning = false
@@ -1710,7 +1710,7 @@ struct PathCheck {
     struct Hit: Identifiable {
         let ip: String
         let verdict: String
-        /// Mode «Всё через туннель» was on: Russian addresses take the tunnel.
+        /// Mode «Всё через туннель» was on: local addresses take the tunnel.
         var fullTunnel = false
         var id: String { ip }
 

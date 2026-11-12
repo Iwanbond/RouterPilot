@@ -47,7 +47,7 @@ private struct DNSCard: View {
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
                     list(title: "Провайдерские / Локальные DNS",
-                         subtitle: "Зоны .ru, .su, .рф — прямые резолверы",
+                         subtitle: "Местные доменные зоны — прямые резолверы",
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
                     list(title: "Резолверы через туннель",
                          subtitle: "Глобальные резолверы",
