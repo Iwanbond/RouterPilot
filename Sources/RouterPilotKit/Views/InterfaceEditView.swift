@@ -271,49 +271,9 @@ public struct InterfaceEditView: View {
         .frame(minWidth: 460, minHeight: 520)
         #endif
         .task {
-            // Opening editor always re-reads fresh data from the router
-            await service.loadInterfaces()
-            if let fresh = service.status?.interfaces.first(where: { $0.name == interface.name }), !fresh.isStale {
-                let rawProto = fresh.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                protoValue = rawProto
-                if let rp = fresh.reqprefix, !rp.isEmpty { reqprefixValue = rp }
-                if let ip = fresh.ipAddress, !ip.isEmpty {
-                    if ip.contains("/") {
-                        let parts = ip.split(separator: "/", maxSplits: 1).map(String.init)
-                        ipaddrValue = parts[0]
-                        if (fresh.netmask == nil || fresh.netmask?.isEmpty == true), parts.count > 1, let pfx = Int(parts[1]), let calc = Self.cidrToNetmask(pfx) {
-                            netmaskValue = calc
-                        }
-                    } else {
-                        ipaddrValue = ip
-                    }
-                }
-                if let mask = fresh.netmask, !mask.isEmpty { netmaskValue = mask }
-                if let gw = fresh.gateway, !gw.isEmpty { gatewayValue = gw }
-                if let bcast = fresh.broadcast, !bcast.isEmpty { broadcastValue = bcast }
-                if let ip6 = fresh.ip6Address, !ip6.isEmpty { ip6addrValue = ip6 }
-                if let ip6g = fresh.ip6Gateway, !ip6g.isEmpty { ip6gwValue = ip6g }
-                if let ip6p = fresh.ip6Prefix, !ip6p.isEmpty { ip6prefixValue = ip6p }
-                if fresh.isUpKnown {
-                    enabledValue = fresh.isUp
-                    upStateKnown = true
-                }
-                if !fresh.dnsServers.isEmpty { dnsAddresses = NetworkInterfaceInfo.interfaceDNS(fresh.dnsServers) }
-                if let z = fresh.zone, !z.isEmpty { zoneValue = z }
-
-                // Synchronize baseline with fresh router values
-                baseline.proto = protoValue
-                baseline.ipaddr = ipaddrValue
-                baseline.netmask = netmaskValue
-                baseline.gateway = gatewayValue
-                baseline.broadcast = broadcastValue
-                baseline.ip6addr = ip6addrValue
-                baseline.ip6gw = ip6gwValue
-                baseline.ip6prefix = ip6prefixValue
-                baseline.enabled = enabledValue
-                baseline.dns = Self.joinedDNSList(dnsAddresses)
-                baseline.zone = zoneValue
-                baseline.reqprefix = reqprefixValue
+            // One port's live config, not iface-list: ifstatus blocks during a reload.
+            if let live = await service.readLiveInterface(router: service.host, port: interface.name) {
+                applyLiveSeed(InterfaceEditorSeed(live: live))
             }
             if passwordValue.isEmpty, let saved = service.interfacePassword(interface: interface.name) {
                 passwordValue = saved
@@ -345,6 +305,62 @@ public struct InterfaceEditView: View {
     private func closeEditor() {
         onDismiss()
         dismiss()
+    }
+
+    /// Shows this port's live config, so the protocol tab matches the router (dhcp, static, …).
+    func applyLiveSeed(_ seed: InterfaceEditorSeed) {
+        protoValue = seed.proto
+        var ip = seed.ipaddr
+        var mask = seed.netmask
+        if ip.contains("/") {
+            let parts = ip.split(separator: "/", maxSplits: 1).map(String.init)
+            ip = parts[0]
+            if mask.isEmpty, parts.count > 1 {
+                if Self.isValidIPv4(parts[1]) {
+                    mask = parts[1]
+                } else if let prefix = Int(parts[1]), let calc = Self.cidrToNetmask(prefix) {
+                    mask = calc
+                }
+            }
+        }
+        ipaddrValue = ip
+        if !mask.isEmpty || seed.proto == "static" { netmaskValue = mask.isEmpty ? netmaskValue : mask }
+        gatewayValue = seed.gateway
+        broadcastValue = seed.broadcast
+        usernameValue = seed.username
+        if seed.upStateKnown {
+            enabledValue = seed.enabled
+            upStateKnown = true
+        }
+        dnsAddresses = Self.splitDNSList(seed.dns)
+        macaddrValue = seed.macaddr
+        metricValue = seed.metric
+        if !seed.zone.isEmpty { zoneValue = seed.zone }
+        mssfixValue = seed.mssfix
+        reqprefixValue = seed.reqprefix.isEmpty ? "auto" : seed.reqprefix
+        ip6addrValue = seed.ip6addr
+        ip6gwValue = seed.ip6gw
+        ip6prefixValue = seed.ip6prefix
+        if !seed.mtu.isEmpty {
+            mtuValue = seed.mtu
+        }
+        baseline.proto = protoValue
+        baseline.ipaddr = ipaddrValue
+        baseline.netmask = netmaskValue
+        baseline.gateway = gatewayValue
+        baseline.broadcast = broadcastValue
+        baseline.username = usernameValue
+        baseline.enabled = enabledValue
+        baseline.dns = Self.joinedDNSList(dnsAddresses)
+        baseline.macaddr = macaddrValue
+        baseline.metric = metricValue
+        baseline.zone = zoneValue
+        baseline.mssfix = mssfixValue
+        baseline.reqprefix = reqprefixValue
+        baseline.ip6addr = ip6addrValue
+        baseline.ip6gw = ip6gwValue
+        baseline.ip6prefix = ip6prefixValue
+        baseline.mtu = mtuValue
     }
 
     private func seedDHCP(from s: RouterSettings) {
@@ -895,14 +911,6 @@ public struct InterfaceEditView: View {
 
         isSaving = true
 
-        // Applying changes re-reads fresh data from the router; writing from cached data is prohibited
-        await service.loadInterfaces()
-        if let current = service.status?.interfaces.first(where: { $0.name == interface.name }), current.isStale {
-            isSaving = false
-            validationError = "Данные интерфейса устарели. Проверьте соединение с роутером перед сохранением."
-            return
-        }
-
         let changedParams = buildChangedParams()
         let withDHCP = isLAN && dhcpEnabled && hasDHCPChanges
         // Ask before anything is sent; «Отменить» keeps the editor open with the draft.
@@ -916,6 +924,12 @@ public struct InterfaceEditView: View {
             }
         }
         let ok = changedParams.isEmpty ? true : await service.ifaceSet(interface.name, params: changedParams)
+        if let seed = service.takeInterfaceLiveCorrection(for: interface.name) {
+            // The file did not match the port. Show the live protocol tab and leave «Выполняю…».
+            applyLiveSeed(seed)
+            isSaving = false
+            return
+        }
         if ok, withDHCP {
             await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
         }

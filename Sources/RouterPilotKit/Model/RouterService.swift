@@ -28,6 +28,21 @@ private final class HostKeyProbeTimer: @unchecked Sendable {
     var task: Task<Void, Never>?
 }
 
+/// Result of the edit+rewrite command. Touched only on the main actor.
+@MainActor
+private final class InterfaceApplyGate {
+    var result: Result<Void, Error>?
+}
+
+private enum InterfaceFileVerdict {
+    case matched(InterfaceStateRow)
+    case wrong(InterfaceStateRow)
+    case unknown
+    case dropped
+    case failed(String)
+    case unconfirmed
+}
+
 public enum HostKeyGate: Equatable, Sendable {
     /// Presented key matches the approved pin for this address.
     case matchesApprovedPin
@@ -209,6 +224,8 @@ public final class RouterService {
     var isScanning = false
     var isBusy = false
     var busyText = ""
+    /// The editor shows this when the state file did not match the port.
+    var interfaceLiveCorrection: InterfaceLiveCorrection?
     var commandStage: CommandExecutionStage = .idle
     var lastError: String?
     var lastSuccess: String?
@@ -2747,16 +2764,265 @@ public final class RouterService {
 
     @discardableResult
     public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
-        let stdinText = params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined(separator: "\n") + "\n"
-        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
-            _ = try await ssh.helper(["iface-set", name], stdin: Data(stdinText.utf8))
+        let router = host
+        guard InterfaceStateRow.isOnePort(name), Self.isRouterName(router) else {
+            lastError = "Не удалось применить настройки интерфейса"
+            commandStage = .error(description: lastError ?? "")
+            return false
         }
-        if let pw = params["password"], !pw.isEmpty {
+        interfaceLiveCorrection = nil
+        let gate = InterfaceApplyGate()
+        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
+            let applyTask = Task { @MainActor in
+                do {
+                    try await self.sendInterfaceEditAndRewrite(router: router, port: name, params: params)
+                    gate.result = .success(())
+                } catch {
+                    gate.result = .failure(error)
+                }
+            }
+            let verdict = await self.reconcileInterfaceFile(router: router, port: name, gate: gate)
+            switch verdict {
+            case .matched(let live):
+                self.adoptLiveInterface(live)
+            case .wrong(let live):
+                self.adoptLiveInterface(live)
+                self.interfaceLiveCorrection = InterfaceLiveCorrection(port: name, seed: InterfaceEditorSeed(live: live))
+                self.scheduleInterfaceRewriteOnce(router: router, port: name, row: live)
+            case .unknown:
+                break
+            case .dropped:
+                applyTask.cancel()
+                if self.connection == .connected {
+                    self.connection = .failed("Нет связи с роутером")
+                }
+                throw SSHError.failed("Связь с роутером прервана")
+            case .failed(let message):
+                applyTask.cancel()
+                throw SSHError.failed(message)
+            case .unconfirmed:
+                applyTask.cancel()
+                throw SSHError.failed("Не удалось дождаться интерфейса")
+            }
+        }
+        if connection != .connected {
+            releaseInterfaceProgress()
+            return false
+        }
+        if let pw = params["password"], !pw.isEmpty, ok {
             saveInterfacePassword(pw, interface: name)
         }
-        await loadInterfaces()
-        await refresh()
         return ok
+    }
+
+    /// Live UCI for one port. Does not rewrite the state file.
+    func readLiveInterface(router: String, port: String) async -> InterfaceStateRow? {
+        guard router == host, Self.isRouterName(router), InterfaceStateRow.isOnePort(port) else { return nil }
+        guard connection == .connected else { return nil }
+        guard let text = try? await ssh.helper(["iface-live", port], timeout: 5, lane: "iface", retry: false) else {
+            return nil
+        }
+        return InterfaceStateFile.parseLive(text, port: port)
+    }
+
+    func takeInterfaceLiveCorrection(for port: String) -> InterfaceEditorSeed? {
+        guard interfaceLiveCorrection?.port == port else { return nil }
+        let seed = interfaceLiveCorrection?.seed
+        interfaceLiveCorrection = nil
+        return seed
+    }
+
+    private static func isRouterName(_ router: String) -> Bool {
+        !router.isEmpty && router.range(of: #"^\S+$"#, options: .regularExpression) != nil
+    }
+
+    /// Edit and the one-port rewrite in a single SSH command. Reload is detached
+    /// so «Выполняю…» is not waiting on netifd.
+    private func sendInterfaceEditAndRewrite(router: String, port: String, params: [String: String]) async throws {
+        guard router == host, InterfaceStateRow.isOnePort(port) else {
+            throw SSHError.failed("Не тот роутер")
+        }
+        let stdinText = params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined(separator: "\n") + "\n"
+        let result = try await ssh.run(
+            interfaceApplyScript(router: router, port: port),
+            stdin: Data(stdinText.utf8),
+            retry: false,
+            timeout: 20,
+            lane: "main"
+        )
+        guard result.ok else {
+            let msg = result.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(result.code)" : msg)
+        }
+    }
+
+    private func interfaceApplyScript(router: String, port: String) -> String {
+        let helper = SSHClient.helperCommand
+        let qRouter = SSHClient.quote(router)
+        let qPort = SSHClient.quote(port)
+        return """
+        PILOT_SKIP_RELOAD=1 \(helper) iface-set \(qPort) || exit $?
+        \(helper) iface-state \(qRouter) \(qPort) || exit $?
+        if command -v start-stop-daemon >/dev/null 2>&1; then
+          start-stop-daemon -S -b -x /bin/sh -- -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1 || true
+        else
+          /etc/init.d/network reload >/dev/null 2>&1 || true
+          fw4 reload >/dev/null 2>&1 || true
+        fi
+        exit 0
+        """
+    }
+
+    /// While «Выполняю…» is up: read the shared file and this port's live state.
+    private func reconcileInterfaceFile(
+        router: String,
+        port: String,
+        gate: InterfaceApplyGate
+    ) async -> InterfaceFileVerdict {
+        let deadline = Date().addingTimeInterval(4)
+        while true {
+            if connection != .connected { return .dropped }
+            await Task.yield()
+            if let result = gate.result {
+                switch result {
+                case .failure(let error):
+                    if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
+                        return .dropped
+                    }
+                    return .failed(error.localizedDescription)
+                case .success:
+                    return await compareInterfaceFile(router: router, port: port)
+                }
+            }
+            if case .dropped = await compareInterfaceFile(router: router, port: port) {
+                return .dropped
+            }
+            if Date() >= deadline {
+                switch await compareInterfaceFile(router: router, port: port) {
+                case .wrong(let live):
+                    return .wrong(live)
+                case .dropped:
+                    return .dropped
+                case .matched, .unknown, .failed, .unconfirmed:
+                    return .unconfirmed
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+    }
+
+    private func compareInterfaceFile(router: String, port: String) async -> InterfaceFileVerdict {
+        if connection != .connected { return .dropped }
+        let fileText: String
+        do {
+            fileText = try await ssh.helper(["iface-state"], timeout: 5, lane: "iface", retry: false)
+        } catch {
+            return Self.interfaceReadFailed(error)
+        }
+        let liveText: String
+        do {
+            liveText = try await ssh.helper(["iface-live", port], timeout: 5, lane: "iface", retry: false)
+        } catch {
+            return Self.interfaceReadFailed(error)
+        }
+        guard let live = InterfaceStateFile.parseLive(liveText, port: port) else { return .unknown }
+        let mine = InterfaceStateFile.parse(fileText).filter { $0.name == port }
+        guard mine.count == 1, let row = mine.first else { return .wrong(live) }
+        if row.matches(live) { return .matched(live) }
+        return .wrong(live)
+    }
+
+    private static func interfaceReadFailed(_ error: Error) -> InterfaceFileVerdict {
+        if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
+            return .dropped
+        }
+        return .unknown
+    }
+
+    /// One background rewrite of this port, using the live row. Other ports stay on the router.
+    private func scheduleInterfaceRewriteOnce(router: String, port: String, row: InterfaceStateRow) {
+        guard router == host, row.name == port, InterfaceStateRow.isOnePort(port), Self.isRouterName(router) else { return }
+        let body = row.stdinBody()
+        Task { @MainActor in
+            guard router == self.host, self.connection == .connected else { return }
+            _ = try? await self.ssh.helper(
+                ["iface-state", router, port],
+                stdin: Data(body.utf8),
+                timeout: 10,
+                lane: "iface",
+                retry: false
+            )
+        }
+    }
+
+    /// Replaces one shown port. Every other port keeps its row, including its stale flag.
+    private func adoptLiveInterface(_ row: InterfaceStateRow) {
+        var list = status?.interfaces ?? []
+        let replacement: NetworkInterfaceInfo
+        if let index = list.firstIndex(where: { $0.name == row.name }) {
+            let old = list[index]
+            replacement = NetworkInterfaceInfo(
+                name: old.name,
+                device: old.device,
+                isUp: row.upState ?? old.upState,
+                proto: row.proto.isEmpty ? old.proto : row.proto,
+                ipAddress: row.text("ipaddr"),
+                netmask: row.text("netmask"),
+                gateway: row.text("gateway"),
+                broadcast: row.text("broadcast"),
+                dnsServers: row.dnsList,
+                zone: row.text("zone") ?? old.zone,
+                isVPN: old.isVPN,
+                rxBytes: old.rxBytes,
+                txBytes: old.txBytes,
+                uptime: old.uptime,
+                protection: old.protection,
+                reqprefix: row.text("reqprefix"),
+                ip6Address: row.text("ip6addr"),
+                ip6Gateway: row.text("ip6gw"),
+                ip6Prefix: row.text("ip6prefix"),
+                isStale: false,
+                lastConfirmedAt: row.confirmedAt
+            )
+            list[index] = replacement
+        } else {
+            replacement = NetworkInterfaceInfo(
+                name: row.name,
+                isUp: row.upState,
+                proto: row.proto.isEmpty ? "dhcp" : row.proto,
+                ipAddress: row.text("ipaddr"),
+                netmask: row.text("netmask"),
+                gateway: row.text("gateway"),
+                broadcast: row.text("broadcast"),
+                dnsServers: row.dnsList,
+                zone: row.text("zone"),
+                reqprefix: row.text("reqprefix"),
+                ip6Address: row.text("ip6addr"),
+                ip6Gateway: row.text("ip6gw"),
+                ip6Prefix: row.text("ip6prefix"),
+                isStale: false,
+                lastConfirmedAt: row.confirmedAt
+            )
+            list.append(replacement)
+        }
+        if status == nil {
+            var created = RouterStatus()
+            created.interfaces = list
+            status = created
+        } else {
+            status?.interfaces = list
+        }
+    }
+
+    private func releaseInterfaceProgress() {
+        isBusy = false
+        busyText = ""
+        switch commandStage {
+        case .executing, .verifying:
+            commandStage = .idle
+        default:
+            break
+        }
     }
 
     // MARK: Helpers

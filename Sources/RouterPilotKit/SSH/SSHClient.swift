@@ -71,8 +71,8 @@ struct SSHClient {
     }
 
     @MainActor
-    func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main") async throws -> String {
-        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, timeout: timeout, lane: lane)
+    func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main", retry: Bool = true) async throws -> String {
+        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: retry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)

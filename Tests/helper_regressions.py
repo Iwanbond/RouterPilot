@@ -2091,6 +2091,117 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(active_before, active_after)
         self.assertEqual(force_before, force_after)
 
+    def _state_line(self, name, ts, proto, **fields):
+        base = {
+            'enabled': '1', 'ipaddr': '', 'netmask': '', 'gateway': '', 'broadcast': '',
+            'dns': '', 'zone': '', 'mtu': '', 'metric': '', 'macaddr': '', 'mssfix': '',
+            'reqprefix': '', 'ip6addr': '', 'ip6gw': '', 'ip6prefix': '', 'username': '',
+        }
+        base.update(fields)
+        parts = [
+            f'name={name}', f'ts={ts}', f'proto={proto}', f'enabled={base["enabled"]}',
+            f'ipaddr={base["ipaddr"]}', f'netmask={base["netmask"]}', f'gateway={base["gateway"]}',
+            f'broadcast={base["broadcast"]}', f'dns={base["dns"]}', f'zone={base["zone"]}',
+            f'mtu={base["mtu"]}', f'metric={base["metric"]}', f'macaddr={base["macaddr"]}',
+            f'mssfix={base["mssfix"]}', f'reqprefix={base["reqprefix"]}', f'ip6addr={base["ip6addr"]}',
+            f'ip6gw={base["ip6gw"]}', f'ip6prefix={base["ip6prefix"]}', f'username={base["username"]}',
+        ]
+        return '\t'.join(parts)
+
+    def test_iface_state_rewrites_one_port_and_keeps_the_others(self):
+        state = self.root / 'pilot-ifaces'
+        wan = self._state_line('wan', 111, 'dhcp', zone='wan')
+        wan6 = self._state_line('wan6', 333, 'dhcpv6', zone='wan')
+        lan = self._state_line('lan', 222, 'static', ipaddr='192.168.1.1', netmask='255.255.255.0', zone='lan')
+        state.write_text(wan + '\n' + wan6 + '\n' + lan + '\n')
+
+        res = self.run_helper('iface-state', '192.168.1.1', 'wan', stdin='proto=static\nenabled=1\nzone=wan\n')
+        self.assertIn('ok', res.stdout)
+        text = state.read_text()
+        rows = [line for line in text.splitlines() if line]
+        self.assertEqual(len(rows), 3)
+        self.assertIn(wan6, rows, 'wan6 keeps its own timestamp and row')
+        self.assertIn(lan, rows, 'lan keeps its own timestamp and row')
+        rewritten = next(line for line in rows if line.startswith('name=wan\t'))
+        self.assertIn('proto=static', rewritten)
+        self.assertNotIn('\tts=111\t', rewritten)
+        self.assertFalse((self.root / 'pilot-ifaces-wan').exists())
+        self.assertFalse(any(p.name.startswith('pilot-ifaces-') for p in self.root.iterdir()))
+
+        # A second port's rewrite still does not touch the row just written.
+        wan_after = rewritten
+        self.run_helper('iface-state', '192.168.1.1', 'lan', stdin='proto=dhcp\nzone=lan\n')
+        text = state.read_text()
+        self.assertIn(wan_after, text.splitlines())
+        self.assertIn(wan6, text.splitlines())
+        lan_row = next(line for line in text.splitlines() if line.startswith('name=lan\t'))
+        self.assertIn('proto=dhcp', lan_row)
+        self.assertNotIn('\tts=222\t', lan_row)
+
+    def test_iface_state_requires_router_and_one_port(self):
+        state = self.root / 'pilot-ifaces'
+        lan = self._state_line('lan', 222, 'static', zone='lan')
+        state.write_text(lan + '\n')
+        self.run_helper('iface-state', '192.168.1.1', ok=False)
+        self.assertEqual(state.read_text(), lan + '\n')
+        self.run_helper('iface-state', '192.168.1.1', 'wan', 'lan', ok=False)
+        self.assertEqual(state.read_text(), lan + '\n')
+        self.run_helper('iface-state', 'bad router', 'wan', ok=False)
+        self.assertEqual(state.read_text(), lan + '\n')
+        # A bad row must not replace the file.
+        self.run_helper('iface-state', '192.168.1.1', 'wan', stdin='nope\n', ok=False)
+        self.assertEqual(state.read_text(), lan + '\n')
+
+    def test_iface_state_empty_stdin_snapshots_that_port_from_uci(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'static',
+            'network.wan.ipaddr': '10.0.0.2',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'wan',
+            'firewall.cfg01.network': ['wan'],
+        }))
+        state = self.root / 'pilot-ifaces'
+        wan = self._state_line('wan', 111, 'dhcp', zone='wan')
+        lan = self._state_line('lan', 222, 'static', ipaddr='192.168.1.1', zone='lan')
+        state.write_text(wan + '\n' + lan + '\n')
+        self.run_helper('iface-state', '192.168.1.1', 'wan')
+        rows = (state.read_text()).splitlines()
+        self.assertIn(lan, rows)
+        rewritten = next(line for line in rows if line.startswith('name=wan\t'))
+        self.assertIn('proto=static', rewritten)
+        self.assertIn('ipaddr=10.0.0.2', rewritten)
+        self.assertIn('zone=wan', rewritten)
+        self.assertNotIn('password=', rewritten)
+
+    def test_iface_live_is_one_port_and_does_not_call_ifstatus(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'static',
+            'network.lan': 'interface',
+            'network.lan.proto': 'dhcp',
+        }))
+        # No ifstatus.json: a live read must not need it.
+        res = self.run_helper('iface-live', 'wan')
+        self.assertIn('name=wan\t', res.stdout)
+        self.assertIn('proto=static', res.stdout)
+        self.assertNotIn('name=lan', res.stdout)
+        commands = (self.root / 'commands.jsonl').read_text() if (self.root / 'commands.jsonl').exists() else ''
+        self.assertNotIn('ifstatus', commands)
+        self.run_helper('iface-live', 'wan', 'lan', ok=False)
+
+    def test_iface_set_skip_reload_still_commits(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'dhcp',
+        }))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+        res = self.run_helper('iface-set', 'lan', stdin='proto=static\nipaddr=192.168.2.1\nnetmask=255.255.255.0\n')
+        self.assertEqual(res.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.lan.proto'), 'static')
+        self.assertEqual(db.get('network.lan.ipaddr'), '192.168.2.1')
+
 
 
 

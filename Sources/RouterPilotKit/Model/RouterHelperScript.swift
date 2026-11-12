@@ -28,7 +28,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live)
 			: ;;
 		*)
 			case "$CMD" in
@@ -65,6 +65,8 @@ CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 DNS_CONF=/etc/vpnsplit/dns.conf
 PROBE_FILE=/tmp/pilot-probe
+# One small file for every interface. A rewrite replaces a single port's row.
+IFACE_FILE=/tmp/pilot-ifaces
 MIGRATED_FILE=/tmp/pilot-migrated-from
 PROBE_LOCK="${PROBE_FILE}.lock"
 PROBE_MAX_AGE=120
@@ -1928,6 +1930,180 @@ dns53_apply() {
 	uci commit firewall || { echo "could not commit firewall" >&2; return 1; }
 	rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null || true
 	fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
+}
+
+	# Drop CR, tab, and newline so a row stays one line.
+iface_clean() {
+	_c_tab=$(printf '\t')
+	_c_cr=$(printf '\r')
+	printf '%s' "$1" | tr -d "${_c_tab}${_c_cr}" | tr -d '
+'
+}
+
+iface_state_line() {
+	if [ -n "${IFACE_TS:-}" ]; then
+		_ts=$IFACE_TS
+	else
+		_ts=$(date +%s 2>/dev/null || echo 0)
+	fi
+	_proto=$(iface_clean "$_proto")
+	_enabled=$(iface_clean "$_enabled")
+	_ipaddr=$(iface_clean "$_ipaddr")
+	_netmask=$(iface_clean "$_netmask")
+	_gateway=$(iface_clean "$_gateway")
+	_broadcast=$(iface_clean "$_broadcast")
+	_dns=$(iface_clean "$_dns")
+	_zone=$(iface_clean "$_zone")
+	_mtu=$(iface_clean "$_mtu")
+	_metric=$(iface_clean "$_metric")
+	_macaddr=$(iface_clean "$_macaddr")
+	_mssfix=$(iface_clean "$_mssfix")
+	_reqprefix=$(iface_clean "$_reqprefix")
+	_ip6addr=$(iface_clean "$_ip6addr")
+	_ip6gw=$(iface_clean "$_ip6gw")
+	_ip6prefix=$(iface_clean "$_ip6prefix")
+	_username=$(iface_clean "$_username")
+	_tab=$(printf '\t')
+	printf 'name=%s%sts=%s%sproto=%s%senabled=%s%sipaddr=%s%snetmask=%s%sgateway=%s%sbroadcast=%s%sdns=%s%szone=%s%smtu=%s%smetric=%s%smacaddr=%s%smssfix=%s%sreqprefix=%s%sip6addr=%s%sip6gw=%s%sip6prefix=%s%susername=%s\n' \
+		"$_name" "$_tab" "$_ts" "$_tab" "$_proto" "$_tab" "$_enabled" "$_tab" "$_ipaddr" "$_tab" "$_netmask" "$_tab" "$_gateway" "$_tab" "$_broadcast" "$_tab" "$_dns" "$_tab" "$_zone" "$_tab" "$_mtu" "$_tab" "$_metric" "$_tab" "$_macaddr" "$_tab" "$_mssfix" "$_tab" "$_reqprefix" "$_tab" "$_ip6addr" "$_tab" "$_ip6gw" "$_tab" "$_ip6prefix" "$_tab" "$_username"
+}
+
+# Editor fields for one port, from UCI. No ifstatus: that blocks while netifd reloads.
+iface_state_load_uci() {
+	_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+	[ -n "$_proto" ] || _proto=none
+	_disabled=$(uci -q get "network.$_name.disabled" 2>/dev/null)
+	_enflag=$(uci -q get "network.$_name.enabled" 2>/dev/null)
+	if [ "$_disabled" = 1 ] || [ "$_enflag" = 0 ]; then
+		_enabled=0
+	else
+		_enabled=1
+	fi
+	_ipaddr=$(uci -q get "network.$_name.ipaddr" 2>/dev/null)
+	_netmask=$(uci -q get "network.$_name.netmask" 2>/dev/null)
+	_gateway=$(uci -q get "network.$_name.gateway" 2>/dev/null)
+	_broadcast=$(uci -q get "network.$_name.broadcast" 2>/dev/null)
+	_tab=$(printf '\t')
+	_dns=$(uci -q get "network.$_name.dns" 2>/dev/null | tr " ${_tab}" ',')
+	_mtu=$(uci -q get "network.$_name.mtu" 2>/dev/null)
+	_metric=$(uci -q get "network.$_name.metric" 2>/dev/null)
+	_macaddr=$(uci -q get "network.$_name.macaddr" 2>/dev/null)
+	_mssfix=$(uci -q get "network.$_name.mssfix" 2>/dev/null)
+	_reqprefix=$(uci -q get "network.$_name.reqprefix" 2>/dev/null)
+	_ip6addr=$(uci -q get "network.$_name.ip6addr" 2>/dev/null)
+	_ip6gw=$(uci -q get "network.$_name.ip6gw" 2>/dev/null)
+	_ip6prefix=$(uci -q get "network.$_name.ip6prefix" 2>/dev/null)
+	_username=$(uci -q get "network.$_name.username" 2>/dev/null)
+	_zone=$(uci -q get "network.$_name.zone" 2>/dev/null)
+	if [ -z "$_zone" ]; then
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			for _zn in $(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null); do
+				if [ "$_zn" = "$_name" ]; then
+					_zone="$_zname"
+					break
+				fi
+			done
+			[ -n "$_zone" ] && break
+			_zi=$((_zi + 1))
+		done
+	fi
+}
+
+iface_state_assign() {
+	case "$2" in
+		*"$(printf '\t')"*) echo "bad value" >&2; return 1 ;;
+	esac
+	case "$1" in
+		proto|enabled|ipaddr|netmask|gateway|broadcast|dns|zone|mtu|metric|macaddr|mssfix|reqprefix|ip6addr|ip6gw|ip6prefix|username) ;;
+		*) echo "bad key: $1" >&2; return 1 ;;
+	esac
+	case "$1" in
+		enabled)
+			case "$2" in
+				""|0|1) ;;
+				*) echo "bad enabled: $2" >&2; return 1 ;;
+			esac
+			;;
+	esac
+	case "$1" in
+		proto) _proto=$2 ;;
+		enabled) _enabled=$2 ;;
+		ipaddr) _ipaddr=$2 ;;
+		netmask) _netmask=$2 ;;
+		gateway) _gateway=$2 ;;
+		broadcast) _broadcast=$2 ;;
+		dns) _dns=$(printf '%s' "$2" | tr ' ' ',') ;;
+		zone) _zone=$2 ;;
+		mtu) _mtu=$2 ;;
+		metric) _metric=$2 ;;
+		macaddr) _macaddr=$2 ;;
+		mssfix) _mssfix=$2 ;;
+		reqprefix) _reqprefix=$2 ;;
+		ip6addr) _ip6addr=$2 ;;
+		ip6gw) _ip6gw=$2 ;;
+		ip6prefix) _ip6prefix=$2 ;;
+		username) _username=$2 ;;
+	esac
+}
+
+# Replace one port's row in IFACE_FILE. Other rows are copied through.
+# A failed write leaves the previous file in place.
+iface_state_replace() {
+	_router=$1
+	_name=$2
+	case "$_router" in
+		""|*[[:space:]]*) echo "bad router" >&2; return 1 ;;
+	esac
+	if ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		return 1
+	fi
+	_proto=""; _enabled=""; _ipaddr=""; _netmask=""; _gateway=""; _broadcast=""
+	_dns=""; _zone=""; _mtu=""; _metric=""; _macaddr=""; _mssfix=""
+	_reqprefix=""; _ip6addr=""; _ip6gw=""; _ip6prefix=""; _username=""
+	_got=0
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line=$(printf '%s' "$_line" | tr -d '\r')
+		[ -z "$_line" ] && continue
+		_got=1
+		case "$_line" in
+			*=*) ;;
+			*) echo "bad input" >&2; return 1 ;;
+		esac
+		_k=${_line%%=*}
+		_v=${_line#*=}
+		# The port comes from the command, not from the row body.
+		case "$_k" in
+			name|ts|password) continue ;;
+		esac
+		iface_state_assign "$_k" "$_v" || return 1
+	done
+	if [ "$_got" -eq 0 ]; then
+		iface_state_load_uci
+	fi
+	unset IFACE_TS
+	_line_out=$(iface_state_line)
+	if [ -f "$IFACE_FILE" ] && [ ! -r "$IFACE_FILE" ]; then
+		echo "state file unreadable" >&2
+		return 1
+	fi
+	_tmp="${IFACE_FILE}.$$"
+	_tab=$(printf '\t')
+	{
+		if [ -f "$IFACE_FILE" ]; then
+			while IFS= read -r _row || [ -n "$_row" ]; do
+				[ -z "$_row" ] && continue
+				case "$_row" in
+					"name=${_name}"|"name=${_name}${_tab}"*) continue ;;
+				esac
+				printf '%s\n' "$_row"
+			done < "$IFACE_FILE"
+		fi
+		printf '%s\n' "$_line_out"
+	} > "$_tmp" && mv "$_tmp" "$IFACE_FILE" || { rm -f "$_tmp"; return 1; }
 }
 
 case "$CMD" in
@@ -4128,6 +4304,37 @@ safe-status)
 	fi
 	;;
 
+iface-state)
+	# No arguments: read the one shared file. Nothing is rewritten.
+	if [ -z "$1" ]; then
+		[ -f "$IFACE_FILE" ] && cat "$IFACE_FILE"
+		exit 0
+	fi
+	# The rewrite names the router and exactly one port.
+	if [ -z "$2" ] || [ -n "$3" ]; then
+		echo "router and one port" >&2
+		exit 1
+	fi
+	iface_state_replace "$1" "$2" || exit 1
+	echo ok
+	;;
+
+iface-live)
+	if [ -z "$1" ] || [ -n "$2" ]; then
+		echo "one port" >&2
+		exit 1
+	fi
+	_name=$1
+	if ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	iface_state_load_uci
+	IFACE_TS=0
+	iface_state_line
+	unset IFACE_TS
+	;;
+
 iface-list)
 	_act_iface=$(active_logical_interface)
 	_def_dev=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) | awk '$1=="default" || $1=="0.0.0.0/0" { for (i=1; i<=NF; i++) if ($i=="dev") { print $(i+1); exit } }')
@@ -4801,8 +5008,12 @@ iface-set)
 
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
-	/etc/init.d/network reload >/dev/null 2>&1 || true
-	fw4 reload >/dev/null 2>&1 || true
+	# The app's apply runs the per-port state rewrite next, then reloads.
+	# Skipping here keeps that rewrite from waiting on netifd.
+	if [ "$PILOT_SKIP_RELOAD" != 1 ]; then
+		/etc/init.d/network reload >/dev/null 2>&1 || true
+		fw4 reload >/dev/null 2>&1 || true
+	fi
 	echo "ok"
 	;;
 
