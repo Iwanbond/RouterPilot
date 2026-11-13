@@ -4348,9 +4348,8 @@ iface-live)
 		exit 1
 	fi
 	iface_state_load_uci
-	IFACE_TS=0
-	iface_state_line
 	unset IFACE_TS
+	iface_state_line
 	;;
 
 iface-list)

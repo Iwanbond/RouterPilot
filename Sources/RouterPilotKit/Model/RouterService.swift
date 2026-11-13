@@ -3243,6 +3243,7 @@ public final class RouterService {
 
     /// Replaces one shown port. Every other port keeps its row, including its stale flag.
     private func adoptLiveInterface(_ row: InterfaceStateRow) {
+        let confirmedAt = row.confirmedAt ?? Date()
         var list = status?.interfaces ?? []
         let replacement: NetworkInterfaceInfo
         if let index = list.firstIndex(where: { $0.name == row.name }) {
@@ -3267,8 +3268,8 @@ public final class RouterService {
                 ip6Address: row.text("ip6addr"),
                 ip6Gateway: row.text("ip6gw"),
                 ip6Prefix: row.text("ip6prefix"),
-                isStale: row.confirmedAt == nil,
-                lastConfirmedAt: row.confirmedAt
+                isStale: false,
+                lastConfirmedAt: confirmedAt
             )
             list[index] = replacement
         } else {
@@ -3286,8 +3287,8 @@ public final class RouterService {
                 ip6Address: row.text("ip6addr"),
                 ip6Gateway: row.text("ip6gw"),
                 ip6Prefix: row.text("ip6prefix"),
-                isStale: row.confirmedAt == nil,
-                lastConfirmedAt: row.confirmedAt
+                isStale: false,
+                lastConfirmedAt: confirmedAt
             )
             list.append(replacement)
         }

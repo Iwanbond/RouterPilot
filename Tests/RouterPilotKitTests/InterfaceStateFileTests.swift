@@ -404,4 +404,12 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertNotNil(wan?.lastConfirmedAt)
         XCTAssertGreaterThanOrEqual(wan?.lastConfirmedAt ?? .distantPast, before)
     }
+
+    func testParseLiveStampsZeroTimestampAsFresh() {
+        let before = Int(Date().timeIntervalSince1970) - 1
+        let live = InterfaceStateFile.parseLive(line("wan", 0, "dhcp", zone: "wan"), port: "wan")
+        XCTAssertNotNil(live)
+        XCTAssertNotNil(live?.confirmedAt)
+        XCTAssertGreaterThanOrEqual(live?.timestamp ?? 0, before)
+    }
 }

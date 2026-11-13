@@ -2185,6 +2185,7 @@ class HelperTests(unittest.TestCase):
         res = self.run_helper('iface-live', 'wan')
         self.assertIn('name=wan\t', res.stdout)
         self.assertIn('proto=static', res.stdout)
+        self.assertNotIn('\tts=0\t', res.stdout)
         self.assertNotIn('name=lan', res.stdout)
         commands = (self.root / 'commands.jsonl').read_text() if (self.root / 'commands.jsonl').exists() else ''
         self.assertNotIn('ifstatus', commands)
