@@ -370,4 +370,38 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertEqual(wan?.isStale, false, "Matched apply must not stay stale only because iface-live prints ts=0")
         XCTAssertNotNil(wan?.lastConfirmedAt)
     }
+
+    @MainActor
+    func testRefreshReplacesStaleCachedInterfacesWithFreshTimestamp() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var cached = RouterStatus()
+        let oldDate = Date(timeIntervalSince1970: 100)
+        cached.interfaces = [
+            NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan", isStale: true, lastConfirmedAt: oldDate)
+        ]
+        service.status = cached
+        service.commandRunner = { _, command, _ in
+            if command.contains("status") {
+                return SSHResult(code: 0, out: "mode=auto\ninternet=ok\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(
+                    code: 0,
+                    out: #"[{"name":"wan","isUp":true,"proto":"dhcp","zone":"wan","isVPN":false,"dnsServers":[]}]"#,
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let before = Date()
+        await service.refresh()
+
+        let wan = service.status?.interfaces.first { $0.name == "wan" }
+        XCTAssertEqual(wan?.isStale, false)
+        XCTAssertNotNil(wan?.lastConfirmedAt)
+        XCTAssertGreaterThanOrEqual(wan?.lastConfirmedAt ?? .distantPast, before)
+    }
 }

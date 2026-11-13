@@ -2216,6 +2216,40 @@ class HelperTests(unittest.TestCase):
         db = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(db.get('network.lan.proto'), 'static')
 
+    def test_iface_list_refreshes_pilot_ifaces_with_current_timestamp(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'wan',
+            'firewall.cfg01.network': ['wan'],
+            'firewall.cfg02': 'zone',
+            'firewall.cfg02.name': 'lan',
+            'firewall.cfg02.network': ['lan'],
+        }))
+        state = self.root / 'pilot-ifaces'
+        old_wan = self._state_line('wan', 100, 'static', ipaddr='10.0.0.9', zone='wan')
+        old_lan = self._state_line('lan', 100, 'static', ipaddr='192.168.1.1', zone='lan')
+        state.write_text(old_wan + '\n' + old_lan + '\n')
+
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        self.assertEqual([item['name'] for item in data], ['wan', 'lan'])
+
+        rows = (state.read_text()).splitlines()
+        self.assertEqual(len(rows), 2)
+        wan_row = next(line for line in rows if line.startswith('name=wan\t'))
+        self.assertIn('proto=dhcp', wan_row)
+        self.assertNotIn('\tts=100\t', wan_row)
+        self.assertNotIn('\tts=0\t', wan_row)
+        lan_row = next(line for line in rows if line.startswith('name=lan\t'))
+        self.assertIn('ipaddr=192.168.1.1', lan_row)
+        self.assertNotIn('\tts=100\t', lan_row)
+        self.assertNotIn('\tts=0\t', lan_row)
+
 
 
 

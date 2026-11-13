@@ -2106,6 +2106,24 @@ iface_state_replace() {
 	} > "$_tmp" && mv "$_tmp" "$IFACE_FILE" || { rm -f "$_tmp"; return 1; }
 }
 
+# Refresh IFACE_FILE for all UCI network interfaces with the current timestamp.
+iface_state_refresh_all() {
+	_ifaces=""
+	for _line in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do
+		valid_ifname "$_line" || continue
+		case " $_ifaces " in *" $_line "*) ;; *) _ifaces="${_ifaces:+$_ifaces }$_line" ;; esac
+	done
+	[ -z "$_ifaces" ] && return 0
+	_tmp="${IFACE_FILE}.$$"
+	unset IFACE_TS
+	: > "$_tmp" 2>/dev/null || return 0
+	for _name in $_ifaces; do
+		iface_state_load_uci
+		iface_state_line >> "$_tmp"
+	done
+	mv -f "$_tmp" "$IFACE_FILE" 2>/dev/null || rm -f "$_tmp"
+}
+
 case "$CMD" in
 
 stats)
@@ -4336,6 +4354,7 @@ iface-live)
 	;;
 
 iface-list)
+	( iface_state_refresh_all )
 	_act_iface=$(active_logical_interface)
 	_def_dev=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) | awk '$1=="default" || $1=="0.0.0.0/0" { for (i=1; i<=NF; i++) if ($i=="dev") { print $(i+1); exit } }')
 	[ -z "$_def_dev" ] && _def_dev=$(ip route show 2>/dev/null | grep '^default ' | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)

@@ -46,6 +46,8 @@ public struct InterfacesListView: View {
         .loadWhenConnected {
             if service.status == nil {
                 await service.refresh()
+            } else {
+                await service.loadInterfaces()
             }
         }
         .sheet(item: $editingTarget) { target in
