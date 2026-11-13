@@ -199,8 +199,6 @@ private struct DesktopRoot: View {
     @Environment(RouterService.self) private var service
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
-    @State private var failureReport: DiagnosticReport?
-    @State private var showFailureReportSheet = false
 
     private var page: Page {
         get {
@@ -249,30 +247,6 @@ private struct DesktopRoot: View {
         .commandStatusAlerts()
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
-        .alert(
-            service.pendingActionFailure?.title ?? "Ошибка выполнения",
-            isPresented: Binding(
-                get: { service.pendingActionFailure != nil },
-                set: { if !$0 { service.pendingActionFailure = nil } }
-            ),
-            presenting: service.pendingActionFailure
-        ) { failure in
-            Button("Создать отчёт") {
-                failureReport = service.generateDiagnosticReport(for: failure.event)
-                service.pendingActionFailure = nil
-                showFailureReportSheet = true
-            }
-            Button("Отмена", role: .cancel) {
-                service.dismissPendingFailure()
-            }
-        } message: { failure in
-            Text(failure.message)
-        }
-        .sheet(isPresented: $showFailureReportSheet) {
-            if let report = failureReport {
-                DiagnosticReportSheet(report: report)
-            }
-        }
         .onAppear {
             if pageRaw == Page.connection.rawValue {
                 pageRaw = Page.status.rawValue

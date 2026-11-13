@@ -2573,7 +2573,7 @@ public final class RouterService {
             armed = true
             do {
                 try await work()
-            } catch where SSHClient.isTransient(error.localizedDescription) {
+            } catch where SSHClient.isTransient(error) {
                 // The change itself can drop the link (new Wi‑Fi settings).
                 dropped = true
             }
@@ -2583,40 +2583,66 @@ public final class RouterService {
             if showVerify {
                 setCommandStage(.verifying(description: "Проверяю настройки роутера…"))
             }
-            await syncPending(attempts: dropped ? 10 : 1)
+            let synced = await syncPending(attempts: dropped ? 10 : 1)
+            guard generation == sessionID else { return false }
+            if !synced {
+                // Never show «Продолжить» until the session responds again after a reload.
+                ssh.dropMaster()
+                if connection == .connected {
+                    connection = .failed("Нет связи с роутером")
+                }
+                if pendingConfirm == nil {
+                    setPending(PendingChange(
+                        titles: [title],
+                        deadline: Date().addingTimeInterval(TimeInterval(Self.confirmSeconds))
+                    ))
+                }
+            }
             if case .verifying = commandStage {
                 setCommandStage(.idle)
             }
         } else if armed, connection == .connected {
             // The router rejected the values before changing anything.
             // A dropped session is left to the router's own rollback timer.
-            if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
+            if wasPending { _ = await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
         }
         return ok
     }
 
     /// Reads what the router is waiting to roll back. Retries while the
-    /// connection comes back after a change.
-    func syncPending(attempts: Int) async {
+    /// connection comes back after a change. Returns `true` when the router answered.
+    @discardableResult
+    func syncPending(attempts: Int) async -> Bool {
         let generation = sessionID
         let ssh = self.ssh
         for i in 0..<max(attempts, 1) {
-            guard generation == sessionID else { return }
+            guard generation == sessionID else { return false }
             if let out = try? await ssh.helper("safe-status") {
                 let now = PendingChange.parse(out, existing: pendingConfirm)
                 if now == nil, let old = pendingConfirm {
                     // Settled while we were away: rolled back on timeout, or
                     // kept from another device. Show whatever is there now.
+                    stopInterfaceApplyWatch()
                     setPending(nil)
                     note(.info, "Роутер больше не ждёт подтверждения", old.titles.joined(separator: "; "))
                     await reloadAfterRollback()
                 } else {
                     setPending(now)
                 }
-                return
+                return true
             }
             if i < attempts - 1 { try? await Task.sleep(for: .seconds(3)) }
         }
+        return false
+    }
+
+    /// Short responsiveness check before declaring the SSH session lost.
+    private func probeSessionAlive() async -> Bool {
+        guard connection == .connected else { return false }
+        guard let out = try? await ssh.helper(["safe-status"], timeout: 5, lane: "health", retry: false) else {
+            return false
+        }
+        return out.contains("armed=0") || out.contains("armed=1")
     }
 
     func confirmPending(id: UUID? = nil) async {
@@ -2637,13 +2663,32 @@ public final class RouterService {
             }
         }
         guard generation == sessionID else { return }
-        if let current = pendingConfirm, (id == nil || current.id == id) {
-            setPending(nil)
-        }
-        if !ok {
-            await reloadAfterRollback()
-        } else {
+        if ok {
+            if let current = pendingConfirm, (id == nil || current.id == id) {
+                setPending(nil)
+            }
             await loadDNS()
+        } else {
+            let savedError = lastError
+            let savedStage = commandStage
+            pendingActionFailure = nil
+            let synced = await syncPending(attempts: 1)
+            guard generation == sessionID else { return }
+            if !synced {
+                ssh.dropMaster()
+                if connection == .connected {
+                    connection = .failed("Нет связи с роутером")
+                }
+            }
+            if pendingConfirm != nil {
+                lastError = savedError
+                commandStage = savedStage
+                pendingActionFailure = nil
+            } else if let savedError, !savedError.isEmpty {
+                lastError = savedError
+                commandStage = savedStage
+                pendingActionFailure = nil
+            }
         }
     }
 
@@ -2654,15 +2699,40 @@ public final class RouterService {
             // Stale window action: ID does not match active pending change.
             return
         }
-        stopInterfaceApplyWatch()
-        _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
+        let ok = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
             _ = try await ssh.helper("safe-rollback")
         }
         guard generation == sessionID else { return }
-        if let current = pendingConfirm, (id == nil || current.id == id) {
-            setPending(nil)
+        if ok {
+            stopInterfaceApplyWatch()
+            if let current = pendingConfirm, (id == nil || current.id == id) {
+                setPending(nil)
+            }
+            await reloadAfterRollback()
+        } else {
+            let savedError = lastError
+            let savedStage = commandStage
+            pendingActionFailure = nil
+            let synced = await syncPending(attempts: 1)
+            guard generation == sessionID else { return }
+            if !synced {
+                ssh.dropMaster()
+                if connection == .connected {
+                    connection = .failed("Нет связи с роутером")
+                }
+            } else if pendingConfirm == nil {
+                stopInterfaceApplyWatch()
+            }
+            if pendingConfirm != nil {
+                lastError = savedError
+                commandStage = savedStage
+                pendingActionFailure = nil
+            } else if let savedError, !savedError.isEmpty {
+                lastError = savedError
+                commandStage = savedStage
+                pendingActionFailure = nil
+            }
         }
-        await reloadAfterRollback()
     }
 
     private func setPending(_ p: PendingChange?) {
@@ -2806,11 +2876,13 @@ public final class RouterService {
             do {
                 try await self.sendInterfaceEdit(router: router, port: name, params: params)
             } catch {
-                if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
-                    if self.connection == .connected {
-                        self.connection = .failed("Нет связи с роутером")
+                if error is CancellationError || SSHClient.isTransient(error) {
+                    if await !self.probeSessionAlive() {
+                        if self.connection == .connected {
+                            self.connection = .failed("Нет связи с роутером")
+                        }
+                        throw SSHError.failed("Связь с роутером прервана")
                     }
-                    throw SSHError.failed("Связь с роутером прервана")
                 }
                 throw error
             }
@@ -2848,6 +2920,13 @@ public final class RouterService {
             return nil
         }
         return InterfaceStateFile.parseLive(text, port: port)
+    }
+
+    func reportInterfaceLiveLoadError(port: String) {
+        let msg = "Не удалось загрузить параметры интерфейса \(port)"
+        lastError = msg
+        commandStage = .error(description: msg)
+        note(.fail, "Интерфейс \(port)", msg)
     }
 
     func takeInterfaceLiveCorrection(for port: String) -> InterfaceEditorSeed? {
@@ -2925,23 +3004,29 @@ public final class RouterService {
     }
 
     private static func interfaceReadFailed(_ error: Error) -> InterfaceFileVerdict {
-        if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
+        if error is CancellationError || SSHClient.isTransient(error) {
             return .dropped
         }
         return .unknown
     }
 
     /// One rewrite of this port. Other ports stay on the router. Not called when the file already matches.
-    private func rewriteInterfacePort(router: String, port: String, row: InterfaceStateRow) async {
-        guard router == host, row.name == port, InterfaceStateRow.isOnePort(port), Self.isRouterName(router) else { return }
-        guard connection == .connected else { return }
-        _ = try? await ssh.helper(
-            ["iface-state", router, port],
-            stdin: Data(row.stdinBody().utf8),
-            timeout: 10,
-            lane: "iface",
-            retry: false
-        )
+    @discardableResult
+    private func rewriteInterfacePort(router: String, port: String, row: InterfaceStateRow) async -> Bool {
+        guard router == host, row.name == port, InterfaceStateRow.isOnePort(port), Self.isRouterName(router) else { return false }
+        guard connection == .connected else { return false }
+        do {
+            _ = try await ssh.helper(
+                ["iface-state", router, port],
+                stdin: Data(row.stdinBody().utf8),
+                timeout: 10,
+                lane: "iface",
+                retry: false
+            )
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Clears a port watch. A failure string is kept when the spinner is still up;
@@ -2981,7 +3066,11 @@ public final class RouterService {
         case .matched(let row):
             guard interfaceWatchGeneration == generation else { return true }
             if row.matchesSent(sent) {
-                adoptLiveInterface(row)
+                var confirmed = row
+                if confirmed.timestamp <= 0 {
+                    confirmed.timestamp = Int(Date().timeIntervalSince1970)
+                }
+                adoptLiveInterface(confirmed)
                 interfaceApplyWatch?.mark = .ready
                 return true
             }
@@ -2990,21 +3079,44 @@ public final class RouterService {
             // Rewrite this port only once the live row is the one we sent, and only
             // because the file does not already match it.
             if live.matchesSent(sent) {
+                var confirmed = live
+                if confirmed.timestamp <= 0 {
+                    confirmed.timestamp = Int(Date().timeIntervalSince1970)
+                }
                 if interfaceApplyWatch?.didRewrite != true {
-                    interfaceApplyWatch?.didRewrite = true
-                    await rewriteInterfacePort(router: router, port: port, row: live)
+                    let rewritten = await rewriteInterfacePort(router: router, port: port, row: confirmed)
                     guard interfaceWatchGeneration == generation, connection == .connected else {
                         if connection != .connected, case .spinning = interfaceApplyWatch?.mark {
                             interfaceApplyWatch?.mark = .failed("Нет связи с роутером")
                         }
                         return true
                     }
+                    if rewritten {
+                        interfaceApplyWatch?.didRewrite = true
+                    } else {
+                        if await !probeSessionAlive() {
+                            ssh.dropMaster()
+                            if connection == .connected {
+                                connection = .failed("Нет связи с роутером")
+                            }
+                            if case .spinning = interfaceApplyWatch?.mark {
+                                interfaceApplyWatch?.mark = .failed("Нет связи с роутером")
+                            }
+                            return true
+                        }
+                        return false
+                    }
                 }
-                adoptLiveInterface(live)
+                adoptLiveInterface(confirmed)
                 interfaceApplyWatch?.mark = .ready
                 return true
             }
         case .dropped:
+            if await probeSessionAlive() {
+                break
+            }
+            guard interfaceWatchGeneration == generation else { return true }
+            ssh.dropMaster()
             if connection == .connected {
                 connection = .failed("Нет связи с роутером")
             }

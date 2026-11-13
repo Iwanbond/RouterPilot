@@ -75,8 +75,6 @@ struct MobileRoot: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
-    @State private var failureReport: DiagnosticReport?
-    @State private var showFailureReportSheet = false
 
     private var isConnected: Bool {
         service.connection == .connected
@@ -155,30 +153,6 @@ struct MobileRoot: View {
             }
         }
         .commandStatusAlerts()
-        .alert(
-            service.pendingActionFailure?.title ?? "Ошибка выполнения",
-            isPresented: Binding(
-                get: { service.pendingActionFailure != nil },
-                set: { if !$0 { service.pendingActionFailure = nil } }
-            ),
-            presenting: service.pendingActionFailure
-        ) { failure in
-            Button("Создать отчёт") {
-                failureReport = service.generateDiagnosticReport(for: failure.event)
-                service.pendingActionFailure = nil
-                showFailureReportSheet = true
-            }
-            Button("Отмена", role: .cancel) {
-                service.dismissPendingFailure()
-            }
-        } message: { failure in
-            Text(failure.message)
-        }
-        .sheet(isPresented: $showFailureReportSheet) {
-            if let report = failureReport {
-                DiagnosticReportSheet(report: report)
-            }
-        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .background: service.didEnterBackground()

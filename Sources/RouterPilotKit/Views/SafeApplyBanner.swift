@@ -59,6 +59,15 @@ struct CommandDialog: Equatable {
                 allowsConfirm: false
             )
         }
+        if isBusy {
+            let (title, text) = progressCopy(stage: stage)
+            return CommandDialog(kind: .progress, title: title, message: text, allowsConfirm: false)
+        }
+        // An error from confirm/rollback must not be hidden behind hasFailureReport or
+        // shadowed behind the confirm prompt while pending is kept alive.
+        if pending != nil, case .error = stage, let lastError, !lastError.isEmpty {
+            return CommandDialog(kind: .error, title: "Не получилось", message: lastError, allowsConfirm: false)
+        }
         if let pending, !isBusy {
             return CommandDialog(
                 kind: .confirm,
@@ -66,10 +75,6 @@ struct CommandDialog: Equatable {
                 message: revertMessage(pending, now: now, offline: false),
                 allowsConfirm: true
             )
-        }
-        if isBusy {
-            let (title, text) = progressCopy(stage: stage)
-            return CommandDialog(kind: .progress, title: title, message: text, allowsConfirm: false)
         }
         // A fresh question wins over a stale result from the previous command.
         if let ask {
@@ -123,19 +128,55 @@ struct CommandDialog: Equatable {
     static let switchGap: Duration = .milliseconds(450)
 }
 
-/// Presents `RouterService.commandDialog` through exactly one `.alert`.
-/// When the kind changes, the old alert is closed first and the new one is
-/// shown after `CommandDialog.switchGap`.
+private enum PresentedAlertKind: Equatable {
+    case command(CommandDialogKind)
+    case failureReport(UUID)
+}
+
+private enum PresentedAlert {
+    case command(CommandDialog)
+    case failureReport(ActionFailure)
+
+    var kind: PresentedAlertKind {
+        switch self {
+        case .command(let d): return .command(d.kind)
+        case .failureReport(let f): return .failureReport(f.event.id)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .command(let d): return d.title
+        case .failureReport(let f): return f.title.isEmpty ? "Ошибка выполнения" : f.title
+        }
+    }
+}
+
+/// Presents `RouterService.commandDialog` and `pendingActionFailure` through
+/// one `.alert`. When the kind changes, the old alert closes first and the new
+/// one opens after `CommandDialog.switchGap` so UIKit never drops the second alert.
 private struct CommandStatusAlerts: ViewModifier {
     @Environment(RouterService.self) private var service
     /// Kind on screen now; nil while nothing is shown or between two stages.
-    @State private var shown: CommandDialogKind?
+    @State private var shown: PresentedAlertKind?
     @State private var closedAt: Date?
     @State private var switchTask: Task<Void, Never>?
+    @State private var failureReport: DiagnosticReport?
+    @State private var showFailureReportSheet = false
+
+    private var desiredAlert: PresentedAlert? {
+        if let dialog = service.commandDialog() {
+            return .command(dialog)
+        }
+        if let failure = service.pendingActionFailure {
+            return .failureReport(failure)
+        }
+        return nil
+    }
 
     func body(content: Content) -> some View {
-        let dialog = service.commandDialog()
-        let visible = dialog.flatMap { $0.kind == shown ? $0 : nil }
+        let desired = desiredAlert
+        let visible = desired.flatMap { $0.kind == shown ? $0 : nil }
         content
             .alert(
                 visible?.title ?? "",
@@ -149,72 +190,94 @@ private struct CommandStatusAlerts: ViewModifier {
                     }
                 ),
                 presenting: visible
-            ) { d in
-                actions(for: d)
-            } message: { d in
-                message(for: d)
+            ) { alert in
+                actions(for: alert)
+            } message: { alert in
+                message(for: alert)
             }
-            .onChange(of: dialog?.kind, initial: true) { _, kind in
+            .sheet(isPresented: $showFailureReportSheet) {
+                if let report = failureReport {
+                    DiagnosticReportSheet(report: report)
+                }
+            }
+            .onChange(of: desired?.kind, initial: true) { _, kind in
                 show(kind)
             }
     }
 
     @ViewBuilder
-    private func actions(for d: CommandDialog) -> some View {
-        switch d.kind {
-        case .ask:
-            Button("Отменить", role: .cancel) {
-                service.answerApply(false, id: d.requestID)
+    private func actions(for alert: PresentedAlert) -> some View {
+        switch alert {
+        case .failureReport(let failure):
+            Button("Создать отчёт") {
+                failureReport = service.generateDiagnosticReport(for: failure.event)
+                service.pendingActionFailure = nil
+                showFailureReportSheet = true
             }
-            .accessibilityIdentifier("apply.cancel")
-            Button("Применить") {
-                service.answerApply(true, id: d.requestID)
+            Button("Отмена", role: .cancel) {
+                service.dismissPendingFailure()
             }
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("apply.apply")
-        case .confirm:
-            Button("Отменить", role: .cancel) {
-                let id = service.pendingConfirm?.id
-                Task { await service.revertPending(id: id) }
+        case .command(let d):
+            switch d.kind {
+            case .ask:
+                Button("Отменить", role: .cancel) {
+                    service.answerApply(false, id: d.requestID)
+                }
+                .accessibilityIdentifier("apply.cancel")
+                Button("Применить") {
+                    service.answerApply(true, id: d.requestID)
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("apply.apply")
+            case .confirm:
+                Button("Отменить", role: .cancel) {
+                    let id = service.pendingConfirm?.id
+                    Task { await service.revertPending(id: id) }
+                }
+                .accessibilityIdentifier("safeApply.revert")
+                Button("Продолжить") {
+                    let id = service.pendingConfirm?.id
+                    Task { await service.confirmPending(id: id) }
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("safeApply.confirm")
+            case .routerWillRevert:
+                Button("Понятно") {}
+                    .accessibilityIdentifier("safeApply.offline")
+            case .progress:
+                // An alert always has an action; this one cannot be tapped.
+                // The alert closes by itself when the command finishes.
+                Button("Подождите…") {}
+                    .disabled(true)
+                    .accessibilityIdentifier("command.progress")
+            case .success:
+                Button("OK") { clearSuccess() }
+                    .accessibilityIdentifier("command.success")
+            case .error:
+                Button("OK") { clearError() }
+                    .accessibilityIdentifier("command.error")
             }
-            .accessibilityIdentifier("safeApply.revert")
-            Button("Продолжить") {
-                let id = service.pendingConfirm?.id
-                Task { await service.confirmPending(id: id) }
-            }
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("safeApply.confirm")
-        case .routerWillRevert:
-            Button("Понятно") {}
-                .accessibilityIdentifier("safeApply.offline")
-        case .progress:
-            // An alert always has an action; this one cannot be tapped.
-            // The alert closes by itself when the command finishes.
-            Button("Подождите…") {}
-                .disabled(true)
-                .accessibilityIdentifier("command.progress")
-        case .success:
-            Button("OK") { clearSuccess() }
-                .accessibilityIdentifier("command.success")
-        case .error:
-            Button("OK") { clearError() }
-                .accessibilityIdentifier("command.error")
         }
     }
 
     @ViewBuilder
-    private func message(for d: CommandDialog) -> some View {
-        switch d.kind {
-        case .confirm, .routerWillRevert:
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text(service.commandDialog(at: ctx.date)?.message ?? d.message)
+    private func message(for alert: PresentedAlert) -> some View {
+        switch alert {
+        case .failureReport(let failure):
+            Text(failure.message)
+        case .command(let d):
+            switch d.kind {
+            case .confirm, .routerWillRevert:
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(service.commandDialog(at: ctx.date)?.message ?? d.message)
+                }
+            default:
+                Text(d.message)
             }
-        default:
-            Text(d.message)
         }
     }
 
-    private func show(_ kind: CommandDialogKind?) {
+    private func show(_ kind: PresentedAlertKind?) {
         switchTask?.cancel()
         switchTask = nil
         guard let kind else {
@@ -232,21 +295,25 @@ private struct CommandStatusAlerts: ViewModifier {
         shown = nil
         switchTask = Task { @MainActor in
             try? await Task.sleep(for: CommandDialog.switchGap)
-            guard !Task.isCancelled, service.commandDialog()?.kind == kind else { return }
+            guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
             shown = kind
         }
     }
 
     /// The system closed the alert (button or swipe). Clears only results
     /// that are still the current stage.
-    private func closed(_ kind: CommandDialogKind) {
-        guard service.commandDialog()?.kind == kind else { return }
+    private func closed(_ kind: PresentedAlertKind) {
+        guard desiredAlert?.kind == kind else { return }
         switch kind {
-        case .success: clearSuccess()
-        case .error: clearError()
+        case .command(.success):
+            clearSuccess()
+        case .command(.error):
+            clearError()
+        case .failureReport:
+            service.pendingActionFailure = nil
         // The ask buttons answer themselves; the binding may be written
         // before the tapped action runs, so closing must not answer «no».
-        case .ask, .confirm, .routerWillRevert, .progress:
+        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress):
             break
         }
     }
@@ -262,6 +329,9 @@ private struct CommandStatusAlerts: ViewModifier {
         service.lastError = nil
         if case .error = service.commandStage {
             service.commandStage = .idle
+        }
+        if service.pendingActionFailure != nil {
+            service.pendingActionFailure = nil
         }
     }
 }

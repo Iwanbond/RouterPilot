@@ -193,4 +193,121 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertTrue(secondAnswer)
         XCTAssertTrue(log.commands.isEmpty)
     }
+
+    func testFailedConfirmKeepsPendingShowsErrorAndChecksSafeStatus() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("safe-confirm") {
+                return SSHResult(code: 1, out: "", err: "confirm failed")
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=41\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let id = UUID()
+        service.pendingConfirm = PendingChange(id: id, titles: ["Настройка интерфейса wan"], deadline: Date().addingTimeInterval(60))
+        await service.confirmPending(id: id)
+
+        XCTAssertEqual(service.pendingConfirm?.id, id, "Pending must remain when safe-confirm fails")
+        XCTAssertTrue(commands.contains { $0.contains("safe-status") }, "Failed confirm must reconcile via safe-status")
+        XCTAssertFalse(commands.contains { $0.contains("dns") }, "Rollback reload must not run while router still arms pending")
+        XCTAssertNil(service.pendingActionFailure, "Confirm error must not be hidden behind pendingActionFailure")
+        let dialog = service.commandDialog()
+        XCTAssertEqual(dialog?.kind, .error, "Explicit error must be shown even when pendingConfirm stays set")
+        XCTAssertEqual(dialog?.message, "confirm failed")
+
+        // Also check CommandDialog.current directly when hasFailureReport is true while pending is kept.
+        let nonHidden = CommandDialog.current(
+            pending: service.pendingConfirm,
+            connected: true,
+            isBusy: false,
+            stage: .error(description: "confirm failed"),
+            lastSuccess: nil,
+            lastError: "confirm failed",
+            hasFailureReport: true
+        )
+        XCTAssertEqual(nonHidden?.kind, .error)
+    }
+
+    func testReconnectAfterSuccessfulConfirmDoesNotReshowPending() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var armed = true
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("safe-confirm") {
+                armed = false
+                return SSHResult(code: 0, out: "confirmed\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: armed ? "armed=1\nremaining=50\ntitle=wan\n" : "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        service.pendingConfirm = PendingChange(titles: ["Настройка интерфейса wan"], deadline: Date().addingTimeInterval(60))
+        await service.confirmPending()
+        XCTAssertNil(service.pendingConfirm)
+
+        // Simulate re-reading router state on reconnect.
+        service.connection = .disconnected
+        service.connection = .connected
+        let synced = await service.syncPending(attempts: 1)
+        XCTAssertTrue(synced)
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertNotEqual(service.commandDialog()?.kind, .confirm)
+        XCTAssertNotEqual(service.commandDialog()?.kind, .routerWillRevert)
+    }
+
+    func testFailedRevertKeepsPendingWithoutReloading() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("safe-rollback") {
+                return SSHResult(code: 1, out: "", err: "rollback error")
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=45\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let id = UUID()
+        service.pendingConfirm = PendingChange(id: id, titles: ["Настройка интерфейса wan"], deadline: Date().addingTimeInterval(60))
+        await service.revertPending(id: id)
+
+        XCTAssertEqual(service.pendingConfirm?.id, id)
+        XCTAssertFalse(commands.contains { $0.contains("leases") })
+        XCTAssertEqual(service.commandDialog()?.kind, .error)
+        XCTAssertEqual(service.commandDialog()?.message, "rollback error")
+    }
+
+    func testGuardedChangeDoesNotShowConfirmWhileSafeStatusDoesNotRespond() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 255, out: "", err: "Connection timed out")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        _ = await service.ifaceSet("wan", params: ["proto": "static"])
+        XCTAssertNotEqual(service.connection, .connected)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
+        XCTAssertEqual(service.commandDialog()?.kind, .routerWillRevert)
+    }
 }

@@ -326,4 +326,48 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertFalse(commands.contains { $0.contains("iface-state 192.168.1.1") }, "A live port that is not the sent one is not rewritten")
         XCTAssertFalse(commands.contains { $0.contains("safe-rollback") }, "Rollback stays on the Safe Apply timer")
     }
+
+    @MainActor
+    func testMatchedApplyWithZeroLiveTimestampIsFreshAndTransientReadKeepsSession() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var status = RouterStatus()
+        status.interfaces = [
+            NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan", isStale: true)
+        ]
+        service.status = status
+        final class State: @unchecked Sendable {
+            var stateReads = 0
+        }
+        let state = State()
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=60\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            if command.contains("iface-state") && !command.contains("192.168.1.1") {
+                state.stateReads += 1
+                if state.stateReads == 1 {
+                    return SSHResult(code: 255, out: "", err: "Connection timed out")
+                }
+                return SSHResult(code: 0, out: self.line("wan", 0, "static", zone: "wan") + "\n", err: "")
+            }
+            if command.contains("iface-live") {
+                return SSHResult(code: 0, out: self.line("wan", 0, "static", zone: "wan") + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.ifaceSet("wan", params: ["proto": "static"])
+        XCTAssertTrue(ok)
+        XCTAssertEqual(service.connection, .connected, "Single transient iface-state read must not drop the session when safe-status answers")
+        for _ in 0..<50 where service.interfaceApplyMark(for: "wan") != .ready {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .ready)
+        let wan = service.status?.interfaces.first { $0.name == "wan" }
+        XCTAssertEqual(wan?.isStale, false, "Matched apply must not stay stale only because iface-live prints ts=0")
+        XCTAssertNotNil(wan?.lastConfirmedAt)
+    }
 }

@@ -529,4 +529,55 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(InterfaceEditView.shouldCloseEditor(applySucceeded: false, sessionConnected: false))
         XCTAssertFalse(InterfaceEditView.shouldCloseEditor(applySucceeded: false, sessionConnected: true))
     }
+
+    @MainActor
+    func testUntouchedDHCPEditorDoesNotSwitchToStaticAndSendsNothing() async {
+        let cachedWan = NetworkInterfaceInfo(
+            name: "wan",
+            isUp: true,
+            proto: "static",
+            ipAddress: "100.64.0.10",
+            netmask: "255.255.255.0",
+            gateway: "100.64.0.1",
+            dnsServers: ["1.1.1.1"],
+            zone: "wan"
+        )
+        let liveRow = InterfaceStateFile.parseLine(
+            "name=wan\tts=0\tproto=dhcp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername="
+        )!
+        let editor = InterfaceEditView(interface: cachedWan, liveSeed: InterfaceEditorSeed(live: liveRow))
+
+        XCTAssertEqual(editor.proto, "dhcp", "Live UCI seed must keep dhcp instead of stale static")
+        XCTAssertFalse(editor.hasChanges)
+        XCTAssertFalse(InterfaceEditView.canSubmitChanges(isSaving: false, carriesSession: false, hasChanges: editor.hasChanges, liveLoaded: true))
+        XCTAssertTrue(editor.buildChangedParams().isEmpty)
+        XCTAssertNil(editor.buildChangedParams()["proto"])
+
+        // When live data has not loaded yet, submit must stay disabled.
+        XCTAssertFalse(InterfaceEditView.canSubmitChanges(isSaving: false, carriesSession: false, hasChanges: true, liveLoaded: false))
+
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let outcome = await InterfaceEditView.performSave(
+            interfaceName: "wan",
+            hasChanges: editor.hasChanges,
+            liveLoaded: true,
+            carriesSession: false,
+            changedParams: editor.buildChangedParams(),
+            withDHCP: false,
+            dhcpStart: editor.dhcpStart,
+            dhcpLimit: editor.dhcpLimit,
+            dhcpLease: editor.dhcpLease,
+            service: service
+        )
+        XCTAssertTrue(outcome.ok)
+        XCTAssertTrue(commands.isEmpty, "Apply without edits must send nothing (including never proto=static)")
+    }
 }

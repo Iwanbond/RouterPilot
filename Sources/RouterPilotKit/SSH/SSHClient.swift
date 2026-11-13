@@ -5,19 +5,32 @@ struct SSHResult {
     let code: Int32
     let out: String
     let err: String
+    var transportKind: SSHTransportError.Kind? = nil
 
     var ok: Bool { code == 0 }
     var authFailed: Bool { code == 255 && err.contains("Permission denied") }
     var hostKeyChanged: Bool { code == 255 && err.contains("Host key verification failed") }
+    var isTransientTransport: Bool {
+        guard let transportKind else { return false }
+        return transportKind == .timeout || transportKind == .network || transportKind == .closed
+    }
 }
 
 enum SSHError: LocalizedError {
     case failed(String)
+    case transport(SSHTransportError.Kind, String)
 
     var errorDescription: String? {
         switch self {
-        case .failed(let m): return m
+        case .failed(let m), .transport(_, let m): return m
         }
+    }
+
+    var isTransientTransport: Bool {
+        if case .transport(let kind, _) = self {
+            return kind == .timeout || kind == .network || kind == .closed
+        }
+        return false
     }
 }
 
@@ -48,7 +61,7 @@ struct SSHClient {
             else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
             try Task.checkCancellation()
             try validateSession?()
-            if r.code == 255, retry, Self.isTransient(r.err), commandRunner == nil {
+            if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
                 dropMaster()
                 try await Task.sleep(for: .milliseconds(400))
                 try validateSession?()
@@ -75,6 +88,9 @@ struct SSHClient {
         let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: retry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let kind = r.transportKind, !r.authFailed, !r.hostKeyChanged {
+                throw SSHError.transport(kind, msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
+            }
             throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
         }
         return r.out
@@ -101,9 +117,20 @@ struct SSHClient {
         err.contains("No route to host")
             || err.contains("Connection timed out")
             || err.contains("Operation timed out")
+            || err.localizedCaseInsensitiveContains("timed out")
+            || err.contains("Connection refused")
             || err.contains("Connection reset")
             || err.contains("Connection closed")
             || err.contains("Broken pipe")
+    }
+
+    static func isTransient(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let ssh = error as? SSHError, ssh.isTransientTransport { return true }
+        if let transport = error as? SSHTransportError {
+            return transport.kind == .timeout || transport.kind == .network || transport.kind == .closed
+        }
+        return isTransient(error.localizedDescription)
     }
 }
 
@@ -143,7 +170,8 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
-            return SSHResult(code: 255, out: "", err: Self.transportMessage(error))
+            let kind = (error as? SSHTransportError)?.kind
+            return SSHResult(code: 255, out: "", err: Self.transportMessage(error), transportKind: kind)
         }
     }
 

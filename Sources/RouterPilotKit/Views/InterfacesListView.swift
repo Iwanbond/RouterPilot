@@ -6,9 +6,16 @@ public struct InterfacesListView: View {
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     #endif
     @State private var expandedInterfaceID: String?
-    @State private var editingInterface: NetworkInterfaceInfo?
+    @State private var editingTarget: InterfaceEditTarget?
+    @State private var loadingInterfaceName: String?
     @State private var editingTunnel: TunnelTarget?
     @State private var restartingIface: String?
+
+    private struct InterfaceEditTarget: Identifiable {
+        var id: String { interface.id }
+        let interface: NetworkInterfaceInfo
+        let liveSeed: InterfaceEditorSeed
+    }
 
     struct TunnelTarget: Identifiable {
         let id: String
@@ -40,18 +47,34 @@ public struct InterfacesListView: View {
                 await service.refresh()
             }
         }
-        .sheet(item: $editingInterface) { iface in
-            InterfaceEditView(interface: iface) {
-                editingInterface = nil
+        .sheet(item: $editingTarget) { target in
+            InterfaceEditView(interface: target.interface, liveSeed: target.liveSeed) {
+                editingTarget = nil
             }
         }
         .onChange(of: service.connection) { _, newValue in
             if case .connected = newValue { return }
-            editingInterface = nil
+            editingTarget = nil
+            loadingInterfaceName = nil
         }
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)
         }
+    }
+
+    @MainActor
+    private func openInterfaceEditor(for iface: NetworkInterfaceInfo) async {
+        guard loadingInterfaceName == nil, !service.interfaceEditIsLocked(iface.name) else { return }
+        loadingInterfaceName = iface.name
+        defer { loadingInterfaceName = nil }
+        guard let live = await service.readLiveInterface(router: service.host, port: iface.name) else {
+            if service.connection == .connected {
+                service.reportInterfaceLiveLoadError(port: iface.name)
+            }
+            return
+        }
+        guard !service.interfaceEditIsLocked(iface.name) else { return }
+        editingTarget = InterfaceEditTarget(interface: iface, liveSeed: InterfaceEditorSeed(live: live))
     }
 
     private var emptyState: some View {
@@ -337,13 +360,12 @@ public struct InterfacesListView: View {
             HStack {
                 Spacer()
                 Button {
-                    guard !service.interfaceEditIsLocked(iface.name) else { return }
-                    editingInterface = iface
+                    Task { await openInterfaceEditor(for: iface) }
                 } label: {
                     Label("Редактировать интерфейс", systemImage: "pencil")
                 }
                 .buttonStyle(.bordered)
-                .disabled(service.interfaceEditIsLocked(iface.name))
+                .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
             }
             .padding(.top, 4)
         }
@@ -415,11 +437,11 @@ public struct InterfacesListView: View {
         }
 
         Button {
-            editingInterface = iface
+            Task { await openInterfaceEditor(for: iface) }
         } label: {
             Label("Редактировать интерфейс", systemImage: "pencil")
         }
-        .disabled(service.interfaceEditIsLocked(iface.name))
+        .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
 
         if iface.kind == .vpn {
             Button {

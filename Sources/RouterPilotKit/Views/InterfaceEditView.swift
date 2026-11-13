@@ -67,6 +67,7 @@ public struct InterfaceEditView: View {
 
     @State private var validationError: String?
     @State private var isSaving = false
+    @State private var liveLoaded: Bool
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
     /// Shown when this port carries the current SSH session. Apply does not send.
@@ -99,6 +100,115 @@ public struct InterfaceEditView: View {
     public var dhcpLimit: Int { dhcpLimitValue }
     public var dhcpLease: String { dhcpLeaseValue }
     public var reqprefix: String { reqprefixValue }
+    public var canSubmit: Bool { Self.canSubmitChanges(isSaving: isSaving, carriesSession: carriesSession, hasChanges: hasChanges, liveLoaded: liveLoaded) }
+
+    public static func canSubmitChanges(isSaving: Bool, carriesSession: Bool, hasChanges: Bool, liveLoaded: Bool) -> Bool {
+        !isSaving && !carriesSession && hasChanges && liveLoaded
+    }
+
+    private static func splitIPv4AndMask(ip raw: String, explicitMask: String?, fallbackMask: String) -> (ip: String, mask: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var outIP = trimmed
+        var outMask = explicitMask?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/", maxSplits: 1).map(String.init)
+            if parts.count == 2 {
+                outIP = parts[0]
+                if outMask.isEmpty {
+                    if Self.isValidIPv4(parts[1]) {
+                        outMask = parts[1]
+                    } else if let prefix = Int(parts[1]), let calc = Self.cidrToNetmask(prefix) {
+                        outMask = calc
+                    }
+                }
+            }
+        }
+        if outMask.isEmpty {
+            outMask = fallbackMask
+        }
+        return (outIP, outMask)
+    }
+
+    internal init(
+        interface: NetworkInterfaceInfo,
+        liveSeed: InterfaceEditorSeed,
+        onDismiss: @escaping () -> Void = {}
+    ) {
+        let seedProto = liveSeed.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let seedDNS = Self.splitDNSList(liveSeed.dns)
+        let seedJoinedDNS = Self.joinedDNSList(seedDNS)
+        let fallbackMask = interface.netmask ?? "255.255.255.0"
+        let (seedIP, seedMask) = Self.splitIPv4AndMask(
+            ip: liveSeed.ipaddr,
+            explicitMask: liveSeed.netmask.isEmpty ? nil : liveSeed.netmask,
+            fallbackMask: fallbackMask
+        )
+        let seedMtu = liveSeed.mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedMtu = seedMtu.isEmpty ? (interface.kind == .vpn ? "1280" : "1500") : seedMtu
+        let resolvedEnabled = liveSeed.upStateKnown ? liveSeed.enabled : interface.isUp
+        let resolvedUpKnown = liveSeed.upStateKnown || interface.isUpKnown
+        let resolvedZone = liveSeed.zone.isEmpty ? (interface.zone ?? "") : liveSeed.zone
+        let resolvedReqprefix = liveSeed.reqprefix.isEmpty ? "auto" : liveSeed.reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedGw = liveSeed.gateway.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedBcast = liveSeed.broadcast.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedIp6 = liveSeed.ip6addr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedIp6gw = liveSeed.ip6gw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedIp6prefix = liveSeed.ip6prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedUser = liveSeed.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedMac = liveSeed.macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seedMetric = liveSeed.metric.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        self.interface = interface
+        self.onDismiss = onDismiss
+        _liveLoaded = State(initialValue: true)
+        _protoValue = State(initialValue: seedProto)
+        _reqprefixValue = State(initialValue: resolvedReqprefix)
+        _ipaddrValue = State(initialValue: seedIP)
+        _netmaskValue = State(initialValue: seedMask)
+        _gatewayValue = State(initialValue: seedGw)
+        _broadcastValue = State(initialValue: seedBcast)
+        _ip6addrValue = State(initialValue: seedIp6)
+        _ip6gwValue = State(initialValue: seedIp6gw)
+        _ip6prefixValue = State(initialValue: seedIp6prefix)
+        _usernameValue = State(initialValue: seedUser)
+        _passwordValue = State(initialValue: "")
+        _mtuValue = State(initialValue: resolvedMtu)
+        _enabledValue = State(initialValue: resolvedEnabled)
+        _upStateKnown = State(initialValue: resolvedUpKnown)
+        _dnsAddresses = State(initialValue: seedDNS)
+        _macaddrValue = State(initialValue: seedMac)
+        _metricValue = State(initialValue: seedMetric)
+        _zoneValue = State(initialValue: resolvedZone)
+        _mssfixValue = State(initialValue: liveSeed.mssfix)
+        _dhcpEnabledValue = State(initialValue: true)
+        _dhcpStartValue = State(initialValue: 100)
+        _dhcpLimitValue = State(initialValue: 150)
+        _dhcpLeaseValue = State(initialValue: "12h")
+        _baseline = State(initialValue: Baseline(
+            proto: seedProto,
+            ipaddr: seedIP,
+            netmask: seedMask,
+            gateway: seedGw,
+            broadcast: seedBcast,
+            ip6addr: seedIp6,
+            ip6gw: seedIp6gw,
+            ip6prefix: seedIp6prefix,
+            username: seedUser,
+            password: "",
+            mtu: resolvedMtu,
+            enabled: resolvedEnabled,
+            dns: seedJoinedDNS,
+            macaddr: seedMac,
+            metric: seedMetric,
+            zone: resolvedZone,
+            mssfix: liveSeed.mssfix,
+            reqprefix: resolvedReqprefix,
+            dhcpEnabled: true,
+            dhcpStart: 100,
+            dhcpLimit: 150,
+            dhcpLease: "12h"
+        ))
+    }
 
     public init(
         interface: NetworkInterfaceInfo,
@@ -128,7 +238,8 @@ public struct InterfaceEditView: View {
     ) {
         self.interface = interface
         self.onDismiss = onDismiss
-        let rawProto = proto ?? interface.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        _liveLoaded = State(initialValue: false)
+        let rawProto = (proto ?? interface.proto).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         _protoValue = State(initialValue: rawProto)
         _reqprefixValue = State(initialValue: reqprefix ?? interface.reqprefix ?? "auto")
 
@@ -281,7 +392,7 @@ public struct InterfaceEditView: View {
                     Button("Применить") {
                         Task { await save() }
                     }
-                    .disabled(isSaving || carriesSession)
+                    .disabled(!canSubmit)
                 }
             }
         }
@@ -290,7 +401,7 @@ public struct InterfaceEditView: View {
         #endif
         .task {
             // One port's live config, not iface-list: ifstatus blocks during a reload.
-            if let live = await service.readLiveInterface(router: service.host, port: interface.name) {
+            if !liveLoaded, let live = await service.readLiveInterface(router: service.host, port: interface.name) {
                 applyLiveSeed(InterfaceEditorSeed(live: live))
             }
             if passwordValue.isEmpty, let saved = service.interfacePassword(interface: interface.name) {
@@ -327,40 +438,37 @@ public struct InterfaceEditView: View {
 
     /// Shows this port's live config, so the protocol tab matches the router (dhcp, static, …).
     func applyLiveSeed(_ seed: InterfaceEditorSeed) {
-        protoValue = seed.proto
-        var ip = seed.ipaddr
-        var mask = seed.netmask
-        if ip.contains("/") {
-            let parts = ip.split(separator: "/", maxSplits: 1).map(String.init)
-            ip = parts[0]
-            if mask.isEmpty, parts.count > 1 {
-                if Self.isValidIPv4(parts[1]) {
-                    mask = parts[1]
-                } else if let prefix = Int(parts[1]), let calc = Self.cidrToNetmask(prefix) {
-                    mask = calc
-                }
-            }
-        }
+        liveLoaded = true
+        protoValue = seed.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let (ip, mask) = Self.splitIPv4AndMask(
+            ip: seed.ipaddr,
+            explicitMask: seed.netmask.isEmpty ? nil : seed.netmask,
+            fallbackMask: protoValue == "static" ? netmaskValue : netmaskValue
+        )
         ipaddrValue = ip
-        if !mask.isEmpty || seed.proto == "static" { netmaskValue = mask.isEmpty ? netmaskValue : mask }
-        gatewayValue = seed.gateway
-        broadcastValue = seed.broadcast
-        usernameValue = seed.username
+        if !seed.netmask.isEmpty || seed.ipaddr.contains("/") || protoValue == "static" {
+            netmaskValue = mask
+        }
+        gatewayValue = seed.gateway.trimmingCharacters(in: .whitespacesAndNewlines)
+        broadcastValue = seed.broadcast.trimmingCharacters(in: .whitespacesAndNewlines)
+        usernameValue = seed.username.trimmingCharacters(in: .whitespacesAndNewlines)
         if seed.upStateKnown {
             enabledValue = seed.enabled
             upStateKnown = true
         }
         dnsAddresses = Self.splitDNSList(seed.dns)
-        macaddrValue = seed.macaddr
-        metricValue = seed.metric
+        macaddrValue = seed.macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+        metricValue = seed.metric.trimmingCharacters(in: .whitespacesAndNewlines)
         if !seed.zone.isEmpty { zoneValue = seed.zone }
         mssfixValue = seed.mssfix
-        reqprefixValue = seed.reqprefix.isEmpty ? "auto" : seed.reqprefix
-        ip6addrValue = seed.ip6addr
-        ip6gwValue = seed.ip6gw
-        ip6prefixValue = seed.ip6prefix
-        if !seed.mtu.isEmpty {
-            mtuValue = seed.mtu
+        let rp = seed.reqprefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        reqprefixValue = rp.isEmpty ? "auto" : rp
+        ip6addrValue = seed.ip6addr.trimmingCharacters(in: .whitespacesAndNewlines)
+        ip6gwValue = seed.ip6gw.trimmingCharacters(in: .whitespacesAndNewlines)
+        ip6prefixValue = seed.ip6prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = seed.mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !m.isEmpty {
+            mtuValue = m
         }
         baseline.proto = protoValue
         baseline.ipaddr = ipaddrValue
@@ -915,7 +1023,11 @@ public struct InterfaceEditView: View {
     }
 
     public func save() async {
-        if carriesSession || service.interfaceEditIsLocked(interface.name) {
+        if carriesSession || service.interfaceEditIsLocked(interface.name) || !liveLoaded {
+            return
+        }
+        if !hasChanges {
+            closeEditor()
             return
         }
         if let err = validate() {
@@ -924,46 +1036,73 @@ public struct InterfaceEditView: View {
         }
         validationError = nil
 
-        // If no changes were made, dismiss without mutating the router
-        if !hasChanges {
-            closeEditor()
-            return
-        }
-
         isSaving = true
 
         let changedParams = buildChangedParams()
         let withDHCP = isLAN && dhcpEnabled && hasDHCPChanges
-        // Ask before anything is sent; «Отменить» keeps the editor open with the draft.
-        if !changedParams.isEmpty || withDHCP {
-            let asked = await service.askToApply(
-                description: "Интерфейс \(interface.name): новые параметры. \(service.applyRollbackNote)"
-            )
-            guard asked else {
-                isSaving = false
-                return
-            }
-        }
-        let ok = changedParams.isEmpty ? true : await service.ifaceSet(interface.name, params: changedParams)
-        if let seed = service.takeInterfaceLiveCorrection(for: interface.name) {
+        let outcome = await Self.performSave(
+            interfaceName: interface.name,
+            hasChanges: hasChanges,
+            liveLoaded: liveLoaded,
+            carriesSession: carriesSession,
+            changedParams: changedParams,
+            withDHCP: withDHCP,
+            dhcpStart: dhcpStart,
+            dhcpLimit: dhcpLimit,
+            dhcpLease: dhcpLease,
+            service: service
+        )
+        if let seed = outcome.correction {
             // The file did not match the port. Show the live protocol tab and leave «Выполняю…».
             applyLiveSeed(seed)
             isSaving = false
             return
-        }
-        if ok, withDHCP {
-            await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
         }
         let sessionLost: Bool = {
             if case .connected = service.connection { return false }
             return true
         }()
         isSaving = false
-        if Self.shouldCloseEditor(applySucceeded: ok, sessionConnected: !sessionLost) {
+        if Self.shouldCloseEditor(applySucceeded: outcome.ok, sessionConnected: !sessionLost) {
             closeEditor()
         } else {
             validationError = service.lastError ?? "Не удалось применить настройки интерфейса"
         }
+    }
+
+    @MainActor
+    static func performSave(
+        interfaceName: String,
+        hasChanges: Bool,
+        liveLoaded: Bool,
+        carriesSession: Bool,
+        changedParams: [String: String],
+        withDHCP: Bool,
+        dhcpStart: Int,
+        dhcpLimit: Int,
+        dhcpLease: String,
+        service: RouterService
+    ) async -> (ok: Bool, correction: InterfaceEditorSeed?) {
+        guard hasChanges, liveLoaded, !carriesSession, !service.interfaceEditIsLocked(interfaceName) else {
+            return (true, nil)
+        }
+        // Ask before anything is sent; «Отменить» keeps the editor open with the draft.
+        if !changedParams.isEmpty || withDHCP {
+            let asked = await service.askToApply(
+                description: "Интерфейс \(interfaceName): новые параметры. \(service.applyRollbackNote)"
+            )
+            guard asked else {
+                return (false, nil)
+            }
+        }
+        let ok = changedParams.isEmpty ? true : await service.ifaceSet(interfaceName, params: changedParams)
+        if let seed = service.takeInterfaceLiveCorrection(for: interfaceName) {
+            return (false, seed)
+        }
+        if ok, withDHCP {
+            await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
+        }
+        return (ok, nil)
     }
 
     /// Apply closes the editor. A dropped session closes it too, so the next screen is not trapped under the sheet. A failed apply while the session is still up stays open.
