@@ -1063,10 +1063,10 @@ public struct InterfaceEditView: View {
             if case .connected = service.connection { return false }
             return true
         }()
-        isSaving = false
         if Self.shouldCloseEditor(applySucceeded: outcome.ok, sessionConnected: !sessionLost) {
             closeEditor()
         } else {
+            isSaving = false
             validationError = service.lastError ?? "Не удалось применить настройки интерфейса"
         }
     }

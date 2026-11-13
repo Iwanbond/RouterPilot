@@ -391,4 +391,35 @@ final class CommandDialogFlowTests: XCTestCase {
             return XCTFail("Root must wait for sheet dismissal cooldown before showing confirm, got \(decision)")
         }
     }
+
+    func testConfirmAlertIsDeferredWhileSheetClosesAndShownOnceOnRoot() {
+        let service = RouterService()
+        service.connection = .connected
+        let sheetID = UUID()
+        service.pendingConfirm = PendingChange(
+            id: UUID(),
+            titles: ["Настройка интерфейса wan"],
+            deadline: Date().addingTimeInterval(90)
+        )
+        service.pushAlertScope(sheetID)
+
+        // While the sheet is closing with deferConfirm = true, the sheet must not
+        // present .confirm, and root is paused by the active sheet scope.
+        let sheetDialog = service.commandDialog()
+        XCTAssertEqual(sheetDialog?.kind, .confirm)
+        let deferConfirm = true
+        let sheetDesired: PresentedAlertKind? = (service.isAlertScopeActive(sheetID) && !(deferConfirm && sheetDialog?.kind == .confirm))
+            ? .command(.confirm)
+            : nil
+        let rootDesiredWhileSheetOpen: PresentedAlertKind? = service.isAlertScopeActive(nil)
+            ? .command(.confirm)
+            : nil
+        XCTAssertNil(sheetDesired)
+        XCTAssertNil(rootDesiredWhileSheetOpen)
+
+        // Once the sheet disappears and pops its scope, root shows .confirm once.
+        service.popAlertScope(sheetID)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+    }
 }
