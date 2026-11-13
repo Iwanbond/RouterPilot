@@ -28,12 +28,6 @@ private final class HostKeyProbeTimer: @unchecked Sendable {
     var task: Task<Void, Never>?
 }
 
-/// Result of the edit+rewrite command. Touched only on the main actor.
-@MainActor
-private final class InterfaceApplyGate {
-    var result: Result<Void, Error>?
-}
-
 private enum InterfaceFileVerdict {
     case matched(InterfaceStateRow)
     case wrong(InterfaceStateRow)
@@ -2583,8 +2577,9 @@ public final class RouterService {
             if case .verifying = commandStage {
                 setCommandStage(.idle)
             }
-        } else if armed {
+        } else if armed, connection == .connected {
             // The router rejected the values before changing anything.
+            // A dropped session is left to the router's own rollback timer.
             if wasPending { await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
         }
         return ok
@@ -2771,38 +2766,35 @@ public final class RouterService {
             return false
         }
         interfaceLiveCorrection = nil
-        let gate = InterfaceApplyGate()
         let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
-            let applyTask = Task { @MainActor in
-                do {
-                    try await self.sendInterfaceEditAndRewrite(router: router, port: name, params: params)
-                    gate.result = .success(())
-                } catch {
-                    gate.result = .failure(error)
+            do {
+                try await self.sendInterfaceEditAndRewrite(router: router, port: name, params: params)
+            } catch {
+                if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
+                    if self.connection == .connected {
+                        self.connection = .failed("Нет связи с роутером")
+                    }
+                    throw SSHError.failed("Связь с роутером прервана")
                 }
+                throw error
             }
-            let verdict = await self.reconcileInterfaceFile(router: router, port: name, gate: gate)
-            switch verdict {
-            case .matched(let live):
-                self.adoptLiveInterface(live)
+            // One comparison while the progress dialog is still up. No polling.
+            switch await self.compareInterfaceFile(router: router, port: name) {
+            case .matched(let row):
+                self.adoptLiveInterface(row)
             case .wrong(let live):
                 self.adoptLiveInterface(live)
                 self.interfaceLiveCorrection = InterfaceLiveCorrection(port: name, seed: InterfaceEditorSeed(live: live))
                 self.scheduleInterfaceRewriteOnce(router: router, port: name, row: live)
-            case .unknown:
-                break
             case .dropped:
-                applyTask.cancel()
                 if self.connection == .connected {
                     self.connection = .failed("Нет связи с роутером")
                 }
                 throw SSHError.failed("Связь с роутером прервана")
             case .failed(let message):
-                applyTask.cancel()
                 throw SSHError.failed(message)
-            case .unconfirmed:
-                applyTask.cancel()
-                throw SSHError.failed("Не удалось дождаться интерфейса")
+            case .unknown, .unconfirmed:
+                break
             }
         }
         if connection != .connected {
@@ -2836,8 +2828,8 @@ public final class RouterService {
         !router.isEmpty && router.range(of: #"^\S+$"#, options: .regularExpression) != nil
     }
 
-    /// Edit and the one-port rewrite in a single SSH command. Reload is detached
-    /// so «Выполняю…» is not waiting on netifd.
+    /// Edit and the one-port rewrite in a single SSH command, then reload.
+    /// A failed reload is a failed apply so Safe Apply can roll the commit back.
     private func sendInterfaceEditAndRewrite(router: String, port: String, params: [String: String]) async throws {
         guard router == host, InterfaceStateRow.isOnePort(port) else {
             throw SSHError.failed("Не тот роутер")
@@ -2847,7 +2839,7 @@ public final class RouterService {
             interfaceApplyScript(router: router, port: port),
             stdin: Data(stdinText.utf8),
             retry: false,
-            timeout: 20,
+            timeout: 60,
             lane: "main"
         )
         guard result.ok else {
@@ -2863,54 +2855,29 @@ public final class RouterService {
         return """
         PILOT_SKIP_RELOAD=1 \(helper) iface-set \(qPort) || exit $?
         \(helper) iface-state \(qRouter) \(qPort) || exit $?
+        # UCI is committed. Reload must succeed or this apply fails and Safe Apply rolls it back.
+        # Detach so a dropped SSH session does not kill the reload, then wait for its status.
+        _mark=/tmp/pilot-iface-reload.$$
+        rm -f "$_mark"
+        _body="if /etc/init.d/network reload >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1; then echo 0 > $_mark; else echo 1 > $_mark; fi"
         if command -v start-stop-daemon >/dev/null 2>&1; then
-          start-stop-daemon -S -b -x /bin/sh -- -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1 || true
+          start-stop-daemon -S -b -x /bin/sh -- -c "$_body" </dev/null >/dev/null 2>&1 || exit $?
+          _i=0
+          while [ ! -f "$_mark" ]; do
+            _i=$((_i + 1))
+            [ "$_i" -ge 45 ] && exit 1
+            sleep 1
+          done
         else
-          /etc/init.d/network reload >/dev/null 2>&1 || true
-          fw4 reload >/dev/null 2>&1 || true
+          /bin/sh -c "$_body" || exit $?
         fi
+        [ "$(cat "$_mark" 2>/dev/null)" = 0 ] || exit 1
+        rm -f "$_mark"
         exit 0
         """
     }
 
-    /// While «Выполняю…» is up: read the shared file and this port's live state.
-    private func reconcileInterfaceFile(
-        router: String,
-        port: String,
-        gate: InterfaceApplyGate
-    ) async -> InterfaceFileVerdict {
-        let deadline = Date().addingTimeInterval(4)
-        while true {
-            if connection != .connected { return .dropped }
-            await Task.yield()
-            if let result = gate.result {
-                switch result {
-                case .failure(let error):
-                    if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
-                        return .dropped
-                    }
-                    return .failed(error.localizedDescription)
-                case .success:
-                    return await compareInterfaceFile(router: router, port: port)
-                }
-            }
-            if case .dropped = await compareInterfaceFile(router: router, port: port) {
-                return .dropped
-            }
-            if Date() >= deadline {
-                switch await compareInterfaceFile(router: router, port: port) {
-                case .wrong(let live):
-                    return .wrong(live)
-                case .dropped:
-                    return .dropped
-                case .matched, .unknown, .failed, .unconfirmed:
-                    return .unconfirmed
-                }
-            }
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-    }
-
+    /// One read of the shared file and this port's live state.
     private func compareInterfaceFile(router: String, port: String) async -> InterfaceFileVerdict {
         if connection != .connected { return .dropped }
         let fileText: String
@@ -2928,7 +2895,7 @@ public final class RouterService {
         guard let live = InterfaceStateFile.parseLive(liveText, port: port) else { return .unknown }
         let mine = InterfaceStateFile.parse(fileText).filter { $0.name == port }
         guard mine.count == 1, let row = mine.first else { return .wrong(live) }
-        if row.matches(live) { return .matched(live) }
+        if row.matches(live) { return .matched(row) }
         return .wrong(live)
     }
 
@@ -2981,7 +2948,7 @@ public final class RouterService {
                 ip6Address: row.text("ip6addr"),
                 ip6Gateway: row.text("ip6gw"),
                 ip6Prefix: row.text("ip6prefix"),
-                isStale: false,
+                isStale: row.confirmedAt == nil,
                 lastConfirmedAt: row.confirmedAt
             )
             list[index] = replacement
@@ -3000,7 +2967,7 @@ public final class RouterService {
                 ip6Address: row.text("ip6addr"),
                 ip6Gateway: row.text("ip6gw"),
                 ip6Prefix: row.text("ip6prefix"),
-                isStale: false,
+                isStale: row.confirmedAt == nil,
                 lastConfirmedAt: row.confirmedAt
             )
             list.append(replacement)
@@ -3089,6 +3056,10 @@ public final class RouterService {
             }
             return true
         } catch {
+            // Clear progress before the error is recorded so the dialog cannot
+            // stay on the in-progress state.
+            isBusy = false
+            busyText = ""
             fail(title, error)
             return false
         }
@@ -3105,6 +3076,10 @@ public final class RouterService {
     func allKnownSecrets() -> [String] {
         var list: [String] = []
         if let p = password, !p.isEmpty { list.append(p) }
+        // SecItemCopyMatching on the main thread deadlocks when securityd needs
+        // that thread, and the command dialog stays on «Выполняю…». The session
+        // password is already in memory; pattern sanitizing covers the rest.
+        guard !Thread.isMainThread else { return list }
         if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
         if let ifaces = status?.interfaces {
             for iface in ifaces {

@@ -31,13 +31,27 @@ final class InterfaceStateFileTests: XCTestCase {
     func testRewriteBodyNamesNoSecondPortAndNoPassword() {
         let row = InterfaceStateFile.parseLine(line("lan", 1, "static", zone: "lan"))!
         let body = row.stdinBody()
-        XCTAssertFalse(body.contains("name="))
+        let keys = body.split(whereSeparator: \.isNewline).map { line in
+            String(line.split(separator: "=", maxSplits: 1).first ?? "")
+        }
+        XCTAssertFalse(keys.contains("name"), "The port is a command argument, not a name= field")
+        XCTAssertTrue(keys.contains("username"))
         XCTAssertFalse(body.contains("password="))
         XCTAssertFalse(body.contains("wan"))
         XCTAssertTrue(body.contains("proto=static"))
         XCTAssertFalse(InterfaceStateRow.isOnePort("wan lan"))
         XCTAssertFalse(InterfaceStateRow.isOnePort("wan\nlan"))
         XCTAssertTrue(InterfaceStateRow.isOnePort("wan6"))
+    }
+
+    func testMissingTimestampStaysStale() {
+        let unlabeled = InterfaceStateFile.parseLine(line("lan", 0, "static", zone: "lan"))
+        XCTAssertNil(unlabeled?.confirmedAt)
+        let missing = InterfaceStateFile.parseLine("name=lan\tproto=static\tzone=lan")
+        XCTAssertEqual(missing?.timestamp, 0)
+        XCTAssertNil(missing?.confirmedAt)
+        let labeled = InterfaceStateFile.parseLine(line("lan", 222, "static", zone: "lan"))
+        XCTAssertEqual(labeled?.confirmedAt, Date(timeIntervalSince1970: 222))
     }
 
     func testEditorSeedUsesLiveProtocol() {
@@ -76,6 +90,8 @@ final class InterfaceStateFileTests: XCTestCase {
         let apply = commands.first { $0.0.contains("iface-set") }
         XCTAssertTrue(apply?.0.contains("iface-set lan") == true)
         XCTAssertTrue(apply?.0.contains("iface-state 192.168.1.1 lan") == true)
+        XCTAssertTrue(apply?.0.contains("PILOT_SKIP_RELOAD=1") == true)
+        XCTAssertFalse(apply?.0.contains("|| true") == true)
         XCTAssertFalse(apply?.0.contains("wan") == true)
         XCTAssertTrue(apply?.1.contains("proto=static") == true)
         XCTAssertTrue(apply?.1.contains("password=secret") == true)
@@ -140,9 +156,15 @@ final class InterfaceStateFileTests: XCTestCase {
         }
         let rewrites = log.commands.filter { $0.0.contains("iface-state 192.168.1.1 lan") && !$0.0.contains("iface-set") }
         XCTAssertEqual(rewrites.count, 1)
-        XCTAssertTrue(rewrites[0].1.contains("proto=static"))
-        XCTAssertFalse(rewrites[0].1.contains("name="))
+        XCTAssertTrue(rewrites[0].0.contains("iface-state 192.168.1.1 lan"))
         XCTAssertFalse(rewrites[0].0.contains("wan"))
+        XCTAssertTrue(rewrites[0].1.contains("proto=static"))
+        let keys = rewrites[0].1.split(whereSeparator: \.isNewline).map { line in
+            String(line.split(separator: "=", maxSplits: 1).first ?? "")
+        }
+        XCTAssertFalse(keys.contains("name"), "The port is named by the command. username= is a field, not a second port.")
+        XCTAssertTrue(keys.contains("username"))
+        XCTAssertFalse(rewrites[0].1.contains("wan"))
     }
 
     @MainActor

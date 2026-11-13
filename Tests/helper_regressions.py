@@ -2202,6 +2202,20 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(db.get('network.lan.proto'), 'static')
         self.assertEqual(db.get('network.lan.ipaddr'), '192.168.2.1')
 
+    def test_iface_set_failed_reload_is_not_success(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'dhcp',
+        }))
+        net = self.root / 'services' / 'network'
+        net.write_text('#!/bin/sh\nexit 1\n')
+        net.chmod(0o755)
+        res = self.run_helper('iface-set', 'lan', stdin='proto=static\n', ok=False)
+        self.assertNotEqual(res.stdout.strip(), 'ok')
+        self.assertIn('network reload failed', res.stderr)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.lan.proto'), 'static')
+
 
 
 

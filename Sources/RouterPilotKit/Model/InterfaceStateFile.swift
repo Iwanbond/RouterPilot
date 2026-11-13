@@ -59,8 +59,10 @@ struct InterfaceStateRow: Equatable, Sendable {
         }
     }
 
-    var confirmedAt: Date {
-        timestamp > 0 ? Date(timeIntervalSince1970: TimeInterval(timestamp)) : Date()
+    /// A missing timestamp is not a confirmation. `nil` stays stale.
+    var confirmedAt: Date? {
+        guard timestamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(timestamp))
     }
 
     func text(_ key: String) -> String? {

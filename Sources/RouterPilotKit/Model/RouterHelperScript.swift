@@ -1932,7 +1932,7 @@ dns53_apply() {
 	fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
 }
 
-	# Drop CR, tab, and newline so a row stays one line.
+# Drop CR, tab, and newline so a row stays one line.
 iface_clean() {
 	_c_tab=$(printf '\t')
 	_c_cr=$(printf '\r')
@@ -5011,8 +5011,9 @@ iface-set)
 	# The app's apply runs the per-port state rewrite next, then reloads.
 	# Skipping here keeps that rewrite from waiting on netifd.
 	if [ "$PILOT_SKIP_RELOAD" != 1 ]; then
-		/etc/init.d/network reload >/dev/null 2>&1 || true
-		fw4 reload >/dev/null 2>&1 || true
+		# Committed UCI that did not reload is not a successful apply.
+		/etc/init.d/network reload >/dev/null 2>&1 || { echo "network reload failed" >&2; exit 1; }
+		fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; exit 1; }
 	fi
 	echo "ok"
 	;;
