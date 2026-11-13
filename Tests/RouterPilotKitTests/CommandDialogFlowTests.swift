@@ -310,4 +310,85 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
         XCTAssertEqual(service.commandDialog()?.kind, .routerWillRevert)
     }
+
+    func testCoordinatorRecordsCloseAcrossNilGapAndWaitsSwitchGap() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        XCTAssertEqual(coordinator.sync(to: .command(.ask), now: t0), .showNow)
+        XCTAssertEqual(coordinator.shown, .command(.ask))
+
+        // Transitioning through nil (e.g. ask -> nil -> progress, or ifaceSet progress -> nil -> confirm)
+        // must record the closure timestamp so the next alert observes switchGap.
+        let t1 = t0.addingTimeInterval(2.0)
+        XCTAssertEqual(coordinator.sync(to: nil, now: t1), .cleared(recordedCloseAt: t1))
+        XCTAssertNil(coordinator.shown)
+        XCTAssertEqual(coordinator.closedAt, t1)
+
+        let t2 = t1.addingTimeInterval(0.05)
+        let decision = coordinator.sync(to: .command(.confirm), now: t2)
+        guard case .wait(let delay) = decision else {
+            return XCTFail("Expected switchGap wait after nil gap, got \(decision)")
+        }
+        XCTAssertGreaterThan(delay, .milliseconds(450))
+        XCTAssertNil(coordinator.shown)
+
+        coordinator.completeWait(for: .command(.confirm), now: t2.addingTimeInterval(0.50))
+        XCTAssertEqual(coordinator.shown, .command(.confirm))
+    }
+
+    func testCoordinatorWaitsAfterShortLivedAlertClose() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 2_000)
+
+        XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0), .showNow)
+        let t1 = t0.addingTimeInterval(0.10) // closed mid-presentation (< minimumPresentDuration)
+        let decision = coordinator.sync(to: .command(.confirm), now: t1)
+        guard case .wait(let delay) = decision else {
+            return XCTFail("Expected extended cooldown after short-lived alert, got \(decision)")
+        }
+        // Remaining minimumPresent (0.25s) + switchGap (0.55s) = 0.80s
+        XCTAssertGreaterThanOrEqual(delay, .milliseconds(790))
+    }
+
+    func testCoordinatorRetriesConfirmAndAskWhenSystemDropsAlert() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 3_000)
+
+        _ = coordinator.sync(to: .command(.confirm), now: t0)
+        let droppedConfirm = coordinator.systemDismissed(stillDesired: .command(.confirm), now: t0.addingTimeInterval(0.4))
+        XCTAssertEqual(droppedConfirm.closedKind, .command(.confirm))
+        XCTAssertTrue(droppedConfirm.shouldRetry)
+        XCTAssertNil(coordinator.shown)
+
+        // When user taps «Понятно» on routerWillRevert, pending remains, so it must not reopen.
+        _ = coordinator.sync(to: .command(.routerWillRevert), now: t0.addingTimeInterval(2.0))
+        let ackOffline = coordinator.systemDismissed(stillDesired: .command(.routerWillRevert), now: t0.addingTimeInterval(2.5))
+        XCTAssertEqual(ackOffline.closedKind, .command(.routerWillRevert))
+        XCTAssertFalse(ackOffline.shouldRetry)
+    }
+
+    func testSheetAlertScopePausesRootAndTransfersTransitionCooldown() {
+        let service = RouterService()
+        let sheetID = UUID()
+
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+        service.pushAlertScope(sheetID)
+        XCTAssertFalse(service.isAlertScopeActive(nil))
+        XCTAssertTrue(service.isAlertScopeActive(sheetID))
+
+        service.popAlertScope(sheetID)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+        XCTAssertNotNil(service.lastAlertTransitionAt)
+
+        var rootCoordinator = CommandAlertCoordinator()
+        let decision = rootCoordinator.sync(
+            to: .command(.confirm),
+            now: service.lastAlertTransitionAt ?? Date(),
+            externalClosedAt: service.lastAlertTransitionAt
+        )
+        guard case .wait = decision else {
+            return XCTFail("Root must wait for sheet dismissal cooldown before showing confirm, got \(decision)")
+        }
+    }
 }

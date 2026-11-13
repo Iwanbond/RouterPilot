@@ -140,6 +140,7 @@ public struct TunnelEditView: View {
             }
         }
         #endif
+        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
     }
 
     private func seedFromActiveTunnel() {

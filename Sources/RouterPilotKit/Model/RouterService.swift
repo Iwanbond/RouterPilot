@@ -257,6 +257,26 @@ public final class RouterService {
     /// A user change waiting for «Применить» (#9). Nothing is sent before the answer.
     var applyRequest: ApplyRequest?
     @ObservationIgnored private var applyAnswer: CheckedContinuation<Bool, Never>?
+    /// Active sheet scopes hosting `.commandStatusAlerts`; root owns alerts when empty.
+    private(set) var alertScopes: [UUID] = []
+    /// Last time an alert closed or an alert-hosting sheet disappeared.
+    var lastAlertTransitionAt: Date?
+
+    func pushAlertScope(_ id: UUID) {
+        if !alertScopes.contains(id) {
+            alertScopes.append(id)
+        }
+    }
+
+    func popAlertScope(_ id: UUID) {
+        guard alertScopes.contains(id) else { return }
+        alertScopes.removeAll { $0 == id }
+        lastAlertTransitionAt = Date()
+    }
+
+    func isAlertScopeActive(_ scopeID: UUID?) -> Bool {
+        alertScopes.last == scopeID
+    }
 
     /// How long the router waits for "keep" before restoring the old settings.
     nonisolated static let confirmSeconds = 90

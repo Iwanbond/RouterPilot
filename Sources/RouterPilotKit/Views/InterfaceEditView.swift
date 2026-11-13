@@ -429,6 +429,7 @@ public struct InterfaceEditView: View {
             if case .connected = newValue { return }
             closeEditor()
         }
+        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
     }
 
     private func closeEditor() {

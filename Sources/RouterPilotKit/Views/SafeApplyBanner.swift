@@ -125,12 +125,107 @@ struct CommandDialog: Equatable {
     /// Two different alerts must not be swapped in one update: UIKit drops a
     /// presentation that starts while the previous alert is still closing,
     /// which is how the progress alert got stuck and the confirm never showed.
-    static let switchGap: Duration = .milliseconds(450)
+    static let switchGap: Duration = .milliseconds(550)
+    static let switchGapInterval: TimeInterval = 0.55
+    static let minimumPresentDuration: TimeInterval = 0.35
 }
 
-private enum PresentedAlertKind: Equatable {
+enum PresentedAlertKind: Equatable {
     case command(CommandDialogKind)
     case failureReport(UUID)
+
+    /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
+    var retriesIfDropped: Bool {
+        switch self {
+        case .command(.ask), .command(.confirm), .command(.progress), .failureReport:
+            return true
+        case .command(.routerWillRevert), .command(.success), .command(.error):
+            return false
+        }
+    }
+}
+
+/// Pure transition scheduler for `CommandStatusAlerts`.
+/// Records closure timestamps across both direct switches and `nil` gaps,
+/// enforces `CommandDialog.switchGap`, and detects dropped UIKit presentations.
+struct CommandAlertCoordinator: Equatable {
+    enum ScheduleDecision: Equatable {
+        case noop
+        case cleared(recordedCloseAt: Date?)
+        case showNow
+        case wait(Duration)
+    }
+
+    var shown: PresentedAlertKind?
+    var openedAt: Date?
+    var closedAt: Date?
+
+    mutating func reset() {
+        shown = nil
+        openedAt = nil
+        closedAt = nil
+    }
+
+    mutating func sync(
+        to desired: PresentedAlertKind?,
+        now: Date = Date(),
+        externalClosedAt: Date? = nil
+    ) -> ScheduleDecision {
+        guard let kind = desired else {
+            let didClose = shown != nil
+            if didClose {
+                closedAt = now
+            }
+            shown = nil
+            openedAt = nil
+            return .cleared(recordedCloseAt: didClose ? now : nil)
+        }
+        if shown == kind {
+            return .noop
+        }
+        let closingNow = shown != nil
+        if closingNow {
+            closedAt = now
+        }
+        let latestClosedAt = [closedAt, externalClosedAt].compactMap { $0 }.max()
+        let gap = CommandDialog.switchGapInterval
+        var waitSeconds = closingNow ? gap : 0
+        if let latestClosedAt {
+            let elapsed = now.timeIntervalSince(latestClosedAt)
+            if elapsed < gap {
+                waitSeconds = max(waitSeconds, gap - elapsed)
+            }
+        }
+        if closingNow, let openedAt {
+            // A short-lived alert may still be mid-present when dismissed; wait for
+            // both the presentation and dismissal animations to settle.
+            let sinceOpen = now.timeIntervalSince(openedAt)
+            if sinceOpen < CommandDialog.minimumPresentDuration {
+                waitSeconds = max(waitSeconds, (CommandDialog.minimumPresentDuration - sinceOpen) + gap)
+            }
+        }
+        shown = nil
+        openedAt = nil
+        if waitSeconds <= 0.005 {
+            shown = kind
+            openedAt = now
+            return .showNow
+        }
+        return .wait(.milliseconds(Int((waitSeconds * 1000).rounded(.up))))
+    }
+
+    mutating func completeWait(for kind: PresentedAlertKind, now: Date = Date()) {
+        shown = kind
+        openedAt = now
+    }
+
+    mutating func systemDismissed(stillDesired: PresentedAlertKind?, now: Date = Date()) -> (closedKind: PresentedAlertKind?, shouldRetry: Bool) {
+        guard let kind = shown else { return (nil, false) }
+        shown = nil
+        openedAt = nil
+        closedAt = now
+        return (kind, stillDesired == kind && kind.retriesIfDropped)
+    }
 }
 
 private enum PresentedAlert {
@@ -157,15 +252,24 @@ private enum PresentedAlert {
 /// one opens after `CommandDialog.switchGap` so UIKit never drops the second alert.
 private struct CommandStatusAlerts: ViewModifier {
     @Environment(RouterService.self) private var service
-    /// Kind on screen now; nil while nothing is shown or between two stages.
-    @State private var shown: PresentedAlertKind?
-    @State private var closedAt: Date?
+    let inSheet: Bool
+    let deferConfirm: Bool
+    @State private var scopeID = UUID()
+    @State private var coordinator = CommandAlertCoordinator()
     @State private var switchTask: Task<Void, Never>?
     @State private var failureReport: DiagnosticReport?
     @State private var showFailureReportSheet = false
 
+    private var activeScopeID: UUID? {
+        inSheet ? scopeID : nil
+    }
+
     private var desiredAlert: PresentedAlert? {
+        guard service.isAlertScopeActive(activeScopeID) else { return nil }
         if let dialog = service.commandDialog() {
+            if deferConfirm && dialog.kind == .confirm {
+                return nil
+            }
             return .command(dialog)
         }
         if let failure = service.pendingActionFailure {
@@ -176,17 +280,22 @@ private struct CommandStatusAlerts: ViewModifier {
 
     func body(content: Content) -> some View {
         let desired = desiredAlert
-        let visible = desired.flatMap { $0.kind == shown ? $0 : nil }
+        let visible = desired.flatMap { $0.kind == coordinator.shown ? $0 : nil }
         content
             .alert(
                 visible?.title ?? "",
                 isPresented: Binding(
                     get: { visible != nil },
                     set: { isShown in
-                        guard !isShown, let kind = shown else { return }
-                        shown = nil
-                        closedAt = Date()
+                        guard !isShown else { return }
+                        let now = Date()
+                        let outcome = coordinator.systemDismissed(stillDesired: desiredAlert?.kind, now: now)
+                        guard let kind = outcome.closedKind else { return }
+                        service.lastAlertTransitionAt = now
                         closed(kind)
+                        if outcome.shouldRetry {
+                            show(desiredAlert?.kind)
+                        }
                     }
                 ),
                 presenting: visible
@@ -202,6 +311,19 @@ private struct CommandStatusAlerts: ViewModifier {
             }
             .onChange(of: desired?.kind, initial: true) { _, kind in
                 show(kind)
+            }
+            .onAppear {
+                if inSheet {
+                    service.pushAlertScope(scopeID)
+                }
+            }
+            .onDisappear {
+                switchTask?.cancel()
+                switchTask = nil
+                coordinator.reset()
+                if inSheet {
+                    service.popAlertScope(scopeID)
+                }
             }
     }
 
@@ -280,23 +402,22 @@ private struct CommandStatusAlerts: ViewModifier {
     private func show(_ kind: PresentedAlertKind?) {
         switchTask?.cancel()
         switchTask = nil
-        guard let kind else {
-            shown = nil
-            return
+        let now = Date()
+        let previousClosedAt = coordinator.closedAt
+        let decision = coordinator.sync(to: kind, now: now, externalClosedAt: service.lastAlertTransitionAt)
+        if let closedAt = coordinator.closedAt, closedAt != previousClosedAt {
+            service.lastAlertTransitionAt = closedAt
         }
-        if shown == kind { return }
-        let closingNow = shown != nil
-        let recentlyClosed = closedAt.map { Date().timeIntervalSince($0) < 0.45 } ?? false
-        if !closingNow && !recentlyClosed {
-            shown = kind
+        switch decision {
+        case .noop, .cleared, .showNow:
             return
-        }
-        if closingNow { closedAt = Date() }
-        shown = nil
-        switchTask = Task { @MainActor in
-            try? await Task.sleep(for: CommandDialog.switchGap)
-            guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
-            shown = kind
+        case .wait(let delay):
+            guard let kind else { return }
+            switchTask = Task { @MainActor in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
+                coordinator.completeWait(for: kind)
+            }
         }
     }
 
@@ -338,8 +459,9 @@ private struct CommandStatusAlerts: ViewModifier {
 
 extension View {
     /// The system alert for a user command: ask, progress, Safe Apply, result.
-    /// Attached at the window root so a dropped session does not take the dialog with it.
-    func commandStatusAlerts() -> some View {
-        modifier(CommandStatusAlerts())
+    /// Attached at the window root so a dropped session does not take the dialog with it,
+    /// and on modal edit sheets so UIKit never dismisses an open sheet behind an alert.
+    func commandStatusAlerts(inSheet: Bool = false, deferConfirm: Bool = false) -> some View {
+        modifier(CommandStatusAlerts(inSheet: inSheet, deferConfirm: deferConfirm))
     }
 }
