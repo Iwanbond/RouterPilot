@@ -5008,8 +5008,8 @@ iface-set)
 
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
-	# The app's apply runs the per-port state rewrite next, then reloads.
-	# Skipping here keeps that rewrite from waiting on netifd.
+	# The app reloads in the background and rewrites one port only when the file differs.
+	# Skipping here keeps the apply from waiting on netifd.
 	if [ "$PILOT_SKIP_RELOAD" != 1 ]; then
 		# Committed UCI that did not reload is not a successful apply.
 		/etc/init.d/network reload >/dev/null 2>&1 || { echo "network reload failed" >&2; exit 1; }

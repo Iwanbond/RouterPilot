@@ -220,6 +220,13 @@ public final class RouterService {
     var busyText = ""
     /// The editor shows this when the state file did not match the port.
     var interfaceLiveCorrection: InterfaceLiveCorrection?
+    /// Live confirmation of one port edit. «Готово» only after the live port matches.
+    var interfaceApplyWatch: InterfaceApplyWatch?
+    /// How long «Выполняю…» stays up for a port edit. Production is 4 seconds, inside 3–5.
+    @ObservationIgnored var interfaceApplyProgressHold: TimeInterval = 4
+    static let interfaceWaitError = "Не удалось дождаться интерфейса"
+    private var interfaceWatchTask: Task<Void, Never>?
+    private var interfaceWatchGeneration = 0
     var commandStage: CommandExecutionStage = .idle
     var lastError: String?
     var lastSuccess: String?
@@ -333,6 +340,7 @@ public final class RouterService {
         splitTask?.cancel(); splitTask = nil
         pendingTask?.cancel(); pendingTask = nil
         successTask?.cancel(); successTask = nil
+        stopInterfaceApplyWatch()
         pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
         pendingActionFailure = nil
         answerApply(false)
@@ -2555,12 +2563,12 @@ public final class RouterService {
     /// `confirmSeconds` to keep it; silence or a lost connection restores the
     /// old settings.
     @discardableResult
-    private func guarded(_ configs: [String], _ title: String, _ text: String, _ work: () async throws -> Void) async -> Bool {
+    private func guarded(_ configs: [String], _ title: String, _ text: String, celebrate: Bool = true, showVerify: Bool = true, _ work: () async throws -> Void) async -> Bool {
         let generation = sessionID
         let wasPending = pendingConfirm != nil
         var armed = false
         var dropped = false
-        let ok = await busy(title, text) {
+        let ok = await busy(title, text, celebrate: celebrate) {
             _ = try await ssh.helper(["safe-arm", String(Self.confirmSeconds)] + configs, stdin: Data((title + "\n").utf8))
             armed = true
             do {
@@ -2572,7 +2580,9 @@ public final class RouterService {
         }
         guard generation == sessionID else { return false }
         if ok {
-            setCommandStage(.verifying(description: "Проверяю настройки роутера…"))
+            if showVerify {
+                setCommandStage(.verifying(description: "Проверяю настройки роутера…"))
+            }
             await syncPending(attempts: dropped ? 10 : 1)
             if case .verifying = commandStage {
                 setCommandStage(.idle)
@@ -2617,7 +2627,10 @@ public final class RouterService {
             return
         }
         guard connection == .connected else { return }
-        let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…") {
+        // A port edit is not «Готово» until the live port matches. Keeping the
+        // change early must not show success ahead of that.
+        let portStillWaiting = interfaceApplyWatch?.mark == .spinning
+        let ok = await busy("Изменения оставлены: \(p.titles.joined(separator: "; "))", "Подтверждаю изменения…", celebrate: !portStillWaiting) {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
                 throw SSHError.failed("Не успели: роутер уже вернул прежние настройки.")
@@ -2641,6 +2654,7 @@ public final class RouterService {
             // Stale window action: ID does not match active pending change.
             return
         }
+        stopInterfaceApplyWatch()
         _ = await busy("Возвращены прежние настройки: \(p.titles.joined(separator: "; "))", "Возвращаю как было…") {
             _ = try await ssh.helper("safe-rollback")
         }
@@ -2658,6 +2672,7 @@ public final class RouterService {
         pendingTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(max(p.deadline.timeIntervalSinceNow, 0) + 3))
             guard !Task.isCancelled, let self, self.pendingConfirm?.id == p.id else { return }
+            self.stopInterfaceApplyWatch(markFailure: Self.interfaceWaitError)
             self.pendingConfirm = nil
             self.note(.info, "Роутер вернул прежние настройки", p.titles.joined(separator: "; ") + " — изменения не подтвердили вовремя")
             await self.reloadAfterRollback()
@@ -2757,6 +2772,22 @@ public final class RouterService {
         return ok
     }
 
+    /// The port that carries this SSH session cannot be edited. Apply does not send.
+    func interfaceCarriesSession(_ port: String) -> Bool {
+        status?.interfaces.first { $0.name == port }?.protection.isActiveSession == true
+    }
+
+    func interfaceApplyMark(for port: String) -> InterfaceApplyMark? {
+        guard interfaceApplyWatch?.port == port else { return nil }
+        return interfaceApplyWatch?.mark
+    }
+
+    /// While the spinner is up, that port cannot be opened again.
+    func interfaceEditIsLocked(_ port: String) -> Bool {
+        if case .spinning = interfaceApplyMark(for: port) { return true }
+        return false
+    }
+
     @discardableResult
     public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
         let router = host
@@ -2765,10 +2796,15 @@ public final class RouterService {
             commandStage = .error(description: lastError ?? "")
             return false
         }
+        if interfaceCarriesSession(name) {
+            return false
+        }
         interfaceLiveCorrection = nil
-        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…") {
+        stopInterfaceApplyWatch()
+        let started = Date()
+        let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…", celebrate: false, showVerify: false) {
             do {
-                try await self.sendInterfaceEditAndRewrite(router: router, port: name, params: params)
+                try await self.sendInterfaceEdit(router: router, port: name, params: params)
             } catch {
                 if error is CancellationError || SSHClient.isTransient(error.localizedDescription) {
                     if self.connection == .connected {
@@ -2778,33 +2814,30 @@ public final class RouterService {
                 }
                 throw error
             }
-            // One comparison while the progress dialog is still up. No polling.
-            switch await self.compareInterfaceFile(router: router, port: name) {
-            case .matched(let row):
-                self.adoptLiveInterface(row)
-            case .wrong(let live):
-                self.adoptLiveInterface(live)
-                self.interfaceLiveCorrection = InterfaceLiveCorrection(port: name, seed: InterfaceEditorSeed(live: live))
-                self.scheduleInterfaceRewriteOnce(router: router, port: name, row: live)
-            case .dropped:
-                if self.connection == .connected {
-                    self.connection = .failed("Нет связи с роутером")
-                }
-                throw SSHError.failed("Связь с роутером прервана")
-            case .failed(let message):
-                throw SSHError.failed(message)
-            case .unknown, .unconfirmed:
-                break
-            }
+            // «Выполняю…» stays up for a few seconds. The reload is not part of this wait.
+            await self.holdInterfaceProgress(since: started)
         }
-        if connection != .connected {
-            releaseInterfaceProgress()
+        guard ok, connection == .connected else {
+            if connection != .connected {
+                releaseInterfaceProgress()
+            }
             return false
         }
-        if let pw = params["password"], !pw.isEmpty, ok {
+        if let pw = params["password"], !pw.isEmpty {
             saveInterfacePassword(pw, interface: name)
         }
-        return ok
+        let deadline = pendingConfirm?.deadline ?? Date().addingTimeInterval(TimeInterval(Self.confirmSeconds))
+        interfaceWatchGeneration += 1
+        let generation = interfaceWatchGeneration
+        interfaceApplyWatch = InterfaceApplyWatch(port: name, mark: .spinning, deadline: deadline)
+        let settled = await pollInterfaceApply(router: router, port: name, sent: params, generation: generation)
+        if !settled, interfaceApplyWatch?.mark == .spinning, interfaceWatchGeneration == generation {
+            let sent = params
+            interfaceWatchTask = Task { [weak self] in
+                await self?.watchInterfaceApply(router: router, port: name, sent: sent, generation: generation)
+            }
+        }
+        return true
     }
 
     /// Live UCI for one port. Does not rewrite the state file.
@@ -2828,18 +2861,18 @@ public final class RouterService {
         !router.isEmpty && router.range(of: #"^\S+$"#, options: .regularExpression) != nil
     }
 
-    /// Edit and the one-port rewrite in a single SSH command, then reload.
-    /// A failed reload is a failed apply so Safe Apply can roll the commit back.
-    private func sendInterfaceEditAndRewrite(router: String, port: String, params: [String: String]) async throws {
+    /// Commit the port edit and start the reload without waiting for it.
+    /// The progress dialog must not sit on netifd. A dropped session fails the send.
+    private func sendInterfaceEdit(router: String, port: String, params: [String: String]) async throws {
         guard router == host, InterfaceStateRow.isOnePort(port) else {
             throw SSHError.failed("Не тот роутер")
         }
         let stdinText = params.keys.sorted().map { "\($0)=\(params[$0] ?? "")" }.joined(separator: "\n") + "\n"
         let result = try await ssh.run(
-            interfaceApplyScript(router: router, port: port),
+            interfaceApplyScript(port: port),
             stdin: Data(stdinText.utf8),
             retry: false,
-            timeout: 60,
+            timeout: 20,
             lane: "main"
         )
         guard result.ok else {
@@ -2848,33 +2881,25 @@ public final class RouterService {
         }
     }
 
-    private func interfaceApplyScript(router: String, port: String) -> String {
+    private func interfaceApplyScript(port: String) -> String {
         let helper = SSHClient.helperCommand
-        let qRouter = SSHClient.quote(router)
         let qPort = SSHClient.quote(port)
         return """
         PILOT_SKIP_RELOAD=1 \(helper) iface-set \(qPort) || exit $?
-        \(helper) iface-state \(qRouter) \(qPort) || exit $?
-        # UCI is committed. Reload must succeed or this apply fails and Safe Apply rolls it back.
-        # Detach so a dropped SSH session does not kill the reload, then wait for its status.
-        _mark=/tmp/pilot-iface-reload.$$
-        rm -f "$_mark"
-        _body="if /etc/init.d/network reload >/dev/null 2>&1 && fw4 reload >/dev/null 2>&1; then echo 0 > $_mark; else echo 1 > $_mark; fi"
+        # Reload after this command returns. The progress dialog does not wait for it.
         if command -v start-stop-daemon >/dev/null 2>&1; then
-          start-stop-daemon -S -b -x /bin/sh -- -c "$_body" </dev/null >/dev/null 2>&1 || exit $?
-          _i=0
-          while [ ! -f "$_mark" ]; do
-            _i=$((_i + 1))
-            [ "$_i" -ge 45 ] && exit 1
-            sleep 1
-          done
+          start-stop-daemon -S -b -x /bin/sh -- -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1
         else
-          /bin/sh -c "$_body" || exit $?
+          /bin/sh -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1 &
         fi
-        [ "$(cat "$_mark" 2>/dev/null)" = 0 ] || exit 1
-        rm -f "$_mark"
         exit 0
         """
+    }
+
+    private func holdInterfaceProgress(since start: Date) async {
+        let left = interfaceApplyProgressHold - Date().timeIntervalSince(start)
+        guard left > 0 else { return }
+        try? await Task.sleep(for: .seconds(left))
     }
 
     /// One read of the shared file and this port's live state.
@@ -2906,19 +2931,103 @@ public final class RouterService {
         return .unknown
     }
 
-    /// One background rewrite of this port, using the live row. Other ports stay on the router.
-    private func scheduleInterfaceRewriteOnce(router: String, port: String, row: InterfaceStateRow) {
+    /// One rewrite of this port. Other ports stay on the router. Not called when the file already matches.
+    private func rewriteInterfacePort(router: String, port: String, row: InterfaceStateRow) async {
         guard router == host, row.name == port, InterfaceStateRow.isOnePort(port), Self.isRouterName(router) else { return }
-        let body = row.stdinBody()
-        Task { @MainActor in
-            guard router == self.host, self.connection == .connected else { return }
-            _ = try? await self.ssh.helper(
-                ["iface-state", router, port],
-                stdin: Data(body.utf8),
-                timeout: 10,
-                lane: "iface",
-                retry: false
-            )
+        guard connection == .connected else { return }
+        _ = try? await ssh.helper(
+            ["iface-state", router, port],
+            stdin: Data(row.stdinBody().utf8),
+            timeout: 10,
+            lane: "iface",
+            retry: false
+        )
+    }
+
+    /// Clears a port watch. A failure string is kept when the spinner is still up;
+    /// a ready mark is cleared when Safe Apply has rolled the change back.
+    private func stopInterfaceApplyWatch(markFailure: String? = nil) {
+        interfaceWatchGeneration += 1
+        interfaceWatchTask?.cancel()
+        interfaceWatchTask = nil
+        switch interfaceApplyWatch?.mark {
+        case .spinning where markFailure != nil:
+            interfaceApplyWatch?.mark = .failed(markFailure ?? Self.interfaceWaitError)
+        case .ready where markFailure != nil:
+            interfaceApplyWatch = nil
+        case _ where markFailure == nil:
+            interfaceApplyWatch = nil
+        default:
+            break
+        }
+    }
+
+    /// One read. True when the spinner has become «Готово» or an error.
+    private func pollInterfaceApply(router: String, port: String, sent: [String: String], generation: Int) async -> Bool {
+        guard interfaceWatchGeneration == generation, interfaceApplyWatch?.port == port else { return true }
+        if connection != .connected || host != router {
+            if case .spinning = interfaceApplyWatch?.mark {
+                interfaceApplyWatch?.mark = .failed("Нет связи с роутером")
+            }
+            return true
+        }
+        if Date() >= (interfaceApplyWatch?.deadline ?? .distantPast) {
+            if case .spinning = interfaceApplyWatch?.mark {
+                interfaceApplyWatch?.mark = .failed(Self.interfaceWaitError)
+            }
+            return true
+        }
+        switch await compareInterfaceFile(router: router, port: port) {
+        case .matched(let row):
+            guard interfaceWatchGeneration == generation else { return true }
+            if row.matchesSent(sent) {
+                adoptLiveInterface(row)
+                interfaceApplyWatch?.mark = .ready
+                return true
+            }
+        case .wrong(let live):
+            guard interfaceWatchGeneration == generation else { return true }
+            // Rewrite this port only once the live row is the one we sent, and only
+            // because the file does not already match it.
+            if live.matchesSent(sent) {
+                if interfaceApplyWatch?.didRewrite != true {
+                    interfaceApplyWatch?.didRewrite = true
+                    await rewriteInterfacePort(router: router, port: port, row: live)
+                    guard interfaceWatchGeneration == generation, connection == .connected else {
+                        if connection != .connected, case .spinning = interfaceApplyWatch?.mark {
+                            interfaceApplyWatch?.mark = .failed("Нет связи с роутером")
+                        }
+                        return true
+                    }
+                }
+                adoptLiveInterface(live)
+                interfaceApplyWatch?.mark = .ready
+                return true
+            }
+        case .dropped:
+            if connection == .connected {
+                connection = .failed("Нет связи с роутером")
+            }
+            if case .spinning = interfaceApplyWatch?.mark {
+                interfaceApplyWatch?.mark = .failed("Нет связи с роутером")
+            }
+            return true
+        case .failed, .unknown, .unconfirmed:
+            break
+        }
+        return interfaceApplyWatch?.mark != .spinning
+    }
+
+    private func watchInterfaceApply(router: String, port: String, sent: [String: String], generation: Int) async {
+        while !Task.isCancelled, interfaceWatchGeneration == generation, interfaceApplyWatch?.mark == .spinning {
+            let deadline = interfaceApplyWatch?.deadline ?? Date()
+            let pause = min(2, max(0, deadline.timeIntervalSinceNow))
+            if pause > 0 {
+                try? await Task.sleep(for: .seconds(pause))
+            }
+            if Task.isCancelled || interfaceWatchGeneration != generation { return }
+            if await pollInterfaceApply(router: router, port: port, sent: sent, generation: generation) { return }
+            if pause == 0 { return }
         }
     }
 

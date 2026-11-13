@@ -24,6 +24,16 @@ struct InterfaceStateRow: Equatable, Sendable {
         }
     }
 
+    /// The live port matches the fields that were sent. A password is not in the live row.
+    func matchesSent(_ sent: [String: String]) -> Bool {
+        for (key, value) in sent {
+            if key == "password" { continue }
+            guard Self.comparedKeys.contains(key) else { continue }
+            if Self.canon(key, fields[key]) != Self.canon(key, value) { return false }
+        }
+        return true
+    }
+
     static func canon(_ key: String, _ value: String?) -> String {
         let raw = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         switch key {
@@ -106,6 +116,22 @@ enum InterfaceStateFile {
         guard rows.count == 1 else { return nil }
         return rows[0]
     }
+}
+
+/// What the interface list shows for a port edit after «Выполняю…» closes.
+enum InterfaceApplyMark: Equatable, Sendable {
+    /// Waiting until the live port matches what was sent.
+    case spinning
+    /// Live port matched. This is the only success mark.
+    case ready
+    case failed(String)
+}
+
+struct InterfaceApplyWatch: Equatable, Sendable {
+    var port: String
+    var mark: InterfaceApplyMark
+    var deadline: Date
+    var didRewrite = false
 }
 
 struct InterfaceLiveCorrection: Equatable, Sendable {

@@ -62,10 +62,13 @@ final class InterfaceStateFileTests: XCTestCase {
     }
 
     @MainActor
-    func testApplySendsEditAndOnePortRewriteTogether() async {
+    func testApplySendsEditAndSkipsRewriteWhenTheFileAlreadyMatches() async {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        XCTAssertGreaterThanOrEqual(RouterService().interfaceApplyProgressHold, 3)
+        XCTAssertLessThanOrEqual(RouterService().interfaceApplyProgressHold, 5)
         var commands: [(String, String)] = []
         service.commandRunner = { _, command, stdin in
             let text = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -87,17 +90,22 @@ final class InterfaceStateFileTests: XCTestCase {
 
         let ok = await service.ifaceSet("lan", params: ["proto": "static", "password": "secret"])
         XCTAssertTrue(ok)
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .ready)
+        XCTAssertNil(service.lastSuccess, "«Готово» is the port mark, not a dialog before the live port matches")
+        XCTAssertNotEqual(service.commandDialog()?.kind, .success)
         let apply = commands.first { $0.0.contains("iface-set") }
         XCTAssertTrue(apply?.0.contains("iface-set lan") == true)
-        XCTAssertTrue(apply?.0.contains("iface-state 192.168.1.1 lan") == true)
+        XCTAssertFalse(apply?.0.contains("iface-state") == true, "The apply command does not rewrite before comparing")
         XCTAssertTrue(apply?.0.contains("PILOT_SKIP_RELOAD=1") == true)
+        XCTAssertFalse(apply?.0.contains("while ") == true, "The progress dialog does not wait on network reload")
+        XCTAssertFalse(apply?.0.contains("sleep ") == true)
         XCTAssertFalse(apply?.0.contains("|| true") == true)
         XCTAssertFalse(apply?.0.contains("wan") == true)
         XCTAssertTrue(apply?.1.contains("proto=static") == true)
         XCTAssertTrue(apply?.1.contains("password=secret") == true)
         XCTAssertFalse(apply?.0.contains("secret") == true)
-        let extraRewrite = commands.filter { $0.0.contains("iface-state") && !$0.0.contains("iface-set") && $0.0.contains("192.168.1.1") }
-        XCTAssertTrue(extraRewrite.isEmpty, "A matching file is not rewritten again")
+        let rewrite = commands.filter { $0.0.contains("iface-state") && $0.0.contains("192.168.1.1") }
+        XCTAssertTrue(rewrite.isEmpty, "A matching file is not rewritten")
     }
 
     @MainActor
@@ -105,6 +113,7 @@ final class InterfaceStateFileTests: XCTestCase {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
         var status = RouterStatus()
         let wan = NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan")
         var staleWAN = wan
@@ -143,8 +152,10 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertTrue(ok)
         XCTAssertFalse(service.isBusy)
         XCTAssertNotEqual(service.commandDialog()?.kind, .progress)
-        XCTAssertEqual(service.interfaceLiveCorrection?.port, "lan")
-        XCTAssertEqual(service.interfaceLiveCorrection?.seed.proto, "static")
+        XCTAssertNotEqual(service.commandDialog()?.kind, .success)
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .ready)
+        XCTAssertFalse(service.interfaceEditIsLocked("lan"))
         XCTAssertEqual(service.status?.interfaces.first { $0.name == "lan" }?.proto, "static")
         let keptWAN = service.status?.interfaces.first { $0.name == "wan" }
         XCTAssertEqual(keptWAN?.proto, "dhcp")
@@ -172,6 +183,7 @@ final class InterfaceStateFileTests: XCTestCase {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
         var status = RouterStatus()
         status.interfaces = [
             NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan"),
@@ -195,8 +207,123 @@ final class InterfaceStateFileTests: XCTestCase {
             XCTFail("A dropped apply must leave the session")
         }
         XCTAssertNil(service.interfaceLiveCorrection)
+        XCTAssertNil(service.interfaceApplyMark(for: "lan"), "A dropped session is not a spinner and not «Готово»")
+        XCTAssertNotEqual(service.commandDialog()?.kind, .success)
+        XCTAssertNil(service.lastSuccess)
         XCTAssertFalse(commands.contains { $0.contains("iface-state 192.168.1.1") && !$0.contains("iface-set") })
         XCTAssertEqual(service.status?.interfaces.map(\.name), ["wan", "lan"])
         XCTAssertEqual(service.status?.interfaces.first { $0.name == "wan" }?.proto, "dhcp")
+    }
+
+    func testSentFieldsMatchIgnoringPassword() {
+        let live = InterfaceStateFile.parseLine(line("lan", 9, "pppoe", zone: "wan"))!
+        XCTAssertTrue(live.matchesSent(["proto": "pppoe", "password": "secret"]))
+        XCTAssertFalse(live.matchesSent(["proto": "static"]))
+        XCTAssertFalse(InterfaceEditView.sessionCarryMessage.contains("VPN"))
+    }
+
+    @MainActor
+    func testSessionPortIsNotSent() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var status = RouterStatus()
+        status.interfaces = [
+            NetworkInterfaceInfo(
+                name: "lan",
+                isUp: true,
+                proto: "static",
+                zone: "lan",
+                protection: InterfaceProtection(isActiveSession: true, canDown: false, canDelete: false)
+            )
+        ]
+        service.status = status
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let ok = await service.ifaceSet("lan", params: ["proto": "dhcp"])
+        XCTAssertFalse(ok)
+        XCTAssertTrue(service.interfaceCarriesSession("lan"))
+        XCTAssertTrue(commands.isEmpty, "Apply does not send for the SSH session port")
+        XCTAssertNil(service.interfaceApplyMark(for: "lan"))
+        XCTAssertNil(service.pendingConfirm)
+    }
+
+    @MainActor
+    func testSpinnerStaysUntilLiveMatchesThenBlocksReopen() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        final class Gate: @unchecked Sendable {
+            var proto = "dhcp"
+        }
+        let gate = Gate()
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=30\ntitle=Настройка интерфейса lan\n", err: "")
+            }
+            let row = self.line("lan", 1, gate.proto, zone: "lan") + "\n"
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("192.168.1.1")) {
+                return SSHResult(code: 0, out: row, err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let task = Task { @MainActor in
+            await service.ifaceSet("lan", params: ["proto": "static"])
+        }
+        for _ in 0..<50 where service.interfaceApplyMark(for: "lan") != .spinning {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .spinning)
+        XCTAssertTrue(service.interfaceEditIsLocked("lan"))
+        XCTAssertFalse(service.isBusy, "«Выполняю…» has closed")
+        XCTAssertNotEqual(service.commandDialog()?.kind, .success)
+        XCTAssertNil(service.lastSuccess)
+        gate.proto = "static"
+        let ok = await task.value
+        XCTAssertTrue(ok)
+        for _ in 0..<40 where service.interfaceApplyMark(for: "lan") != .ready {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .ready)
+        XCTAssertFalse(service.interfaceEditIsLocked("lan"))
+        XCTAssertNil(service.lastSuccess)
+    }
+
+    @MainActor
+    func testUnconfirmedPortBecomesTheWaitErrorInsideTheSafeApplyWindow() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=3\ntitle=Настройка интерфейса lan\n", err: "")
+            }
+            if command.contains("iface-live") || command.contains("iface-state") {
+                return SSHResult(code: 0, out: self.line("lan", 1, "dhcp", zone: "lan") + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let ok = await service.ifaceSet("lan", params: ["proto": "static"])
+        XCTAssertTrue(ok)
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .spinning)
+        XCTAssertTrue(service.interfaceEditIsLocked("lan"))
+        for _ in 0..<50 where service.interfaceApplyMark(for: "lan") != .failed(RouterService.interfaceWaitError) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(service.interfaceApplyMark(for: "lan"), .failed(RouterService.interfaceWaitError))
+        XCTAssertFalse(service.interfaceEditIsLocked("lan"))
+        XCTAssertNotEqual(service.commandDialog()?.kind, .success)
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertFalse(commands.contains { $0.contains("iface-state 192.168.1.1") }, "A live port that is not the sent one is not rewritten")
+        XCTAssertFalse(commands.contains { $0.contains("safe-rollback") }, "Rollback stays on the Safe Apply timer")
     }
 }

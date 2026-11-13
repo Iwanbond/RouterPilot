@@ -176,7 +176,22 @@ public struct InterfacesListView: View {
         let state = service.status?.interfaceState(for: iface) ?? iface.offlineState
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
-                if isRestarting {
+                if let mark = service.interfaceApplyMark(for: iface.name) {
+                    switch mark {
+                    case .spinning:
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Выполняю…")
+                    case .ready:
+                        Text("Готово")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.green)
+                    case .failed(let message):
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(.red)
+                            .accessibilityLabel(message)
+                    }
+                } else if isRestarting {
                     ProgressView()
                         .controlSize(.small)
                 } else if state == .notAnswering {
@@ -217,6 +232,11 @@ public struct InterfacesListView: View {
                     Text(state.title)
                         .font(.caption)
                         .foregroundStyle(stateColor(for: state))
+                    if case .failed(let message) = service.interfaceApplyMark(for: iface.name) {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
 
                 Spacer()
@@ -317,11 +337,13 @@ public struct InterfacesListView: View {
             HStack {
                 Spacer()
                 Button {
+                    guard !service.interfaceEditIsLocked(iface.name) else { return }
                     editingInterface = iface
                 } label: {
                     Label("Редактировать интерфейс", systemImage: "pencil")
                 }
                 .buttonStyle(.bordered)
+                .disabled(service.interfaceEditIsLocked(iface.name))
             }
             .padding(.top, 4)
         }
@@ -397,6 +419,7 @@ public struct InterfacesListView: View {
         } label: {
             Label("Редактировать интерфейс", systemImage: "pencil")
         }
+        .disabled(service.interfaceEditIsLocked(iface.name))
 
         if iface.kind == .vpn {
             Button {

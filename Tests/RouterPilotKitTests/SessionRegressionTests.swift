@@ -2636,6 +2636,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
         service.status = RouterStatus.parse("mode=auto\nstate=wan\n")
 
         let ifaceListJSON = """
@@ -2712,6 +2713,9 @@ final class SessionRegressionTests: XCTestCase {
             if command.contains("status") {
                 return SSHResult(code: 0, out: "mode=auto\nstate=wan\nwan_dev=eth0\n", err: "")
             }
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("iface-set")) {
+                return SSHResult(code: 0, out: "name=wan\tts=1\tproto=pppoe\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername=alice\n", err: "")
+            }
             return SSHResult(code: 0, out: "", err: "")
         }
 
@@ -2764,6 +2768,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
 
         var executedCommands: [(command: String, stdin: String)] = []
         service.commandRunner = { host, command, stdin in
@@ -2771,6 +2776,9 @@ final class SessionRegressionTests: XCTestCase {
             executedCommands.append((command, input))
             if command.contains("safe-status") {
                 return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            if command.contains("iface-live") || command.contains("iface-state") {
+                return SSHResult(code: 0, out: "name=wan\tts=1\tproto=dhcp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername=\n", err: "")
             }
             return SSHResult(code: 0, out: "[]", err: "")
         }

@@ -69,6 +69,8 @@ public struct InterfaceEditView: View {
     @State private var isSaving = false
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
+    /// Shown when this port carries the current SSH session. Apply does not send.
+    public static let sessionCarryMessage = "Этот интерфейс несёт текущую SSH-сессию. Изменить его нельзя."
     public var isSupportedProto: Bool { Self.supportedProtocols.contains(protoValue) }
 
     public var proto: String { protoValue }
@@ -220,10 +222,26 @@ public struct InterfaceEditView: View {
         interface.kind == .lan || zone.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "lan"
     }
 
+    /// The port that carries this SSH session. Apply does not send.
+    private var carriesSession: Bool {
+        interface.protection.isActiveSession || service.interfaceCarriesSession(interface.name)
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if carriesSession {
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.fill")
+                                .foregroundStyle(.orange)
+                            Text(Self.sessionCarryMessage)
+                                .font(.callout)
+                        }
+                        .padding(10)
+                        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
+
                     if let err = validationError {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -263,7 +281,7 @@ public struct InterfaceEditView: View {
                     Button("Применить") {
                         Task { await save() }
                     }
-                    .disabled(isSaving)
+                    .disabled(isSaving || carriesSession)
                 }
             }
         }
@@ -897,6 +915,9 @@ public struct InterfaceEditView: View {
     }
 
     public func save() async {
+        if carriesSession || service.interfaceEditIsLocked(interface.name) {
+            return
+        }
         if let err = validate() {
             validationError = err
             return

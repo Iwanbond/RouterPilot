@@ -15,7 +15,9 @@ final class CommandDialogFlowTests: XCTestCase {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
+        service.interfaceApplyProgressHold = 0
         let log = RouterLog()
+        let live = "name=wan\tts=1\tproto=dhcp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername=\n"
         service.commandRunner = { _, command, _ in
             let kind = await MainActor.run { service.commandDialog()?.kind }
             await MainActor.run {
@@ -27,6 +29,9 @@ final class CommandDialogFlowTests: XCTestCase {
             if command.contains("safe-status") {
                 let out = pendingAfterArm ? "armed=1\nremaining=90\ntitle=Настройка интерфейса wan\n" : "armed=0\n"
                 return SSHResult(code: 0, out: out, err: "")
+            }
+            if command.contains("iface-live") || command.contains("iface-state") {
+                return SSHResult(code: 0, out: live, err: "")
             }
             return SSHResult(code: 0, out: "[]", err: "")
         }
