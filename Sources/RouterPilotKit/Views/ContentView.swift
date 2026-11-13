@@ -42,18 +42,41 @@ enum Page: String, CaseIterable, Identifiable {
     func reload(_ service: RouterService) async {
         switch self {
         case .status: await service.refresh()
-        case .traffic: await service.loadUsage()
+        case .traffic:
+            await service.loadUsage()
+            await service.loadClientRates()
+            await service.refresh()
         case .interfaces: await service.refresh()
-        case .mode: await service.loadSettings(); await service.refresh()
-        case .tunnels: await service.loadKeys(); await service.refresh()
-        case .rules: await service.loadSplit()
-        case .dns: await service.loadDNS(); await service.loadAdblock()
-        case .devices: await service.loadSplit(); await service.loadLimits()
-        case .wifi: await service.loadSettings(); await service.loadAir()
-        case .system: await service.loadSettings()
-        case .lan: await service.loadSettings(); await service.loadLeases()
-        case .diagnostics, .connection: break
+        case .mode:
+            await service.loadSettings(force: true)
+            await service.refresh()
+        case .tunnels:
+            await service.loadKeys()
+            await service.refresh()
+        case .rules: await service.loadSplit(force: true)
+        case .dns:
+            await service.loadDNS()
+            await service.loadAdblock()
+            await service.refresh()
+        case .devices:
+            await service.loadSplit(force: true)
+            await service.loadLimits()
+        case .wifi:
+            await service.loadSettings(force: true)
+            await service.loadAir()
+        case .system: await service.loadSettings(force: true)
+        case .lan:
+            await service.loadSettings(force: true)
+            await service.loadLeases()
+        case .diagnostics:
+            await service.refresh()
+            await service.loadSettings(force: true)
         case .journal: await service.loadJournal()
+        case .connection:
+            await service.scan()
+            if service.connection == .connected {
+                await service.refresh()
+            }
         }
     }
 }
@@ -354,7 +377,7 @@ private struct PageRefresh: View {
     var body: some View {
         if page != .connection {
             Button {
-                Task { await page.reload(service) }
+                Task { await service.manualRefresh { await page.reload(service) } }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .medium))

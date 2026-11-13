@@ -41,6 +41,7 @@ struct MobileOverview: View {
                     .padding(.top, 60)
             }
         }
+        .screenRefreshable()
         .loadWhenConnected {
             if service.settings == nil { await service.loadSettings() }
         }

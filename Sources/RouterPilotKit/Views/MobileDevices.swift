@@ -204,6 +204,7 @@ struct DeviceListScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenRefreshable()
         .modifier(SearchIfAll(enabled: group == .all, text: $filter))
         .overlay {
             if service.devices.isEmpty {
@@ -323,6 +324,7 @@ struct WiFiNetworkScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenRefreshable()
         .loadWhenConnected {
             if service.settings == nil { await service.loadSettings() }
             await service.loadSplit()
@@ -365,6 +367,7 @@ struct DeviceScreen: View {
                 if !d.online { forgetSection(d) }
             }
             .listStyle(.insetGrouped)
+            .screenRefreshable()
             .contentMargins(.top, 0, for: .scrollContent)
             .listSectionSpacing(12)
             .disabled(service.isBusy)
@@ -404,8 +407,12 @@ struct DeviceScreen: View {
                 Text("Скорость, дневной лимит и расписание снова станут без ограничений. Доступ в интернет этим не включается — за него отвечает переключатель выше.")
             }
         } else {
-            ContentUnavailableView("Устройства нет в списке", systemImage: Page.devices.icon,
-                                   description: Text("Его забыли или роутер его больше не видит."))
+            ScrollView {
+                ContentUnavailableView("Устройства нет в списке", systemImage: Page.devices.icon,
+                                       description: Text("Его забыли или роутер его больше не видит."))
+                    .padding(.top, 40)
+            }
+            .screenRefreshable()
         }
     }
 

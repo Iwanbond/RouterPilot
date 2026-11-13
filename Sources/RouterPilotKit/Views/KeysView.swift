@@ -72,6 +72,7 @@ struct KeysView: View {
             }
             .pagePadding()
         }
+        .screenRefreshable()
         .task {
             if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }
         }

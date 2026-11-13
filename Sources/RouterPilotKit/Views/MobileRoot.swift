@@ -100,7 +100,7 @@ struct MobileRoot: View {
                             MobileOverview(open: open, select: { tab = $0 })
                                 .mobileScreen(MobileTab.overview.title, root: true) {
                                     await service.refresh()
-                                    await service.loadSettings()
+                                    await service.loadSettings(force: true)
                                 }
                         }
                     }
@@ -109,7 +109,7 @@ struct MobileRoot: View {
                         stack(.internet) {
                             InternetRootView(open: open)
                                 .mobileScreen(MobileTab.internet.title, root: true) {
-                                    await service.loadSettings()
+                                    await service.loadSettings(force: true)
                                     await service.refresh()
                                 }
                         }
@@ -119,8 +119,8 @@ struct MobileRoot: View {
                         stack(.network) {
                             NetworkHome()
                                 .mobileScreen("Сеть", root: true) {
-                                    await service.loadSettings()
-                                    await service.loadSplit()
+                                    await service.loadSettings(force: true)
+                                    await service.loadSplit(force: true)
                                 }
                         }
                     }
@@ -129,7 +129,7 @@ struct MobileRoot: View {
                         stack(.router) {
                             RouterHome()
                                 .mobileScreen(MobileTab.router.title, root: true) {
-                                    await service.loadSettings()
+                                    await service.loadSettings(force: true)
                                     await service.refresh()
                                 }
                         }
@@ -187,15 +187,19 @@ private struct MobileScreen: ViewModifier {
     @Environment(RouterService.self) private var service
     let title: String
     let root: Bool
-    let reload: () async -> Void
+    let reload: @Sendable @MainActor () async -> Void
 
     func body(content: Content) -> some View {
         content
+            .environment(\.screenRefresh) { @MainActor in
+                await service.manualRefresh {
+                    await reload()
+                }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .pageBackground()
             // Progressive soft blur under the status / nav bar as content scrolls.
             .scrollEdgeEffectStyle(.soft, for: .top)
-            .refreshable { await reload() }
             .navigationTitle(title)
             // `.large` leaves an empty toolbar row under the status bar and
             // draws the title beneath it. `.inlineLarge` is still the system
@@ -207,7 +211,7 @@ private struct MobileScreen: ViewModifier {
 
 extension View {
     fileprivate func mobileScreen(_ title: String, root: Bool = false,
-                                  reload: @escaping () async -> Void) -> some View {
+                                  reload: @escaping @Sendable @MainActor () async -> Void) -> some View {
         modifier(MobileScreen(title: title, root: root, reload: reload))
     }
 }
@@ -225,36 +229,40 @@ private struct MobileDestination: View {
         case .wifiBand(let id):
             WiFiNetworkScreen(id: id)
                 .mobileScreen(bandTitle(id)) {
-                    await service.loadSettings()
-                    await service.loadSplit()
+                    await service.loadSettings(force: true)
+                    await service.loadSplit(force: true)
                 }
         case .wifiSettings(let id):
             WiFiBandScreen(id: id)
                 .mobileScreen("Настройки \(bandTitle(id))") {
-                    await service.loadSettings()
+                    await service.loadSettings(force: true)
                     await service.loadAir()
                 }
         case .devices(let group):
             DeviceListScreen(group: group)
-                .mobileScreen(group.title) { await service.loadSplit() }
+                .mobileScreen(group.title) { await service.loadSplit(force: true) }
         case .device(let ip):
             DeviceScreen(ip: ip)
                 .mobileScreen(service.devices.first { $0.ip == ip }?.displayName ?? "Устройство") {
-                    await service.loadSplit()
+                    await service.loadSplit(force: true)
                     await service.loadLimits()
                 }
         case .password:
             SettingsCardScreen(icon: "key") { AdminCard(settings: $0) }
-                .mobileScreen("Пароль") { await service.loadSettings() }
+                .mobileScreen("Пароль") { await service.loadSettings(force: true) }
         case .leds:
             SettingsCardScreen(icon: "lightbulb") { LEDsCard(settings: $0) }
-                .mobileScreen("Индикаторы") { await service.loadSettings() }
+                .mobileScreen("Индикаторы") { await service.loadSettings(force: true) }
         case .rebootSchedule:
             SettingsCardScreen(icon: "clock.arrow.circlepath") { RebootScheduleCard(settings: $0) }
-                .mobileScreen("Перезагрузка по расписанию") { await service.loadSettings() }
+                .mobileScreen("Перезагрузка по расписанию") { await service.loadSettings(force: true) }
         case .backup:
             ScrollView { BackupCard().pagePadding() }
-                .mobileScreen("Резервная копия") {}
+                .screenRefreshable()
+                .mobileScreen("Резервная копия") {
+                    await service.loadSettings(force: true)
+                    await service.refresh()
+                }
         }
     }
 
@@ -297,6 +305,7 @@ private struct SettingsCardScreen<CardView: View>: View {
                 PagePlaceholder(icon: icon)
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }
 }
@@ -397,6 +406,7 @@ private struct NetworkHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenRefreshable()
         .loadWhenConnected {
             await service.loadSettings()
             await service.loadSplit()
@@ -475,6 +485,7 @@ private struct RouterHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }
 
@@ -503,6 +514,7 @@ private struct WiFiBandScreen: View {
                 PagePlaceholder(icon: "wifi")
             }
         }
+        .screenRefreshable()
     }
 }
 #endif

@@ -81,6 +81,7 @@ struct InternetRootView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .screenRefreshable()
         .loadWhenConnected {
             await service.loadSettings()
             if service.status == nil { await service.refresh() }

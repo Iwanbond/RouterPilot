@@ -5,6 +5,7 @@ import SwiftUI
 /// and navigates to ConnectView for the selected router.
 public struct RouterSelectionView: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.screenRefresh) private var screenRefresh
     @State private var manualHost = "192.168.1.1"
     @State private var pendingRemoval: String?
 
@@ -220,6 +221,13 @@ public struct RouterSelectionView: View {
             #endif
             .pagePadding()
             .frame(maxWidth: .infinity, alignment: .top)
+        }
+        .refreshable {
+            if let screenRefresh {
+                await screenRefresh()
+            } else {
+                await service.manualRefresh { await service.scan() }
+            }
         }
         .scrollContentBackground(.hidden)
         .pageBackground()

@@ -93,8 +93,12 @@ struct JournalView: View {
                 .padding(.horizontal, 20)
 
             if service.errorJournal.isEmpty {
-                ContentUnavailableView("Ошибок не зафиксировано", systemImage: "checkmark.shield", description: Text("Все операции роутера завершились успешно"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView {
+                    ContentUnavailableView("Ошибок не зафиксировано", systemImage: "checkmark.shield", description: Text("Все операции роутера завершились успешно"))
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 40)
+                }
+                .screenRefreshable()
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
@@ -148,6 +152,7 @@ struct JournalView: View {
                     }
                     .padding(.horizontal, 20).padding(.bottom, 20)
                 }
+                .screenRefreshable()
             }
         }
     }
@@ -181,6 +186,7 @@ struct JournalView: View {
                     }
                     .padding(.horizontal, 20).padding(.bottom, 20)
                 }
+                .screenRefreshable()
                 .onChange(of: lines.count) { _, n in
                     if n > 0 { proxy.scrollTo(n - 1, anchor: .bottom) }
                 }
@@ -235,6 +241,7 @@ struct JournalView: View {
                     }
                     .padding(.horizontal, 20).padding(.bottom, 20)
                 }
+                .screenRefreshable()
                 .onChange(of: service.activity.count) { _, _ in
                     if let last = service.activity.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }

@@ -106,7 +106,39 @@ struct PagePlaceholder: View {
     #endif
 }
 
+private struct ScreenRefreshKey: EnvironmentKey {
+    static let defaultValue: (@Sendable @MainActor () async -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var screenRefresh: (@Sendable @MainActor () async -> Void)? {
+        get { self[ScreenRefreshKey.self] }
+        set { self[ScreenRefreshKey.self] = newValue }
+    }
+}
+
+private struct ScrollRefreshableModifier: ViewModifier {
+    @Environment(\.screenRefresh) private var action
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let action {
+            content.refreshable {
+                await action()
+            }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
+    /// Attaches `.refreshable` directly to a scrollable container (`ScrollView` / `List`)
+    /// using the enclosing screen's `screenRefresh` action.
+    func screenRefreshable() -> some View {
+        modifier(ScrollRefreshableModifier())
+    }
+
     /// Runs `load` when the page appears connected, and once more the first
     /// time the connection comes up if it was down when the page opened.
     func loadWhenConnected(_ load: @escaping () async -> Void) -> some View {

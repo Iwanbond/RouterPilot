@@ -60,7 +60,8 @@ public final class SSHSessionPool: @unchecked Sendable {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
             let mapped = Self.map(error)
-            if !conn.channel.isActive || mapped.kind == .closed {
+            let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
+            if !conn.channel.isActive || kind == .closed || kind == .timeout {
                 forget(key)
                 conn.channel.close(promise: nil)
             }
@@ -322,35 +323,41 @@ final class Connection: @unchecked Sendable {
         }
 
         let loop = channel.eventLoop
+        let created = loop.makePromise(of: Channel.self)
         let done = loop.makePromise(of: SSHExecResult.self)
         let handler = self.handler
+        let seconds = max(Int64(timeout), 1)
+        let timer = loop.scheduleTask(in: .seconds(seconds)) {
+            created.fail(SSHTransportError.timeout)
+            done.fail(SSHTransportError.timeout)
+            created.futureResult.whenSuccess { $0.close(promise: nil) }
+        }
+        defer { timer.cancel() }
 
         let child: Channel
         do {
-            child = try await loop.flatSubmit {
-                guard self.channel.isActive else {
-                    let created = loop.makePromise(of: Channel.self)
-                    created.fail(SSHTransportError.closed)
-                    return created.futureResult
-                }
-                let created = loop.makePromise(of: Channel.self)
-                handler.createChannel(created, channelType: .session) { child, _ in
-                    child.eventLoop.makeCompletedFuture {
-                        try child.pipeline.syncOperations.addHandler(ExecHandler(done: done))
+            child = try await withTaskCancellationHandler {
+                try await loop.flatSubmit {
+                    guard self.channel.isActive else {
+                        created.fail(SSHTransportError.closed)
+                        return created.futureResult
                     }
-                }
-                return created.futureResult
-            }.get()
+                    handler.createChannel(created, channelType: .session) { child, _ in
+                        child.eventLoop.makeCompletedFuture {
+                            try child.pipeline.syncOperations.addHandler(ExecHandler(done: done))
+                        }
+                    }
+                    return created.futureResult
+                }.get()
+            } onCancel: {
+                created.fail(CancellationError())
+                done.fail(CancellationError())
+                created.futureResult.whenSuccess { $0.close(promise: nil) }
+            }
         } catch {
             done.fail(error)
             throw error
         }
-
-        let timer = loop.scheduleTask(in: .seconds(Int64(timeout))) {
-            done.fail(SSHTransportError.timeout)
-            child.close(promise: nil)
-        }
-        defer { timer.cancel() }
 
         do {
             try await child.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
@@ -363,7 +370,12 @@ final class Connection: @unchecked Sendable {
             done.fail(error)
             child.close(promise: nil)
         }
-        return try await done.futureResult.get()
+        return try await withTaskCancellationHandler {
+            try await done.futureResult.get()
+        } onCancel: {
+            done.fail(CancellationError())
+            child.close(promise: nil)
+        }
     }
 }
 

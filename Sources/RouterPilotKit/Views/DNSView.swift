@@ -14,6 +14,7 @@ struct DNSView: View {
             }
             .padding(compact ? 16 : 20)
         }
+        .screenRefreshable()
         .task(id: service.connection) {
             // Reload on every visit. A once-only load kept a list from earlier
             // in the same session and hid a server that was already on the router.

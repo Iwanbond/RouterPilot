@@ -33,6 +33,7 @@ struct StatusView: View {
                 .padding(40)
             }
         }
+        .screenRefreshable()
     }
 
     private func pathCard(_ s: RouterStatus) -> some View {

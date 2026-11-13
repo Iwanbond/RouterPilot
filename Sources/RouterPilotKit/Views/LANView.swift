@@ -20,6 +20,7 @@ struct LANView: View {
                 PagePlaceholder(icon: "network")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected {
             await service.loadSettings()
             await service.loadLeases()

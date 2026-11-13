@@ -22,6 +22,7 @@ struct WiFiView: View {
                 PagePlaceholder(icon: "wifi")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }
 }

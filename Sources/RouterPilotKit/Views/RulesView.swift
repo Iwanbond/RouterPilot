@@ -156,6 +156,7 @@ struct RulesView: View {
             }
             .padding(compact ? 16 : 20)
         }
+        .screenRefreshable()
     }
 
     private var emptyStateCard: some View {

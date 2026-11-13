@@ -42,6 +42,7 @@ public struct InterfacesListView: View {
             }
             .pagePadding()
         }
+        .screenRefreshable()
         .loadWhenConnected {
             if service.status == nil {
                 await service.refresh()

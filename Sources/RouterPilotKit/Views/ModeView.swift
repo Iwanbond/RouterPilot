@@ -18,6 +18,7 @@ struct ModeView: View {
                 PagePlaceholder(icon: "point.3.connected.trianglepath.dotted")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
         .confirmationDialog(
             confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",

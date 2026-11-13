@@ -14,6 +14,7 @@ struct DiagnosticsView: View {
             }
             .padding(compact ? 16 : 20)
         }
+        .screenRefreshable()
     }
 }
 

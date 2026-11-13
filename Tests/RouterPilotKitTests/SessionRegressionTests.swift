@@ -3350,4 +3350,95 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNotEqual(service.hostKeyState(for: host), .awaitingResponse)
         hung.cancel()
     }
+
+    @MainActor
+    func testManualRefreshCompletesWithinTimeoutWhenSSHStalls() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.manualRefreshTimeout = .milliseconds(150)
+
+        let start = Date()
+        await service.manualRefresh {
+            try? await Task.sleep(for: .seconds(30))
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(elapsed, 1.0, "Pull-to-refresh must always return within its timeout")
+    }
+
+    @MainActor
+    func testManualRefreshSurvivesSwiftUICancellationAndClearsStaleStatusAndInterfaces() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.statusFromCache = true
+        let initialTime = Date().addingTimeInterval(-3600)
+        service.lastRefresh = initialTime
+        var cachedStatus = RouterStatus()
+        cachedStatus.interfaces = [
+            NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan", isStale: true)
+        ]
+        service.status = cachedStatus
+
+        let ifaceJSON = #"[{"name":"wan","is_up":true,"proto":"dhcp","zone":"wan"}]"#
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("iface-list") {
+                return SSHResult(code: 0, out: ifaceJSON, err: "")
+            }
+            if cmd.contains("status") {
+                try? await Task.sleep(for: .milliseconds(80))
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Simulate SwiftUI cancelling the outer .refreshable task while SSH is still running.
+        let refreshTask = Task { @MainActor in
+            await service.manualRefresh(timeout: .seconds(2)) {
+                await service.refresh()
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        refreshTask.cancel()
+        await refreshTask.value
+
+        // Wait for the inner worker task to finish the SSH reply.
+        for _ in 0..<40 where service.statusFromCache {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(service.statusFromCache)
+        XCTAssertGreaterThan(service.lastRefresh?.timeIntervalSince(initialTime) ?? 0, 1)
+        XCTAssertEqual(service.status?.interfaces.first?.isStale, false)
+    }
+
+    @MainActor
+    func testManualRefreshPassesForceTrueAndReloadsEmptyScreens() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("iface-list") { return SSHResult(code: 0, out: "[]", err: "") }
+            return SSHResult(code: 0, out: "state=auto\n", err: "")
+        }
+
+        await service.loadSettings()
+        XCTAssertEqual(commands.filter { $0.contains(" settings") || $0.hasSuffix("settings") }.count, 1)
+
+        // Within 3s cache window, normal loadSettings() skips; Page.system.reload must pass force: true.
+        await service.loadSettings()
+        XCTAssertEqual(commands.filter { $0.contains(" settings") || $0.hasSuffix("settings") }.count, 1)
+        await Page.system.reload(service)
+        XCTAssertEqual(commands.filter { $0.contains(" settings") || $0.hasSuffix("settings") }.count, 2)
+
+        commands.removeAll()
+        await Page.diagnostics.reload(service)
+        XCTAssertTrue(commands.contains { $0.contains("status") })
+        XCTAssertTrue(commands.contains { $0.contains("settings") })
+
+        commands.removeAll()
+        await Page.connection.reload(service)
+        XCTAssertTrue(commands.contains { $0.contains("status") })
+    }
 }

@@ -43,6 +43,7 @@ struct SystemView: View {
                 PagePlaceholder(icon: "gear.circle")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }
 }

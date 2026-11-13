@@ -17,5 +17,6 @@ struct TrafficView: View {
                 PagePlaceholder(icon: "chart.xyaxis.line")
             }
         }
+        .screenRefreshable()
     }
 }

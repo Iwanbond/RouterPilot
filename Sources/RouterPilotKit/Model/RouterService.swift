@@ -1426,6 +1426,74 @@ public final class RouterService {
 
     // MARK: Status
 
+    /// Default upper bound for pull-to-refresh so the spinner always stops.
+    public var manualRefreshTimeout: Duration = .seconds(20)
+
+    /// Runs a user pull-to-refresh in its own `Task` bounded by `timeout` so SwiftUI
+    /// cancellation cannot abort in-flight SSH and the spinner always completes.
+    @MainActor
+    public func manualRefresh(
+        timeout: Duration? = nil,
+        _ work: @escaping @MainActor () async -> Void
+    ) async {
+        let limit = timeout ?? manualRefreshTimeout
+        let worker = Task { @MainActor in
+            await work()
+        }
+        let gate = RefreshWaitGate()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.start(continuation: continuation, worker: worker, timeout: limit)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                gate.callerCancelled()
+            }
+        }
+    }
+
+    @MainActor
+    private final class RefreshWaitGate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var timer: Task<Void, Never>?
+
+        func start(
+            continuation: CheckedContinuation<Void, Never>,
+            worker: Task<Void, Never>,
+            timeout: Duration
+        ) {
+            self.continuation = continuation
+            Task { @MainActor in
+                _ = await worker.result
+                finish()
+            }
+            timer = Task { @MainActor in
+                do {
+                    try await Task.sleep(for: timeout)
+                    worker.cancel()
+                    finish()
+                } catch {
+                    finish()
+                }
+            }
+        }
+
+        func callerCancelled() {
+            // Stop waiting on behalf of the caller, without cancelling `worker`,
+            // so SwiftUI's cancellation does not abort in-flight SSH.
+            timer?.cancel()
+            finish()
+        }
+
+        private func finish() {
+            guard let c = continuation else { return }
+            continuation = nil
+            timer?.cancel()
+            timer = nil
+            c.resume()
+        }
+    }
+
     /// One failed poll is not a lost router: the Mac has two interfaces in the
     /// same subnet and occasionally picks the wrong one. Three in a row is.
     /// A later success always brings the state back without user action.
@@ -1710,14 +1778,19 @@ public final class RouterService {
         guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
         let generation = sessionID
         if let running = splitTask {
-            await running.value
-            guard generation == sessionID else { return }
-            if !force { return }
+            if force {
+                running.cancel()
+                splitTask = nil
+            } else {
+                await running.value
+                guard generation == sessionID else { return }
+                return
+            }
         }
         let task = Task { await fetchSplit() }
         splitTask = task
         await task.value
-        if generation == sessionID { splitTask = nil }
+        if generation == sessionID, splitTask == task { splitTask = nil }
     }
 
     private func fetchSplit() async {
@@ -2147,15 +2220,20 @@ public final class RouterService {
         guard RouterOperation.session == nil || RouterOperation.session == sessionID else { return }
         let generation = sessionID
         if let running = settingsTask {
-            await running.value
-            guard generation == sessionID else { return }
-            if !force { return }
+            if force {
+                running.cancel()
+                settingsTask = nil
+            } else {
+                await running.value
+                guard generation == sessionID else { return }
+                return
+            }
         }
         if !force, let at = settingsLoadedAt, Date().timeIntervalSince(at) < 3 { return }
         let task = Task { await fetchSettings(refreshCaps: false) }
         settingsTask = task
         await task.value
-        if generation == sessionID { settingsTask = nil }
+        if generation == sessionID, settingsTask == task { settingsTask = nil }
     }
 
     /// Reads model, firmware, packages and radio abilities again even though
