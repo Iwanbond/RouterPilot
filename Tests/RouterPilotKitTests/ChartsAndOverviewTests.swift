@@ -616,4 +616,104 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNil(r2?.rx_bytes)
         XCTAssertNil(r2?.rx_rate)
     }
+
+    @MainActor
+    func testSampleStatsUsesMonotonicUptimeWhenWallClockJumpsBackwards() async {
+        let suiteName = "RouterPilotTests-uptime-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=1700000100\nuptime_s=100.00\nload=0.10 0.10 0.10\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n",
+                    err: ""
+                )
+            }
+            // NTP stepped wall-clock ts backwards, while monotonic uptime_s advanced 2.0 s (+2,000,000 B rx = 8 Mbit/s).
+            return SSHResult(
+                code: 0,
+                out: "ts=1700000050\nuptime_s=102.00\nload=0.10 0.10 0.10\ncpu_busy=120\ncpu_idle=980\nmem_total_kb=256000\nmem_avail_kb=128000\nwan_dev=wan\nif_wan_rx=2001000\nif_wan_tx=1001000\nstate=wan\n",
+                err: ""
+            )
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 1)
+        XCTAssertTrue(service.rates[0].speedKnown)
+        XCTAssertEqual(service.rates[0].directDown, 8.0, accuracy: 0.05)
+        XCTAssertEqual(service.rates[0].directUp, 4.0, accuracy: 0.05)
+        XCTAssertFalse(service.isStatsDelayed())
+    }
+
+    @MainActor
+    func testSampleStatsSplitsSegmentOnWanWrapAndDelayedGap() async {
+        let suiteName = "RouterPilotTests-wrapgap-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000000\nif_wan_tx=1000000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1002\nuptime_s=102.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000000\nif_wan_tx=2000000\nstate=wan\n", err: "")
+            case 3:
+                // WAN counter wrapped/reset (lower than previous) -> must mark speedKnown = false and split segment
+                return SSHResult(code: 0, out: "ts=1004\nuptime_s=104.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=500\nif_wan_tx=500\nstate=wan\n", err: "")
+            default:
+                // 20 s delay gap (>15 s) -> must set delayed and start a new segment
+                return SSHResult(code: 0, out: "ts=1024\nuptime_s=124.0\ncpu_busy=140\ncpu_idle=1160\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000500\nif_wan_tx=1000500\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 3)
+        XCTAssertTrue(service.rates[0].speedKnown)
+        XCTAssertFalse(service.rates[1].speedKnown)
+        XCTAssertTrue(service.rates[2].speedKnown)
+        XCTAssertNotEqual(service.rates[0].segment, service.rates[2].segment)
+        XCTAssertTrue(service.isStatsDelayed())
+    }
+
+    @MainActor
+    func testLoadClientRatesSkipsOutOfOrderTimestampsAndSplitsGapSegments() async {
+        let service = RouterService()
+        let dev = LANDevice(ip: "192.168.1.50", mac: "AA:BB:CC:DD:EE:50", hostname: "phone", bypass: false, blocked: false, online: true)
+        service.devices = [dev]
+
+        var timestamps = [1700000100, 1700000103, 1700000101, 1700000125]
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("client-rates") else { return SSHResult(code: 0, out: "", err: "") }
+            let ts = timestamps.removeFirst()
+            let json = """
+            {"timestamp":\(ts),"rates":[{"mac":"aa:bb:cc:dd:ee:50","ip":"","rx_bytes":1000,"tx_bytes":500,"rx_rate":2048,"tx_rate":1024}]}
+            """
+            return SSHResult(code: 0, out: json, err: "")
+        }
+
+        await service.loadClientRates()
+        await service.loadClientRates()
+        await service.loadClientRates() // older t=101 must be ignored
+        await service.loadClientRates() // t=125 after t=103 (dt=22 > 15s) -> new segment
+
+        let hist = service.rateHistory(for: dev)
+        XCTAssertEqual(hist.count, 3)
+        XCTAssertEqual(hist.map(\.segment), [0, 0, 1])
+    }
 }

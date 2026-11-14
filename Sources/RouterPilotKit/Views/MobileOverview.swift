@@ -379,6 +379,8 @@ private struct MobileLoadCard: View {
     var body: some View {
         NavigationLink(value: MobileRoute.page(.traffic)) {
             LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
+                .contentTransition(.numericText())
+                .animation(.easeInOut(duration: 0.25), value: service.rates.last?.id)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("overview.traffic")

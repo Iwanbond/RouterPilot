@@ -2129,6 +2129,8 @@ case "$CMD" in
 stats)
 	# Cheap counters for the live charts; safe to call every few seconds.
 	echo "ts=$(date +%s)"
+	uptime_s=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+	[ -n "$uptime_s" ] && echo "uptime_s=$uptime_s"
 	read l1 l5 l15 rest < /proc/loadavg 2>/dev/null || true
 	echo "load=$l1 $l5 $l15"
 	awk '/^cpu /{print "cpu_busy=" $2+$3+$4+$7+$8; print "cpu_idle=" $5+$6}' /proc/stat 2>/dev/null

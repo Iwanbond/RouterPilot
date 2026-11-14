@@ -283,7 +283,16 @@ public final class RouterService {
     #endif
     private var previousStats: StatsSample?
     private var lastWidgetPublishAt: Date = .distantPast
+    private var lastStatsReceivedAt: Date?
+    private var lastStatsSampleGap: TimeInterval = 0
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
+
+    /// Returns true while stats arrival lag or sample silence exceeds 10 seconds.
+    func isStatsDelayed(at now: Date = Date()) -> Bool {
+        if lastStatsSampleGap > 10 { return true }
+        guard let lastStatsReceivedAt else { return false }
+        return now.timeIntervalSince(lastStatsReceivedAt) > 10
+    }
 
     private var sessionID = UUID()
     /// Set by the disconnect control. Background refresh must not open SSH again.
@@ -360,6 +369,7 @@ public final class RouterService {
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
         exitCountryName = "страна неизвестна"; pendingMode = nil; countryIP = ""
         healthFailures = 0; badInternet = 0; badVPN = 0; countedProbeMtime = nil; chartSegment = 0
+        lastStatsReceivedAt = nil; lastStatsSampleGap = 0
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         WidgetSnapshotStore.clear()
     }
@@ -1148,9 +1158,12 @@ public final class RouterService {
     private func startStats() {
         statsTask?.cancel()
         previousStats = nil
+        lastStatsReceivedAt = nil
+        lastStatsSampleGap = 0
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                let cycleStart = ContinuousClock.now
                 #if os(iOS)
                 let active = self.connection == .connected && !self.sceneInBackground
                 #else
@@ -1159,7 +1172,13 @@ public final class RouterService {
                 if active {
                     await self.sampleStats()
                 }
-                try? await Task.sleep(for: .seconds(3))
+                let elapsed = ContinuousClock.now - cycleStart
+                let remaining = Duration.seconds(3) - elapsed
+                if remaining > .zero {
+                    try? await Task.sleep(for: remaining)
+                } else {
+                    await Task.yield()
+                }
             }
         }
     }
@@ -1173,7 +1192,9 @@ public final class RouterService {
             return
         }
         guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
-        lastActiveAt = Date()
+        let receivedAt = Date()
+        lastActiveAt = receivedAt
+        lastStatsReceivedAt = receivedAt
         if connection != .connected { connection = .connected }
         if status?.activePath != s.state {
             status?.activePath = s.state
@@ -1194,13 +1215,27 @@ public final class RouterService {
         }
         noteBusyWiFi(s)
         defer { publishWidgetSnapshotIfStale() }
-        guard let p = previousStats else { previousStats = s; return }
-        let dt = s.time.timeIntervalSince(p.time)
+        guard let p = previousStats else {
+            lastStatsSampleGap = 0
+            previousStats = s
+            return
+        }
+        let dt: TimeInterval
+        if let curUp = s.uptimeSeconds, let prevUp = p.uptimeSeconds, curUp > prevUp {
+            dt = curUp - prevUp
+        } else {
+            dt = s.time.timeIntervalSince(p.time)
+        }
         // Shorter than half a second or longer than a couple of minutes is not a point.
         guard dt >= 0.5, dt <= 120 else {
+            lastStatsSampleGap = dt
             chartSegment += 1
             previousStats = s
             return
+        }
+        lastStatsSampleGap = dt
+        if dt > 15 {
+            chartSegment += 1
         }
         let busy = s.cpuBusy - p.cpuBusy
         let idle = s.cpuIdle - p.cpuIdle
@@ -1212,7 +1247,9 @@ public final class RouterService {
         func mbps(_ a: Int, _ b: Int) -> Double {
             Double(a - b) * 8 / dt / 1_000_000
         }
-        let speedKnown = s.rx[wan] != nil && p.rx[wan] != nil
+        let wanRxValid = s.rx[wan].flatMap { now in p.rx[wan].map { now >= $0 } } ?? false
+        let wanTxValid = s.tx[wan].flatMap { now in p.tx[wan].map { now >= $0 } } ?? false
+        let speedKnown = wanRxValid && wanTxValid
         // A restarted interface zeroes its counter. That negative delta is not traffic.
         func ifaceMbps(_ now: Int?, _ then: Int?) -> Double {
             guard let now, let then, now >= then else { return 0 }
@@ -1247,6 +1284,25 @@ public final class RouterService {
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
     }
 
+    private func appendDeviceRateHistory(id: String, rxRate: Double, txRate: Double, at timestamp: Date, forceNewSegment: Bool = false) {
+        var hist = deviceRateHistory[id] ?? []
+        if let last = hist.last, timestamp <= last.timestamp {
+            return
+        }
+        let segment: Int
+        if let last = hist.last {
+            let split = forceNewSegment || timestamp.timeIntervalSince(last.timestamp) > 15
+            segment = split ? last.segment + 1 : last.segment
+        } else {
+            segment = 0
+        }
+        hist.append(DeviceRatePoint(timestamp: timestamp, rxRate: rxRate, txRate: txRate, segment: segment))
+        if hist.count > Self.maxDeviceRatePoints {
+            hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
+        }
+        deviceRateHistory[id] = hist
+    }
+
     func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval) {
         guard dt >= 0.5, dt <= 120 else { return }
         let now = s.time
@@ -1256,6 +1312,7 @@ public final class RouterService {
         for d in devices {
             let mac = d.mac.lowercased()
             let id = d.id
+            let hadGapOrReset = deviceRates[id].map { $0.isStale || $0.rxRate == nil } ?? false
             if !d.online {
                 if let existing = deviceRates[id], !existing.isStale {
                     deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
@@ -1272,37 +1329,28 @@ public final class RouterService {
                 deviceRates[id] = rate
                 continue
             }
+            let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
             let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
             let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
             let rxRate = Double(drx) / dt
             let txRate = Double(dtx) / dt
             let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
             deviceRates[id] = rate
-
-            var hist = deviceRateHistory[id] ?? []
-            hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
-            if hist.count > Self.maxDeviceRatePoints {
-                hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-            }
-            deviceRateHistory[id] = hist
+            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: hadGapOrReset || wrapped)
         }
 
         for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
             let id = "mac:\(mac)"
+            let hadGapOrReset = deviceRates[id].map { $0.isStale || $0.rxRate == nil } ?? false
             if let prev = p.devCounters[mac] {
+                let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
                 let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
                 let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
                 let rxRate = Double(drx) / dt
                 let txRate = Double(dtx) / dt
                 let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
                 deviceRates[id] = rate
-
-                var hist = deviceRateHistory[id] ?? []
-                hist.append(DeviceRatePoint(timestamp: now, rxRate: rxRate, txRate: txRate))
-                if hist.count > Self.maxDeviceRatePoints {
-                    hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-                }
-                deviceRateHistory[id] = hist
+                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: hadGapOrReset || wrapped)
             } else {
                 deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
             }
@@ -1324,8 +1372,11 @@ public final class RouterService {
             let now = Date(timeIntervalSince1970: resp.timestamp)
             for entry in resp.rates {
                 let mac = entry.mac.lowercased()
-                let key = entry.ip.isEmpty ? "mac:\(mac)" : entry.ip
-                let isOnline = devices.first(where: { $0.id == key || (!mac.isEmpty && $0.mac.lowercased() == mac) })?.online ?? true
+                let fallbackKey = entry.ip.isEmpty ? "mac:\(mac)" : entry.ip
+                let matchedDevice = devices.first(where: { $0.id == fallbackKey || (!mac.isEmpty && $0.mac.lowercased() == mac) })
+                let key = matchedDevice?.id ?? fallbackKey
+                let isOnline = matchedDevice?.online ?? true
+                let hadGap = deviceRates[key].map { $0.isStale || $0.rxRate == nil } ?? false
                 let rate = DeviceRate(
                     mac: entry.mac,
                     ip: entry.ip,
@@ -1336,12 +1387,7 @@ public final class RouterService {
                 )
                 deviceRates[key] = rate
                 if let rx = entry.rx_rate, let tx = entry.tx_rate {
-                    var hist = deviceRateHistory[key] ?? []
-                    hist.append(DeviceRatePoint(timestamp: now, rxRate: rx, txRate: tx))
-                    if hist.count > Self.maxDeviceRatePoints {
-                        hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-                    }
-                    deviceRateHistory[key] = hist
+                    appendDeviceRateHistory(id: key, rxRate: rx, txRate: tx, at: now, forceNewSegment: hadGap)
                 }
             }
         } catch {

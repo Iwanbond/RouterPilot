@@ -357,10 +357,14 @@ private struct Stat: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title3.weight(.semibold)).monospacedDigit()
+            Text(value)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
             Text(title).font(.caption).foregroundStyle(.secondary)
         }
         .fixedSize()
+        .animation(.easeInOut(duration: 0.25), value: value)
         .accessibilityElement(children: .combine)
     }
 }

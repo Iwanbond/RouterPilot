@@ -906,12 +906,15 @@ public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
     public let timestamp: Date
     public let rxRate: Double?
     public let txRate: Double?
+    /// Changes across offline gaps or counter resets so sparklines do not bridge discontinuous samples.
+    public let segment: Int
 
-    public init(id: UUID = UUID(), timestamp: Date, rxRate: Double?, txRate: Double?) {
+    public init(id: UUID = UUID(), timestamp: Date, rxRate: Double?, txRate: Double?, segment: Int = 0) {
         self.id = id
         self.timestamp = timestamp
         self.rxRate = rxRate
         self.txRate = txRate
+        self.segment = segment
     }
 }
 
@@ -1396,6 +1399,46 @@ struct StatsSample {
     let wifiBusyRX: Int
     let wifiBusyTX: Int
     let devCounters: [String: (rx: Int, tx: Int)]
+    /// Monotonic kernel uptime in seconds from `/proc/uptime`, used for clock-jump-free `dt`.
+    let uptimeSeconds: Double?
+
+    init(
+        time: Date,
+        load1: Double,
+        cpuBusy: Int,
+        cpuIdle: Int,
+        memTotalKB: Int,
+        memAvailKB: Int,
+        tempC: Int?,
+        conns: Int,
+        rx: [String: Int],
+        tx: [String: Int],
+        state: String,
+        wanDevice: String,
+        wifiBusyMAC: String,
+        wifiBusyRX: Int,
+        wifiBusyTX: Int,
+        devCounters: [String: (rx: Int, tx: Int)],
+        uptimeSeconds: Double? = nil
+    ) {
+        self.time = time
+        self.load1 = load1
+        self.cpuBusy = cpuBusy
+        self.cpuIdle = cpuIdle
+        self.memTotalKB = memTotalKB
+        self.memAvailKB = memAvailKB
+        self.tempC = tempC
+        self.conns = conns
+        self.rx = rx
+        self.tx = tx
+        self.state = state
+        self.wanDevice = wanDevice
+        self.wifiBusyMAC = wifiBusyMAC
+        self.wifiBusyRX = wifiBusyRX
+        self.wifiBusyTX = wifiBusyTX
+        self.devCounters = devCounters
+        self.uptimeSeconds = uptimeSeconds
+    }
 
     static func parse(_ text: String) -> StatsSample? {
         var kv: [String: String] = [:]
@@ -1435,7 +1478,8 @@ struct StatsSample {
             wifiBusyMAC: (kv["wifi_busy_mac"] ?? "").lowercased(),
             wifiBusyRX: Int(kv["wifi_busy_rx"] ?? "") ?? 0,
             wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0,
-            devCounters: devCounters
+            devCounters: devCounters,
+            uptimeSeconds: Double(kv["uptime_s"] ?? "")
         )
     }
 }
