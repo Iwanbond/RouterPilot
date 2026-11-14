@@ -34,10 +34,11 @@ enum ExitCountry {
     static func lookup(_ ip: String) async -> Info? {
         guard !ip.isEmpty, ip.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == ":" }) else { return nil }
         if let c = cache[ip] { return Info(code: c) }
+        let isOwner = inFlight[ip] == nil
         let task = inFlight[ip] ?? Task { await fetch(ip) }
-        inFlight[ip] = task
+        if isOwner { inFlight[ip] = task }
+        defer { if isOwner { inFlight[ip] = nil } }
         let code = await task.value
-        inFlight[ip] = nil
         guard let code else { return nil }
         cache[ip] = code
         // Exit addresses change rarely; a few dozen entries is plenty.
@@ -52,12 +53,27 @@ enum ExitCountry {
         ("https://ipwho.is/%@?fields=country_code", "country_code"),
     ]
 
+    nonisolated static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 10
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
+
     private nonisolated static func fetch(_ ip: String) async -> String? {
+        let session = makeSession()
+        defer { session.finishTasksAndInvalidate() }
         for s in sources {
             guard let url = URL(string: String(format: s.url, ip)) else { continue }
             var req = URLRequest(url: url, timeoutInterval: 6)
+            req.httpShouldHandleCookies = false
             req.setValue("application/json", forHTTPHeaderField: "Accept")
-            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+            guard let (data, resp) = try? await session.data(for: req),
                   (resp as? HTTPURLResponse)?.statusCode == 200,
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let code = obj[s.key] as? String,

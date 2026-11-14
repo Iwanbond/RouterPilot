@@ -3492,4 +3492,90 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(statsOut, "ok")
         XCTAssertTrue(executed)
     }
+
+    @MainActor
+    func testConnectSkipsHelperUploadWhenVersionMatches() async {
+        let testHost = "192.0.2.77"
+        let defaultsSuite = "test.helper.ver.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: defaultsSuite)!
+        defer {
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            customDefaults.removePersistentDomain(forName: defaultsSuite)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIVersionCheckSampleHostKey0000000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+
+        var helperPresentOnRouter = false
+        var uploadCount = 0
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("helper-current") {
+                return SSHResult(code: 0, out: helperPresentOnRouter ? "helper-current\n" : "", err: "")
+            }
+            if cmd.contains("cat >") {
+                uploadCount += 1
+                helperPresentOnRouter = true
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok=1\n", err: "")
+        }
+
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 1)
+
+        service.disconnect()
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 1)
+    }
+
+    @MainActor
+    func testSampleStatsDoesNotResetHealthFailureCounter() async {
+        let service = RouterService()
+        service.host = "192.0.2.78"
+        service.connection = .connected
+
+        var failHealth = true
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("health") || cmd.contains("safe-status") {
+                if failHealth {
+                    return SSHResult(code: 255, out: "", err: "Connection timed out", transportKind: .timeout)
+                }
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            if cmd.contains("stats") {
+                return SSHResult(code: 0, out: "ts=100\nstate=auto\nwan_dev=eth0\nrx_eth0=100\ntx_eth0=50\ncpu_busy=10\ncpu_idle=90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        service.status = RouterStatus.parse("state=auto\nmode=auto\nwan_up=1\n")
+
+        await service.pollHealth()
+        XCTAssertNil(service.linkNote)
+
+        await service.sampleStats()
+        await service.pollHealth()
+        XCTAssertEqual(service.linkNote?.contains("не достучался до роутера"), true)
+
+        failHealth = false
+    }
+
+    func testExitCountryUsesEphemeralURLSessionConfiguration() {
+        let session = ExitCountry.makeSession()
+        defer { session.finishTasksAndInvalidate() }
+        XCTAssertNil(session.configuration.httpCookieStorage)
+        XCTAssertNil(session.configuration.urlCredentialStorage)
+        XCTAssertFalse(session.configuration.httpShouldSetCookies)
+        XCTAssertEqual(session.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+    }
 }

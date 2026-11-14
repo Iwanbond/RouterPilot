@@ -7,26 +7,6 @@ private enum RouterOperation {
 }
 
 /// What a presented SSH host key allows before a session is restored.
-private final class HostKeyProbeResume: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<RouterService.HostKeyProbeOutcome, Never>?
-
-    init(_ continuation: CheckedContinuation<RouterService.HostKeyProbeOutcome, Never>) {
-        self.continuation = continuation
-    }
-
-    func resume(_ value: RouterService.HostKeyProbeOutcome) {
-        lock.lock()
-        let continuation = self.continuation
-        self.continuation = nil
-        lock.unlock()
-        continuation?.resume(returning: value)
-    }
-}
-
-private final class HostKeyProbeTimer: @unchecked Sendable {
-    var task: Task<Void, Never>?
-}
 
 private enum InterfaceFileVerdict {
     case matched(InterfaceStateRow)
@@ -302,6 +282,7 @@ public final class RouterService {
     private var sceneInBackground = false
     #endif
     private var previousStats: StatsSample?
+    private var lastWidgetPublishAt: Date = .distantPast
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
     private var sessionID = UUID()
@@ -803,28 +784,29 @@ public final class RouterService {
 
     private func awaitHostKeyProbe(_ h: String, generation: Int) async -> HostKeyProbeOutcome {
         let timeout = hostKeyProbeTimeout
-        let timer = HostKeyProbeTimer()
-        let outcome: HostKeyProbeOutcome = await withCheckedContinuation { continuation in
-            let gate = HostKeyProbeResume(continuation)
-            let work = Task { @MainActor in
+        return await withTaskGroup(of: HostKeyProbeOutcome.self) { group in
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return .timedOut }
                 let read = await self.readPresentedHostKey(h)
-                guard self.probeGeneration[h] == generation else {
-                    gate.resume(.timedOut)
-                    return
+                guard !Task.isCancelled, self.probeGeneration[h] == generation else {
+                    return .timedOut
                 }
-                gate.resume(read)
+                return read
             }
-            timer.task = Task {
-                try? await Task.sleep(for: timeout)
-                await MainActor.run {
-                    work.cancel()
-                    self.dropHostSessions(h)
-                    gate.resume(.timedOut)
+            group.addTask { @MainActor [weak self] in
+                do {
+                    try await Task.sleep(for: timeout)
+                } catch {
+                    return .timedOut
                 }
+                guard let self, self.probeGeneration[h] == generation else { return .timedOut }
+                self.dropHostSessions(h)
+                return .timedOut
             }
+            let first = await group.next() ?? .timedOut
+            group.cancelAll()
+            return first
         }
-        timer.task?.cancel()
-        return outcome
     }
 
     private func readPresentedHostKey(_ h: String) async -> HostKeyProbeOutcome {
@@ -1011,22 +993,35 @@ public final class RouterService {
             password = nil
         }
         do {
-            let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && echo installed"
-            let r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
-            let sawUntrustedKey = SSHSessionPool.presentedHostKey(host: host) != nil
-                && SSHSessionPool.hostKeyVerdict(host: host) != .matches
-            if r.hostKeyChanged || sawUntrustedKey {
-                showUntrustedHostKey()
-                return
+            func stopForCredentialOrKey(_ r: SSHResult) -> Bool {
+                let sawUntrustedKey = SSHSessionPool.presentedHostKey(host: host) != nil
+                    && SSHSessionPool.hostKeyVerdict(host: host) != .matches
+                if r.hostKeyChanged || sawUntrustedKey {
+                    showUntrustedHostKey()
+                    return true
+                }
+                if r.authFailed {
+                    needsPassword = true
+                    Keychain.delete(for: host)
+                    password = nil
+                    connection = .failed("Роутер требует пароль.")
+                    note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
+                    stopPolling()
+                    return true
+                }
+                return false
             }
-            if r.authFailed {
-                needsPassword = true
-                Keychain.delete(for: host)
-                password = nil
-                connection = .failed("Роутер требует пароль.")
-                note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
-                stopPolling()
-                return
+            let versionPath = RouterHelperScript.path + ".ver"
+            let expectedVer = String(RouterHelperScript.version)
+            let checkCmd = "if [ -x \(RouterHelperScript.path) ] && [ \"$(cat \(versionPath) 2>/dev/null)\" = \"\(expectedVer)\" ]; then echo helper-current; fi"
+            var r = try await ssh.run(checkCmd)
+            if stopForCredentialOrKey(r) { return }
+            if r.ok && r.out.contains("helper-current") {
+                r = SSHResult(code: 0, out: "installed\n", err: "")
+            } else if r.ok {
+                let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && printf '%s\\n' \(expectedVer) > \(versionPath) && echo installed"
+                r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
+                if stopForCredentialOrKey(r) { return }
             }
             guard r.ok, r.out.contains("installed") else {
                 throw SSHError.failed(friendly(r.err))
@@ -1124,6 +1119,7 @@ public final class RouterService {
 
     /// The widget's time is the last live status or health reading, not the moment the file was written.
     private func publishWidgetSnapshot() {
+        lastWidgetPublishAt = Date()
         let firmware = settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
         WidgetSnapshotStore.publish(
             status: status,
@@ -1135,6 +1131,11 @@ public final class RouterService {
             busyWiFi: busyWiFiLine,
             fromCache: statusFromCache
         )
+    }
+
+    private func publishWidgetSnapshotIfStale(interval: TimeInterval = 30) {
+        guard Date().timeIntervalSince(lastWidgetPublishAt) >= interval else { return }
+        publishWidgetSnapshot()
     }
 
     var onlineCountText: String {
@@ -1173,12 +1174,8 @@ public final class RouterService {
         }
         guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
         lastActiveAt = Date()
-        healthFailures = 0
-        if linkNote == Self.unreachableNote { linkNote = nil }
         if connection != .connected { connection = .connected }
-        if s.state.isEmpty {
-            status?.activePath = ""
-        } else if !s.state.isEmpty {
+        if status?.activePath != s.state {
             status?.activePath = s.state
         }
         // A tunnel as the default route is not the ISP. vnstat accounts the
@@ -1187,17 +1184,16 @@ public final class RouterService {
         for key in Set(s.rx.keys).union(s.tx.keys) where key.hasPrefix("awg") || key.hasPrefix("wg") || key.hasPrefix("tun") || key.hasPrefix("tap") {
             tunnelIDs.insert(key)
         }
-        if !s.wanDevice.isEmpty, !tunnelIDs.contains(s.wanDevice) {
+        if !s.wanDevice.isEmpty, !tunnelIDs.contains(s.wanDevice), providerInterface != s.wanDevice {
             providerInterface = s.wanDevice
         }
         let wan = (s.wanDevice.isEmpty || tunnelIDs.contains(s.wanDevice)) ? "wan" : s.wanDevice
-        if s.rx[wan] == nil {
-            missingInterfaceCounter = wan
-        } else {
-            missingInterfaceCounter = nil
+        let nextMissing: String? = s.rx[wan] == nil ? wan : nil
+        if missingInterfaceCounter != nextMissing {
+            missingInterfaceCounter = nextMissing
         }
         noteBusyWiFi(s)
-        defer { publishWidgetSnapshot() }
+        defer { publishWidgetSnapshotIfStale() }
         guard let p = previousStats else { previousStats = s; return }
         let dt = s.time.timeIntervalSince(p.time)
         // Shorter than half a second or longer than a couple of minutes is not a point.
@@ -1354,12 +1350,16 @@ public final class RouterService {
     }
 
     private func noteBusyWiFi(_ s: StatsSample) {
-        guard !s.wifiBusyMAC.isEmpty, s.wifiBusyRX + s.wifiBusyTX > 0 else {
-            busyWiFiLine = nil
-            return
+        let nextLine: String?
+        if !s.wifiBusyMAC.isEmpty, s.wifiBusyRX + s.wifiBusyTX > 0 {
+            let name = devices.first { $0.mac.lowercased() == s.wifiBusyMAC }?.displayName ?? s.wifiBusyMAC
+            nextLine = "\(name) · приём \(Format.bytes(s.wifiBusyRX)) / отдача \(Format.bytes(s.wifiBusyTX))"
+        } else {
+            nextLine = nil
         }
-        let name = devices.first { $0.mac.lowercased() == s.wifiBusyMAC }?.displayName ?? s.wifiBusyMAC
-        busyWiFiLine = "\(name) · приём \(Format.bytes(s.wifiBusyRX)) / отдача \(Format.bytes(s.wifiBusyTX))"
+        if busyWiFiLine != nextLine {
+            busyWiFiLine = nextLine
+        }
     }
 
     func loadUsage() async {

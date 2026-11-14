@@ -11,13 +11,8 @@ import SwiftUI
 /// `URLSession`. The transfer stops past `IconImageBytes.maxCount` and never
 /// follows a redirect.
 enum DeviceIconCache {
-    private final class CachedIconBox {
-        let image: Image
-        init(_ image: Image) { self.image = image }
-    }
-
-    private static let memoryCache: NSCache<NSString, AnyObject> = {
-        let cache = NSCache<NSString, AnyObject>()
+    private static let memoryCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
         cache.countLimit = 200
         return cache
     }()
@@ -33,17 +28,18 @@ enum DeviceIconCache {
         return dir.appendingPathComponent(String(digest, radix: 16) + ".img")
     }
 
+    @MainActor
     static func cachedImage(for remote: String) -> Image? {
         let key = remote as NSString
-        if let box = memoryCache.object(forKey: key) as? CachedIconBox {
-            return box.image
+        if let nsData = memoryCache.object(forKey: key) {
+            return image(nsData as Data)
         }
         guard let url = fileURL(for: remote),
               FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
               IconImageBytes.isPNGOrJPEG(data),
               let img = image(data) else { return nil }
-        memoryCache.setObject(CachedIconBox(img), forKey: key)
+        memoryCache.setObject(data as NSData, forKey: key)
         return img
     }
 
@@ -53,13 +49,12 @@ enum DeviceIconCache {
               let dest = fileURL(for: canonical) else { return }
         if FileManager.default.fileExists(atPath: dest.path) { return }
         Task.detached(priority: .utility) {
-            guard let data = await IconTransfer.fetch(remoteURL) else { return }
+            guard let data = await IconTransfer.fetch(remoteURL),
+                  IconImageBytes.isPNGOrJPEG(data) else { return }
             let dir = dest.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dest, options: .atomic)
-            if IconImageBytes.isPNGOrJPEG(data), let img = image(data) {
-                memoryCache.setObject(CachedIconBox(img), forKey: canonical as NSString)
-            }
+            memoryCache.setObject(data as NSData, forKey: canonical as NSString)
         }
     }
 
