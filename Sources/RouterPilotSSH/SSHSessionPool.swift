@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 import NIOCore
 import NIOPosix
 @preconcurrency import NIOSSH
@@ -27,21 +28,44 @@ public struct SSHTransportError: Error, LocalizedError, Sendable {
 
 /// In-process SSH client shared by iOS and macOS.
 ///
-/// One authenticated connection per host and password is kept open and every
-/// command runs in its own session channel on it. The connection stays inside
-/// the app process on both iOS and macOS.
-public final class SSHSessionPool: @unchecked Sendable {
+/// One authenticated connection per host, credential digest, and lane is kept open
+/// and every command runs in its own session channel on it. The connection stays
+/// inside the app process on both iOS and macOS.
+public actor SSHSessionPool {
     public static let shared = SSHSessionPool()
 
-    private struct Key: Hashable {
+    struct Key: Hashable, Sendable {
         let host: String
-        let password: String?
-        /// Separate connections so a hung health read does not queue a short stats read.
+        /// Cryptographic digest so plaintext router passwords never live in pool keys.
+        let passwordDigest: String?
+        /// Consolidated lanes prevent a slow poll from blocking stats while staying within Dropbear limits.
         let lane: String
+
+        init(host: String, password: String?, lane: String) {
+            self.host = host
+            if let password, !password.isEmpty {
+                let hash = SHA256.hash(data: Data(password.utf8))
+                self.passwordDigest = hash.map { String(format: "%02x", $0) }.joined()
+            } else {
+                self.passwordDigest = nil
+            }
+            self.lane = SSHSessionPool.normalizedLane(lane)
+        }
     }
 
-    private let lock = NSLock()
     private var entries: [Key: Task<Connection, Error>] = [:]
+    private var lastActivity: [Key: Date] = [:]
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
+
+    /// Consolidates caller lanes onto at most 3 Dropbear connections (`main`, `poll`, `stats`).
+    public nonisolated static func normalizedLane(_ lane: String) -> String {
+        switch lane {
+        case "stats": return "stats"
+        case "health", "status", "poll": return "poll"
+        default: return "main"
+        }
+    }
 
     public init() {}
 
@@ -54,43 +78,81 @@ public final class SSHSessionPool: @unchecked Sendable {
         timeout: Int = 90,
         lane: String = "main"
     ) async throws -> SSHExecResult {
-        let key = Key(host: host, password: password?.isEmpty == false ? password : nil, lane: lane)
-        let conn = try await connection(for: key, connectTimeout: connectTimeout)
+        startPathMonitorIfNeeded()
+        let key = Key(host: host, password: password, lane: lane)
+        let conn = try await connection(for: key, password: password, connectTimeout: connectTimeout)
+        lastActivity[key] = Date()
         do {
-            return try await conn.exec(command, stdin: stdin, timeout: timeout)
+            let result = try await conn.exec(command, stdin: stdin, timeout: timeout)
+            lastActivity[key] = Date()
+            return result
         } catch {
             let mapped = Self.map(error)
             let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
             if !conn.channel.isActive || kind == .closed || kind == .timeout {
                 forget(key)
-                conn.channel.close(promise: nil)
+                try? await conn.channel.close().get()
             }
             if let e = error as? SSHTransportError { throw e }
             throw conn.channel.isActive ? mapped : SSHTransportError.closed
         }
     }
 
-    /// Closes every connection to `host`.
-    public func drop(host: String) {
-        let victims: [Task<Connection, Error>] = lock.withLock {
-            let keys = entries.keys.filter { $0.host == host }
-            return keys.compactMap { entries.removeValue(forKey: $0) }
+    /// Closes every connection to `host` asynchronously for synchronous callers.
+    public nonisolated func drop(host: String) {
+        Task { await self.dropAndWait(host: host) }
+    }
+
+    public nonisolated func dropAll() {
+        Task { await self.dropAllAndWait() }
+    }
+
+    /// Closes every connection to `host` and awaits channel shutdown before returning.
+    public func dropAndWait(host: String) async {
+        let matchingKeys = entries.keys.filter { $0.host == host }
+        var victims: [Task<Connection, Error>] = []
+        for k in matchingKeys {
+            lastActivity.removeValue(forKey: k)
+            if let t = entries.removeValue(forKey: k) {
+                victims.append(t)
+            }
         }
         for t in victims {
             t.cancel()
-            Task { try? await t.value.channel.close() }
+            if let conn = try? await t.value {
+                try? await conn.channel.close().get()
+            }
         }
     }
 
-    public func dropAll() {
-        let victims = lock.withLock { () -> [Task<Connection, Error>] in
-            defer { entries.removeAll() }
-            return Array(entries.values)
-        }
+    public func dropAllAndWait() async {
+        let victims = Array(entries.values)
+        entries.removeAll()
+        lastActivity.removeAll()
         for t in victims {
             t.cancel()
-            Task { try? await t.value.channel.close() }
+            if let conn = try? await t.value {
+                try? await conn.channel.close().get()
+            }
         }
+    }
+
+    private func startPathMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.sorted().joined(separator: ",")
+            let signature = "\(path.status)|\(interfaces)"
+            Task { await self?.handlePathChange(signature: signature, satisfied: path.status == .satisfied) }
+        }
+        monitor.start(queue: DispatchQueue(label: "RouterPilotSSH.pathMonitor", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func handlePathChange(signature: String, satisfied: Bool) async {
+        defer { lastPathSignature = signature }
+        guard let previous = lastPathSignature, previous != signature || !satisfied else { return }
+        await dropAllAndWait()
     }
 
     /// Forgets the pinned host key, e.g. after the router was reflashed.
@@ -193,17 +255,20 @@ public final class SSHSessionPool: @unchecked Sendable {
         HostKeyPin.dropbearFingerprint(openSSHPublicKey)
     }
 
-    private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
+    private func connection(for key: Key, password: String?, connectTimeout: Int) async throws -> Connection {
         for _ in 0..<2 {
-            let task: Task<Connection, Error> = lock.withLock {
-                if let t = entries[key] { return t }
-                let t = Task { try await Connection.open(host: key.host, password: key.password, connectTimeout: connectTimeout) }
-                entries[key] = t
-                return t
+            let task: Task<Connection, Error>
+            if let existing = entries[key] {
+                task = existing
+            } else {
+                let rawPassword = password?.isEmpty == false ? password : nil
+                let created = Task { try await Connection.open(host: key.host, password: rawPassword, connectTimeout: connectTimeout) }
+                entries[key] = created
+                task = created
             }
             do {
                 let c = try await task.value
-                let stillPooled = lock.withLock { entries[key] == task }
+                let stillPooled = entries[key] == task
                 // An explicit drop removed this slot. Close it and do not open another.
                 guard stillPooled else {
                     c.channel.close(promise: nil)
@@ -211,7 +276,7 @@ public final class SSHSessionPool: @unchecked Sendable {
                 }
                 if c.channel.isActive {
                     c.channel.closeFuture.whenComplete { [weak self] _ in
-                        self?.forget(key, ifStill: task)
+                        Task { await self?.forget(key, ifStill: task) }
                     }
                     return c
                 }
@@ -225,12 +290,13 @@ public final class SSHSessionPool: @unchecked Sendable {
     }
 
     private func forget(_ key: Key, ifStill task: Task<Connection, Error>? = nil) {
-        lock.withLock {
-            if task == nil || entries[key] == task { entries[key] = nil }
+        if task == nil || entries[key] == task {
+            entries[key] = nil
+            lastActivity[key] = nil
         }
     }
 
-    static func map(_ error: Error) -> SSHTransportError {
+    nonisolated static func map(_ error: Error) -> SSHTransportError {
         if let e = error as? SSHTransportError { return e }
         if let e = error as? ChannelError {
             switch e {

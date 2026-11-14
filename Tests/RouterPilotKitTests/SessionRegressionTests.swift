@@ -3441,4 +3441,55 @@ final class SessionRegressionTests: XCTestCase {
         await Page.connection.reload(service)
         XCTAssertTrue(commands.contains { $0.contains("status") })
     }
+
+    func testSSHSessionPoolLaneConsolidationAndKeyDigest() {
+        XCTAssertEqual(SSHSessionPool.normalizedLane("stats"), "stats")
+        XCTAssertEqual(SSHSessionPool.normalizedLane("health"), "poll")
+        XCTAssertEqual(SSHSessionPool.normalizedLane("status"), "poll")
+        XCTAssertEqual(SSHSessionPool.normalizedLane("poll"), "poll")
+        XCTAssertEqual(SSHSessionPool.normalizedLane("main"), "main")
+        XCTAssertEqual(SSHSessionPool.normalizedLane("iface"), "main")
+
+        let secret = "SuperSecretRouterPass!"
+        let k1 = SSHSessionPool.Key(host: "192.168.1.1", password: secret, lane: "health")
+        let k2 = SSHSessionPool.Key(host: "192.168.1.1", password: secret, lane: "status")
+        let k3 = SSHSessionPool.Key(host: "192.168.1.1", password: "OtherPassword", lane: "status")
+        XCTAssertEqual(k1, k2)
+        XCTAssertNotEqual(k1, k3)
+        XCTAssertNotNil(k1.passwordDigest)
+        XCTAssertFalse(k1.passwordDigest?.contains(secret) ?? true)
+        XCTAssertEqual(k1.passwordDigest?.count, 64)
+        XCTAssertNil(SSHSessionPool.Key(host: "192.168.1.1", password: "", lane: "main").passwordDigest)
+    }
+
+    @MainActor
+    func testSSHClientLaneAllowlistRejectsMutatingCommands() async throws {
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("stats", lane: "stats"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-rates", lane: "stats"))
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("set-mode", lane: "stats"))
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("health", lane: "stats"))
+
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("health", lane: "health"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("status", lane: "status"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("safe-status", lane: "health"))
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("set-dns", lane: "poll"))
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("apply-key", lane: "status"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("set-mode", lane: "main"))
+
+        var executed = false
+        let client = SSHClient(host: "192.168.1.1", commandRunner: { _, _, _, _ in
+            executed = true
+            return SSHResult(code: 0, out: "ok", err: "")
+        })
+        do {
+            _ = try await client.helper(["set-mode", "direct"], lane: "stats")
+            XCTFail("Expected stats lane to reject mutating subcommand")
+        } catch {
+            XCTAssertFalse(executed)
+        }
+
+        let statsOut = try await client.helper("stats", lane: "stats")
+        XCTAssertEqual(statsOut, "ok")
+        XCTAssertTrue(executed)
+    }
 }

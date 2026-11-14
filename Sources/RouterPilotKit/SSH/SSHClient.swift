@@ -49,42 +49,58 @@ struct SSHClient {
     let host: String
     var password: String? = nil
     var validateSession: (@MainActor () throws -> Void)? = nil
-    var commandRunner: ((String, Data?, Int, Bool) async throws -> SSHResult)? = nil
+    var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
-    @MainActor
+    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
+    private static let pollLaneSubcommands: Set<String> = [
+        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list", "iface-live",
+    ]
+
+    static func isHelperSubcommandAllowed(_ subcommand: String, lane: String) -> Bool {
+        switch SSHSessionPool.normalizedLane(lane) {
+        case "stats":
+            return statsLaneSubcommands.contains(subcommand)
+        case "poll":
+            return pollLaneSubcommands.contains(subcommand)
+        default:
+            return true
+        }
+    }
+
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
         try Task.checkCancellation()
-        try validateSession?()
+        try await validateSession?()
         do {
             var r: SSHResult
             if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
             else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
             try Task.checkCancellation()
-            try validateSession?()
+            try await validateSession?()
             if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
-                dropMaster()
+                await SSHSessionPool.shared.dropAndWait(host: host)
                 try await Task.sleep(for: .milliseconds(400))
-                try validateSession?()
+                try await validateSession?()
                 r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
                 try Task.checkCancellation()
-                try validateSession?()
+                try await validateSession?()
             }
             return r
         } catch {
-            try validateSession?()
+            try await validateSession?()
             throw error
         }
     }
 
     /// Runs a helper subcommand and returns stdout, or throws with stderr.
     /// Each argument reaches the helper as one word, whatever it contains.
-    @MainActor
     func helper(_ args: String..., stdin: Data? = nil, timeout: Int = 90, lane: String = "main") async throws -> String {
         try await helper(args, stdin: stdin, timeout: timeout, lane: lane)
     }
 
-    @MainActor
     func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main", retry: Bool = true) async throws -> String {
+        guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
+            throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
+        }
         let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: retry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
