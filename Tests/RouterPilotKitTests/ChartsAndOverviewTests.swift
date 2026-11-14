@@ -625,6 +625,7 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         var step = 0
         let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
         service.commandRunner = { _, cmd, _ in
             guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
             step += 1
@@ -661,6 +662,7 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         var step = 0
         let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
         service.commandRunner = { _, cmd, _ in
             guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
             step += 1
@@ -715,5 +717,118 @@ final class ChartsAndOverviewTests: XCTestCase {
         let hist = service.rateHistory(for: dev)
         XCTAssertEqual(hist.count, 3)
         XCTAssertEqual(hist.map(\.segment), [0, 0, 1])
+    }
+
+    @MainActor
+    func testSampleStatsMaintainsMonotonicTimestampsAcrossBackwardsNTPJumps() async {
+        let suiteName = "RouterPilotTests-ntp-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        let dev = LANDevice(ip: "192.168.1.55", mac: "aa:bb:cc:dd:ee:55", hostname: "phone", bypass: false, blocked: false, online: true)
+        service.devices = [dev]
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1700000100\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\ndev_counter=aa:bb:cc:dd:ee:55|1000|1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1700000050\nuptime_s=102.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1001000\nif_wan_tx=501000\ndev_counter=aa:bb:cc:dd:ee:55|5000|3000\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1700000040\nuptime_s=104.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2001000\nif_wan_tx=1001000\ndev_counter=aa:bb:cc:dd:ee:55|9000|5000\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 2)
+        XCTAssertGreaterThan(service.rates[1].time, service.rates[0].time)
+        XCTAssertEqual(service.rateHistory(for: dev).count, 2)
+    }
+
+    @MainActor
+    func testSampleStatsBreaksSegmentOnRouterRebootUptimeReset() async {
+        let suiteName = "RouterPilotTests-reboot-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=500.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1002\nuptime_s=502.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=501000\nif_wan_tx=501000\nstate=wan\n", err: "")
+            case 3:
+                // Reboot: uptime_s drops to 8.0 even though wall clock moved +3s -> must NOT compute bogus delta
+                return SSHResult(code: 0, out: "ts=1005\nuptime_s=8.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=100\nif_wan_tx=100\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1007\nuptime_s=10.0\ncpu_busy=130\ncpu_idle=1170\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=500100\nif_wan_tx=500100\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 2)
+        XCTAssertNotEqual(service.rates[0].segment, service.rates[1].segment)
+    }
+
+    @MainActor
+    func testUpdateDeviceRatesOfflineRecoverySplitsSegmentWithin15Seconds() {
+        let service = RouterService()
+        let mac = "aa:bb:cc:dd:ee:60"
+        let online = LANDevice(ip: "192.168.1.60", mac: mac, hostname: "tablet", bypass: false, blocked: false, online: true)
+        let offline = LANDevice(ip: "192.168.1.60", mac: mac, hostname: "tablet", bypass: false, blocked: false, online: false)
+        let t0 = Date(timeIntervalSince1970: 1700000000)
+
+        func makeSample(_ dt: TimeInterval, counters: [String: (rx: Int, tx: Int)]) -> StatsSample {
+            StatsSample(
+                time: t0.addingTimeInterval(dt), load1: 0.1, cpuBusy: 100, cpuIdle: 900,
+                memTotalKB: 1000, memAvailKB: 500, tempC: nil, conns: 1,
+                rx: [:], tx: [:], state: "wan", wanDevice: "wan",
+                wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0, devCounters: counters
+            )
+        }
+
+        service.devices = [online]
+        let s0 = makeSample(0, counters: [mac: (1000, 1000)])
+        let s1 = makeSample(2, counters: [mac: (3000, 3000)])
+        service.updateDeviceRates(sample: s1, previous: s0, dt: 2)
+
+        // Device goes offline at t+4 (< 15 s)
+        service.devices = [offline]
+        let s2 = makeSample(4, counters: [:])
+        service.updateDeviceRates(sample: s2, previous: s1, dt: 2)
+
+        // Device returns online at t+6 (prev == nil warm-up) and gets rate at t+8 (< 15 s gap total!)
+        service.devices = [online]
+        let s3 = makeSample(6, counters: [mac: (100, 100)])
+        service.updateDeviceRates(sample: s3, previous: s2, dt: 2)
+        let s4 = makeSample(8, counters: [mac: (2100, 2100)])
+        service.updateDeviceRates(sample: s4, previous: s3, dt: 2)
+
+        let hist = service.rateHistory(for: online)
+        XCTAssertEqual(hist.count, 2)
+        XCTAssertEqual(hist.map(\.segment), [0, 1])
+    }
+
+    func testChartTimeAxisConfigProvidesReadableTicksAt120Seconds() {
+        let config = ChartTimeAxisConfig.configuration(for: 120)
+        XCTAssertEqual(config.component, .second)
+        XCTAssertEqual(config.count, 30)
+        XCTAssertTrue(config.showsSeconds)
+        XCTAssertEqual(config.tickCount(for: 120), 4)
     }
 }

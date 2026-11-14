@@ -30,17 +30,25 @@ enum DeviceIconCache {
 
     @MainActor
     static func cachedImage(for remote: String) -> Image? {
-        let key = remote as NSString
-        if let nsData = memoryCache.object(forKey: key) {
-            return image(nsData as Data)
+        guard let nsData = memoryCache.object(forKey: remote as NSString) else { return nil }
+        return image(nsData as Data)
+    }
+
+    /// Warms `memoryCache` from disk off the main thread and returns the decoded image on `@MainActor`.
+    static func loadCachedImage(for remote: String) async -> Image? {
+        if let hit = await MainActor.run(body: { cachedImage(for: remote) }) {
+            return hit
         }
-        guard let url = fileURL(for: remote),
-              FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              IconImageBytes.isPNGOrJPEG(data),
-              let img = image(data) else { return nil }
-        memoryCache.setObject(data as NSData, forKey: key)
-        return img
+        guard let url = fileURL(for: remote) else { return nil }
+        let data: Data? = await Task.detached(priority: .utility) {
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let raw = try? Data(contentsOf: url),
+                  IconImageBytes.isPNGOrJPEG(raw) else { return nil }
+            memoryCache.setObject(raw as NSData, forKey: remote as NSString)
+            return raw
+        }.value
+        guard let data else { return nil }
+        return await MainActor.run { image(data) }
     }
 
     static func prefetch(_ remote: String, deviceIP: String) {
@@ -85,33 +93,45 @@ enum IconTransfer {
         var request = URLRequest(url: url)
         request.httpShouldHandleCookies = false
         request.timeoutInterval = 3
-        return await withCheckedContinuation { continuation in
-            box.continuation = continuation
-            session.dataTask(with: request).resume()
+        let dataTask = session.dataTask(with: request)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.start(dataTask, continuation: continuation)
+            }
+        } onCancel: {
+            dataTask.cancel()
         }
     }
 }
 
-private final class TransferBox: NSObject, URLSessionDataDelegate {
-    var continuation: CheckedContinuation<Data?, Never>?
+private final class TransferBox: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Data?, Never>?
     private var received = Data()
     private var failed = false
 
+    func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data?, Never>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+        task.resume()
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            failed = true
+            lock.lock(); failed = true; lock.unlock()
             completionHandler(.cancel)
             return
         }
         if response.expectedContentLength > Int64(IconImageBytes.maxCount) {
-            failed = true
+            lock.lock(); failed = true; lock.unlock()
             completionHandler(.cancel)
             return
         }
         let type = http.value(forHTTPHeaderField: "Content-Type")?.split(separator: ";").first?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         if !type.isEmpty && type != "image/png" && type != "image/jpeg" && type != "image/jpg" {
-            failed = true
+            lock.lock(); failed = true; lock.unlock()
             completionHandler(.cancel)
             return
         }
@@ -119,24 +139,32 @@ private final class TransferBox: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        if received.count + data.count > IconImageBytes.maxCount {
+        lock.lock()
+        let over = received.count + data.count > IconImageBytes.maxCount
+        if over {
             failed = true
             received.removeAll()
-            dataTask.cancel()
-            return
+        } else {
+            received.append(data)
         }
-        received.append(data)
+        lock.unlock()
+        if over {
+            dataTask.cancel()
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        failed = true
+        lock.lock(); failed = true; lock.unlock()
         completionHandler(nil)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let data = (error == nil && !failed) ? received : nil
-        let ok = data.flatMap { IconImageBytes.isPNGOrJPEG($0) ? $0 : nil }
-        continuation?.resume(returning: ok)
+        lock.lock()
+        let okData = (error == nil && !failed) ? received : nil
+        let cont = continuation
         continuation = nil
+        lock.unlock()
+        let validated = okData.flatMap { IconImageBytes.isPNGOrJPEG($0) ? $0 : nil }
+        cont?.resume(returning: validated)
     }
 }

@@ -143,6 +143,5 @@ struct DeviceTrafficView: View {
         }
         .frame(height: 70)
         .padding(.vertical, 4)
-        .animation(.easeInOut(duration: 0.25), value: history.last?.id)
     }
 }

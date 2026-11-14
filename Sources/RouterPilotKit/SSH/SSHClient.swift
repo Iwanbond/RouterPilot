@@ -48,7 +48,7 @@ enum SSHError: LocalizedError {
 struct SSHClient {
     let host: String
     var password: String? = nil
-    var validateSession: (@MainActor () throws -> Void)? = nil
+    var validateSession: (@MainActor @Sendable () throws -> Void)? = nil
     var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
     private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
@@ -67,28 +67,40 @@ struct SSHClient {
         }
     }
 
+    static func isCommandAllowed(_ command: String, lane: String) -> Bool {
+        let normalized = SSHSessionPool.normalizedLane(lane)
+        if normalized == "main" { return true }
+        let prefix = Self.helperCommand + " "
+        guard command.hasPrefix(prefix) else { return false }
+        let rest = command.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty,
+              !rest.contains(";"), !rest.contains("|"), !rest.contains("&"),
+              !rest.contains("`"), !rest.contains("$("), !rest.contains("\n") else { return false }
+        let subcommand = String(rest.split(whereSeparator: \.isWhitespace).first ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        return isHelperSubcommandAllowed(subcommand, lane: lane)
+    }
+
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
+        guard Self.isCommandAllowed(command, lane: lane) else {
+            throw SSHError.failed("Команда недоступна на канале \(lane)")
+        }
         try Task.checkCancellation()
         try await validateSession?()
-        do {
-            var r: SSHResult
-            if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
-            else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
+        var r: SSHResult
+        if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
+        else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
+        try Task.checkCancellation()
+        try await validateSession?()
+        if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
+            await SSHSessionPool.shared.dropAndWait(host: host, lane: lane)
+            try await Task.sleep(for: .milliseconds(400))
+            try await validateSession?()
+            r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
             try Task.checkCancellation()
             try await validateSession?()
-            if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
-                await SSHSessionPool.shared.dropAndWait(host: host)
-                try await Task.sleep(for: .milliseconds(400))
-                try await validateSession?()
-                r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
-                try Task.checkCancellation()
-                try await validateSession?()
-            }
-            return r
-        } catch {
-            try await validateSession?()
-            throw error
         }
+        return r
     }
 
     /// Runs a helper subcommand and returns stdout, or throws with stderr.

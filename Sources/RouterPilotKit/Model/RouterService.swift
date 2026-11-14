@@ -285,10 +285,12 @@ public final class RouterService {
     private var lastWidgetPublishAt: Date = .distantPast
     private var lastStatsReceivedAt: Date?
     private var lastStatsSampleGap: TimeInterval = 0
+    private var pendingDeviceSegmentBreak: Set<String> = []
     private let maxRatePoints = 240   // 240 × 3 s = 12 minutes on screen
 
-    /// Returns true while stats arrival lag or sample silence exceeds 10 seconds.
+    /// Returns true while connected and stats arrival lag or silence exceeds 10 seconds.
     func isStatsDelayed(at now: Date = Date()) -> Bool {
+        guard connection == .connected else { return false }
         if lastStatsSampleGap > 10 { return true }
         guard let lastStatsReceivedAt else { return false }
         return now.timeIntervalSince(lastStatsReceivedAt) > 10
@@ -369,7 +371,7 @@ public final class RouterService {
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
         exitCountryName = "страна неизвестна"; pendingMode = nil; countryIP = ""
         healthFailures = 0; badInternet = 0; badVPN = 0; countedProbeMtime = nil; chartSegment = 0
-        lastStatsReceivedAt = nil; lastStatsSampleGap = 0
+        lastStatsReceivedAt = nil; lastStatsSampleGap = 0; pendingDeviceSegmentBreak.removeAll(); lastWidgetPublishAt = .distantPast
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         WidgetSnapshotStore.clear()
     }
@@ -762,9 +764,13 @@ public final class RouterService {
             SSHSessionPool.clearPresentedHostKey(host: h)
         }
         self.host = h
-        // An open session never presents its key again. Drop it or the probe
-        // rides the old handshake and a later check waits on that socket.
+        // An open session never presents its key again. Wait for pool eviction before
+        // opening a fresh handshake so the probe does not ride an old socket.
         dropHostSessions(h)
+        if probeHostKeyRunner == nil {
+            await SSHSessionPool.shared.dropAndWait(host: h)
+        }
+        guard probeGeneration[h] == generation, !Task.isCancelled else { return }
         let outcome = await awaitHostKeyProbe(h, generation: generation)
         guard probeGeneration[h] == generation, !Task.isCancelled else { return }
         switch outcome {
@@ -794,29 +800,42 @@ public final class RouterService {
 
     private func awaitHostKeyProbe(_ h: String, generation: Int) async -> HostKeyProbeOutcome {
         let timeout = hostKeyProbeTimeout
-        return await withTaskGroup(of: HostKeyProbeOutcome.self) { group in
-            group.addTask { @MainActor [weak self] in
-                guard let self else { return .timedOut }
-                let read = await self.readPresentedHostKey(h)
-                guard !Task.isCancelled, self.probeGeneration[h] == generation else {
-                    return .timedOut
-                }
-                return read
+        let (stream, continuation) = AsyncStream.makeStream(of: HostKeyProbeOutcome.self)
+        let work = Task { @MainActor [weak self] in
+            guard let self else {
+                continuation.yield(.timedOut)
+                continuation.finish()
+                return
             }
-            group.addTask { @MainActor [weak self] in
-                do {
-                    try await Task.sleep(for: timeout)
-                } catch {
-                    return .timedOut
-                }
-                guard let self, self.probeGeneration[h] == generation else { return .timedOut }
-                self.dropHostSessions(h)
-                return .timedOut
+            let read = await self.readPresentedHostKey(h)
+            guard !Task.isCancelled, self.probeGeneration[h] == generation else {
+                continuation.yield(.timedOut)
+                continuation.finish()
+                return
             }
-            let first = await group.next() ?? .timedOut
-            group.cancelAll()
-            return first
+            continuation.yield(read)
+            continuation.finish()
         }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if let self, self.probeGeneration[h] == generation {
+                    self.dropHostSessions(h)
+                }
+            }
+            continuation.yield(.timedOut)
+            continuation.finish()
+        }
+        var outcome: HostKeyProbeOutcome = .timedOut
+        for await first in stream {
+            outcome = first
+            break
+        }
+        work.cancel()
+        timer.cancel()
+        continuation.finish()
+        return outcome
     }
 
     private func readPresentedHostKey(_ h: String) async -> HostKeyProbeOutcome {
@@ -1026,10 +1045,12 @@ public final class RouterService {
             let checkCmd = "if [ -x \(RouterHelperScript.path) ] && [ \"$(cat \(versionPath) 2>/dev/null)\" = \"\(expectedVer)\" ]; then echo helper-current; fi"
             var r = try await ssh.run(checkCmd)
             if stopForCredentialOrKey(r) { return }
-            if r.ok && r.out.contains("helper-current") {
+            let usedCachedHelper = r.ok && r.out.contains("helper-current")
+            if usedCachedHelper {
                 r = SSHResult(code: 0, out: "installed\n", err: "")
             } else if r.ok {
-                let install = "mkdir -p /etc/vpnsplit && cat > \(RouterHelperScript.path) && chmod 755 \(RouterHelperScript.path) && printf '%s\\n' \(expectedVer) > \(versionPath) && echo installed"
+                let tmpPath = RouterHelperScript.path + ".tmp.$$"
+                let install = "mkdir -p /etc/vpnsplit && cat > \(tmpPath) && chmod 755 \(tmpPath) && mv -f \(tmpPath) \(RouterHelperScript.path) && printf '%s\\n' \(expectedVer) > \(versionPath) && echo installed"
                 r = try await ssh.run(install, stdin: Data(RouterHelperScript.text.utf8))
                 if stopForCredentialOrKey(r) { return }
             }
@@ -1050,7 +1071,7 @@ public final class RouterService {
             connection = .connected
             localNetworkAccessGranted = true
             lastActiveAt = Date()
-            note(.info, "Подключено к \(host)", "вход по паролю, помощник pilot.sh обновлён")
+            note(.info, "Подключено к \(host)", usedCachedHelper ? "вход по паролю, помощник pilot.sh актуален" : "вход по паролю, помощник pilot.sh обновлён")
             // iPhone/iPad never put their product id into mDNS; tell the
             // router ours so device-info / DeviceArt can show the right picture.
             await reportSelfModel()
@@ -1195,7 +1216,6 @@ public final class RouterService {
         let receivedAt = Date()
         lastActiveAt = receivedAt
         lastStatsReceivedAt = receivedAt
-        if connection != .connected { connection = .connected }
         if status?.activePath != s.state {
             status?.activePath = s.state
         }
@@ -1221,7 +1241,14 @@ public final class RouterService {
             return
         }
         let dt: TimeInterval
-        if let curUp = s.uptimeSeconds, let prevUp = p.uptimeSeconds, curUp > prevUp {
+        if let curUp = s.uptimeSeconds, let prevUp = p.uptimeSeconds {
+            // Router rebooted (monotonic kernel clock restarted): reset baseline and break segment.
+            guard curUp > prevUp else {
+                lastStatsSampleGap = 0
+                chartSegment += 1
+                previousStats = s
+                return
+            }
             dt = curUp - prevUp
         } else {
             dt = s.time.timeIntervalSince(p.time)
@@ -1244,6 +1271,8 @@ public final class RouterService {
             previousStats = s
             return
         }
+        let prevDisplayTime = rates.last?.time ?? p.time
+        let sampleTime = s.time > prevDisplayTime ? s.time : prevDisplayTime.addingTimeInterval(dt)
         func mbps(_ a: Int, _ b: Int) -> Double {
             Double(a - b) * 8 / dt / 1_000_000
         }
@@ -1271,7 +1300,7 @@ public final class RouterService {
         let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
         let mem = s.memTotalKB > 0 ? Double(s.memTotalKB - s.memAvailKB) / Double(s.memTotalKB) * 100 : 0
         rates.append(RatePoint(
-            time: s.time, segment: chartSegment, speedKnown: speedKnown,
+            time: sampleTime, segment: chartSegment, speedKnown: speedKnown,
             vpnDown: max(0, vpnDown), vpnUp: max(0, vpnUp),
             directDown: max(0, wanDown - vpnDown), directUp: max(0, wanUp - vpnUp),
             cpuPercent: cpu, memUsedPercent: mem, load1: s.load1, tempC: s.tempC, conns: s.conns
@@ -1279,7 +1308,7 @@ public final class RouterService {
         if !speedKnown {
             chartSegment += 1
         }
-        updateDeviceRates(sample: s, previous: p, dt: dt)
+        updateDeviceRates(sample: s, previous: p, dt: dt, timestamp: sampleTime)
         previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
     }
@@ -1289,9 +1318,10 @@ public final class RouterService {
         if let last = hist.last, timestamp <= last.timestamp {
             return
         }
+        let pendingBreak = pendingDeviceSegmentBreak.remove(id) != nil
         let segment: Int
         if let last = hist.last {
-            let split = forceNewSegment || timestamp.timeIntervalSince(last.timestamp) > 15
+            let split = forceNewSegment || pendingBreak || timestamp.timeIntervalSince(last.timestamp) > 15
             segment = split ? last.segment + 1 : last.segment
         } else {
             segment = 0
@@ -1303,28 +1333,30 @@ public final class RouterService {
         deviceRateHistory[id] = hist
     }
 
-    func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval) {
+    func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval, timestamp: Date? = nil) {
         guard dt >= 0.5, dt <= 120 else { return }
-        let now = s.time
+        let now = timestamp ?? s.time
         let onlineDevices = devices.filter(\.online)
         let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
 
         for d in devices {
             let mac = d.mac.lowercased()
             let id = d.id
-            let hadGapOrReset = deviceRates[id].map { $0.isStale || $0.rxRate == nil } ?? false
             if !d.online {
+                pendingDeviceSegmentBreak.insert(id)
                 if let existing = deviceRates[id], !existing.isStale {
                     deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
                 }
                 continue
             }
             guard !mac.isEmpty, let cur = s.devCounters[mac] else {
+                pendingDeviceSegmentBreak.insert(id)
                 let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false)
                 deviceRates[id] = rate
                 continue
             }
             guard let prev = p.devCounters[mac] else {
+                pendingDeviceSegmentBreak.insert(id)
                 let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
                 deviceRates[id] = rate
                 continue
@@ -1336,12 +1368,11 @@ public final class RouterService {
             let txRate = Double(dtx) / dt
             let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
             deviceRates[id] = rate
-            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: hadGapOrReset || wrapped)
+            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
         }
 
         for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
             let id = "mac:\(mac)"
-            let hadGapOrReset = deviceRates[id].map { $0.isStale || $0.rxRate == nil } ?? false
             if let prev = p.devCounters[mac] {
                 let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
                 let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
@@ -1350,8 +1381,9 @@ public final class RouterService {
                 let txRate = Double(dtx) / dt
                 let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
                 deviceRates[id] = rate
-                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: hadGapOrReset || wrapped)
+                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
             } else {
+                pendingDeviceSegmentBreak.insert(id)
                 deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
             }
         }
@@ -1376,7 +1408,6 @@ public final class RouterService {
                 let matchedDevice = devices.first(where: { $0.id == fallbackKey || (!mac.isEmpty && $0.mac.lowercased() == mac) })
                 let key = matchedDevice?.id ?? fallbackKey
                 let isOnline = matchedDevice?.online ?? true
-                let hadGap = deviceRates[key].map { $0.isStale || $0.rxRate == nil } ?? false
                 let rate = DeviceRate(
                     mac: entry.mac,
                     ip: entry.ip,
@@ -1387,7 +1418,9 @@ public final class RouterService {
                 )
                 deviceRates[key] = rate
                 if let rx = entry.rx_rate, let tx = entry.tx_rate {
-                    appendDeviceRateHistory(id: key, rxRate: rx, txRate: tx, at: now, forceNewSegment: hadGap)
+                    appendDeviceRateHistory(id: key, rxRate: rx, txRate: tx, at: now)
+                } else {
+                    pendingDeviceSegmentBreak.insert(key)
                 }
             }
         } catch {

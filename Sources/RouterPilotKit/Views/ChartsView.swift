@@ -32,15 +32,15 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
     /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
     public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
         let s = max(0, span)
-        if s < 90 {
-            // Short spans (< 90 s): stride by 15 or 30 seconds with mm:ss format.
+        if s < 180 {
+            // Short spans (< 3 min): stride by 15 or 30 seconds with mm:ss format.
             if s <= 60 {
                 return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
             } else {
                 return ChartTimeAxisConfig(component: .second, count: 30, showsSeconds: true)
             }
         } else if s <= 15 * 60 {
-            // Medium spans (2–15 min): stride by 2–3 minutes with HH:mm format.
+            // Medium spans (3–15 min): stride by 2–3 minutes with HH:mm format.
             if s <= 10 * 60 {
                 return ChartTimeAxisConfig(component: .minute, count: 2, showsSeconds: false)
             } else {
@@ -97,9 +97,9 @@ struct SpeedChart: View {
     @State private var filter: SpeedFilter = .all
 
     var body: some View {
-        let last = service.rates.last
         let known = service.rates.filter(\.speedKnown)
-        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(last))") {
+        let lastKnown = known.last
+        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown))") {
             HStack(spacing: 8) {
                 SpeedFilterPicker(filter: $filter)
                 Spacer(minLength: 4)
@@ -126,10 +126,9 @@ struct SpeedChart: View {
                         uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
                     }
                 }
-                .animation(.easeInOut(duration: 0.25), value: known.last?.id)
-                let vpn = legend("Туннель", .green, last.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
-                let direct = legend("Напрямую", .orange, last.map { "↓ \(Format.mbit($0.directDown))" } ?? "—")
-                let upload = legend("Отдача", .blue, last.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
+                let vpn = legend("Туннель", .green, lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
+                let direct = legend("Напрямую", .orange, lastKnown.map { "↓ \(Format.mbit($0.directDown))" } ?? "—")
+                let upload = legend("Отдача", .blue, lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
                 let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
                     .font(.caption).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
@@ -142,7 +141,7 @@ struct SpeedChart: View {
                         note
                     }
                 }
-                .animation(.easeInOut(duration: 0.25), value: last?.id)
+                .animation(.easeInOut(duration: 0.25), value: lastKnown?.id)
             }
         }
     }
@@ -297,15 +296,21 @@ private struct ChartDelayBadge: View {
     @Environment(RouterService.self) private var service
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 5)) { context in
-            if service.isStatsDelayed(at: context.date) {
-                Label("Задержка данных", systemImage: "clock.badge.exclamationmark")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.orange.opacity(0.12), in: Capsule())
-                    .transition(.opacity)
+        if service.connection == .connected {
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                let delayed = service.isStatsDelayed(at: context.date)
+                Group {
+                    if delayed {
+                        Label("Задержка данных", systemImage: "clock.badge.exclamationmark")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: delayed)
             }
         }
     }
@@ -339,14 +344,17 @@ struct LoadChart: View {
                 .frame(maxWidth: .infinity, minHeight: 80)
             } else {
                 let rates = service.rates
-                let segmentCounts = Dictionary(rates.map { ($0.segment, 1) }, uniquingKeysWith: +)
+                let loadSeries = contiguousLoadPoints(rates)
+                let segmentCounts = Dictionary(loadSeries.map { ($0.gapSegment, 1) }, uniquingKeysWith: +)
                 Chart {
-                    ForEach(rates) { p in
-                        let isolated = segmentCounts[p.segment] == 1
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent), series: .value("Что", "Процессор \(p.segment)"))
+                    ForEach(loadSeries, id: \.point.id) { entry in
+                        let p = entry.point
+                        let seg = entry.gapSegment
+                        let isolated = segmentCounts[seg] == 1
+                        LineMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent), series: .value("Что", "Процессор \(seg)"))
                             .foregroundStyle(by: .value("Что", "Процессор"))
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent), series: .value("Что", "Память \(p.segment)"))
+                        LineMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent), series: .value("Что", "Память \(seg)"))
                             .foregroundStyle(by: .value("Что", "Память"))
                             .interpolationMethod(.monotone)
                         if isolated {
@@ -375,24 +383,39 @@ struct LoadChart: View {
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 140)
-                .animation(.easeInOut(duration: 0.25), value: rates.last?.id)
                 let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
                 let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
                 let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—")
                 let clients = stat("В сети", service.onlineCountText)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 18) { load; temp; conns; clients; Spacer(); ChartDelayBadge() }
-                    VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 18) { load; temp; conns; clients; Spacer(minLength: 0) }
                         Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
                             GridRow { load; temp }
                             GridRow { conns; clients }
                         }
-                        ChartDelayBadge()
                     }
+                    ChartDelayBadge()
                 }
                 .animation(.easeInOut(duration: 0.25), value: last?.id)
             }
         }
+    }
+
+    /// Groups CPU/memory samples solely by time gaps (>15 s), ignoring WAN counter resets.
+    private func contiguousLoadPoints(_ rates: [RatePoint]) -> [(point: RatePoint, gapSegment: Int)] {
+        var result: [(point: RatePoint, gapSegment: Int)] = []
+        result.reserveCapacity(rates.count)
+        var seg = 0
+        var prevTime: Date?
+        for r in rates {
+            if let prev = prevTime, r.time.timeIntervalSince(prev) > 15 {
+                seg += 1
+            }
+            result.append((r, seg))
+            prevTime = r.time
+        }
+        return result
     }
 
     private func stat(_ k: String, _ v: String) -> some View {
@@ -497,8 +520,9 @@ struct UsageChart: View {
     }
 
     private func syncScrollPosition(_ items: [UsageReport.SeriesItem]) {
-        guard range == 0, let last = items.last?.date else { return }
-        scrollDate = Calendar.current.date(byAdding: .day, value: -6, to: last) ?? last
+        guard range == 0, let first = items.first?.date, let last = items.last?.date else { return }
+        let target = Calendar.current.date(byAdding: .day, value: -6, to: last) ?? last
+        scrollDate = max(first, target)
     }
 
     @ViewBuilder
@@ -524,7 +548,8 @@ struct UsageChart: View {
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
         .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
         .chartXAxis {
-            AxisMarks(values: .stride(by: unit)) { value in
+            let dayStride = range == 1 ? 5 : 1
+            AxisMarks(values: .stride(by: unit, count: dayStride)) { _ in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                 if monthly {
                     AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)

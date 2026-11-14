@@ -3544,7 +3544,7 @@ final class SessionRegressionTests: XCTestCase {
         service.host = "192.0.2.78"
         service.connection = .connected
 
-        var failHealth = true
+        let failHealth = true
         service.commandRunner = { _, cmd, _ in
             if cmd.contains("health") || cmd.contains("safe-status") {
                 if failHealth {
@@ -3566,8 +3566,6 @@ final class SessionRegressionTests: XCTestCase {
         await service.sampleStats()
         await service.pollHealth()
         XCTAssertEqual(service.linkNote?.contains("не достучался до роутера"), true)
-
-        failHealth = false
     }
 
     func testExitCountryUsesEphemeralURLSessionConfiguration() {
@@ -3577,5 +3575,50 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(session.configuration.urlCredentialStorage)
         XCTAssertFalse(session.configuration.httpShouldSetCookies)
         XCTAssertEqual(session.configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
+        XCTAssertNotNil(session.delegate)
+    }
+
+    @MainActor
+    func testSSHClientRunRejectsRawShellCommandsOnStatsAndPollLanes() async throws {
+        var executed = false
+        let client = SSHClient(host: "192.168.1.1", commandRunner: { _, _, _, _ in
+            executed = true
+            return SSHResult(code: 0, out: "ok", err: "")
+        })
+        for lane in ["stats", "health", "status", "poll"] {
+            do {
+                _ = try await client.run("rm -rf /tmp/test", lane: lane)
+                XCTFail("Expected lane \(lane) to reject non-helper shell command")
+            } catch {
+                XCTAssertFalse(executed)
+            }
+            do {
+                _ = try await client.run("\(SSHClient.helperCommand) stats; reboot", lane: lane)
+                XCTFail("Expected lane \(lane) to reject shell separator injection")
+            } catch {
+                XCTAssertFalse(executed)
+            }
+        }
+        let valid = try await client.run("\(SSHClient.helperCommand) stats", lane: "stats")
+        XCTAssertTrue(valid.ok)
+        XCTAssertTrue(executed)
+    }
+
+    @MainActor
+    func testSampleStatsDoesNotOverwriteFailedConnectionState() async {
+        let service = RouterService()
+        service.host = "192.0.2.79"
+        service.connection = .failed("Роутер не отвечает")
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("stats") {
+                return SSHResult(code: 0, out: "ts=100\nuptime_s=50.0\nstate=auto\nwan_dev=wan\nif_wan_rx=100\nif_wan_tx=50\ncpu_busy=10\ncpu_idle=90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.sampleStats()
+        XCTAssertEqual(service.connection, .failed("Роутер не отвечает"))
+        XCTAssertFalse(service.isStatsDelayed())
     }
 }

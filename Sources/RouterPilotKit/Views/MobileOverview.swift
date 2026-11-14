@@ -330,6 +330,7 @@ struct LinkCard: View {
     let title: String
     let icon: String
     var detail: String?
+    var animateDetail: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -339,7 +340,17 @@ struct LinkCard: View {
                 .frame(minWidth: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                if let detail { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                if let detail {
+                    if animateDetail {
+                        Text(detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .contentTransition(.numericText())
+                            .animation(.easeInOut(duration: 0.25), value: detail)
+                    } else {
+                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
             }
             Spacer(minLength: 8)
             Chevron()
@@ -378,9 +389,7 @@ private struct MobileLoadCard: View {
 
     var body: some View {
         NavigationLink(value: MobileRoute.page(.traffic)) {
-            LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary)
-                .contentTransition(.numericText())
-                .animation(.easeInOut(duration: 0.25), value: service.rates.last?.id)
+            LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary, animateDetail: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("overview.traffic")

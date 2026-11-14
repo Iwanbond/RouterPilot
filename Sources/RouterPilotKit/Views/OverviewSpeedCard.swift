@@ -18,13 +18,13 @@ struct OverviewSpeedCard: View {
     }
 
     var body: some View {
-        let last = service.rates.last
         let points = Array(service.rates.filter(\.speedKnown).suffix(30))
+        let lastKnown = service.rates.last(where: \.speedKnown)
         let segmentCounts = Dictionary(points.map { ($0.segment, 1) }, uniquingKeysWith: +)
         let content = Card(title: "Скорость") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    speedValues(last: last)
+                    speedValues(last: lastKnown)
                     Spacer(minLength: 8)
                     delayBadge
                 }
@@ -83,16 +83,23 @@ struct OverviewSpeedCard: View {
         }
     }
 
+    @ViewBuilder
     private var delayBadge: some View {
-        TimelineView(.periodic(from: .now, by: 5)) { context in
-            if service.isStatsDelayed(at: context.date) {
-                Label("Задержка", systemImage: "clock.badge.exclamationmark")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.12), in: Capsule())
-                    .transition(.opacity)
+        if service.connection == .connected {
+            TimelineView(.periodic(from: .now, by: 5)) { context in
+                let delayed = service.isStatsDelayed(at: context.date)
+                Group {
+                    if delayed {
+                        Label("Задержка", systemImage: "clock.badge.exclamationmark")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: delayed)
             }
         }
     }
@@ -145,7 +152,6 @@ struct OverviewSpeedCard: View {
             .chartLegend(.hidden)
             .chartPlotStyle { $0.background(.clear) }
             .frame(height: 32)
-            .animation(.easeInOut(duration: 0.25), value: points.last?.id)
             .accessibilityHidden(true)
         } else {
             baseline

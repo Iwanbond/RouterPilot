@@ -54,9 +54,12 @@ public actor SSHSessionPool {
     }
 
     private var entries: [Key: Task<Connection, Error>] = [:]
-    private var lastActivity: [Key: Date] = [:]
     private var pathMonitor: NWPathMonitor?
     private var lastPathSignature: String?
+
+    deinit {
+        pathMonitor?.cancel()
+    }
 
     /// Consolidates caller lanes onto at most 3 Dropbear connections (`main`, `poll`, `stats`).
     public nonisolated static func normalizedLane(_ lane: String) -> String {
@@ -80,17 +83,14 @@ public actor SSHSessionPool {
     ) async throws -> SSHExecResult {
         startPathMonitorIfNeeded()
         let key = Key(host: host, password: password, lane: lane)
-        let conn = try await connection(for: key, password: password, connectTimeout: connectTimeout)
-        lastActivity[key] = Date()
+        let (task, conn) = try await connectionEntry(for: key, password: password, connectTimeout: connectTimeout)
         do {
-            let result = try await conn.exec(command, stdin: stdin, timeout: timeout)
-            lastActivity[key] = Date()
-            return result
+            return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
             let mapped = Self.map(error)
             let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
             if !conn.channel.isActive || kind == .closed || kind == .timeout {
-                forget(key)
+                forget(key, ifStill: task)
                 try? await conn.channel.close().get()
             }
             if let e = error as? SSHTransportError { throw e }
@@ -107,33 +107,44 @@ public actor SSHSessionPool {
         Task { await self.dropAllAndWait() }
     }
 
-    /// Closes every connection to `host` and awaits channel shutdown before returning.
-    public func dropAndWait(host: String) async {
-        let matchingKeys = entries.keys.filter { $0.host == host }
+    /// Closes connections to `host` (or a single consolidated `lane` when given) and waits briefly for shutdown.
+    public func dropAndWait(host: String, lane: String? = nil) async {
+        let targetLane = lane.map(Self.normalizedLane)
+        let matchingKeys = entries.keys.filter { key in
+            key.host == host && (targetLane == nil || key.lane == targetLane)
+        }
         var victims: [Task<Connection, Error>] = []
         for k in matchingKeys {
-            lastActivity.removeValue(forKey: k)
             if let t = entries.removeValue(forKey: k) {
                 victims.append(t)
             }
         }
-        for t in victims {
-            t.cancel()
-            if let conn = try? await t.value {
-                try? await conn.channel.close().get()
-            }
-        }
+        await evict(victims)
     }
 
     public func dropAllAndWait() async {
         let victims = Array(entries.values)
         entries.removeAll()
-        lastActivity.removeAll()
+        await evict(victims)
+    }
+
+    private func evict(_ victims: [Task<Connection, Error>]) async {
+        guard !victims.isEmpty else { return }
         for t in victims {
             t.cancel()
-            if let conn = try? await t.value {
-                try? await conn.channel.close().get()
+        }
+        let closeTask = Task {
+            for t in victims {
+                if let conn = try? await t.value {
+                    try? await conn.channel.close().get()
+                }
             }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await closeTask.value }
+            group.addTask { try? await Task.sleep(for: .milliseconds(300)) }
+            await group.next()
+            group.cancelAll()
         }
     }
 
@@ -150,8 +161,9 @@ public actor SSHSessionPool {
     }
 
     private func handlePathChange(signature: String, satisfied: Bool) async {
-        defer { lastPathSignature = signature }
-        guard let previous = lastPathSignature, previous != signature || !satisfied else { return }
+        let previous = lastPathSignature
+        lastPathSignature = signature
+        guard let previous, previous != signature || !satisfied else { return }
         await dropAllAndWait()
     }
 
@@ -255,7 +267,7 @@ public actor SSHSessionPool {
         HostKeyPin.dropbearFingerprint(openSSHPublicKey)
     }
 
-    private func connection(for key: Key, password: String?, connectTimeout: Int) async throws -> Connection {
+    private func connectionEntry(for key: Key, password: String?, connectTimeout: Int) async throws -> (Task<Connection, Error>, Connection) {
         for _ in 0..<2 {
             let task: Task<Connection, Error>
             if let existing = entries[key] {
@@ -278,7 +290,7 @@ public actor SSHSessionPool {
                     c.channel.closeFuture.whenComplete { [weak self] _ in
                         Task { await self?.forget(key, ifStill: task) }
                     }
-                    return c
+                    return (task, c)
                 }
                 forget(key, ifStill: task)
             } catch {
@@ -292,7 +304,6 @@ public actor SSHSessionPool {
     private func forget(_ key: Key, ifStill task: Task<Connection, Error>? = nil) {
         if task == nil || entries[key] == task {
             entries[key] = nil
-            lastActivity[key] = nil
         }
     }
 
@@ -372,7 +383,12 @@ final class Connection: @unchecked Sendable {
             authenticated.fail(SSHTransportError.timeout)
         }
         do {
-            try await authenticated.futureResult.get()
+            try await withTaskCancellationHandler {
+                try await authenticated.futureResult.get()
+            } onCancel: {
+                authenticated.fail(CancellationError())
+                channel.close(promise: nil)
+            }
             guardTimer.cancel()
         } catch {
             guardTimer.cancel()

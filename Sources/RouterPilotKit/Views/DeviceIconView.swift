@@ -8,9 +8,13 @@ struct DeviceIconView: View {
     var info: DeviceInfo?
     var size: CGFloat = 22
 
+    @State private var diskImage: Image?
+
     var body: some View {
+        let url = info?.upnpIconURL ?? ""
+        let image = !url.isEmpty ? (DeviceIconCache.cachedImage(for: url) ?? diskImage) : nil
         Group {
-            if let url = info?.upnpIconURL, !url.isEmpty, let image = DeviceIconCache.cachedImage(for: url) {
+            if let image {
                 image
                     .resizable()
                     .scaledToFit()
@@ -21,6 +25,13 @@ struct DeviceIconView: View {
             }
         }
         .frame(width: size, height: size)
+        .task(id: url) {
+            guard !url.isEmpty, DeviceIconCache.cachedImage(for: url) == nil else {
+                diskImage = nil
+                return
+            }
+            diskImage = await DeviceIconCache.loadCachedImage(for: url)
+        }
         .accessibilityHidden(true)
     }
 }
