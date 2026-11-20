@@ -377,6 +377,51 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    /// set-wifi has already returned. The three-second settle and the settings
+    /// reload used to swallow cancellation, so an armed change was left in place.
+    @MainActor
+    func testCancelledWiFiApplyDuringSettleStillRollsBack() async {
+        let service = RouterService()
+        service.host = "rollback-settle.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                probe.started = true
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        // Let set-wifi return and the settle pause begin. Cancelling inside
+        // set-wifi itself is a different path and already rolls back.
+        try await Task.sleep(for: .milliseconds(100))
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack, "cancel during the settle pause must still roll back an armed change")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertFalse(service.isBusy)
+        if case .error = service.commandStage {
+            XCTFail("cancel during the settle pause must not surface as an error")
+        }
+    }
+
     func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
         let cancelled = SSHSessionPool.execOutcome(CancellationError())
         XCTAssertTrue(cancelled.retireConnection)

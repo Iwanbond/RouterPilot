@@ -2765,7 +2765,12 @@ public final class RouterService {
         _ = await guarded(["wireless"], "Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(radio.on ? "включена" : "выключена")", "Применяю настройки Wi‑Fi…") {
             _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
+            // The pause and the settings reload swallow cancellation. The
+            // change is already armed, so a cancel here must still fail the
+            // command and roll it back.
+            try Task.checkCancellation()
             await loadSettings(force: true)
+            try Task.checkCancellation()
         }
     }
 
@@ -2811,7 +2816,9 @@ public final class RouterService {
         _ = await guarded(["wireless"], title, "Переключаю канал… устройства на миг отключатся от Wi‑Fi") {
             _ = try await ssh.helper("set-wifi", String(radio), stdin: Data(body.utf8))
             try? await Task.sleep(for: .seconds(3))
+            try Task.checkCancellation()
             await loadSettings(force: true)
+            try Task.checkCancellation()
         }
         guard generation == sessionID else { return }
         await loadAir(seconds: 1)
@@ -3450,7 +3457,7 @@ public final class RouterService {
                 throw error
             }
             // «Выполняю…» stays up for a few seconds. The reload is not part of this wait.
-            await self.holdInterfaceProgress(since: started)
+            try await self.holdInterfaceProgress(since: started)
         }
         guard ok, connection == .connected else {
             if connection != .connected {
@@ -3538,10 +3545,14 @@ public final class RouterService {
         """
     }
 
-    private func holdInterfaceProgress(since start: Date) async {
+    private func holdInterfaceProgress(since start: Date) async throws {
         let left = interfaceApplyProgressHold - Date().timeIntervalSince(start)
-        guard left > 0 else { return }
-        try? await Task.sleep(for: .seconds(left))
+        if left > 0 {
+            try? await Task.sleep(for: .seconds(left))
+        }
+        // The hold is inside a guarded apply. Swallowing cancel here would
+        // report success and skip safe-rollback.
+        try Task.checkCancellation()
     }
 
     /// One read of the shared file and this port's live state.
