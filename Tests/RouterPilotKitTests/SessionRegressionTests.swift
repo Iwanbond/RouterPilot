@@ -4176,6 +4176,55 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testLoadedKeychainPasswordIsClearedWhenTheSessionEnds() async {
+        let host = "forget-secret.invalid"
+        let secret = "ab"
+        let suiteName = "RouterPilotTests-forget-secret-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        let service = RouterService(defaults: defaults)
+        service.host = host
+        service.rememberPassword = true
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 1, out: "", err: "ignored")
+        }
+        func stillStored(_ label: String) -> Bool {
+            let event = service.recordError(
+                category: .ssh,
+                functionName: label,
+                operationStage: "check",
+                outcome: .confirmedFailure,
+                errorMessage: "token \(secret) about"
+            )
+            return !event.errorMessage.contains("token \(secret)")
+        }
+
+        await service.connect()
+        service.password = nil
+        XCTAssertTrue(stillStored("loaded"))
+
+        service.disconnect()
+        XCTAssertFalse(stillStored("disconnect"))
+
+        await service.connect()
+        service.password = nil
+        service.rememberPassword = false
+        XCTAssertFalse(stillStored("forget-password"))
+
+        service.rememberPassword = true
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        await service.connect()
+        service.forgetHostKey()
+        XCTAssertFalse(stillStored("forget-key"))
+    }
+
+    @MainActor
     func testKeychainUpdateFailureDoesNotDeleteTheStoredPassword() {
         let host = "keychain-keep.invalid"
         defer {

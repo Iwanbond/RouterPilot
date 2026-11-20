@@ -177,6 +177,9 @@ public final class RouterService {
         didSet {
             defaults.set(rememberPassword, forKey: "rememberPassword")
             autoConnectSnapshot = nil
+            if !rememberPassword {
+                loadedKeychainPassword = nil
+            }
         }
     }
     var status: RouterStatus?
@@ -422,6 +425,7 @@ public final class RouterService {
         lastStatsReceivedAt = nil; lastStatsSampleGap = 0; pendingDeviceSegmentBreak.removeAll(); lastWidgetPublishAt = .distantPast
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         sessionSecrets.removeAll()
+        loadedKeychainPassword = nil
         WidgetSnapshotStore.clear()
     }
 
@@ -729,6 +733,7 @@ public final class RouterService {
         }
         Keychain.delete(for: h)
         password = nil
+        loadedKeychainPassword = nil
         needsPassword = true
         hostKeyChanged = false
         hostKeyDiffers = false
@@ -745,6 +750,7 @@ public final class RouterService {
         SSHSessionPool.forgetHostKey(host: h)
         Keychain.delete(for: h)
         password = nil
+        loadedKeychainPassword = nil
         needsPassword = true
         hostKeyChanged = false
         hostKeyDiffers = false
@@ -1182,6 +1188,7 @@ public final class RouterService {
                     Keychain.delete(for: host)
                     invalidateAutoConnectSnapshot()
                     password = nil
+                    loadedKeychainPassword = nil
                     connection = .failed("Роутер требует пароль.")
                     note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
                     stopPolling()
@@ -1216,6 +1223,7 @@ public final class RouterService {
             } else {
                 Keychain.delete(for: host)
                 invalidateAutoConnectSnapshot()
+                loadedKeychainPassword = nil
             }
             hostKeyChanged = false
             hostKeyDiffers = false
@@ -3859,7 +3867,6 @@ public final class RouterService {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         loadedKeychainPassword = trimmed
-        rememberSecret(trimmed)
     }
 
     private func rememberSecret(_ value: String) {
