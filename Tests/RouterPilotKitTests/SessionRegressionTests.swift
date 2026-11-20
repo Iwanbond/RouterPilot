@@ -4382,56 +4382,124 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
         XCTAssertTrue(updatedAccessibility)
-        #if os(macOS)
-        XCTAssertEqual(deletes, 2, "a hidden duplicate is removed from both macOS keychain stores")
-        #else
-        XCTAssertEqual(deletes, 1)
-        #endif
+        XCTAssertEqual(deletes, 1, "only the local record this query can read is removed")
         Keychain.secItemAddOverride = previousAdd
         Keychain.secItemDeleteOverride = previousDelete
         Keychain.secItemUpdateOverride = previousUpdate
         XCTAssertEqual(Keychain.password(for: host), "new-secret")
     }
 
-    /// An item whose attributes do not match the default query is invisible to
-    /// update and to a delete that reuses that query. Add still reports a
-    /// duplicate, so the replacement delete has to widen the query.
+    /// Add reports a duplicate the default query cannot read. That record may
+    /// be the iCloud copy. It must stay, and the save must fail closed.
     @MainActor
-    func testKeychainReplacesDuplicateTheDefaultQueryCannotSee() {
+    func testKeychainDoesNotDeleteADuplicateTheDefaultQueryCannotRead() {
         let host = "keychain-hidden.\(UUID().uuidString).invalid"
         defer {
             Keychain.resetTestingOverrides()
             Keychain.delete(for: host)
             UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
         }
-        var hidden = true
-        var sawWideDelete = false
-        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        var deletes = 0
+        var widened = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { widened = true }
+            return errSecItemNotFound
+        }
         Keychain.secItemDeleteOverride = { query in
-            guard Self.queryMatchesAnySynchronizableItem(query) else {
-                return errSecItemNotFound
-            }
-            sawWideDelete = true
-            hidden = false
+            deletes += 1
+            if Self.queryWidensPastLocalItem(query) { widened = true }
             return errSecSuccess
         }
-        Keychain.secItemAddOverride = { _ in
-            hidden ? errSecDuplicateItem : errSecSuccess
-        }
-        XCTAssertTrue(Keychain.savePassword("replaced-secret", for: host))
-        XCTAssertTrue(sawWideDelete, "delete must use a query that can see the hidden item")
-        XCTAssertFalse(hidden)
+        Keychain.secItemAddOverride = { _ in errSecDuplicateItem }
+        XCTAssertFalse(Keychain.savePassword("replaced-secret", for: host))
+        XCTAssertEqual(deletes, 0)
+        XCTAssertFalse(widened)
     }
 
-    private static func queryMatchesAnySynchronizableItem(_ query: CFDictionary) -> Bool {
+    /// The local data-protection item is updated where it sits. Nothing is deleted,
+    /// so a failed follow-up write cannot leave the keychain empty.
+    @MainActor
+    func testKeychainUpdatesLocalDataProtectionItemWithoutDeleting() {
+        let host = "keychain-local-dp.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var localUpdates = 0
+        var deletes = 0
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                localUpdates += 1
+                return errSecSuccess
+            }
+            return errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { _ in
+            deletes += 1
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { _ in errSecDuplicateItem }
+        #if os(macOS)
+        XCTAssertTrue(Keychain.savePassword("local-secret", for: host))
+        XCTAssertEqual(localUpdates, 1)
+        #else
+        XCTAssertFalse(Keychain.savePassword("local-secret", for: host))
+        XCTAssertEqual(localUpdates, 0)
+        #endif
+        XCTAssertEqual(deletes, 0)
+    }
+
+    /// The local record was removed and the new write failed. The previous
+    /// password has to be put back.
+    @MainActor
+    func testKeychainRestoresLocalPasswordWhenReplacementAddFails() {
+        let host = "keychain-restore.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        var adds = 0
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            adds += 1
+            if adds == 1 { return errSecDuplicateItem }
+            if adds == 2 { return errSecAuthFailed }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        XCTAssertFalse(Keychain.savePassword("new-secret", for: host))
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemUpdateOverride = nil
+        XCTAssertEqual(Keychain.password(for: host), "old-secret")
+    }
+
+    private static func queryWidensPastLocalItem(_ query: CFDictionary) -> Bool {
         let dict = query as NSDictionary
         guard let value = dict[kSecAttrSynchronizable as String] else { return false }
-        let any = kSecAttrSynchronizableAny as String
         if let text = value as? String {
-            return text == any
+            return text == (kSecAttrSynchronizableAny as String)
         }
-        guard let object = value as AnyObject? else { return false }
-        return CFEqual(object, kSecAttrSynchronizableAny)
+        return false
+    }
+
+    private static func isLocalDataProtectionQuery(_ query: CFDictionary) -> Bool {
+        let dict = query as NSDictionary
+        if queryWidensPastLocalItem(query) { return false }
+        let flag = dict[kSecUseDataProtectionKeychain as String]
+        if let on = flag as? Bool { return on }
+        if let number = flag as? NSNumber { return number.boolValue }
+        return false
     }
 
     @MainActor

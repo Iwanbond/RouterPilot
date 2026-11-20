@@ -297,15 +297,34 @@ public enum Keychain {
         #endif
 
         // A locked keychain (errSecInteractionNotAllowed) and other update
-        // failures must keep the existing item. Delete only a duplicate, then
-        // add when the item is missing or was just removed.
+        // failures must keep the existing item.
         // https://developer.apple.com/documentation/security/restricting-keychain-item-accessibility
+        #if os(macOS)
+        // A local data-protection item is invisible to the default query but
+        // is still this app's own record. Update it in place. synchronizable
+        // stays false, so an iCloud copy is not touched and nothing is deleted.
+        if status == errSecItemNotFound || status == errSecDuplicateItem,
+           updateLocalDataProtectionItem(service: service, account: account, data: data) {
+            #if targetEnvironment(simulator)
+            UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
+            #endif
+            return true
+        }
+        #endif
+
         if status != errSecItemNotFound && status != errSecDuplicateItem {
             return false
         }
+
+        // The default query can see this item, but the accessibility change
+        // was refused. Remember the current password, replace only that local
+        // record, and put the old one back if the new write does not land.
+        var restoreAfterFailedAdd: Data?
         if status == errSecDuplicateItem {
-            _ = secItemDeleteOverride?(query as CFDictionary)
-                ?? SecItemDelete(query as CFDictionary)
+            guard let existing = get(service: service, account: account) else { return false }
+            restoreAfterFailedAdd = Data(existing.utf8)
+            let removed = (secItemDeleteOverride?(query as CFDictionary) ?? SecItemDelete(query as CFDictionary)) == errSecSuccess
+            guard removed else { return false }
         }
 
         var add = query
@@ -313,17 +332,11 @@ public enum Keychain {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         var addStatus = secItemAddOverride?(add as CFDictionary)
             ?? SecItemAdd(add as CFDictionary, nil)
-        // Update reported the item missing, but add still sees a duplicate.
-        // That is an older item whose attributes no longer match the query.
-        // Replace it once so the new value and accessibility can be stored.
         if addStatus == errSecDuplicateItem {
-            // Update already missed this item, so deleting with that same query
-            // misses it too and the next add fails again. A different
-            // synchronizable flag, and on macOS the data protection keychain,
-            // are invisible to the default query but still collide with add.
-            deleteItemHiddenFromDefaultQuery(service: service, account: account)
-            addStatus = secItemAddOverride?(add as CFDictionary)
-                ?? SecItemAdd(add as CFDictionary, nil)
+            // Add can see a record this query cannot. That record may be the
+            // iCloud copy. Do not delete it. Replace a local record only when
+            // we can read it back first, and restore that copy if the new add fails.
+            addStatus = replaceVisibleLocalItem(service: service, account: account, data: data, query: query)
         }
         if addStatus == errSecSuccess {
             #if targetEnvironment(simulator)
@@ -332,6 +345,9 @@ public enum Keychain {
             return true
         }
 
+        if let backup = restoreAfterFailedAdd {
+            _ = writeLocalItem(backup, service: service, account: account)
+        }
         #if targetEnvironment(simulator)
         UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
         return true
@@ -418,19 +434,46 @@ public enum Keychain {
         ]
     }
 
-    /// Removes an item `SecItemAdd` reports as a duplicate after the default
-    /// query returned not found. The default query only matches
-    /// synchronizable=false in the legacy store.
-    private static func deleteItemHiddenFromDefaultQuery(service: String, account: String) {
+    /// Updates this app's local data-protection item. The query leaves
+    /// `kSecAttrSynchronizable` false, so an iCloud item is not a match and
+    /// is not deleted.
+    #if os(macOS)
+    private static func updateLocalDataProtectionItem(service: String, account: String, data: Data) -> Bool {
         var query = baseQuery(service: service, account: account)
-        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-        _ = secItemDeleteOverride?(query as CFDictionary)
-            ?? SecItemDelete(query as CFDictionary)
-        #if os(macOS)
         query[kSecUseDataProtectionKeychain as String] = true
-        _ = secItemDeleteOverride?(query as CFDictionary)
-            ?? SecItemDelete(query as CFDictionary)
-        #endif
+        query[kSecAttrSynchronizable as String] = false
+        let update = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ] as CFDictionary
+        let status = secItemUpdateOverride?(query as CFDictionary, update)
+            ?? SecItemUpdate(query as CFDictionary, update)
+        return status == errSecSuccess
+    }
+    #endif
+
+    /// Replaces a local item the default query can read. If the new value
+    /// cannot be written, the previous value is stored again. An item this
+    /// query cannot read is left alone: it may be the iCloud copy.
+    private static func replaceVisibleLocalItem(service: String, account: String, data: Data, query: [String: Any]) -> OSStatus {
+        guard let existing = get(service: service, account: account) else {
+            return errSecDuplicateItem
+        }
+        let backup = Data(existing.utf8)
+        let removed = (secItemDeleteOverride?(query as CFDictionary) ?? SecItemDelete(query as CFDictionary)) == errSecSuccess
+        guard removed else { return errSecDuplicateItem }
+        let added = writeLocalItem(data, service: service, account: account)
+        if added != errSecSuccess {
+            _ = writeLocalItem(backup, service: service, account: account)
+        }
+        return added
+    }
+
+    private static func writeLocalItem(_ data: Data, service: String, account: String) -> OSStatus {
+        var add = baseQuery(service: service, account: account)
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return secItemAddOverride?(add as CFDictionary) ?? SecItemAdd(add as CFDictionary, nil)
     }
 
     public static func legacyURL(for host: String) -> URL? {
