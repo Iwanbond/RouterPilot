@@ -422,6 +422,52 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    /// Cancellation during the settings reload must not publish the pre-rollback
+    /// values. The reload used to run to the end on its own task.
+    @MainActor
+    func testCancelledWiFiApplyDuringSettingsReloadDoesNotPublish() async {
+        let service = RouterService()
+        service.host = "rollback-settings.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("settings") {
+                probe.started = true
+                try await Task.sleep(for: .seconds(5))
+                return SSHResult(code: 0, out: "hostname=after-apply\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(6)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack)
+        XCTAssertNil(service.settings)
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.connection, .connected)
+        if case .error = service.commandStage {
+            XCTFail("cancel during the settings reload must not surface as an error")
+        }
+    }
+
     func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
         let cancelled = SSHSessionPool.execOutcome(CancellationError())
         XCTAssertTrue(cancelled.retireConnection)

@@ -2647,7 +2647,14 @@ public final class RouterService {
         if !force, let at = settingsLoadedAt, Date().timeIntervalSince(at) < 3 { return }
         let task = Task { await fetchSettings(refreshCaps: false) }
         settingsTask = task
-        await task.value
+        // The fetch is unstructured, so cancelling Apply did not cancel it.
+        // It finished, published the new settings, and the screen showed them
+        // until safe-rollback caught up.
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         if generation == sessionID, settingsTask == task { settingsTask = nil }
     }
 
@@ -2683,6 +2690,7 @@ public final class RouterService {
                     remember("caps", capsText)
                 }
             }
+            guard !Task.isCancelled else { return }
             settings = RouterSettings.parse(text + "\n" + capsText)
             if let inst = settings?.zapretInstalled {
                 status?.zapretInstalled = inst
@@ -2693,6 +2701,7 @@ public final class RouterService {
             settingsLoadedAt = Date()
             remember("settings", text)
         } catch {
+            guard !(error is CancellationError), !Task.isCancelled else { return }
             fail("Настройки роутера", error)
         }
     }
