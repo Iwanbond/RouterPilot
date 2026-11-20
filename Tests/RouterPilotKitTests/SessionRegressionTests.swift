@@ -4146,6 +4146,32 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(event.errorMessage, "again (hidden) about")
         XCTAssertTrue(event.errorMessage.contains("about"))
     }
+
+    @MainActor
+    func testKeychainUpdateFailureDoesNotDeleteTheStoredPassword() {
+        let host = "keychain-keep.invalid"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        XCTAssertTrue(Keychain.savePassword("stored-secret", for: host))
+
+        var deletes = 0
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousUpdate = Keychain.secItemUpdateOverride
+        Keychain.secItemDeleteOverride = { query in
+            deletes += 1
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemUpdateOverride = { _, _ in
+            errSecInteractionNotAllowed
+        }
+        XCTAssertFalse(Keychain.savePassword("replacement-secret", for: host))
+        XCTAssertEqual(deletes, 0)
+        Keychain.secItemUpdateOverride = previousUpdate
+        Keychain.secItemDeleteOverride = previousDelete
+        XCTAssertEqual(Keychain.password(for: host), "stored-secret")
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

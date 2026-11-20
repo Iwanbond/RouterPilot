@@ -291,8 +291,17 @@ public enum Keychain {
         }
         #endif
 
-        _ = secItemDeleteOverride?(query as CFDictionary)
-            ?? SecItemDelete(query as CFDictionary)
+        // A locked keychain (errSecInteractionNotAllowed) and other update
+        // failures must keep the existing item. Delete only a duplicate, then
+        // add when the item is missing or was just removed.
+        // https://developer.apple.com/documentation/security/restricting-keychain-item-accessibility
+        if status != errSecItemNotFound && status != errSecDuplicateItem {
+            return false
+        }
+        if status == errSecDuplicateItem {
+            _ = secItemDeleteOverride?(query as CFDictionary)
+                ?? SecItemDelete(query as CFDictionary)
+        }
 
         var add = query
         add[kSecValueData as String] = data
