@@ -64,6 +64,34 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
     }
 
+    func testUsageSeriesSumsSameDayTunnelsAndLeavesUnmatchedDaysAtZero() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 1))!
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 3, day: 2))!
+        var report = UsageReport()
+        report.daily["wan"] = [
+            UsagePeriod(date: day1, rx: 1000, tx: 100),
+            UsagePeriod(date: day2, rx: 50, tx: 50),
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: day1, rx: 400, tx: 40),
+            UsagePeriod(date: day1, rx: 9_999, tx: 9_999),
+        ]
+        report.daily["wg1"] = [UsagePeriod(date: day1, rx: 100, tx: 10)]
+
+        let series = report.series(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(series.map(\.vpnBytes), [550, 0])
+        XCTAssertEqual(series.map(\.directBytes), [550, 0])
+        let window = report.window(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(window.vpnRx, 500)
+        XCTAssertEqual(window.vpnTx, 50)
+        XCTAssertEqual(window.directRx, 500)
+        XCTAssertEqual(window.directTx, 50)
+        XCTAssertEqual(window.wanRx, 1050)
+        XCTAssertEqual(window.wanTx, 150)
+    }
+
     func testUsageReportWindowAndSeries7Days30DaysAndMonthly() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!

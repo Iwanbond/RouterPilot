@@ -1610,22 +1610,31 @@ struct UsageReport {
         var id: Date { date }
     }
 
+    /// First row per tunnel per day, summed across tunnels. Later duplicate rows
+    /// on the same tunnel are ignored, matching a first-match scan.
+    private func tunnelDays(provider: String, byMonth: Bool, knownTunnels: Set<String>) -> [Date: (rx: Int, tx: Int)] {
+        var days: [Date: (rx: Int, tx: Int)] = [:]
+        for periods in tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels) {
+            var seen = Set<Date>()
+            for period in periods where seen.insert(period.date).inserted {
+                let current = days[period.date] ?? (rx: 0, tx: 0)
+                days[period.date] = (rx: current.rx + period.rx, tx: current.tx + period.tx)
+            }
+        }
+        return days
+    }
+
     /// Tunnel and direct traffic series for the chart.
     func series(provider: String, byMonth: Bool, limit: Int? = nil, knownTunnels: Set<String> = []) -> [SeriesItem] {
         let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
-        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
+        let days = tunnelDays(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
         let keep = limit ?? (byMonth ? 12 : 30)
         return wan.suffix(keep).map { period in
-            var vpn = 0
-            var counted = false
-            for t in tunnels {
-                if let match = t.first(where: { $0.date == period.date }) {
-                    counted = true
-                    vpn += match.total
-                }
+            guard let day = days[period.date] else {
+                return SeriesItem(date: period.date, vpnBytes: 0, directBytes: 0, totalBytes: period.total)
             }
-            let direct = counted ? max(0, period.total - vpn) : 0
-            return SeriesItem(date: period.date, vpnBytes: counted ? vpn : 0, directBytes: direct, totalBytes: period.total)
+            let vpn = day.rx + day.tx
+            return SeriesItem(date: period.date, vpnBytes: vpn, directBytes: max(0, period.total - vpn), totalBytes: period.total)
         }
     }
 
@@ -1634,27 +1643,17 @@ struct UsageReport {
     /// when the tunnel's all-time total exceeds the provider on that direction.
     func window(provider: String, byMonth: Bool, limit: Int? = nil, knownTunnels: Set<String> = []) -> UsageWindow {
         let wan = (byMonth ? monthly[provider] : daily[provider]) ?? []
-        let tunnels = tunnelSeries(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
+        let days = tunnelDays(provider: provider, byMonth: byMonth, knownTunnels: knownTunnels)
         let keep = limit ?? (byMonth ? 12 : 30)
         var window = UsageWindow()
         for period in wan.suffix(keep) {
-            var counted = false
-            var vpnRx = 0
-            var vpnTx = 0
-            for t in tunnels {
-                if let match = t.first(where: { $0.date == period.date }) {
-                    counted = true
-                    vpnRx += match.rx
-                    vpnTx += match.tx
-                }
-            }
             window.wanRx += period.rx
             window.wanTx += period.tx
-            guard counted else { continue }
-            window.vpnRx += vpnRx
-            window.vpnTx += vpnTx
-            window.directRx += max(0, period.rx - vpnRx)
-            window.directTx += max(0, period.tx - vpnTx)
+            guard let day = days[period.date] else { continue }
+            window.vpnRx += day.rx
+            window.vpnTx += day.tx
+            window.directRx += max(0, period.rx - day.rx)
+            window.directTx += max(0, period.tx - day.tx)
         }
         return window
     }
