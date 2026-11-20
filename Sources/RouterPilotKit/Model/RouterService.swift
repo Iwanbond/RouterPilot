@@ -1902,7 +1902,9 @@ public final class RouterService {
             publishWidgetSnapshot()
             deliverAlerts()
         } catch {
-            guard !(error is CancellationError) else { return }
+            // Backgrounding and pull-to-refresh cancellation both stop this task.
+            // A closed socket raised from that cancel is not a lost router.
+            guard !(error is CancellationError), !Task.isCancelled else { return }
             pollFailures += 1
             if pollFailures >= 3 || status == nil {
                 let msg = friendly(error.localizedDescription)
@@ -1962,7 +1964,7 @@ public final class RouterService {
             }
             deliverAlerts()
         } catch {
-            guard !(error is CancellationError), generation == sessionID else { return }
+            guard !(error is CancellationError), !Task.isCancelled, generation == sessionID else { return }
             healthFailures += 1
             if healthFailures >= 2 || status == nil {
                 let msg = friendly(error.localizedDescription)

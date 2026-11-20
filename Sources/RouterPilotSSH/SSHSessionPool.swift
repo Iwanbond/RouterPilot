@@ -139,6 +139,10 @@ public actor SSHSessionPool {
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
+            // Cancelling a refresh must not close the session or look like a dead link.
+            if error is CancellationError {
+                throw CancellationError()
+            }
             let mapped = Self.map(error)
             let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
             if !conn.channel.isActive || kind == .closed || kind == .timeout || kind == .network {

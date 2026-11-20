@@ -236,6 +236,9 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
+            if error is CancellationError {
+                throw CancellationError()
+            }
             let transport = error as? SSHTransportError
             return SSHResult(
                 code: 255,

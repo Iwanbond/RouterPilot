@@ -4020,6 +4020,42 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledRefreshIsNotALostConnection() async {
+        let service = RouterService()
+        service.host = "refresh-cancel.invalid"
+        service.connection = .connected
+        service.status = nil
+        let probe = CancelProbe()
+        service.commandRunner = { _, command, _ in
+            let isStatus = command.contains(" status") || command.hasSuffix("status")
+            guard isStatus, !command.contains("safe-status") else {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            probe.started = true
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                // The transport turns a cancelled exec into a closed socket.
+                throw SSHError.transport(.closed, "Connection closed")
+            }
+            return SSHResult(code: 0, out: "hostname=still-up\n", err: "")
+        }
+
+        let refresh = Task { await service.refresh() }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        refresh.cancel()
+        _ = await refresh.value
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertFalse(service.activity.contains {
+            $0.title.contains("Потеряна связь") || $0.detail.contains("Нет связи")
+        })
+    }
+
+    @MainActor
     func testWiFiAndInterfacePassphrasesStayOutOfErrors() async {
         let service = RouterService()
         service.host = "secret-redact.invalid"
