@@ -428,11 +428,10 @@ public struct TunnelEditView: View {
             return
         }
         await service.applyKey(config, to: tunnel, originalName: "\(tunnel)-config")
-        isSaving = false
-
         if service.lastError == nil || service.keyResult?.ok == true {
             dismiss()
         } else {
+            isSaving = false
             errorMessage = service.lastError ?? "Не удалось применить конфигурацию туннеля"
         }
     }

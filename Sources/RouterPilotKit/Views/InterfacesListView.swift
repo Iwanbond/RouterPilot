@@ -34,6 +34,15 @@ public struct InterfacesListView: View {
             VStack(alignment: .leading, spacing: 16) {
                 if service.status == nil && service.connection != .connected {
                     PagePlaceholder(icon: "rectangle.stack")
+                } else if interfaces.isEmpty && service.isLoadingInterfaces {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("Загрузка интерфейсов…")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(40)
                 } else if interfaces.isEmpty {
                     emptyState
                 } else {
@@ -46,6 +55,8 @@ public struct InterfacesListView: View {
         .loadWhenConnected {
             if service.status == nil {
                 await service.refresh()
+            } else {
+                await service.loadInterfaces()
             }
         }
         .sheet(item: $editingTarget) { target in

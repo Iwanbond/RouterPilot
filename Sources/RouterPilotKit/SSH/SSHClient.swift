@@ -6,6 +6,8 @@ struct SSHResult {
     let out: String
     let err: String
     var transportKind: SSHTransportError.Kind? = nil
+    /// Set when the transport failed after the exec request was submitted.
+    var commandMayHaveStarted: Bool = false
 
     var ok: Bool { code == 0 }
     var authFailed: Bool { code == 255 && err.contains("Permission denied") }
@@ -48,44 +50,105 @@ enum SSHError: LocalizedError {
 struct SSHClient {
     let host: String
     var password: String? = nil
-    var validateSession: (@MainActor () throws -> Void)? = nil
-    var commandRunner: ((String, Data?, Int, Bool) async throws -> SSHResult)? = nil
+    var validateSession: (@MainActor @Sendable () throws -> Void)? = nil
+    var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
-    @MainActor
-    func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
-        try Task.checkCancellation()
-        try validateSession?()
-        do {
-            var r: SSHResult
-            if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
-            else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
-            try Task.checkCancellation()
-            try validateSession?()
-            if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
-                dropMaster()
-                try await Task.sleep(for: .milliseconds(400))
-                try validateSession?()
-                r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
-                try Task.checkCancellation()
-                try validateSession?()
-            }
-            return r
-        } catch {
-            try validateSession?()
-            throw error
+    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
+    /// iface-live is intentionally absent: a full iface-list on this lane can take 20 s
+    /// and would starve the short live-port read used after Apply.
+    private static let pollLaneSubcommands: Set<String> = [
+        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
+    ]
+    /// Running these twice after a channel-open timeout or exit 255 is not safe.
+    static let mutatingHelperSubcommands: Set<String> = [
+        "set-password", "set-mode", "set-wifi", "apply-key", "safe-arm",
+    ]
+
+    static func isHelperSubcommandAllowed(_ subcommand: String, lane: String) -> Bool {
+        switch SSHSessionPool.normalizedLane(lane) {
+        case "stats":
+            return statsLaneSubcommands.contains(subcommand)
+        case "poll":
+            return pollLaneSubcommands.contains(subcommand)
+        default:
+            return true
         }
+    }
+
+    static func isCommandAllowed(_ command: String, lane: String) -> Bool {
+        let normalized = SSHSessionPool.normalizedLane(lane)
+        if normalized == "main" { return true }
+        let prefix = Self.helperCommand + " "
+        guard command.hasPrefix(prefix) else { return false }
+        let rest = command.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty,
+              !rest.contains(";"), !rest.contains("|"), !rest.contains("&"),
+              !rest.contains("`"), !rest.contains("$("), !rest.contains("\n") else { return false }
+        let subcommand = String(rest.split(whereSeparator: \.isWhitespace).first ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        return isHelperSubcommandAllowed(subcommand, lane: lane)
+    }
+
+    func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
+        guard Self.isCommandAllowed(command, lane: lane) else {
+            throw SSHError.failed("Команда недоступна на канале \(lane)")
+        }
+        try Task.checkCancellation()
+        try await validateSession?()
+        var r: SSHResult
+        if let commandRunner { r = try await commandRunner(command, stdin, connectTimeout, retry) }
+        else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
+        try Task.checkCancellation()
+        try await validateSession?()
+        if Self.shouldRetry(command: command, result: r, retry: retry), commandRunner == nil {
+            // Exit 255 with an active channel is not evicted by the pool. Drop this
+            // lane so the retry cannot reuse the same dead socket.
+            await SSHSessionPool.shared.dropAndWait(host: host, lane: lane)
+            try await Task.sleep(for: .milliseconds(150))
+            try await validateSession?()
+            r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
+            try Task.checkCancellation()
+            try await validateSession?()
+        }
+        return r
+    }
+
+    /// A second attempt is safe only when the first one did not already run on the router.
+    /// Mutating helpers are not repeated after a submitted exec or a remote exit 255.
+    static func shouldRetry(command: String, result: SSHResult, retry: Bool) -> Bool {
+        guard retry, result.code == 255 else { return false }
+        guard result.isTransientTransport || isTransient(result.err) else { return false }
+        if let sub = helperSubcommand(in: command), mutatingHelperSubcommands.contains(sub) {
+            if result.commandMayHaveStarted || !result.isTransientTransport {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The helper verb after `pilot.sh`, if this command invokes the helper.
+    static func helperSubcommand(in command: String) -> String? {
+        guard let range = command.range(of: "pilot.sh") else { return nil }
+        let rest = command[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        guard let word = trimmed.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let name = String(word).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        return name.isEmpty ? nil : name
     }
 
     /// Runs a helper subcommand and returns stdout, or throws with stderr.
     /// Each argument reaches the helper as one word, whatever it contains.
-    @MainActor
     func helper(_ args: String..., stdin: Data? = nil, timeout: Int = 90, lane: String = "main") async throws -> String {
         try await helper(args, stdin: stdin, timeout: timeout, lane: lane)
     }
 
-    @MainActor
     func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main", retry: Bool = true) async throws -> String {
-        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: retry, timeout: timeout, lane: lane)
+        guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
+            throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
+        }
+        // set-password, set-mode, set-wifi, apply-key and safe-arm must not run twice.
+        let allowRetry = retry && !Self.mutatingHelperSubcommands.contains(subcommand)
+        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: allowRetry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             if let kind = r.transportKind, !r.authFailed, !r.hostKeyChanged {
@@ -170,8 +233,14 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
-            let kind = (error as? SSHTransportError)?.kind
-            return SSHResult(code: 255, out: "", err: Self.transportMessage(error), transportKind: kind)
+            let transport = error as? SSHTransportError
+            return SSHResult(
+                code: 255,
+                out: "",
+                err: Self.transportMessage(error),
+                transportKind: transport?.kind,
+                commandMayHaveStarted: transport?.commandMayHaveStarted ?? false
+            )
         }
     }
 

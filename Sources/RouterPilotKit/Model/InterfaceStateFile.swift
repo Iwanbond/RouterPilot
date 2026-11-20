@@ -113,8 +113,11 @@ enum InterfaceStateFile {
     /// Live state of one port. An answer that names a different port is not used.
     static func parseLive(_ text: String, port: String) -> InterfaceStateRow? {
         let rows = parse(text).filter { $0.name == port }
-        guard rows.count == 1 else { return nil }
-        return rows[0]
+        guard var row = rows.first, rows.count == 1 else { return nil }
+        if row.timestamp <= 0 {
+            row.timestamp = Int(Date().timeIntervalSince1970)
+        }
+        return row
     }
 }
 

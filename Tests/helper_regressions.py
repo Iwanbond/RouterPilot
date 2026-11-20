@@ -111,6 +111,12 @@ elif name=='ping':
     delay=float(os.environ.get('PING_SLEEP') or 0)
     if delay: time.sleep(delay)
     target=args[-1] if args else ''
+    once=set(filter(None, os.environ.get('PING_FAIL_ONCE','').split()))
+    if target in once:
+        stamp=root/('ping-failed-once-'+target.replace(':','-'))
+        if not stamp.exists():
+            stamp.write_text('1')
+            sys.exit(1)
     ok_targets=set(os.environ.get('PING_OK','').split())
     if target in ok_targets:
         print(f'64 bytes from {target}: seq=0 ttl=56 time=12.3 ms')
@@ -945,7 +951,8 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('8.8.8.8', targets)
         self.assertNotIn('9.9.9.9', targets)
         external = [t for t in targets if t != '100.64.0.1']
-        self.assertEqual(external, dns[:4])
+        # Each unanswered target is tried twice; one loss is not "down".
+        self.assertEqual(external, [ip for ip in dns[:4] for _ in (0, 1)])
 
     def test_busy_probe_lock_does_not_record_wan_down(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
@@ -2185,6 +2192,7 @@ class HelperTests(unittest.TestCase):
         res = self.run_helper('iface-live', 'wan')
         self.assertIn('name=wan\t', res.stdout)
         self.assertIn('proto=static', res.stdout)
+        self.assertNotIn('\tts=0\t', res.stdout)
         self.assertNotIn('name=lan', res.stdout)
         commands = (self.root / 'commands.jsonl').read_text() if (self.root / 'commands.jsonl').exists() else ''
         self.assertNotIn('ifstatus', commands)
@@ -2215,6 +2223,191 @@ class HelperTests(unittest.TestCase):
         self.assertIn('network reload failed', res.stderr)
         db = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(db.get('network.lan.proto'), 'static')
+
+    def test_iface_list_refreshes_pilot_ifaces_with_current_timestamp(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'wan',
+            'firewall.cfg01.network': ['wan'],
+            'firewall.cfg02': 'zone',
+            'firewall.cfg02.name': 'lan',
+            'firewall.cfg02.network': ['lan'],
+        }))
+        state = self.root / 'pilot-ifaces'
+        old_wan = self._state_line('wan', 100, 'static', ipaddr='10.0.0.9', zone='wan')
+        old_lan = self._state_line('lan', 100, 'static', ipaddr='192.168.1.1', zone='lan')
+        state.write_text(old_wan + '\n' + old_lan + '\n')
+
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        self.assertEqual([item['name'] for item in data], ['wan', 'lan'])
+
+        rows = (state.read_text()).splitlines()
+        self.assertEqual(len(rows), 2)
+        wan_row = next(line for line in rows if line.startswith('name=wan\t'))
+        self.assertIn('proto=dhcp', wan_row)
+        self.assertNotIn('\tts=100\t', wan_row)
+        self.assertNotIn('\tts=0\t', wan_row)
+        lan_row = next(line for line in rows if line.startswith('name=lan\t'))
+        self.assertIn('ipaddr=192.168.1.1', lan_row)
+        self.assertNotIn('\tts=100\t', lan_row)
+        self.assertNotIn('\tts=0\t', lan_row)
+
+    def test_iface_list_uses_batched_uci_show_without_fork_storm(self):
+        uci_config = {
+            'network.loopback': 'interface', 'network.loopback.proto': 'static', 'network.loopback.device': 'lo',
+            'network.lan': 'interface', 'network.lan.proto': 'static', 'network.lan.ipaddr': '192.168.1.1', 'network.lan.device': 'br-lan',
+            'network.wan': 'interface', 'network.wan.proto': 'dhcp', 'network.wan.device': 'eth0',
+            'network.guest': 'interface', 'network.guest.proto': 'static', 'network.guest.ipaddr': '192.168.2.1',
+            'network.awg0': 'interface', 'network.awg0.proto': 'amneziawg',
+            'network.wg1': 'interface', 'network.wg1.proto': 'wireguard',
+            'firewall.@zone[0].name': 'lan', 'firewall.@zone[0].network': ['lan'],
+            'firewall.@zone[1].name': 'wan', 'firewall.@zone[1].network': ['wan'],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        names = [item['name'] for item in data]
+        self.assertEqual(names, ['loopback', 'lan', 'wan', 'guest', 'awg0', 'wg1'])
+        by_name = {item['name']: item for item in data}
+        self.assertTrue(by_name['awg0']['isVPN'])
+        self.assertTrue(by_name['wg1']['isVPN'])
+        self.assertEqual(by_name['lan']['zone'], 'lan')
+        self.assertEqual(by_name['wan']['zone'], 'wan')
+
+        uci_calls = self.logged_commands('uci')
+        self.assertLessEqual(len(uci_calls), 5, f'Expected batched uci show calls, got {len(uci_calls)}: {uci_calls}')
+
+    def test_client_rates_preserves_64bit_counters_and_sums_roaming_aps(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'phy1-ap0').mkdir(parents=True, exist_ok=True)
+        sta_file = self.root / 'iw_station_dump.txt'
+        # Each AP mock emits 2,000,000,000 rx / 1,500,000,000 tx -> summed = 4,000,000,000 / 3,000,000,000 (> INT32_MAX)
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on ap)\n\trx bytes: 2000000000\n\ttx bytes: 1500000000\n")
+
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        out = self.run_helper('client-rates').stdout
+        data = json.loads(out)
+        wifi = next(r for r in data['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(wifi['rx_bytes'], 4000000000)
+        self.assertEqual(wifi['tx_bytes'], 3000000000)
+
+    def test_stats_uses_probe_wan_dev_fallback_and_large_wifi_counters(self):
+        (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('1000\n')
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('2000\n')
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics' / 'rx_bytes').write_text('5000\n')
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics' / 'tx_bytes').write_text('6000\n')
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({'network.awg0': 'interface', 'network.awg0.proto': 'amneziawg'}))
+        (self.root / 'pilot-probe').write_text('wan_dev=pppoe-wan\nwan_state=ok\n')
+        (self.root / 'ip_route.txt').write_text('default dev awg0\n')
+        (self.root / 'iw_station_dump.txt').write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 3500000000\n\ttx bytes: 4200000000\n")
+
+        out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=pppoe-wan\n', out)
+        self.assertIn('if_pppoe-wan_rx=5000\n', out)
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|3500000000|4200000000\n', out)
+
+    def test_wan_probe_tolerates_one_lost_ping(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        self.env['PING_FAIL_ONCE'] = '100.64.0.1 195.208.4.1'
+        self.run_helper('probe')
+        text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', text)
+        self.assertIn('probe_gw=1\n', text)
+        self.assertIn('probe_ru=1\n', text)
+        gw = [args for args in self.logged_commands('ping') if args[-1] == '100.64.0.1']
+        ext = [args for args in self.logged_commands('ping') if args[-1] == '195.208.4.1']
+        self.assertEqual(len(gw), 2)
+        self.assertEqual(len(ext), 2)
+        self.assertTrue(all(a[a.index('-c') + 1] == '1' for a in gw + ext))
+
+    def test_tunnel_cache_tracks_luci_changes_and_revalidates_names(self):
+        (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True)
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('10\n')
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('11\n')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        first = self.run_helper('stats').stdout
+        self.assertIn('if_awg0_rx=10\n', first)
+        cache = self.root / 'pilot-tuns.cache'
+        self.assertTrue(cache.exists())
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        second = self.run_helper('stats').stdout
+        self.assertIn('if_awg0_rx=10\n', second)
+        self.assertEqual(self.logged_commands('uci'), [], 'unchanged tunnel set must reuse the cache')
+
+        (self.root / 'sys-net' / 'awg1' / 'statistics').mkdir(parents=True)
+        (self.root / 'sys-net' / 'awg1' / 'statistics' / 'rx_bytes').write_text('20\n')
+        (self.root / 'sys-net' / 'awg1' / 'statistics' / 'tx_bytes').write_text('21\n')
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.awg1'] = 'interface'
+        db['network.awg1.proto'] = 'wireguard'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        added = self.run_helper('stats').stdout
+        self.assertIn('if_awg1_rx=20\n', added)
+        self.assertTrue(self.logged_commands('uci'), 'a new tunnel must bypass the cache on the next poll')
+        cached_names = cache.read_text().strip().split('|')[-1].split()
+        self.assertIn('awg0', cached_names)
+        self.assertIn('awg1', cached_names)
+
+        shutil.rmtree(self.root / 'sys-net' / 'awg1')
+        db.pop('network.awg1', None)
+        db.pop('network.awg1.proto', None)
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        removed = self.run_helper('stats').stdout
+        self.assertNotIn('if_awg1_rx=', removed)
+        cached_names = cache.read_text().strip().split('|')[-1].split()
+        self.assertNotIn('awg1', cached_names)
+        self.assertIn('awg0', cached_names)
+
+        poisoned = self.root / 'sys-net' / 'ab!'
+        (poisoned / 'statistics').mkdir(parents=True)
+        (poisoned / 'statistics' / 'rx_bytes').write_text('99\n')
+        (poisoned / 'statistics' / 'tx_bytes').write_text('99\n')
+        parts = cache.read_text().strip().split('|')
+        self.assertEqual(len(parts), 3)
+        parts[2] = (parts[2] + ' ab!').strip()
+        cache.write_text('|'.join(parts) + '\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        guarded = self.run_helper('stats').stdout
+        self.assertNotIn('if_ab!', guarded)
+        self.assertNotIn('ab!', cache.read_text().split('|')[-1])
+        self.assertEqual(self.logged_commands('uci'), [], 'revalidating a cached name must not force a UCI scan')
+
+    def test_stats_rejects_invalid_probe_wan_dev(self):
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        (self.root / 'ip_route.txt').write_text('default dev awg0\n')
+        (self.root / 'pilot-probe').write_text('wan_dev=eth0;touch /tmp/pwned\nwan_state=ok\n')
+        out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=wan\n', out)
+        self.assertNotIn('eth0;touch', out)
+        self.assertNotIn('pwned', out)
 
 
 

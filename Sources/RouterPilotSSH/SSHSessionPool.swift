@@ -1,5 +1,9 @@
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
+import Network
 import NIOCore
 import NIOPosix
 @preconcurrency import NIOSSH
@@ -18,30 +22,105 @@ public struct SSHTransportError: Error, LocalizedError, Sendable {
     public enum Kind: Sendable { case auth, hostKey, timeout, network, closed, rejected }
     public let kind: Kind
     public let message: String
+    /// True once the exec request was handed to the session channel. A later
+    /// timeout may mean the router already started the command.
+    public let commandMayHaveStarted: Bool
     public var errorDescription: String? { message }
+
+    public init(kind: Kind, message: String, commandMayHaveStarted: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.commandMayHaveStarted = commandMayHaveStarted
+    }
 
     static let auth = SSHTransportError(kind: .auth, message: "Permission denied (publickey,password).")
     static let timeout = SSHTransportError(kind: .timeout, message: "Connection timed out")
     static let closed = SSHTransportError(kind: .closed, message: "Connection closed by remote host")
 }
 
-/// In-process SSH client shared by iOS and macOS.
-///
-/// One authenticated connection per host and password is kept open and every
-/// command runs in its own session channel on it. The connection stays inside
-/// the app process on both iOS and macOS.
-public final class SSHSessionPool: @unchecked Sendable {
-    public static let shared = SSHSessionPool()
+/// Tracks whether a channel-open timeout is still allowed to fail an exec.
+/// The short timer must not abort a command Dropbear has already started.
+final class SSHExecAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channelReady = false
+    private var submitted = false
 
-    private struct Key: Hashable {
-        let host: String
-        let password: String?
-        /// Separate connections so a hung health read does not queue a short stats read.
-        let lane: String
+    func markChannelReady() {
+        lock.lock()
+        channelReady = true
+        lock.unlock()
     }
 
-    private let lock = NSLock()
+    func markCommandSubmitted() {
+        lock.lock()
+        submitted = true
+        lock.unlock()
+    }
+
+    var openTimeoutShouldAbort: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !channelReady
+    }
+
+    var commandMayHaveStarted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return submitted
+    }
+
+    func timeoutError() -> SSHTransportError {
+        SSHTransportError(
+            kind: .timeout,
+            message: "Connection timed out",
+            commandMayHaveStarted: commandMayHaveStarted
+        )
+    }
+}
+
+/// In-process SSH client shared by iOS and macOS.
+///
+/// One authenticated connection per host, credential digest, and lane is kept open
+/// and every command runs in its own session channel on it. The connection stays
+/// inside the app process on both iOS and macOS.
+public actor SSHSessionPool {
+    public static let shared = SSHSessionPool()
+
+    struct Key: Hashable, Sendable {
+        let host: String
+        /// Cryptographic digest so plaintext router passwords never live in pool keys.
+        let passwordDigest: String?
+        /// Consolidated lanes prevent a slow poll from blocking stats while staying within Dropbear limits.
+        let lane: String
+
+        init(host: String, password: String?, lane: String) {
+            self.host = host
+            if let password, !password.isEmpty {
+                let hash = SHA256.hash(data: Data(password.utf8))
+                self.passwordDigest = hash.map { String(format: "%02x", $0) }.joined()
+            } else {
+                self.passwordDigest = nil
+            }
+            self.lane = SSHSessionPool.normalizedLane(lane)
+        }
+    }
+
     private var entries: [Key: Task<Connection, Error>] = [:]
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature: String?
+
+    deinit {
+        pathMonitor?.cancel()
+    }
+
+    /// Consolidates caller lanes onto at most 3 Dropbear connections (`main`, `poll`, `stats`).
+    public nonisolated static func normalizedLane(_ lane: String) -> String {
+        switch lane {
+        case "stats": return "stats"
+        case "health", "status", "poll": return "poll"
+        default: return "main"
+        }
+    }
 
     public init() {}
 
@@ -54,43 +133,90 @@ public final class SSHSessionPool: @unchecked Sendable {
         timeout: Int = 90,
         lane: String = "main"
     ) async throws -> SSHExecResult {
-        let key = Key(host: host, password: password?.isEmpty == false ? password : nil, lane: lane)
-        let conn = try await connection(for: key, connectTimeout: connectTimeout)
+        startPathMonitorIfNeeded()
+        let key = Key(host: host, password: password, lane: lane)
+        let (task, conn) = try await connectionEntry(for: key, password: password, connectTimeout: connectTimeout)
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
             let mapped = Self.map(error)
             let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
-            if !conn.channel.isActive || kind == .closed || kind == .timeout {
-                forget(key)
-                conn.channel.close(promise: nil)
+            if !conn.channel.isActive || kind == .closed || kind == .timeout || kind == .network {
+                forget(key, ifStill: task)
+                try? await conn.channel.close().get()
             }
             if let e = error as? SSHTransportError { throw e }
             throw conn.channel.isActive ? mapped : SSHTransportError.closed
         }
     }
 
-    /// Closes every connection to `host`.
-    public func drop(host: String) {
-        let victims: [Task<Connection, Error>] = lock.withLock {
-            let keys = entries.keys.filter { $0.host == host }
-            return keys.compactMap { entries.removeValue(forKey: $0) }
+    /// Closes every connection to `host` asynchronously for synchronous callers.
+    public nonisolated func drop(host: String) {
+        Task { await self.dropAndWait(host: host) }
+    }
+
+    public nonisolated func dropAll() {
+        Task { await self.dropAllAndWait() }
+    }
+
+    /// Closes connections to `host` (or a single consolidated `lane` when given) and waits briefly for shutdown.
+    public func dropAndWait(host: String, lane: String? = nil) async {
+        let targetLane = lane.map(Self.normalizedLane)
+        let matchingKeys = entries.keys.filter { key in
+            key.host == host && (targetLane == nil || key.lane == targetLane)
         }
+        var victims: [Task<Connection, Error>] = []
+        for k in matchingKeys {
+            if let t = entries.removeValue(forKey: k) {
+                victims.append(t)
+            }
+        }
+        await evict(victims)
+    }
+
+    public func dropAllAndWait() async {
+        let victims = Array(entries.values)
+        entries.removeAll()
+        await evict(victims)
+    }
+
+    private func evict(_ victims: [Task<Connection, Error>]) async {
+        guard !victims.isEmpty else { return }
         for t in victims {
             t.cancel()
-            Task { try? await t.value.channel.close() }
+        }
+        let closeTask = Task {
+            for t in victims {
+                if let conn = try? await t.value {
+                    try? await conn.channel.close().get()
+                }
+            }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await closeTask.value }
+            group.addTask { try? await Task.sleep(for: .milliseconds(300)) }
+            await group.next()
+            group.cancelAll()
         }
     }
 
-    public func dropAll() {
-        let victims = lock.withLock { () -> [Task<Connection, Error>] in
-            defer { entries.removeAll() }
-            return Array(entries.values)
+    private func startPathMonitorIfNeeded() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let interfaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.sorted().joined(separator: ",")
+            let signature = "\(path.status)|\(interfaces)"
+            Task { await self?.handlePathChange(signature: signature, satisfied: path.status == .satisfied) }
         }
-        for t in victims {
-            t.cancel()
-            Task { try? await t.value.channel.close() }
-        }
+        monitor.start(queue: DispatchQueue(label: "RouterPilotSSH.pathMonitor", qos: .utility))
+        pathMonitor = monitor
+    }
+
+    private func handlePathChange(signature: String, satisfied: Bool) async {
+        let previous = lastPathSignature
+        lastPathSignature = signature
+        guard let previous, previous != signature || !satisfied else { return }
+        await dropAllAndWait()
     }
 
     /// Forgets the pinned host key, e.g. after the router was reflashed.
@@ -193,17 +319,20 @@ public final class SSHSessionPool: @unchecked Sendable {
         HostKeyPin.dropbearFingerprint(openSSHPublicKey)
     }
 
-    private func connection(for key: Key, connectTimeout: Int) async throws -> Connection {
+    private func connectionEntry(for key: Key, password: String?, connectTimeout: Int) async throws -> (Task<Connection, Error>, Connection) {
         for _ in 0..<2 {
-            let task: Task<Connection, Error> = lock.withLock {
-                if let t = entries[key] { return t }
-                let t = Task { try await Connection.open(host: key.host, password: key.password, connectTimeout: connectTimeout) }
-                entries[key] = t
-                return t
+            let task: Task<Connection, Error>
+            if let existing = entries[key] {
+                task = existing
+            } else {
+                let rawPassword = password?.isEmpty == false ? password : nil
+                let created = Task { try await Connection.open(host: key.host, password: rawPassword, connectTimeout: connectTimeout) }
+                entries[key] = created
+                task = created
             }
             do {
                 let c = try await task.value
-                let stillPooled = lock.withLock { entries[key] == task }
+                let stillPooled = entries[key] == task
                 // An explicit drop removed this slot. Close it and do not open another.
                 guard stillPooled else {
                     c.channel.close(promise: nil)
@@ -211,9 +340,9 @@ public final class SSHSessionPool: @unchecked Sendable {
                 }
                 if c.channel.isActive {
                     c.channel.closeFuture.whenComplete { [weak self] _ in
-                        self?.forget(key, ifStill: task)
+                        Task { await self?.forget(key, ifStill: task) }
                     }
-                    return c
+                    return (task, c)
                 }
                 forget(key, ifStill: task)
             } catch {
@@ -225,12 +354,12 @@ public final class SSHSessionPool: @unchecked Sendable {
     }
 
     private func forget(_ key: Key, ifStill task: Task<Connection, Error>? = nil) {
-        lock.withLock {
-            if task == nil || entries[key] == task { entries[key] = nil }
+        if task == nil || entries[key] == task {
+            entries[key] = nil
         }
     }
 
-    static func map(_ error: Error) -> SSHTransportError {
+    nonisolated static func map(_ error: Error) -> SSHTransportError {
         if let e = error as? SSHTransportError { return e }
         if let e = error as? ChannelError {
             switch e {
@@ -283,10 +412,17 @@ final class Connection: @unchecked Sendable {
 
         let channel: Channel
         do {
-            channel = try await ClientBootstrap(group: loop)
+            var bootstrap = ClientBootstrap(group: loop)
                 .connectTimeout(.seconds(Int64(connectTimeout)))
                 .channelOption(.socketOption(.tcp_nodelay), value: 1)
                 .channelOption(.socketOption(.so_keepalive), value: 1)
+            #if canImport(Darwin)
+            bootstrap = bootstrap
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPALIVE)), value: 15)
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPINTVL)), value: 5)
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPCNT)), value: 3)
+            #endif
+            channel = try await bootstrap
                 .channelInitializer { ch in
                     ch.eventLoop.makeCompletedFuture {
                         try ch.pipeline.syncOperations.addHandlers([
@@ -306,7 +442,12 @@ final class Connection: @unchecked Sendable {
             authenticated.fail(SSHTransportError.timeout)
         }
         do {
-            try await authenticated.futureResult.get()
+            try await withTaskCancellationHandler {
+                try await authenticated.futureResult.get()
+            } onCancel: {
+                authenticated.fail(CancellationError())
+                channel.close(promise: nil)
+            }
             guardTimer.cancel()
         } catch {
             guardTimer.cancel()
@@ -317,7 +458,7 @@ final class Connection: @unchecked Sendable {
         return Connection(channel: channel, handler: handler)
     }
 
-    func exec(_ command: String, stdin: Data?, timeout: Int) async throws -> SSHExecResult {
+    func exec(_ command: String, stdin: Data?, timeout: Int, channelOpenTimeout: Int = 5) async throws -> SSHExecResult {
         guard channel.isActive else {
             throw SSHTransportError.closed
         }
@@ -327,12 +468,28 @@ final class Connection: @unchecked Sendable {
         let done = loop.makePromise(of: SSHExecResult.self)
         let handler = self.handler
         let seconds = max(Int64(timeout), 1)
+        let openSeconds = min(max(Int64(channelOpenTimeout), 1), seconds)
+        let attempt = SSHExecAttempt()
         let timer = loop.scheduleTask(in: .seconds(seconds)) {
-            created.fail(SSHTransportError.timeout)
-            done.fail(SSHTransportError.timeout)
+            let error = attempt.timeoutError()
+            created.fail(error)
+            done.fail(error)
             created.futureResult.whenSuccess { $0.close(promise: nil) }
         }
         defer { timer.cancel() }
+
+        // Fail fast when a half-open socket stalls SSH_MSG_CHANNEL_OPEN.
+        // The timer stops at channel-open: once the session channel exists the
+        // full command timeout applies, so this callback cannot kill an exec
+        // Dropbear has already started.
+        let openTimer = loop.scheduleTask(in: .seconds(openSeconds)) {
+            guard attempt.openTimeoutShouldAbort else { return }
+            let error = attempt.timeoutError()
+            created.fail(error)
+            done.fail(error)
+            created.futureResult.whenSuccess { $0.close(promise: nil) }
+        }
+        defer { openTimer.cancel() }
 
         let child: Channel
         do {
@@ -359,7 +516,13 @@ final class Connection: @unchecked Sendable {
             throw error
         }
 
+        // Channel exists. The open timer must not fire across ExecRequest.
+        openTimer.cancel()
+        attempt.markChannelReady()
+
         do {
+            // From here a failure can mean the router already received exec.
+            attempt.markCommandSubmitted()
             try await child.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
             if let stdin, !stdin.isEmpty {
                 try await child.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: stdin)))).get()
@@ -367,8 +530,20 @@ final class Connection: @unchecked Sendable {
             // EOF on stdin, so `cat > file` on the other side finishes.
             try await child.close(mode: .output).get()
         } catch {
-            done.fail(error)
+            if error is CancellationError {
+                done.fail(error)
+                child.close(promise: nil)
+                throw error
+            }
+            let transport = (error as? SSHTransportError) ?? SSHSessionPool.map(error)
+            let annotated = SSHTransportError(
+                kind: transport.kind,
+                message: transport.message,
+                commandMayHaveStarted: attempt.commandMayHaveStarted || transport.commandMayHaveStarted
+            )
+            done.fail(annotated)
             child.close(promise: nil)
+            throw annotated
         }
         return try await withTaskCancellationHandler {
             try await done.futureResult.get()

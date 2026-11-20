@@ -52,6 +52,8 @@ struct DeviceTrafficView: View {
                                 .foregroundStyle(Color.green)
                             Text(rate.formattedRxRate)
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .contentTransition(.numericText())
+                                .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
                             Text("приём")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -62,6 +64,8 @@ struct DeviceTrafficView: View {
                                 .foregroundStyle(Color.blue)
                             Text(rate.formattedTxRate)
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .contentTransition(.numericText())
+                                .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
                             Text("отдача")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -86,25 +90,43 @@ struct DeviceTrafficView: View {
     }
 
     private var sparklineChart: some View {
-        Chart {
+        let segmentCounts = Dictionary(history.map { ($0.segment, 1) }, uniquingKeysWith: +)
+        return Chart {
             ForEach(history) { pt in
+                let isolated = segmentCounts[pt.segment] == 1
                 if let rx = pt.rxRate {
                     LineMark(
                         x: .value("Время", pt.timestamp),
                         y: .value("Приём", rx),
-                        series: .value("Направление", "Приём")
+                        series: .value("Направление", "rx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.green)
                     .interpolationMethod(.monotone)
+                    if isolated {
+                        PointMark(
+                            x: .value("Время", pt.timestamp),
+                            y: .value("Приём", rx)
+                        )
+                        .symbolSize(18)
+                        .foregroundStyle(Color.green)
+                    }
                 }
                 if let tx = pt.txRate {
                     LineMark(
                         x: .value("Время", pt.timestamp),
                         y: .value("Отдача", tx),
-                        series: .value("Направление", "Отдача")
+                        series: .value("Направление", "tx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.blue)
                     .interpolationMethod(.monotone)
+                    if isolated {
+                        PointMark(
+                            x: .value("Время", pt.timestamp),
+                            y: .value("Отдача", tx)
+                        )
+                        .symbolSize(18)
+                        .foregroundStyle(Color.blue)
+                    }
                 }
             }
         }

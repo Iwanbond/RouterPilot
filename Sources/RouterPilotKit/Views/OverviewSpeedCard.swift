@@ -18,11 +18,17 @@ struct OverviewSpeedCard: View {
     }
 
     var body: some View {
-        let last = service.rates.last
+        let points = Array(service.rates.filter(\.speedKnown).suffix(30))
+        let lastKnown = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
+        let segmentCounts = Dictionary(points.map { ($0.segment, 1) }, uniquingKeysWith: +)
         let content = Card(title: "Скорость") {
             VStack(alignment: .leading, spacing: 10) {
-                speedValues(last: last)
-                sparkline
+                HStack(alignment: .firstTextBaseline) {
+                    speedValues(last: lastKnown)
+                    Spacer(minLength: 8)
+                    OverviewDelayBadge()
+                }
+                sparkline(points: points, segmentCounts: segmentCounts)
             }
         }
 
@@ -68,6 +74,8 @@ struct OverviewSpeedCard: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(last.map { Format.mbit($0.wanDown) } ?? "—")
                     .font(.title2.monospacedDigit().weight(.semibold))
+                    .contentTransition(.numericText())
+                    .animation(.easeInOut(duration: 0.25), value: last?.id)
                 Text("Приём")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -76,15 +84,16 @@ struct OverviewSpeedCard: View {
     }
 
     @ViewBuilder
-    private var sparkline: some View {
-        let points = Array(service.rates.filter(\.speedKnown).suffix(30))
+    private func sparkline(points: [RatePoint], segmentCounts: [Int: Int]) -> some View {
         let peak = points.map(\.wanDown).max() ?? 0
-        if points.count >= 2, peak >= 0.005 {
+        if points.count >= 2 {
             let yMax = max(0.5, peak * 1.15)
             Chart(points) { p in
+                let y = max(0, p.wanDown)
                 AreaMark(
                     x: .value("Время", p.time),
-                    y: .value("Скорость", max(0, p.wanDown))
+                    y: .value("Скорость", y),
+                    series: .value("Сегмент", "area-\(p.segment)")
                 )
                 .interpolationMethod(.monotone)
                 .foregroundStyle(
@@ -100,11 +109,21 @@ struct OverviewSpeedCard: View {
 
                 LineMark(
                     x: .value("Время", p.time),
-                    y: .value("Скорость", max(0, p.wanDown))
+                    y: .value("Скорость", y),
+                    series: .value("Сегмент", "line-\(p.segment)")
                 )
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .foregroundStyle(Color.green)
+
+                if segmentCounts[p.segment] == 1 {
+                    PointMark(
+                        x: .value("Время", p.time),
+                        y: .value("Скорость", y)
+                    )
+                    .symbolSize(24)
+                    .foregroundStyle(Color.green)
+                }
             }
             .chartYScale(domain: 0...yMax)
             .chartXAxis(.hidden)
@@ -127,5 +146,30 @@ struct OverviewSpeedCard: View {
         }
         .frame(height: 32)
         .accessibilityHidden(true)
+    }
+}
+
+/// Isolated periodic timer subview so `OverviewSpeedCard` rate updates do not reset the timer anchor.
+private struct OverviewDelayBadge: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        if service.connection == .connected {
+            TimelineView(.periodic(from: .now, by: 2)) { context in
+                let delayed = service.isStatsDelayed(at: context.date)
+                Group {
+                    if delayed {
+                        Label("Задержка", systemImage: "clock.badge.exclamationmark")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: delayed)
+            }
+        }
     }
 }

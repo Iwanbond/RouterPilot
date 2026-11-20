@@ -63,7 +63,7 @@ struct OverviewSpeedMini: View {
     @Environment(RouterService.self) private var service
 
     var body: some View {
-        let last = service.rates.last
+        let last = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
         HStack(spacing: 20) {
             Label {
                 Text(last.map { Format.mbit($0.wanDown) } ?? "—")

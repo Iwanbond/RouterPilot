@@ -73,17 +73,17 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 
 ### Source files: what each one owns
 **RouterPilotSSH**
-- `SSHSessionPool.swift`: in-process SSH client. One authenticated connection per host+password, separate "lanes" (main/stats/…) so a slow health read doesn't block stats, a session channel per command. Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints `pinnedHostKeyFingerprint` / `hostKeyFingerprint`), zero-touch router identity tracking (`setLastKnownHost`, `lastKnownHost`), and `drop(host:)` / `dropAll()`.
+- `SSHSessionPool.swift`: `actor`-isolated in-process SSH client keyed by host, SHA256 password digest, and consolidated lane (`main`, `poll`, `stats`) so slow polls don't block stats while staying within Dropbear limits; a session channel per command. Drops stale pooled sessions on `NWPathMonitor` changes (`dropAndWait`, `drop(host:)`, `dropAll()`). Also owns host-key state: presented key, pinned key, user approval (`HostKeyPin`, `pinPresented`, `forgetHostKey`, `hasKnownHostKey`, dropbear-style fingerprints `pinnedHostKeyFingerprint` / `hostKeyFingerprint`), zero-touch router identity tracking (`setLastKnownHost`, `lastKnownHost`).
 - `Keychain.swift`: Keychain storage for router passwords, interface credentials (PPPoE), pinned host keys and approval verdicts. `savePinnedHostKey` returns a Bool and keeps the old pin on failure. UserDefaults fallback is simulator-only. Has test overrides `secItem*Override`.
 
 **RouterPilotKit/SSH**
-- `SSHClient.swift`: thin wrapper over the pool. `run()` retries transient failures once, `helper(args…)` runs `PILOT_CLIENT=mac|ios sh /etc/vpnsplit/pilot.sh <args>` with each arg shell-quoted (`quote`), and `SSHResult` / `SSHError`. `commandRunner` is the test hook.
+- `SSHClient.swift`: nonisolated transport/retry wrapper over the pool with `@MainActor` `validateSession`/`commandRunner` hooks and read-only subcommand allowlists for `stats` and `poll` lanes. `run()` evicts stale sessions (`dropAndWait`) and retries transient failures once off the main actor; `helper(args…)` runs `PILOT_CLIENT=mac|ios sh /etc/vpnsplit/pilot.sh <args>` with each arg shell-quoted (`quote`), and `SSHResult` / `SSHError`.
 
 **RouterPilotKit/Model**
 - `RouterService.swift`: the `@Observable` app brain, one per app. It owns:
   - router selection and known hosts (`selectRouter`, `removeKnownHost`, `host` didSet resets the session);
   - router identity tracked by SHA256 host key fingerprint; `explicitlyDisconnected` state preventing unintended auto-reconnection upon discovery;
-  - connect, which uploads the helper over stdin;
+  - connect, which checks `/etc/vpnsplit/pilot.sh.ver` and uploads the helper over stdin only when missing or outdated;
   - host-key UI flow (`probeHostKey`, `trustPresentedHostKey`);
   - polling (`startPolling`, `pollHealth`, `refresh`, `mergeHealth`);
   - probe streaks and alerts (`noteProbeStreaks`, `updateLinkNote`, `deliverAlerts` → `LocalAlerts`);
@@ -149,7 +149,7 @@ Read-only polls (not journaled): `status`, `health`, `probe`, `stats`, `devices`
 | `health` | Fast local read, under 15 s: cron alive (restarts dead crond, `ensure_probe_cron`), state/force/full, default_dev, `zapret_installed`/`zapret`, tunnels + handshakes, cached probe file, legacy awg0/awg1 force migration (`migrated_from`). Never runs the probe itself. |
 | `probe` | WAN probe through the WAN interface from config + per-tunnel probe through each tunnel's DNS. Writes `/tmp/pilot-probe`. Cron runs it 3×/min. |
 | `status` | Full status: system info, `zapret_installed`/`zapret`, tunnels (endpoint, addr, handshake, rx/tx), per-tunnel ping, WAN probe (`probe_busy=1` when the lock is held), exit IP (cached `/tmp/pilot-exitip`), legacy awg0/awg1 force migration (`migrated_from`). |
-| `stats` | Cheap counters for live charts (interfaces, CPU, mem, Wi-Fi leader). |
+| `stats` | Cheap counters for live charts (monotonic `uptime_s`, interfaces, CPU, mem, Wi-Fi leader). |
 | `settings` / `caps` | Current mode/settings / hardware capabilities (`zapret_installed`), legacy awg0/awg1 force migration (`migrated_from`). |
 | `set-mode <auto\|full\|<tunnel>\|wan\|direct>` | Routing policy. `full` installs `/etc/nftables.d/36-pilot-fullvpn.nft` and is refused when there are no tunnels. Pin goes to `/etc/vpnsplit/force`, active path to `/tmp/vpnsplit.active`. Automatic failover to provider (`direct`) when all tunnels are stopped. |
 | `apply-key`, `keys`, `export-key <tunnel> <name>`, `delete-key`, `restart-tunnel` | AmneziaWG configs: uci `network.<if>`, saved configs in `/etc/vpnsplit/secrets`, uci backups in `/root/pilot-backups/`. |

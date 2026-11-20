@@ -22,9 +22,11 @@ struct LANView: View {
         }
         .screenRefreshable()
         .loadWhenConnected {
-            await service.loadSettings()
-            await service.loadLeases()
-            if service.devices.isEmpty { await service.loadSplit() }
+            let needSplit = service.devices.isEmpty
+            async let s: Void = service.loadSettings()
+            async let l: Void = service.loadLeases()
+            async let sp: Void = needSplit ? service.loadSplit() : ()
+            _ = await (s, l, sp)
         }
     }
 }
