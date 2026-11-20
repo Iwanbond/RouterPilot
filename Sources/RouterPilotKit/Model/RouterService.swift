@@ -359,6 +359,10 @@ public final class RouterService {
         var remember: Bool
         var typedPassword: Bool
         var revision: Int
+        /// Presented SSH key. The handshake records this without bumping `hostKeyProbeRevision`.
+        var presented: String
+        var passwordRevision: Int
+        var hostKeyRevision: Int
         var verdict: SSHHostKeyVerdict
         var gate: HostKeyGate
         var approved: Bool
@@ -435,13 +439,21 @@ public final class RouterService {
     }
 
     /// One Keychain read per host / approval generation, reused across view redraws.
+    /// The presented key and the password/pin revisions are cheap UserDefaults
+    /// markers, so a handshake or a keychain write cannot leave this cache stale.
     private func loadAutoConnectSnapshot() -> AutoConnectSnapshot {
         let typed = password != nil
+        let presented = SSHSessionPool.presentedHostKey(host: host) ?? ""
+        let passwordRevision = Keychain.passwordRevision(for: host)
+        let hostKeyRevision = Keychain.hostKeyMaterialRevision(for: host)
         if let snap = autoConnectSnapshot,
            snap.host == host,
            snap.remember == rememberPassword,
            snap.typedPassword == typed,
-           snap.revision == hostKeyProbeRevision {
+           snap.revision == hostKeyProbeRevision,
+           snap.presented == presented,
+           snap.passwordRevision == passwordRevision,
+           snap.hostKeyRevision == hostKeyRevision {
             return snap
         }
         let snap = AutoConnectSnapshot(
@@ -449,6 +461,9 @@ public final class RouterService {
             remember: rememberPassword,
             typedPassword: typed,
             revision: hostKeyProbeRevision,
+            presented: presented,
+            passwordRevision: passwordRevision,
+            hostKeyRevision: hostKeyRevision,
             verdict: SSHSessionPool.hostKeyVerdict(host: host),
             gate: Self.hostKeyGate(for: host),
             approved: SSHSessionPool.isHostKeyApproved(host: host),

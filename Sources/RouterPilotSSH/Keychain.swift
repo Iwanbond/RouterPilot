@@ -60,6 +60,7 @@ public enum Keychain {
             removeLegacyFile(for: host)
         }
         #endif
+        if ok { bumpPasswordRevision(for: host) }
         return ok
     }
 
@@ -73,6 +74,22 @@ public enum Keychain {
         #if os(macOS)
         removeLegacyFile(for: host)
         #endif
+        bumpPasswordRevision(for: host)
+    }
+
+    /// Changes when the saved router password is written or removed.
+    /// `canAutoConnect` watches this instead of reading the keychain on every redraw.
+    public static func passwordRevision(for host: String) -> Int {
+        UserDefaults.standard.integer(forKey: passwordRevisionKey(host))
+    }
+
+    private static func passwordRevisionKey(_ host: String) -> String {
+        "routerPasswordRevision.\(host)"
+    }
+
+    private static func bumpPasswordRevision(for host: String) {
+        let key = passwordRevisionKey(host)
+        UserDefaults.standard.set(UserDefaults.standard.integer(forKey: key) &+ 1, forKey: key)
     }
 
     // MARK: - Interface Passwords
@@ -113,6 +130,10 @@ public enum Keychain {
     /// UserDefaults copy, is left in place.
     @discardableResult
     public static func savePinnedHostKey(_ key: String, for host: String) -> Bool {
+        func succeed() -> Bool {
+            bumpHostKeyRevision(for: host)
+            return true
+        }
         cleanSimStorage(service: hostKeyService, account: host)
         let data = Data(key.utf8)
         let query = baseQuery(service: hostKeyService, account: host)
@@ -124,14 +145,14 @@ public enum Keychain {
             #if targetEnvironment(simulator)
             UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
             #endif
-            return true
+            return succeed()
         }
 
         #if targetEnvironment(simulator)
         if status == errSecMissingEntitlement || status == errSecNotAvailable || status == errSecAuthFailed {
             UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
             UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
-            return true
+            return succeed()
         }
         #endif
 
@@ -140,7 +161,7 @@ public enum Keychain {
             #if targetEnvironment(simulator)
             UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
             UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
-            return true
+            return succeed()
             #else
             return false
             #endif
@@ -156,12 +177,12 @@ public enum Keychain {
             #if targetEnvironment(simulator)
             UserDefaults.standard.removeObject(forKey: fallbackKey(service: hostKeyService, account: host))
             #endif
-            return true
+            return succeed()
         }
         #if targetEnvironment(simulator)
         UserDefaults.standard.set(key, forKey: fallbackKey(service: hostKeyService, account: host))
         UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
-        return true
+        return succeed()
         #else
         return false
         #endif
@@ -170,6 +191,7 @@ public enum Keychain {
     public static func deletePinnedHostKey(for host: String) {
         remove(service: hostKeyService, account: host)
         UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+        bumpHostKeyRevision(for: host)
     }
 
     // MARK: - Host Key Approvals
@@ -195,7 +217,22 @@ public enum Keychain {
             ok = true
         }
         UserDefaults.standard.removeObject(forKey: "sshHostKeyApproved.\(host)")
+        if ok { bumpHostKeyRevision(for: host) }
         return ok
+    }
+
+    /// Changes when the pin or its approval is written or removed.
+    public static func hostKeyMaterialRevision(for host: String) -> Int {
+        UserDefaults.standard.integer(forKey: hostKeyRevisionKey(host))
+    }
+
+    private static func hostKeyRevisionKey(_ host: String) -> String {
+        "routerHostKeyRevision.\(host)"
+    }
+
+    private static func bumpHostKeyRevision(for host: String) {
+        let key = hostKeyRevisionKey(host)
+        UserDefaults.standard.set(UserDefaults.standard.integer(forKey: key) &+ 1, forKey: key)
     }
 
     public static func forgetHostKey(for host: String) {

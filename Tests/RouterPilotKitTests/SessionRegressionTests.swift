@@ -3848,6 +3848,56 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testCanAutoConnectCacheFollowsPasswordDeletionAndHandshakeKey() {
+        let host = "autoconnect-stale.invalid"
+        let suiteName = "RouterPilotTests-autoconnect-stale-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+            Keychain.deletePinnedHostKey(for: host)
+            Keychain.setHostKeyApproved(false, for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+            UserDefaults.standard.removeObject(forKey: "routerHostKeyRevision.\(host)")
+        }
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStaleCachePinnedHostKey00000000000000 root@openwrt"
+        let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStaleCacheHandshakeHostKey0000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(pinned, host: host)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
+        XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = host
+        service.rememberPassword = true
+        service.password = nil
+
+        var reads = 0
+        let previous = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            reads += 1
+            return previous?(query, result) ?? errSecItemNotFound
+        }
+        XCTAssertTrue(service.canAutoConnect)
+        let firstRead = reads
+        XCTAssertGreaterThan(firstRead, 0)
+        _ = service.canAutoConnect
+        XCTAssertEqual(reads, firstRead, "an unchanged credential must not re-read the keychain")
+
+        Keychain.delete(for: host)
+        XCTAssertFalse(service.canAutoConnect, "deleting the saved password must clear a cached allow")
+        XCTAssertGreaterThan(reads, firstRead)
+
+        XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        XCTAssertTrue(service.canAutoConnect)
+
+        let revision = service.hostKeyProbeRevision
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(other, host: host), .differs)
+        XCTAssertEqual(service.hostKeyProbeRevision, revision, "the handshake records the key outside RouterService")
+        XCTAssertFalse(service.canAutoConnect, "a key recorded by the SSH handshake must not keep a stale allow")
+    }
+
+    @MainActor
     func testInterfaceUpRefreshDoesNotKeepStateFromLoadStartedBeforeChange() async {
         let held = HeldReply()
         let service = RouterService()
