@@ -429,19 +429,53 @@ struct LoadChart: View {
 /// Traffic accounting from vnstat: VPN vs. direct per day, plus totals.
 struct UsageChart: View {
     @Environment(RouterService.self) private var service
-    @State private var range = 0   // 0 = 7-day window over 30 days, 1 = 30 days, 2 = months
-    @State private var selectedDate: Date?
-    @State private var scrollDate: Date = .now
-    @State private var shiftDirection: CGFloat = 1
-    @State private var shiftID = 0
-    @State private var plotOpacity: Double = 1
+    /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
+    @State private var page: CGFloat = 0
+    /// Finger offset while a swipe is in progress, in points.
+    @State private var drag: CGFloat = 0
+    /// Page shown in the filter. Updates when a swipe commits, not halfway through.
+    @State private var pickerPage = 0
+    /// Page whose height sizes the window. Changes after the slide, not during it.
+    @State private var heightIndex = 0
+    @State private var pageWidth: CGFloat = 0
+    @State private var scrollEdges: [Int: UsageScrollEdge] = [:]
+    @State private var chartTops: [Int: CGFloat] = [:]
+    @State private var dragDecided = false
+    @State private var dragPages = false
+    @State private var dragScrubbing = false
+    @State private var dragOrigin = 0
+    @State private var settleID = 0
+    @State private var barHold = UsageBarHold()
 
-    private var period: UsageRangeSelection { UsageRangeSelection(range: range) }
+    private var cardRevision: UsageCardRevision {
+        UsageCardRevision(
+            hasUsage: service.usage != nil,
+            loadedAt: service.usageLoadedAt,
+            provider: service.providerInterface,
+            tunnels: service.status?.tunnels.map(\.id).sorted() ?? []
+        )
+    }
+
+    private var rangeBinding: Binding<Int> {
+        Binding {
+            pickerPage
+        } set: { newValue in
+            guard newValue != pickerPage || drag != 0 else { return }
+            settle(to: newValue, velocity: 0)
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                UsagePeriodSwitcher(range: range, select: selectRange)
+                Picker("", selection: rangeBinding) {
+                    Text("7 дней").tag(0)
+                    Text("30 дней").tag(1)
+                    Text("По месяцам").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 280)
                 Spacer(minLength: 8)
                 Button {
                     Task { await service.loadUsage() }
@@ -451,53 +485,7 @@ struct UsageChart: View {
                 .labelStyle(AdaptiveLabelStyle())
                 .disabled(service.connection != .connected)
             }
-            Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
-                if let u = service.usage {
-                    let selection = period
-                    let items = u.series(
-                        provider: accountedProvider(u),
-                        byMonth: selection.byMonth,
-                        limit: selection.seriesLimit,
-                        knownTunnels: tunnelIDs
-                    )
-                    let rows = buildRows(items)
-                    let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: selection.byMonth)
-                    totals(u, pick: pick)
-                        .onAppear { syncScrollPosition(items) }
-                        .onChange(of: range) { _, _ in
-                            var quiet = Transaction()
-                            quiet.disablesAnimations = true
-                            withTransaction(quiet) {
-                                selectedDate = nil
-                                syncScrollPosition(items)
-                            }
-                        }
-                        .onChange(of: items.last?.date) { _, _ in
-                            syncScrollPosition(items)
-                        }
-                    if rows.isEmpty {
-                        Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 60)
-                    } else {
-                        usageBars(rows, items: items, pick: pick)
-                            .opacity(plotOpacity)
-                    }
-                } else {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("Загружаю статистику…").foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 60)
-                }
-            }
-            .keyframeAnimator(initialValue: UsageCardNudge(), trigger: shiftID) { content, value in
-                content.offset(x: value.x)
-            } keyframes: { _ in
-                KeyframeTrack(\.x) {
-                    CubicKeyframe(shiftDirection * 18, duration: 0.16)
-                    CubicKeyframe(0, duration: 0.34)
-                }
-            }
+            cardPager
         }
         .task {
             if service.usage == nil, service.connection == .connected { await service.loadUsage() }
@@ -507,16 +495,261 @@ struct UsageChart: View {
         }
     }
 
-    /// Moves the period, rolls the totals, and nudges the card toward the button.
-    private func selectRange(_ newValue: Int) {
-        guard newValue != range else { return }
-        shiftDirection = newValue > range ? 1 : -1
-        plotOpacity = 0.72
-        withAnimation(.easeInOut(duration: 0.32)) {
-            range = newValue
-            plotOpacity = 1
+    /// Fixed window. A swipe moves the card with the finger; the black band
+    /// stays between this card and the next one.
+    private var cardPager: some View {
+        UsagePeriodCard(index: heightIndex, scrolls: false, revision: cardRevision, hold: barHold)
+            .equatable()
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .overlay(alignment: .topLeading) {
+                GeometryReader { geo in
+                    let width = geo.size.width
+                    let travel = width + UsageCardSlide.gap
+                    HStack(alignment: .top, spacing: UsageCardSlide.gap) {
+                        ForEach(0..<3, id: \.self) { index in
+                            UsagePeriodCard(index: index, scrolls: true, revision: cardRevision, hold: barHold)
+                                .equatable()
+                                .frame(width: width, alignment: .topLeading)
+                                .geometryGroup()
+                                .background(alignment: .leading) {
+                                    Color.black
+                                        .frame(width: UsageCardSlide.gap)
+                                        .frame(maxHeight: .infinity)
+                                        .offset(x: -UsageCardSlide.gap)
+                                }
+                                .background(alignment: .trailing) {
+                                    Color.black
+                                        .frame(width: UsageCardSlide.gap)
+                                        .frame(maxHeight: .infinity)
+                                        .offset(x: UsageCardSlide.gap)
+                                }
+                        }
+                    }
+                    .offset(x: -page * travel + drag)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .coordinateSpace(name: UsageCardSlide.space)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+            .onPreferenceChange(UsageScrollEdgeKey.self) { scrollEdges = $0 }
+            .onPreferenceChange(UsageChartTopKey.self) { chartTops = $0 }
+            .simultaneousGesture(cardSwipe)
+    }
+
+    private var cardSwipe: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !dragDecided {
+                    guard hypot(dx, dy) > 8 else { return }
+                    dragDecided = true
+                    settleID += 1
+                    rebaseToRest()
+                    dragOrigin = min(2, max(0, Int(page.rounded())))
+                    let horizontal = abs(dx) > abs(dy)
+                    let onChart = value.startLocation.y >= (chartTops[dragOrigin] ?? .greatestFiniteMagnitude) - 4
+                    let chartTakesIt = onChart && chartScrolls(along: dx)
+                    dragPages = horizontal && !chartTakesIt
+                }
+                // A held bar shows the figures above it. While that hold lasts,
+                // the finger may move to the next bar, but the card stays put.
+                if barHold.contains(dragOrigin) {
+                    dragScrubbing = true
+                }
+                if dragScrubbing {
+                    dragPages = false
+                    guard drag != 0 else { return }
+                    var quiet = Transaction()
+                    quiet.disablesAnimations = true
+                    withTransaction(quiet) { drag = 0 }
+                    return
+                }
+                guard dragPages else { return }
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) {
+                    drag = resisted(dx)
+                }
+            }
+            .onEnded { value in
+                let paging = dragPages && !dragScrubbing
+                let origin = dragOrigin
+                dragDecided = false
+                dragPages = false
+                dragScrubbing = false
+                // Charts may set the selection again while this gesture ends.
+                // Drop the hold after that, so the next swipe can move the card.
+                DispatchQueue.main.async {
+                    barHold.set(origin, held: false)
+                }
+                guard paging else {
+                    if drag != 0 { settle(to: origin, velocity: value.velocity.width) }
+                    return
+                }
+                let width = max(pageWidth, 1)
+                var next = origin
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                if dx < -width * 0.22 || predicted < -width * 0.5 {
+                    next = min(2, origin + 1)
+                } else if dx > width * 0.22 || predicted > width * 0.5 {
+                    next = max(0, origin - 1)
+                }
+                settle(to: next, velocity: value.velocity.width)
+            }
+    }
+
+    /// Folds an in-flight slide into `page` so the next finger movement starts
+    /// from the card's current position.
+    private func rebaseToRest() {
+        let travel = max(pageWidth + UsageCardSlide.gap, 1)
+        let visual = page - drag / travel
+        guard drag != 0 || visual != page else { return }
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            page = visual
+            drag = 0
         }
-        shiftID += 1
+    }
+
+    /// Animates one offset, carrying the finger's speed, then snaps the page
+    /// counter to the card that is now on screen.
+    private func settle(to next: Int, velocity: CGFloat) {
+        let next = min(2, max(0, next))
+        let travel = max(pageWidth + UsageCardSlide.gap, 1)
+        let target = (page - CGFloat(next)) * travel
+        pickerPage = next
+        settleID += 1
+        let token = settleID
+        let delta = target - drag
+        let initial: Double
+        if abs(delta) > 1 {
+            initial = min(6, max(0, Double(velocity / delta)))
+        } else {
+            initial = 0
+        }
+        withAnimation(.interpolatingSpring(duration: 0.38, bounce: 0, initialVelocity: initial)) {
+            drag = target
+        } completion: {
+            guard token == settleID else { return }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) {
+                page = CGFloat(next)
+                drag = 0
+                heightIndex = next
+            }
+        }
+    }
+
+    /// The day chart still owns a horizontal drag when older or newer days
+    /// remain in that direction. At the end of the series, the same drag
+    /// turns the page.
+    private func chartScrolls(along dx: CGFloat) -> Bool {
+        let edge = scrollEdges[dragOrigin] ?? UsageScrollEdge()
+        if dx < 0 { return edge.canNewer }
+        if dx > 0 { return edge.canOlder }
+        return false
+    }
+
+    private func resisted(_ dx: CGFloat) -> CGFloat {
+        let origin = dragOrigin
+        let travel = pageWidth + UsageCardSlide.gap
+        if origin == 0 && dx > 0 { return rubber(dx) }
+        if origin == 2 && dx < 0 { return rubber(dx) }
+        guard travel > 0 else { return dx }
+        return min(max(dx, -travel), travel)
+    }
+
+    private func rubber(_ dx: CGFloat) -> CGFloat {
+        let limit: CGFloat = 72
+        let sign: CGFloat = dx < 0 ? -1 : 1
+        let mag = abs(dx)
+        return sign * (1 - 1 / (mag / limit + 1)) * limit
+    }
+
+}
+
+/// One usage period. Kept out of the pager's body so a slide does not redraw the chart.
+private struct UsagePeriodCard: View, Equatable {
+    let index: Int
+    let scrolls: Bool
+    let revision: UsageCardRevision
+    let hold: UsageBarHold
+
+    static func == (lhs: UsagePeriodCard, rhs: UsagePeriodCard) -> Bool {
+        lhs.index == rhs.index && lhs.scrolls == rhs.scrolls && lhs.revision == rhs.revision
+    }
+
+    @Environment(RouterService.self) private var service
+    @State private var selectedDate: Date?
+    @State private var scrollDate: Date = .now
+
+    private var period: UsageRangeSelection { UsageRangeSelection(range: index) }
+
+    private var selectionBinding: Binding<Date?> {
+        Binding {
+            selectedDate
+        } set: { newValue in
+            selectedDate = newValue
+            hold.set(index, held: newValue != nil)
+        }
+    }
+
+    private var scrollBinding: Binding<Date> {
+        Binding {
+            scrollDate
+        } set: { scrollDate = $0 }
+    }
+
+    var body: some View {
+        let selection = period
+        Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
+            if let u = service.usage {
+                let items = u.series(
+                    provider: accountedProvider(u),
+                    byMonth: selection.byMonth,
+                    limit: selection.seriesLimit,
+                    knownTunnels: tunnelIDs
+                )
+                let rows = buildRows(items)
+                let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: selection.byMonth)
+                totals(u, pick: pick)
+                    .background {
+                        if scrolls {
+                            Color.clear.preference(
+                                key: UsageScrollEdgeKey.self,
+                                value: [index: scrollEdge(items: items)]
+                            )
+                        }
+                    }
+                    .onAppear {
+                        guard scrolls else { return }
+                        syncScrollPosition(items)
+                    }
+                    .onChange(of: items.last?.date) { _, _ in
+                        guard scrolls else { return }
+                        syncScrollPosition(items)
+                    }
+                if rows.isEmpty {
+                    Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 60)
+                } else {
+                    usageBars(rows, items: items, pick: pick, index: index, scrolls: scrolls)
+                }
+            } else {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Загружаю статистику…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 60)
+            }
+        }
     }
 
     private struct Row { let id: String; let date: Date; let kind: String; let bytes: Int }
@@ -542,8 +775,24 @@ struct UsageChart: View {
         scrollDate = max(first, target)
     }
 
+    /// Whether the day window can still move toward older or newer days.
+    private func scrollEdge(items: [UsageReport.SeriesItem]) -> UsageScrollEdge {
+        guard let days = period.visibleDays,
+              let first = items.first?.date,
+              let last = items.last?.date else {
+            return UsageScrollEdge()
+        }
+        let newest = max(first, Calendar.current.date(byAdding: .day, value: 1 - days, to: last) ?? last)
+        let current = scrollDate
+        let slack: TimeInterval = 12 * 60 * 60
+        return UsageScrollEdge(
+            canOlder: current.timeIntervalSince(first) > slack,
+            canNewer: newest.timeIntervalSince(current) > slack
+        )
+    }
+
     @ViewBuilder
-    private func usageBars(_ rows: [Row], items: [UsageReport.SeriesItem], pick: DayPick?) -> some View {
+    private func usageBars(_ rows: [Row], items: [UsageReport.SeriesItem], pick: DayPick?, index: Int, scrolls: Bool) -> some View {
         let selection = period
         let monthly = selection.byMonth
         let unit: Calendar.Component = monthly ? .month : .day
@@ -558,7 +807,6 @@ struct UsageChart: View {
             .foregroundStyle(by: .value("Путь", r.kind))
             .opacity(pick == nil || isSelected ? 1 : 0.35)
         }
-        .chartXSelection(value: $selectedDate)
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
         .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
         .chartXAxis {
@@ -589,15 +837,20 @@ struct UsageChart: View {
             }
         }
         .frame(height: 180)
-        // Period changes redraw the bars. Selecting a bar must not animate the
-        // scrollable plot: that is what made a scrolled chart jump and blank.
-        .animation(.smooth(duration: 0.35), value: selection.range)
+        // Selecting a bar must not animate the scrollable plot.
         .animation(nil, value: pick?.date)
-        if let visibleDays = selection.visibleDays {
+        if scrolls {
             chart
-                .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: visibleDays * 86_400)
-                .chartScrollPosition(x: $scrollDate)
+                .chartXSelection(value: selectionBinding)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: UsageChartTopKey.self,
+                            value: [index: geo.frame(in: .named(UsageCardSlide.space)).minY.rounded()]
+                        )
+                    }
+                }
+                .modifier(UsageChartScroll(days: selection.visibleDays, position: scrollBinding))
         } else {
             chart
         }
@@ -766,56 +1019,68 @@ struct UsageChart: View {
     }
 }
 
-/// Horizontal offset of the usage card while the period switch plays.
-private struct UsageCardNudge {
-    var x: CGFloat = 0
+/// Slide used when the usage period changes, by the filter or by a swipe.
+private enum UsageCardSlide {
+    /// Black band between the two cards, as in the Photos pager.
+    static let gap: CGFloat = 20
+    static let space = "usagePages"
 }
 
-/// Period buttons above the usage card. The selected fill slides between them.
-private struct UsagePeriodSwitcher: View {
-    let range: Int
-    let select: (Int) -> Void
-    @Namespace private var pill
+/// Data the period card must redraw for. A swipe does not change it, so the
+/// chart is not rebuilt on every frame.
+private struct UsageCardRevision: Equatable {
+    var hasUsage: Bool
+    var loadedAt: Date?
+    var provider: String
+    var tunnels: [String]
+}
 
-    private let options: [(Int, String)] = [
-        (0, "7 дней"),
-        (1, "30 дней"),
-        (2, "По месяцам")
-    ]
+/// Set while a bar is held and the figures above it are visible.
+@MainActor
+private final class UsageBarHold {
+    private var pages: Set<Int> = []
 
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(options, id: \.0) { value, title in
-                let selected = range == value
-                Button {
-                    select(value)
-                } label: {
-                    Text(title)
-                        .font(.subheadline.weight(selected ? .semibold : .regular))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
-                        .padding(.horizontal, 6)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(selected ? Color.primary : Color.secondary)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.primary.opacity(0.12))
-                            .matchedGeometryEffect(id: "usage-period", in: pill)
-                    }
-                }
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+    func set(_ index: Int, held: Bool) {
+        if held { pages.insert(index) } else { pages.remove(index) }
+    }
+
+    func contains(_ index: Int) -> Bool { pages.contains(index) }
+}
+
+/// Whether the visible day window can still move toward older or newer days.
+private struct UsageScrollEdge: Equatable {
+    var canOlder = false
+    var canNewer = false
+}
+
+private struct UsageScrollEdgeKey: PreferenceKey {
+    static var defaultValue: [Int: UsageScrollEdge] = [:]
+    static func reduce(value: inout [Int: UsageScrollEdge], nextValue: () -> [Int: UsageScrollEdge]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+private struct UsageChartTopKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
+/// Horizontal scrolling for a day window. Months have no `days` and stay put.
+private struct UsageChartScroll: ViewModifier {
+    let days: Int?
+    let position: Binding<Date>
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let days {
+            content
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: days * 86_400)
+                .chartScrollPosition(x: position)
+        } else {
+            content
         }
-        .padding(3)
-        .frame(maxWidth: 340)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-        }
-        .animation(.smooth(duration: 0.35), value: range)
     }
 }
