@@ -334,6 +334,18 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
+        let cancelled = SSHSessionPool.execOutcome(CancellationError())
+        XCTAssertTrue(cancelled.retireConnection)
+        XCTAssertTrue(cancelled.cancellation)
+        let closed = SSHSessionPool.execOutcome(SSHTransportError.closed)
+        XCTAssertTrue(closed.retireConnection)
+        XCTAssertFalse(closed.cancellation)
+        let auth = SSHSessionPool.execOutcome(SSHTransportError.auth)
+        XCTAssertFalse(auth.retireConnection)
+        XCTAssertFalse(auth.cancellation)
+    }
+
     func testSSHSessionPoolErrorMapping() {
         let closedErr = SSHSessionPool.map(ChannelError.ioOnClosedChannel)
         XCTAssertEqual(closedErr.kind, .closed)

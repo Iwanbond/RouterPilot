@@ -139,19 +139,39 @@ public actor SSHSessionPool {
         do {
             return try await conn.exec(command, stdin: stdin, timeout: timeout)
         } catch {
-            // Cancelling a refresh must not close the session or look like a dead link.
-            if error is CancellationError {
-                throw CancellationError()
-            }
-            let mapped = Self.map(error)
-            let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
-            if !conn.channel.isActive || kind == .closed || kind == .timeout || kind == .network {
+            // Cancellation is not a lost link, but the exec channel may already
+            // be half-closed. Drop this connection so the next command opens a
+            // clean one instead of reusing it.
+            let outcome = Self.execOutcome(error)
+            if outcome.retireConnection || !conn.channel.isActive {
                 forget(key, ifStill: task)
                 try? await conn.channel.close().get()
             }
+            if outcome.cancellation {
+                throw CancellationError()
+            }
             if let e = error as? SSHTransportError { throw e }
+            let mapped = Self.map(error)
             throw conn.channel.isActive ? mapped : SSHTransportError.closed
         }
+    }
+
+    /// How a failed exec affects the pooled connection.
+    /// Cancellation still retires the socket, and the caller sees cancellation
+    /// rather than a transport failure.
+    struct ExecOutcome: Equatable {
+        var retireConnection: Bool
+        var cancellation: Bool
+    }
+
+    static func execOutcome(_ error: Error) -> ExecOutcome {
+        if error is CancellationError {
+            return ExecOutcome(retireConnection: true, cancellation: true)
+        }
+        let mapped = map(error)
+        let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
+        let retire = kind == .closed || kind == .timeout || kind == .network
+        return ExecOutcome(retireConnection: retire, cancellation: false)
     }
 
     /// Closes every connection to `host` asynchronously for synchronous callers.
