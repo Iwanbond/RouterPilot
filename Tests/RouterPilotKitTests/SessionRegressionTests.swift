@@ -334,6 +334,49 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCancelledChangeStillRollsBackAndDoesNotDropTheLink() async {
+        let service = RouterService()
+        service.host = "rollback-cancel.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                probe.started = true
+                try await Task.sleep(for: .seconds(5))
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack, "a cancelled change that was already armed must still roll back")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.isBusy)
+        if case .executing = service.commandStage {
+            XCTFail("the progress dialog must not stay on executing after cancel")
+        }
+    }
+
     func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
         let cancelled = SSHSessionPool.execOutcome(CancellationError())
         XCTAssertTrue(cancelled.retireConnection)

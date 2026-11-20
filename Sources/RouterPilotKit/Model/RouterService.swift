@@ -3077,6 +3077,10 @@ public final class RouterService {
             armed = true
             do {
                 try await work()
+            } catch is CancellationError {
+                // The change may already be on the router. Fail the busy
+                // command so the armed snapshot is rolled back below.
+                throw CancellationError()
             } catch where SSHClient.isTransient(error) {
                 // The change itself can drop the link (new Wi‑Fi settings).
                 dropped = true
@@ -3108,9 +3112,20 @@ public final class RouterService {
         } else if armed, connection == .connected {
             // The router rejected the values before changing anything.
             // A dropped session is left to the router's own rollback timer.
-            if wasPending { _ = await syncPending(attempts: 1) } else { _ = try? await ssh.helper("safe-rollback") }
+            // Rollback runs on a fresh task: this one may already be cancelled,
+            // and a cancelled helper would skip safe-rollback.
+            if wasPending { _ = await syncPending(attempts: 1) } else { await rollBackArmedChange() }
         }
         return ok
+    }
+
+    /// Sends safe-rollback even when the caller that armed the change was cancelled.
+    private func rollBackArmedChange() async {
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = try? await self.ssh.helper("safe-rollback")
+        }
+        await task.value
     }
 
     /// Reads what the router is waiting to roll back. Retries while the
@@ -3421,7 +3436,10 @@ public final class RouterService {
             do {
                 try await self.sendInterfaceEdit(router: router, port: name, params: params)
             } catch {
-                if error is CancellationError || SSHClient.isTransient(error) {
+                if error is CancellationError {
+                    throw CancellationError()
+                }
+                if SSHClient.isTransient(error) {
                     if await !self.probeSessionAlive() {
                         if self.connection == .connected {
                             self.connection = .failed("Нет связи с роутером")

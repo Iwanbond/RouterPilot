@@ -191,7 +191,9 @@ struct SSHClient {
     }
 
     static func isTransient(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
+        // Cancellation is the caller stopping, not a dead link. Treating it as
+        // transient made Safe Apply look successful and skip rollback.
+        if error is CancellationError { return false }
         if let ssh = error as? SSHError, ssh.isTransientTransport { return true }
         if let transport = error as? SSHTransportError {
             return transport.kind == .timeout || transport.kind == .network || transport.kind == .closed
