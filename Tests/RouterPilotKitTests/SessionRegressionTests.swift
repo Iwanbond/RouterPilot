@@ -4337,11 +4337,56 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
         XCTAssertTrue(updatedAccessibility)
+        #if os(macOS)
+        XCTAssertEqual(deletes, 2, "a hidden duplicate is removed from both macOS keychain stores")
+        #else
         XCTAssertEqual(deletes, 1)
+        #endif
         Keychain.secItemAddOverride = previousAdd
         Keychain.secItemDeleteOverride = previousDelete
         Keychain.secItemUpdateOverride = previousUpdate
         XCTAssertEqual(Keychain.password(for: host), "new-secret")
+    }
+
+    /// An item whose attributes do not match the default query is invisible to
+    /// update and to a delete that reuses that query. Add still reports a
+    /// duplicate, so the replacement delete has to widen the query.
+    @MainActor
+    func testKeychainReplacesDuplicateTheDefaultQueryCannotSee() {
+        let host = "keychain-hidden.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var hidden = true
+        var sawWideDelete = false
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemDeleteOverride = { query in
+            guard Self.queryMatchesAnySynchronizableItem(query) else {
+                return errSecItemNotFound
+            }
+            sawWideDelete = true
+            hidden = false
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { _ in
+            hidden ? errSecDuplicateItem : errSecSuccess
+        }
+        XCTAssertTrue(Keychain.savePassword("replaced-secret", for: host))
+        XCTAssertTrue(sawWideDelete, "delete must use a query that can see the hidden item")
+        XCTAssertFalse(hidden)
+    }
+
+    private static func queryMatchesAnySynchronizableItem(_ query: CFDictionary) -> Bool {
+        let dict = query as NSDictionary
+        guard let value = dict[kSecAttrSynchronizable as String] else { return false }
+        let any = kSecAttrSynchronizableAny as String
+        if let text = value as? String {
+            return text == any
+        }
+        guard let object = value as AnyObject? else { return false }
+        return CFEqual(object, kSecAttrSynchronizableAny)
     }
 
     @MainActor

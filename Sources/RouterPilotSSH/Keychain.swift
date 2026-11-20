@@ -317,8 +317,11 @@ public enum Keychain {
         // That is an older item whose attributes no longer match the query.
         // Replace it once so the new value and accessibility can be stored.
         if addStatus == errSecDuplicateItem {
-            _ = secItemDeleteOverride?(query as CFDictionary)
-                ?? SecItemDelete(query as CFDictionary)
+            // Update already missed this item, so deleting with that same query
+            // misses it too and the next add fails again. A different
+            // synchronizable flag, and on macOS the data protection keychain,
+            // are invisible to the default query but still collide with add.
+            deleteItemHiddenFromDefaultQuery(service: service, account: account)
             addStatus = secItemAddOverride?(add as CFDictionary)
                 ?? SecItemAdd(add as CFDictionary, nil)
         }
@@ -413,6 +416,21 @@ public enum Keychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+    }
+
+    /// Removes an item `SecItemAdd` reports as a duplicate after the default
+    /// query returned not found. The default query only matches
+    /// synchronizable=false in the legacy store.
+    private static func deleteItemHiddenFromDefaultQuery(service: String, account: String) {
+        var query = baseQuery(service: service, account: account)
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        _ = secItemDeleteOverride?(query as CFDictionary)
+            ?? SecItemDelete(query as CFDictionary)
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        _ = secItemDeleteOverride?(query as CFDictionary)
+            ?? SecItemDelete(query as CFDictionary)
+        #endif
     }
 
     public static func legacyURL(for host: String) -> URL? {
