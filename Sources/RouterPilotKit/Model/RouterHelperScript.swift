@@ -179,8 +179,12 @@ active_logical_interface() {
 	[ -z "$_dev" ] && return 0
 	_act=""
 	if command -v ubus >/dev/null 2>&1; then
-		_act=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.l3_device='$_dev'].interface" 2>/dev/null | head -n1)
-		[ -z "$_act" ] && _act=$(ubus call network.interface dump 2>/dev/null | jsonfilter -e "@.interface[@.device='$_dev'].interface" 2>/dev/null | head -n1)
+		# One netifd snapshot. A second dump repeats the same walk.
+		_dump=$(ubus call network.interface dump 2>/dev/null)
+		if [ -n "$_dump" ] && command -v jsonfilter >/dev/null 2>&1; then
+			_act=$(printf '%s\n' "$_dump" | jsonfilter -e "@.interface[@.l3_device='$_dev'].interface" 2>/dev/null | head -n1)
+			[ -z "$_act" ] && _act=$(printf '%s\n' "$_dump" | jsonfilter -e "@.interface[@.device='$_dev'].interface" 2>/dev/null | head -n1)
+		fi
 	fi
 	if [ -z "$_act" ]; then
 		for _s in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do

@@ -1658,6 +1658,44 @@ class HelperTests(unittest.TestCase):
         res_empty = self.run_helper('iface-up', ok=False)
         self.assertEqual(res_empty.returncode, 1)
 
+    def test_active_interface_reads_ubus_dump_once(self):
+        ubus = self.bin / 'ubus'
+        ubus.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' ubus >> \"$FIXTURE_ROOT/ubus-calls\"\n"
+            "printf '%s\\n' '{\"interface\":[{\"interface\":\"lan\",\"device\":\"br-lan\",\"l3_device\":\"br-lan\"}]}'\n"
+        )
+        ubus.chmod(0o755)
+        jsonfilter = self.bin / 'jsonfilter'
+        jsonfilter.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, re, sys\n"
+            "expr = sys.argv[sys.argv.index('-e') + 1] if '-e' in sys.argv else ''\n"
+            "data = json.load(sys.stdin)\n"
+            "match = re.search(r\"@\\.(l3_device|device)='([^']*)'\", expr)\n"
+            "if not match:\n"
+            "    sys.exit(0)\n"
+            "field, want = match.group(1), match.group(2)\n"
+            "for iface in data.get('interface', []):\n"
+            "    if iface.get(field) == want:\n"
+            "        print(iface.get('interface', ''))\n"
+            "        break\n"
+        )
+        jsonfilter.chmod(0o755)
+        self.env['SSH_CLIENT'] = '192.0.2.50 1 22'
+        self.env['IP_ROUTE_GET_DEV'] = 'br-lan'
+        (self.root / 'uci.json').write_text(json.dumps({
+            "network.lan": "interface",
+            "network.lan.device": "br-lan",
+            "network.guest": "interface",
+            "network.guest.device": "eth1",
+        }))
+        (self.root / 'ubus-calls').unlink(missing_ok=True)
+        blocked = self.run_helper('iface-down', 'lan', ok=False)
+        self.assertEqual(blocked.returncode, 2)
+        calls = (self.root / 'ubus-calls').read_text().splitlines()
+        self.assertEqual(calls, ['ubus'])
+
     def test_iface_commands_reject_ifup_flag_names(self):
         # OpenWrt ifup/ifdown treat a leading dash as their own flag.
         # `-a` would bring every interface up or down.
