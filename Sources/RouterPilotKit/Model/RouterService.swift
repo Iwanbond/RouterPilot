@@ -265,6 +265,8 @@ public final class RouterService {
     private var pendingTask: Task<Void, Never>?
     private var statsTask: Task<Void, Never>?
     private var successTask: Task<Void, Never>?
+    private var resumeTask: Task<Void, Never>?
+    private var selfModelTask: Task<Void, Never>?
     private var pollFailures = 0
     private var healthFailures = 0
     private var badInternet = 0
@@ -345,13 +347,17 @@ public final class RouterService {
         #endif
     }
 
-    private func invalidateSession() {
+    private func invalidateSession(cancelResume: Bool = true) {
         sessionID = UUID()
         stopPolling()
         settingsTask?.cancel(); settingsTask = nil
         splitTask?.cancel(); splitTask = nil
         pendingTask?.cancel(); pendingTask = nil
         successTask?.cancel(); successTask = nil
+        if cancelResume {
+            resumeTask?.cancel(); resumeTask = nil
+        }
+        selfModelTask?.cancel(); selfModelTask = nil
         stopInterfaceApplyWatch()
         pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
         pendingActionFailure = nil
@@ -493,11 +499,13 @@ public final class RouterService {
     }
 
     #if os(iOS)
-    /// iOS freezes the app, but the SSH session stays up for the widget.
-    /// Only an explicit disconnect, a password change, or a rejected host key closes it.
+    /// iOS suspends the process in the background and often reclaims TCP sockets while frozen.
+    /// Stop background polling loops so wake-up restarts cleanly on fresh sockets; the widget reads
+    /// App Group snapshots and does not share SSH connections.
     public func didEnterBackground() {
         backgroundedAt = Date()
         sceneInBackground = true
+        stopPolling()
         LocalAlerts.schedule()
     }
 
@@ -511,22 +519,28 @@ public final class RouterService {
             idleDuration = Date().timeIntervalSince(lastActiveAt)
         }
         lastActiveAt = Date()
-        guard didStart, idleDuration > 5 else {
-            if connection != .connected && canAutoConnect && !needsPassword && !hostKeyChanged {
-                await resumeAfterPause(attempts: 2)
-            }
+        guard didStart else { return }
+        if idleDuration > 5 {
+            await runCoalescedResume(attempts: 2, dropStaleSockets: true)
             return
         }
-        await resumeAfterPause(attempts: 2)
+        if connection == .connected {
+            if pollTask == nil { startPolling(skipInitialHealth: idleDuration <= 2) }
+            if statsTask == nil { startStats() }
+            if idleDuration > 2 {
+                await syncPending(attempts: 1)
+            }
+        } else if connection != .connecting && canAutoConnect && !needsPassword && !hostKeyChanged {
+            await runCoalescedResume(attempts: 2, dropStaleSockets: true)
+        }
     }
     #endif
 
     #if os(macOS)
-    /// After sleep, refresh on the session that is still open. Closing the
-    /// window does not come through here and must not drop that session.
+    /// After sleep, drop potentially half-open sockets and refresh immediately without duplicating work.
     public func didWake() async {
         lastActiveAt = Date()
-        await resumeAfterPause(attempts: 4)
+        await runCoalescedResume(attempts: 4, dropStaleSockets: true)
     }
 
     /// The rollback timer keeps running on the router while the app is in
@@ -537,29 +551,62 @@ public final class RouterService {
         guard didStart, idleDuration > 15 else {
             if connection == .connected {
                 await syncPending(attempts: 1)
-            } else if canAutoConnect && !needsPassword && !hostKeyChanged {
-                await resumeAfterPause(attempts: 2)
+            } else if connection != .connecting && canAutoConnect && !needsPassword && !hostKeyChanged {
+                await runCoalescedResume(attempts: 2, dropStaleSockets: false)
             }
             return
         }
-        await resumeAfterPause(attempts: 2)
+        await runCoalescedResume(attempts: 2, dropStaleSockets: true)
     }
     #endif
 
-    private func resumeAfterPause(attempts: Int) async {
+    private func runCoalescedResume(attempts: Int, dropStaleSockets: Bool) async {
+        if let existing = resumeTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.resumeAfterPause(attempts: attempts, dropStaleSockets: dropStaleSockets)
+        }
+        resumeTask = task
+        await task.value
+        if resumeTask == task {
+            resumeTask = nil
+        }
+    }
+
+    private func resumeAfterPause(attempts: Int, dropStaleSockets: Bool) async {
         let generation = sessionID
         switch connection {
         case .connected:
-            // A Wi‑Fi change may have sent the user away while the
-            // rollback timer kept running on the router.
-            await syncPending(attempts: attempts)
-            guard generation == sessionID else { return }
-            await refresh()
+            if dropStaleSockets && commandRunner == nil {
+                // Proactively close half-open sockets reclaimed during iOS suspension or macOS sleep
+                // so foreground recovery never waits for TCP retransmit timeouts.
+                await SSHSessionPool.shared.dropAndWait(host: host)
+                guard generation == sessionID else { return }
+            }
+            // Run Safe Apply check and live status refresh concurrently; restart stats right away.
+            startStats()
+            async let pendingSync: Bool = syncPending(attempts: attempts)
+            async let statusRefresh: Void = refresh()
+            _ = await (pendingSync, statusRefresh)
+            guard generation == sessionID, connection == .connected else { return }
+            startPolling(skipInitialHealth: true)
+        case .connecting:
+            // Do not invalidate an in-flight connection attempt on wake/foreground.
+            break
         case .failed where !needsPassword && !hostKeyChanged && canAutoConnect:
-            await connect()
-        case .connecting where !needsPassword && !hostKeyChanged && canAutoConnect:
+            if dropStaleSockets && commandRunner == nil {
+                await SSHSessionPool.shared.dropAndWait(host: host)
+                guard generation == sessionID else { return }
+            }
             await connect()
         case .disconnected where !needsPassword && !hostKeyChanged && canAutoConnect:
+            if dropStaleSockets && commandRunner == nil {
+                await SSHSessionPool.shared.dropAndWait(host: host)
+                guard generation == sessionID else { return }
+            }
             await connect()
         default: break
         }
@@ -690,6 +737,24 @@ public final class RouterService {
                 return true
             case .matchesApprovedPin, .notPresented:
                 return true
+            }
+        }
+        if probeHostKeyRunner == nil {
+            // Fast path: when this host already has a user-approved pin, let the main SSH
+            // handshake verify it via HostKeyPinning (which rejects mismatches before auth)
+            // instead of burning a separate Dropbear handshake + dropAndWait on every connect.
+            switch Self.hostKeyGate(for: host) {
+            case .matchesApprovedPin:
+                return true
+            case .notPresented where SSHSessionPool.isHostKeyApproved(host: host) && SSHSessionPool.pinnedHostKey(host: host) != nil:
+                return true
+            case .sameProfilePin:
+                return adoptSameProfilePin(for: host)
+            case .changed, .needsConfirmation:
+                showUntrustedHostKey()
+                return false
+            case .notPresented:
+                break
             }
         }
         await probeHostKey(for: host, force: true)
@@ -976,7 +1041,7 @@ public final class RouterService {
     /// stops with `needsPassword` without touching the network.
     public func connect(with typed: String? = nil) async {
         explicitlyDisconnected = false
-        invalidateSession()
+        invalidateSession(cancelResume: false)
         let generation = sessionID
         await RouterOperation.$session.withValue(generation) {
             await connectSession(with: typed, generation: generation)
@@ -1072,16 +1137,20 @@ public final class RouterService {
             localNetworkAccessGranted = true
             lastActiveAt = Date()
             note(.info, "Подключено к \(host)", usedCachedHelper ? "вход по паролю, помощник pilot.sh актуален" : "вход по паролю, помощник pilot.sh обновлён")
-            // iPhone/iPad never put their product id into mDNS; tell the
-            // router ours so device-info / DeviceArt can show the right picture.
-            await reportSelfModel()
-            guard generation == sessionID else { return }
-            await syncPending(attempts: 1)
-            guard generation == sessionID else { return }
-            await refresh()
-            guard generation == sessionID else { return }
-            startPolling()
+            // iPhone/iPad never put their product id into mDNS; report asynchronously so it
+            // never delays first live status or speed telemetry.
+            selfModelTask?.cancel()
+            selfModelTask = Task { @MainActor [weak self] in
+                guard let self, generation == self.sessionID else { return }
+                await self.reportSelfModel()
+            }
+            // Warm up live stats immediately in parallel with Safe Apply check and initial status.
             startStats()
+            async let pendingSync: Bool = syncPending(attempts: 1)
+            async let statusRefresh: Void = refresh()
+            _ = await (pendingSync, statusRefresh)
+            guard generation == sessionID else { return }
+            startPolling(skipInitialHealth: true)
         } catch {
             guard !(error is CancellationError) else { return }
             let rawMsg = error.localizedDescription
@@ -1453,11 +1522,19 @@ public final class RouterService {
         }
     }
 
-    private func startPolling() {
-        stopPolling()
+    private func startPolling(skipInitialHealth: Bool = false) {
+        pollTask?.cancel(); pollTask = nil
+        statusTask?.cancel(); statusTask = nil
+        devicePollTask?.cancel(); devicePollTask = nil
         LocalAlerts.shared.requestOnce()
         pollTask = Task { [weak self] in
+            var firstTick = skipInitialHealth
             while !Task.isCancelled {
+                if firstTick {
+                    firstTick = false
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                }
                 guard let self else { return }
                 #if os(iOS)
                 let active = self.connection == .connected && !self.sceneInBackground
@@ -2794,7 +2871,7 @@ public final class RouterService {
         let ssh = self.ssh
         for i in 0..<max(attempts, 1) {
             guard generation == sessionID else { return false }
-            if let out = try? await ssh.helper("safe-status") {
+            if let out = try? await ssh.helper("safe-status", timeout: 8, lane: "poll") {
                 let now = PendingChange.parse(out, existing: pendingConfirm)
                 if now == nil, let old = pendingConfirm {
                     // Settled while we were away: rolled back on timeout, or
@@ -2808,7 +2885,7 @@ public final class RouterService {
                 }
                 return true
             }
-            if i < attempts - 1 { try? await Task.sleep(for: .seconds(3)) }
+            if i < attempts - 1 { try? await Task.sleep(for: .milliseconds(1500)) }
         }
         return false
     }

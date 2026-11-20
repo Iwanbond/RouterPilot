@@ -93,8 +93,9 @@ struct SSHClient {
         try Task.checkCancellation()
         try await validateSession?()
         if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
-            await SSHSessionPool.shared.dropAndWait(host: host, lane: lane)
-            try await Task.sleep(for: .milliseconds(400))
+            // SSHSessionPool.run already evicted the exact failed connection task for this lane
+            // without disturbing a newer connection opened by a concurrent sibling request.
+            try await Task.sleep(for: .milliseconds(150))
             try await validateSession?()
             r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
             try Task.checkCancellation()

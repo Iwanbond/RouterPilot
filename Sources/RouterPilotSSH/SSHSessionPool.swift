@@ -1,4 +1,7 @@
 import CryptoKit
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import Network
 import NIOCore
@@ -89,7 +92,7 @@ public actor SSHSessionPool {
         } catch {
             let mapped = Self.map(error)
             let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
-            if !conn.channel.isActive || kind == .closed || kind == .timeout {
+            if !conn.channel.isActive || kind == .closed || kind == .timeout || kind == .network {
                 forget(key, ifStill: task)
                 try? await conn.channel.close().get()
             }
@@ -360,10 +363,17 @@ final class Connection: @unchecked Sendable {
 
         let channel: Channel
         do {
-            channel = try await ClientBootstrap(group: loop)
+            var bootstrap = ClientBootstrap(group: loop)
                 .connectTimeout(.seconds(Int64(connectTimeout)))
                 .channelOption(.socketOption(.tcp_nodelay), value: 1)
                 .channelOption(.socketOption(.so_keepalive), value: 1)
+            #if canImport(Darwin)
+            bootstrap = bootstrap
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPALIVE)), value: 15)
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPINTVL)), value: 5)
+                .channelOption(ChannelOptions.socket(SocketOptionLevel(IPPROTO_TCP), SocketOptionName(TCP_KEEPCNT)), value: 3)
+            #endif
+            channel = try await bootstrap
                 .channelInitializer { ch in
                     ch.eventLoop.makeCompletedFuture {
                         try ch.pipeline.syncOperations.addHandlers([
@@ -399,7 +409,7 @@ final class Connection: @unchecked Sendable {
         return Connection(channel: channel, handler: handler)
     }
 
-    func exec(_ command: String, stdin: Data?, timeout: Int) async throws -> SSHExecResult {
+    func exec(_ command: String, stdin: Data?, timeout: Int, channelOpenTimeout: Int = 5) async throws -> SSHExecResult {
         guard channel.isActive else {
             throw SSHTransportError.closed
         }
@@ -409,12 +419,22 @@ final class Connection: @unchecked Sendable {
         let done = loop.makePromise(of: SSHExecResult.self)
         let handler = self.handler
         let seconds = max(Int64(timeout), 1)
+        let openSeconds = min(max(Int64(channelOpenTimeout), 1), seconds)
         let timer = loop.scheduleTask(in: .seconds(seconds)) {
             created.fail(SSHTransportError.timeout)
             done.fail(SSHTransportError.timeout)
             created.futureResult.whenSuccess { $0.close(promise: nil) }
         }
         defer { timer.cancel() }
+
+        // Fail fast when a half-open zombie socket stalls SSH_MSG_CHANNEL_OPEN or ExecRequest,
+        // while keeping the full command timeout once Dropbear accepts exec.
+        let openTimer = loop.scheduleTask(in: .seconds(openSeconds)) {
+            created.fail(SSHTransportError.timeout)
+            done.fail(SSHTransportError.timeout)
+            created.futureResult.whenSuccess { $0.close(promise: nil) }
+        }
+        defer { openTimer.cancel() }
 
         let child: Channel
         do {
@@ -443,14 +463,17 @@ final class Connection: @unchecked Sendable {
 
         do {
             try await child.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
+            openTimer.cancel()
             if let stdin, !stdin.isEmpty {
                 try await child.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: stdin)))).get()
             }
             // EOF on stdin, so `cat > file` on the other side finishes.
             try await child.close(mode: .output).get()
         } catch {
+            openTimer.cancel()
             done.fail(error)
             child.close(promise: nil)
+            throw error
         }
         return try await withTaskCancellationHandler {
             try await done.futureResult.get()

@@ -3621,4 +3621,136 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.connection, .failed("Роутер не отвечает"))
         XCTAssertFalse(service.isStatsDelayed())
     }
+
+    @MainActor
+    func testResumeDoesNotCancelInProgressConnectingAttempt() async {
+        let service = RouterService()
+        let host = "resume-connecting-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+        }
+        service.host = host
+        service.password = "secret"
+        service.rememberPassword = false
+
+        var checkCommands = 0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("helper-current") {
+                checkCommands += 1
+                try? await Task.sleep(for: .milliseconds(150))
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "hostname=fast-router\n", err: "")
+            }
+            return SSHResult(code: 0, out: "[]", err: "")
+        }
+
+        let connectTask = Task { await service.connect(with: "secret") }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(service.connection, .connecting)
+
+        #if os(macOS)
+        await service.didWake()
+        #else
+        await service.didBecomeActive()
+        #endif
+
+        await connectTask.value
+        XCTAssertEqual(checkCommands, 1, "Resume must not invalidate an in-flight connecting attempt")
+        XCTAssertEqual(service.connection, .connected)
+        service.disconnect()
+    }
+
+    @MainActor
+    func testConcurrentWakeAndActiveResumeCoalescesIntoSingleRefresh() async {
+        let service = RouterService()
+        let host = "resume-coalesce-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+        }
+        service.host = host
+        service.password = "secret"
+        service.rememberPassword = false
+
+        var statusAfterConnect = 0
+        var counting = false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("helper-current") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                try? await Task.sleep(for: .milliseconds(80))
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if cmd.contains("status") {
+                if counting { statusAfterConnect += 1 }
+                try? await Task.sleep(for: .milliseconds(80))
+                return SSHResult(code: 0, out: "hostname=wake-router\n", err: "")
+            }
+            return SSHResult(code: 0, out: "[]", err: "")
+        }
+
+        await service.connect(with: "secret")
+        XCTAssertEqual(service.connection, .connected)
+        counting = true
+
+        #if os(macOS)
+        async let w: Void = service.didWake()
+        async let a: Void = service.didWake()
+        _ = await (w, a)
+        #else
+        service.didEnterBackground()
+        async let a1: Void = service.didBecomeActive()
+        async let a2: Void = service.didBecomeActive()
+        _ = await (a1, a2)
+        #endif
+
+        XCTAssertLessThanOrEqual(statusAfterConnect, 1, "Concurrent wake/resume triggers must coalesce")
+        service.disconnect()
+    }
+
+    @MainActor
+    func testConnectDoesNotBlockOnSlowReportSelfModel() async {
+        let service = RouterService()
+        let host = "connect-selfmodel-\(UUID().uuidString).invalid"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+        }
+        service.host = host
+        service.password = "secret"
+        service.rememberPassword = false
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("helper-current") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.contains("set-self-model") {
+                try? await Task.sleep(for: .seconds(5))
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: "nothing pending\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "hostname=quick-router\n", err: "")
+            }
+            return SSHResult(code: 0, out: "[]", err: "")
+        }
+
+        let start = ContinuousClock.now
+        await service.connect(with: "secret")
+        let elapsed = ContinuousClock.now - start
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.status?.hostname, "quick-router")
+        XCTAssertLessThan(elapsed, .seconds(2), "connect() must not block waiting on set-self-model")
+        service.disconnect()
+    }
 }
