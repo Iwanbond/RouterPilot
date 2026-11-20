@@ -432,16 +432,16 @@ struct UsageChart: View {
     @State private var range = 0   // 0 = 7-day window over 30 days, 1 = 30 days, 2 = months
     @State private var selectedDate: Date?
     @State private var scrollDate: Date = .now
+    @State private var shiftDirection: CGFloat = 1
+    @State private var shiftID = 0
+    @State private var plotOpacity: Double = 1
+
+    private var period: UsageRangeSelection { UsageRangeSelection(range: range) }
 
     var body: some View {
-        Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
-            HStack {
-                Picker("", selection: $range) {
-                    Text("7 дней").tag(0)
-                    Text("30 дней").tag(1)
-                    Text("По месяцам").tag(2)
-                }
-                .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 280)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                UsagePeriodSwitcher(range: range, select: selectRange)
                 Spacer(minLength: 8)
                 Button {
                     Task { await service.loadUsage() }
@@ -451,37 +451,52 @@ struct UsageChart: View {
                 .labelStyle(AdaptiveLabelStyle())
                 .disabled(service.connection != .connected)
             }
-            if let u = service.usage {
-                let monthly = range == 2
-                let items = u.series(
-                    provider: accountedProvider(u),
-                    byMonth: monthly,
-                    limit: monthly ? 12 : 30,
-                    knownTunnels: tunnelIDs
-                )
-                let rows = buildRows(items)
-                let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: monthly)
-                totals(u, pick: pick)
-                    .onAppear { syncScrollPosition(items) }
-                    .onChange(of: range) { _, _ in
-                        selectedDate = nil
-                        syncScrollPosition(items)
+            Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
+                if let u = service.usage {
+                    let selection = period
+                    let items = u.series(
+                        provider: accountedProvider(u),
+                        byMonth: selection.byMonth,
+                        limit: selection.seriesLimit,
+                        knownTunnels: tunnelIDs
+                    )
+                    let rows = buildRows(items)
+                    let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: selection.byMonth)
+                    totals(u, pick: pick)
+                        .onAppear { syncScrollPosition(items) }
+                        .onChange(of: range) { _, _ in
+                            var quiet = Transaction()
+                            quiet.disablesAnimations = true
+                            withTransaction(quiet) {
+                                selectedDate = nil
+                                syncScrollPosition(items)
+                            }
+                        }
+                        .onChange(of: items.last?.date) { _, _ in
+                            syncScrollPosition(items)
+                        }
+                    if rows.isEmpty {
+                        Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 60)
+                    } else {
+                        usageBars(rows, items: items, pick: pick)
+                            .opacity(plotOpacity)
                     }
-                    .onChange(of: items.last?.date) { _, _ in
-                        syncScrollPosition(items)
-                    }
-                if rows.isEmpty {
-                    Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 60)
                 } else {
-                    usageBars(rows, items: items, monthly: monthly, pick: pick)
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Загружаю статистику…").foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 60)
                 }
-            } else {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Загружаю статистику…").foregroundStyle(.secondary)
+            }
+            .keyframeAnimator(initialValue: UsageCardNudge(), trigger: shiftID) { content, value in
+                content.offset(x: value.x)
+            } keyframes: { _ in
+                KeyframeTrack(\.x) {
+                    CubicKeyframe(shiftDirection * 18, duration: 0.16)
+                    CubicKeyframe(0, duration: 0.34)
                 }
-                .frame(maxWidth: .infinity, minHeight: 60)
             }
         }
         .task {
@@ -490,6 +505,18 @@ struct UsageChart: View {
         .onChange(of: service.connection) { _, new in
             if new == .connected, service.usage == nil { Task { await service.loadUsage() } }
         }
+    }
+
+    /// Moves the period, rolls the totals, and nudges the card toward the button.
+    private func selectRange(_ newValue: Int) {
+        guard newValue != range else { return }
+        shiftDirection = newValue > range ? 1 : -1
+        plotOpacity = 0.72
+        withAnimation(.easeInOut(duration: 0.32)) {
+            range = newValue
+            plotOpacity = 1
+        }
+        shiftID += 1
     }
 
     private struct Row { let id: String; let date: Date; let kind: String; let bytes: Int }
@@ -510,14 +537,15 @@ struct UsageChart: View {
     }
 
     private func syncScrollPosition(_ items: [UsageReport.SeriesItem]) {
-        guard range != 2, let first = items.first?.date, let last = items.last?.date else { return }
-        let visibleDays = range == 0 ? 3 : 7
+        guard let visibleDays = period.visibleDays, let first = items.first?.date, let last = items.last?.date else { return }
         let target = Calendar.current.date(byAdding: .day, value: 1 - visibleDays, to: last) ?? last
         scrollDate = max(first, target)
     }
 
     @ViewBuilder
-    private func usageBars(_ rows: [Row], items: [UsageReport.SeriesItem], monthly: Bool, pick: DayPick?) -> some View {
+    private func usageBars(_ rows: [Row], items: [UsageReport.SeriesItem], pick: DayPick?) -> some View {
+        let selection = period
+        let monthly = selection.byMonth
         let unit: Calendar.Component = monthly ? .month : .day
         let peak = rows.map(\.bytes).max() ?? 1
         let chart = Chart(rows, id: \.id) { r in
@@ -561,16 +589,17 @@ struct UsageChart: View {
             }
         }
         .frame(height: 180)
-        // Selection must not animate the scrollable plot. An annotation inside
-        // a mark changes the plot size and the scrolled window jumps or blanks.
+        // Period changes redraw the bars. Selecting a bar must not animate the
+        // scrollable plot: that is what made a scrolled chart jump and blank.
+        .animation(.smooth(duration: 0.35), value: selection.range)
         .animation(nil, value: pick?.date)
-        if monthly {
-            chart
-        } else {
+        if let visibleDays = selection.visibleDays {
             chart
                 .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: (range == 0 ? 3 : 7) * 86_400)
+                .chartXVisibleDomain(length: visibleDays * 86_400)
                 .chartScrollPosition(x: $scrollDate)
+        } else {
+            chart
         }
     }
 
@@ -649,9 +678,13 @@ struct UsageChart: View {
     }
 
     private func totals(_ u: UsageReport, pick: DayPick? = nil) -> some View {
-        let monthly = range == 2
-        let limit = range == 0 ? 7 : (range == 1 ? 30 : 12)
-        let slice = u.window(provider: accountedProvider(u), byMonth: monthly, limit: limit, knownTunnels: tunnelIDs)
+        let selection = period
+        let slice = u.window(
+            provider: accountedProvider(u),
+            byMonth: selection.byMonth,
+            limit: selection.totalLimit,
+            knownTunnels: tunnelIDs
+        )
         let period = UsageSummaryFigures.period(slice)
         let shown = pick.map {
             UsageSummaryFigures.selection(vpnBytes: $0.vpn, directBytes: $0.direct, totalBytes: $0.sum)
@@ -730,5 +763,59 @@ struct UsageChart: View {
         .animation(.easeInOut(duration: 0.25), value: arrow)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
+    }
+}
+
+/// Horizontal offset of the usage card while the period switch plays.
+private struct UsageCardNudge {
+    var x: CGFloat = 0
+}
+
+/// Period buttons above the usage card. The selected fill slides between them.
+private struct UsagePeriodSwitcher: View {
+    let range: Int
+    let select: (Int) -> Void
+    @Namespace private var pill
+
+    private let options: [(Int, String)] = [
+        (0, "7 дней"),
+        (1, "30 дней"),
+        (2, "По месяцам")
+    ]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.0) { value, title in
+                let selected = range == value
+                Button {
+                    select(value)
+                } label: {
+                    Text(title)
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selected ? Color.primary : Color.secondary)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.primary.opacity(0.12))
+                            .matchedGeometryEffect(id: "usage-period", in: pill)
+                    }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .frame(maxWidth: 340)
+        .background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        }
+        .animation(.smooth(duration: 0.35), value: range)
     }
 }

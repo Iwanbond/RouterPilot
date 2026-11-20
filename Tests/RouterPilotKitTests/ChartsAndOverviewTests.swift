@@ -211,6 +211,52 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertFalse(partial.total.showsDirection)
     }
 
+    func testUsageRangeSelectionMatchesDisplayedPeriod() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let baseDate = cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+
+        var report = UsageReport()
+        report.daily["wan"] = (0..<10).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .day, value: offset, to: baseDate)!, rx: 1000, tx: 500)
+        }
+        report.daily["awg0"] = (0..<10).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .day, value: offset, to: baseDate)!, rx: 400, tx: 200)
+        }
+        report.monthly["wan"] = (0..<4).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .month, value: offset, to: baseDate)!, rx: 10_000, tx: 5000)
+        }
+        report.monthly["awg0"] = (0..<4).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .month, value: offset, to: baseDate)!, rx: 4000, tx: 2000)
+        }
+
+        let week = UsageRangeSelection(range: 0)
+        XCTAssertFalse(week.byMonth)
+        XCTAssertEqual(week.totalLimit, 7)
+        XCTAssertEqual(week.visibleDays, 3)
+        XCTAssertEqual(week.seriesLimit, 30)
+        XCTAssertEqual(week.periodFigures(in: report, provider: "wan").total.rx, 7 * 1000)
+        XCTAssertEqual(week.periodFigures(in: report, provider: "wan").tunnel.rx, 7 * 400)
+
+        let days = UsageRangeSelection(range: 1)
+        XCTAssertFalse(days.byMonth)
+        XCTAssertEqual(days.totalLimit, 30)
+        XCTAssertEqual(days.visibleDays, 7)
+        XCTAssertEqual(days.seriesLimit, 30)
+        XCTAssertEqual(days.periodFigures(in: report, provider: "wan").total.rx, 10 * 1000)
+        XCTAssertEqual(days.periodFigures(in: report, provider: "wan").tunnel.rx, 10 * 400)
+
+        let months = UsageRangeSelection(range: 2)
+        XCTAssertTrue(months.byMonth)
+        XCTAssertEqual(months.totalLimit, 12)
+        XCTAssertNil(months.visibleDays)
+        XCTAssertEqual(months.seriesLimit, 12)
+        XCTAssertEqual(months.periodFigures(in: report, provider: "wan").total.rx, 4 * 10_000)
+        XCTAssertEqual(months.periodFigures(in: report, provider: "wan").tunnel.rx, 4 * 4000)
+        XCTAssertNotEqual(week.periodFigures(in: report, provider: "wan"), days.periodFigures(in: report, provider: "wan"))
+        XCTAssertNotEqual(days.periodFigures(in: report, provider: "wan"), months.periodFigures(in: report, provider: "wan"))
+    }
+
     func testRouterStatusIndependentWANInternetStateVsTunnelState() {
         // Case 1: WAN is OK while tunnels are completely absent
         let noTunnelsStatus = RouterStatus.parse([

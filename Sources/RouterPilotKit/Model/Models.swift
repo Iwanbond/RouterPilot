@@ -1667,6 +1667,42 @@ struct UsageWindow {
     var wanTx = 0
 }
 
+/// The period the usage filter is showing. Totals and the chart window both
+/// read this, so the selected button and the figures stay the same period.
+struct UsageRangeSelection: Equatable {
+    /// 0 = 7 days, 1 = 30 days, 2 = months.
+    var range: Int
+
+    var byMonth: Bool { range == 2 }
+
+    /// Periods included in the large totals.
+    var totalLimit: Int {
+        switch range {
+        case 0: return 7
+        case 1: return 30
+        default: return 12
+        }
+    }
+
+    /// Bars loaded for the chart. Daily ranges scroll inside this series.
+    var seriesLimit: Int { byMonth ? 12 : 30 }
+
+    /// Day columns on screen at once. The month chart shows the whole series.
+    var visibleDays: Int? {
+        switch range {
+        case 0: return 3
+        case 1: return 7
+        default: return nil
+        }
+    }
+
+    func periodFigures(in report: UsageReport, provider: String, knownTunnels: Set<String> = []) -> UsageSummaryFigures {
+        UsageSummaryFigures.period(
+            report.window(provider: provider, byMonth: byMonth, limit: totalLimit, knownTunnels: knownTunnels)
+        )
+    }
+}
+
 /// Large figures on the usage card. With no bar held, each column is the
 /// period's receive and transmit split. A held bar replaces that split with
 /// the bar's tunnel and direct sums; those series have no direction split.
