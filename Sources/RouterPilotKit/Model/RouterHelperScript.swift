@@ -112,9 +112,10 @@ valid_ipv6() {
 }
 
 # Tunnel and diag interface names. Anything else is not interpolated.
+# A leading dash is an ifup/ifdown flag (`-a` would touch every interface).
 valid_ifname() {
 	case "$1" in
-		""|*[!A-Za-z0-9_.-]*) return 1 ;;
+		""|-*|*[!A-Za-z0-9_.-]*) return 1 ;;
 	esac
 	[ "${#1}" -le 15 ]
 }
@@ -3559,8 +3560,8 @@ apply-key)
 	[ -f "$EXCL" ] && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
 	GW=$(ip route show table main | awk '/via/ && /wan/ {print $3; exit}')
 	[ -n "$GW" ] && ip route replace "$EP_HOST/32" via "$GW" dev wan
-	ifdown $IF
-	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	ifdown "$IF"
+	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
 	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
@@ -3663,10 +3664,10 @@ delete-key)
 
 restart-tunnel)
 	IF=$1
-	case "$IF" in *[!A-Za-z0-9_-]*|"") echo "bad interface" >&2; exit 1 ;; esac
-	ifdown $IF
+	valid_ifname "$IF" || { echo "bad interface" >&2; exit 1; }
+	ifdown "$IF"
 	sleep 1
-	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
 	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)

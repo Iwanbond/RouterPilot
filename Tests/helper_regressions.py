@@ -1658,6 +1658,21 @@ class HelperTests(unittest.TestCase):
         res_empty = self.run_helper('iface-up', ok=False)
         self.assertEqual(res_empty.returncode, 1)
 
+    def test_iface_commands_reject_ifup_flag_names(self):
+        # OpenWrt ifup/ifdown treat a leading dash as their own flag.
+        # `-a` would bring every interface up or down.
+        res_up = self.run_helper('iface-up', '-a', ok=False)
+        self.assertEqual(res_up.returncode, 1)
+        self.assertIn('bad interface name', res_up.stderr)
+        self.assertFalse((self.root / 'sys-net' / '-a').exists())
+        res_down = self.run_helper('iface-down', '-a', ok=False)
+        self.assertEqual(res_down.returncode, 1)
+        self.assertIn('bad interface name', res_down.stderr)
+        res_restart = self.run_helper('restart-tunnel', '-a', ok=False)
+        self.assertEqual(res_restart.returncode, 1)
+        self.assertIn('bad interface', res_restart.stderr)
+        self.assertFalse((self.root / 'sys-net' / '-a').exists())
+
     def test_iface_down_active_connection_blocked_with_exit_2(self):
         self.env['SSH_CLIENT'] = '192.168.1.50 55555 22'
         self.env['IP_ROUTE_GET_DEV'] = 'br-lan'

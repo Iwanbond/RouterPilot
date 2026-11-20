@@ -144,8 +144,10 @@ struct RouterStatus {
     static let maxProbeAge = 120
 
     /// Names that may be substituted into a shell command.
+    /// A leading dash is rejected: OpenWrt `ifup`/`ifdown` treat it as a flag.
     static func isValidTunnelName(_ raw: String) -> Bool {
-        raw.range(of: "^[A-Za-z0-9_.-]{1,15}$", options: .regularExpression) != nil
+        guard let first = raw.first, first != "-" else { return false }
+        return raw.range(of: "^[A-Za-z0-9_.-]{1,15}$", options: .regularExpression) != nil
     }
 
     static func noteInvalidTunnelName(_ raw: String) {

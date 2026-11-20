@@ -679,6 +679,8 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("pppoe-wan"))
         XCTAssertTrue(RouterStatus.isValidTunnelName("eth0.2"))
+        XCTAssertFalse(RouterStatus.isValidTunnelName("-a"))
+        XCTAssertFalse(RouterStatus.isValidTunnelName("-wan"))
 
         let tunnelsMissing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
         XCTAssertTrue(tunnelsMissing.tunnels.isEmpty)
