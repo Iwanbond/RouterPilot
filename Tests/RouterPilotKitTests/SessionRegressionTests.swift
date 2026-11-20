@@ -3967,4 +3967,60 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(row?.name, "wan")
         XCTAssertEqual(row?.proto, "dhcp")
     }
+
+    @MainActor
+    func testCancellingHealthAndRefreshStopsTheInFlightRead() async {
+        let service = RouterService()
+        service.host = "poll-cancel.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        service.commandRunner = { _, command, _ in
+            let isHealth = command.contains("health")
+            let isStatus = command.contains(" status") || command.hasSuffix("status")
+            guard isHealth || isStatus else {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            probe.started = true
+            do {
+                try await Task.sleep(for: .seconds(3))
+            } catch {
+                probe.cancelled = true
+                throw error
+            }
+            if Task.isCancelled {
+                probe.cancelled = true
+                throw CancellationError()
+            }
+            return SSHResult(code: 0, out: "state=wan\n", err: "")
+        }
+
+        let health = Task { await service.pollHealth() }
+        let healthDeadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < healthDeadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        health.cancel()
+        let healthCancel = Date().addingTimeInterval(2)
+        while !probe.cancelled, Date() < healthCancel { await Task.yield() }
+        XCTAssertTrue(probe.cancelled, "cancelling pollHealth must cancel the helper read")
+        _ = await health.value
+        XCTAssertEqual(service.connection, .connected)
+
+        probe.started = false
+        probe.cancelled = false
+        let refresh = Task { await service.refresh() }
+        let refreshDeadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < refreshDeadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        refresh.cancel()
+        let refreshCancel = Date().addingTimeInterval(2)
+        while !probe.cancelled, Date() < refreshCancel { await Task.yield() }
+        XCTAssertTrue(probe.cancelled, "cancelling refresh must cancel the status read")
+        _ = await refresh.value
+        XCTAssertEqual(service.connection, .connected)
+    }
+}
+
+private final class CancelProbe: @unchecked Sendable {
+    var started = false
+    var cancelled = false
 }

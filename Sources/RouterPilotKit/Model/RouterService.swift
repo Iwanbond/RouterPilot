@@ -1701,6 +1701,12 @@ public final class RouterService {
         statusTask = nil
         devicePollTask?.cancel()
         devicePollTask = nil
+        // The poll loop awaits these as unstructured tasks. Cancelling the loop
+        // alone left the SSH read running and able to revive a paused session.
+        healthTask?.cancel()
+        healthTask = nil
+        refreshTask?.cancel()
+        refreshTask = nil
     }
 
     // MARK: Discovery
@@ -1819,7 +1825,11 @@ public final class RouterService {
         }
         refreshTask = task
         refreshEpoch = epoch
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         if generation == sessionID, refreshTask == task {
             refreshTask = nil
         }
@@ -1913,7 +1923,11 @@ public final class RouterService {
             await self.performPollHealth(generation: generation)
         }
         healthTask = task
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
         if generation == sessionID, healthTask == task {
             healthTask = nil
         }
