@@ -99,8 +99,9 @@ struct MobileRoot: View {
                         stack(.overview) {
                             MobileOverview(open: open, select: { tab = $0 })
                                 .mobileScreen(MobileTab.overview.title, root: true) {
-                                    await service.refresh()
-                                    await service.loadSettings(force: true)
+                                    async let r: Void = service.refresh()
+                                    async let s: Void = service.loadSettings(force: true)
+                                    _ = await (r, s)
                                 }
                         }
                     }
@@ -109,8 +110,9 @@ struct MobileRoot: View {
                         stack(.internet) {
                             InternetRootView(open: open)
                                 .mobileScreen(MobileTab.internet.title, root: true) {
-                                    await service.loadSettings(force: true)
-                                    await service.refresh()
+                                    async let s: Void = service.loadSettings(force: true)
+                                    async let r: Void = service.refresh()
+                                    _ = await (s, r)
                                 }
                         }
                     }
@@ -119,8 +121,9 @@ struct MobileRoot: View {
                         stack(.network) {
                             NetworkHome()
                                 .mobileScreen("Сеть", root: true) {
-                                    await service.loadSettings(force: true)
-                                    await service.loadSplit(force: true)
+                                    async let s: Void = service.loadSettings(force: true)
+                                    async let sp: Void = service.loadSplit(force: true)
+                                    _ = await (s, sp)
                                 }
                         }
                     }
@@ -129,8 +132,9 @@ struct MobileRoot: View {
                         stack(.router) {
                             RouterHome()
                                 .mobileScreen(MobileTab.router.title, root: true) {
-                                    await service.loadSettings(force: true)
-                                    await service.refresh()
+                                    async let s: Void = service.loadSettings(force: true)
+                                    async let r: Void = service.refresh()
+                                    _ = await (s, r)
                                 }
                         }
                     } label: {

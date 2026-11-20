@@ -98,7 +98,7 @@ struct SpeedChart: View {
 
     var body: some View {
         let known = service.rates.filter(\.speedKnown)
-        let lastKnown = known.last
+        let lastKnown = service.isStatsDelayed() ? nil : known.last
         Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown))") {
             HStack(spacing: 8) {
                 SpeedFilterPicker(filter: $filter)

@@ -506,4 +506,42 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertTrue(interfaces.allSatisfy(\.isStale))
         XCTAssertTrue(service.statusFromCache)
     }
+
+    @MainActor
+    func testLoadInterfacesCoalescesConcurrentCallsAndCancellationDoesNotMarkStale() async {
+        let suite = "RouterPilotIfaceCoalesce-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.91"
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=router\n")
+
+        var calls = 0
+        var shouldThrowCancel = false
+        let sampleJSON = #"[{"name":"wan","device":"eth0","isUp":true,"proto":"dhcp","ipAddress":"192.0.2.10","netmask":"255.255.255.0","gateway":"192.0.2.1","dnsServers":[],"zone":"wan","isVPN":false,"rxBytes":100,"txBytes":200,"uptime":60,"protection":{"isActiveSession":false,"isDefaultGateway":true,"isSystemCore":false,"canDown":true,"canDelete":false,"reasons":["default_gateway"]}}]"#
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("iface-list") else { return SSHResult(code: 0, out: "", err: "") }
+            calls += 1
+            if shouldThrowCancel {
+                throw CancellationError()
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+            return SSHResult(code: 0, out: sampleJSON, err: "")
+        }
+
+        async let first: Void = service.loadInterfaces()
+        async let second: Void = service.loadInterfaces()
+        _ = await (first, second)
+
+        XCTAssertEqual(calls, 1, "Concurrent loadInterfaces calls must coalesce into one iface-list command")
+        XCTAssertEqual(service.status?.interfaces.count, 1)
+        XCTAssertEqual(service.status?.interfaces.first?.isStale, false)
+        XCTAssertFalse(service.isLoadingInterfaces)
+
+        shouldThrowCancel = true
+        await service.loadInterfaces()
+        XCTAssertEqual(service.status?.interfaces.first?.isStale, false, "CancellationError must not mark valid live interfaces stale")
+    }
 }

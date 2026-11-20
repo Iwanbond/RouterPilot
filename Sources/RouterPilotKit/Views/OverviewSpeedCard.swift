@@ -19,14 +19,14 @@ struct OverviewSpeedCard: View {
 
     var body: some View {
         let points = Array(service.rates.filter(\.speedKnown).suffix(30))
-        let lastKnown = service.rates.last(where: \.speedKnown)
+        let lastKnown = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
         let segmentCounts = Dictionary(points.map { ($0.segment, 1) }, uniquingKeysWith: +)
         let content = Card(title: "Скорость") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     speedValues(last: lastKnown)
                     Spacer(minLength: 8)
-                    delayBadge
+                    OverviewDelayBadge()
                 }
                 sparkline(points: points, segmentCounts: segmentCounts)
             }
@@ -79,27 +79,6 @@ struct OverviewSpeedCard: View {
                 Text("Приём")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var delayBadge: some View {
-        if service.connection == .connected {
-            TimelineView(.periodic(from: .now, by: 5)) { context in
-                let delayed = service.isStatsDelayed(at: context.date)
-                Group {
-                    if delayed {
-                        Label("Задержка", systemImage: "clock.badge.exclamationmark")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.12), in: Capsule())
-                            .transition(.opacity)
-                    }
-                }
-                .animation(.easeInOut(duration: 0.2), value: delayed)
             }
         }
     }
@@ -167,5 +146,30 @@ struct OverviewSpeedCard: View {
         }
         .frame(height: 32)
         .accessibilityHidden(true)
+    }
+}
+
+/// Isolated periodic timer subview so `OverviewSpeedCard` rate updates do not reset the timer anchor.
+private struct OverviewDelayBadge: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        if service.connection == .connected {
+            TimelineView(.periodic(from: .now, by: 2)) { context in
+                let delayed = service.isStatsDelayed(at: context.date)
+                Group {
+                    if delayed {
+                        Label("Задержка", systemImage: "clock.badge.exclamationmark")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: delayed)
+            }
+        }
     }
 }

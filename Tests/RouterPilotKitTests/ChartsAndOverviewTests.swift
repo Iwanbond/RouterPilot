@@ -831,4 +831,114 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(config.showsSeconds)
         XCTAssertEqual(config.tickCount(for: 120), 4)
     }
+
+    @MainActor
+    func testSampleStatsHandles32BitCounterWrapWithoutBreakingSegment() async {
+        let suiteName = "RouterPilotTests-wrap32-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=4294000000\nif_wan_tx=4294000000\nstate=wan\n",
+                    err: ""
+                )
+            }
+            // Genuine 32-bit wrap: (4294967296 - 4294000000) + 1032704 = 2,000,000 B in 2.0 s = 8.0 Mbit/s
+            return SSHResult(
+                code: 0,
+                out: "ts=1002\nuptime_s=102.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1032704\nif_wan_tx=1032704\nstate=wan\n",
+                err: ""
+            )
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 1)
+        XCTAssertTrue(service.rates[0].speedKnown)
+        XCTAssertEqual(service.rates[0].directDown, 8.0, accuracy: 0.05)
+        XCTAssertEqual(service.rates[0].directUp, 8.0, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testSampleStatsSuppressesTunnelEncapsulationOverheadInDirectSpeed() async {
+        let suiteName = "RouterPilotTests-encap-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\ntunnels=awg0\nawg0_present=1\nawg0_hs_age=250\n")
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=0\nif_wan_tx=0\nif_awg0_rx=0\nif_awg0_tx=0\nstate=awg0\n",
+                    err: ""
+                )
+            }
+            // 1 s later: awg0 inner = 100 Mbit/s (12,500,000 B), wan outer = 105 Mbit/s (13,125,000 B, 5% overhead).
+            // Even with stale hs_age=250 from old health, live awg0 bytes must count as tunnel and not fake direct.
+            return SSHResult(
+                code: 0,
+                out: "ts=1001\nuptime_s=101.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=13125000\nif_wan_tx=1312500\nif_awg0_rx=12500000\nif_awg0_tx=1250000\nstate=awg0\n",
+                err: ""
+            )
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 1)
+        XCTAssertEqual(service.rates[0].vpnDown, 100.0, accuracy: 0.1)
+        XCTAssertEqual(service.rates[0].directDown, 0.0, accuracy: 0.01)
+        XCTAssertEqual(service.rates[0].wanDown, 105.0, accuracy: 0.1)
+    }
+
+    @MainActor
+    func testSampleStatsIgnoresForwardNTPJumpWhenMonotonicUptimePresent() async {
+        let suiteName = "RouterPilotTests-ntpforward-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1700000100\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1700000103\nuptime_s=103.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000\nif_wan_tx=2000\nstate=wan\n", err: "")
+            default:
+                // Wall clock jumped +3600 s forward via NTP while uptime_s advanced 3.0 s
+                return SSHResult(code: 0, out: "ts=1700003706\nuptime_s=106.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=3000\nif_wan_tx=3000\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 2)
+        XCTAssertEqual(service.rates[1].time.timeIntervalSince(service.rates[0].time), 3.0, accuracy: 0.01)
+    }
+
+    func testFormatMbitRoundingNearOneMbit() {
+        XCTAssertEqual(Format.mbit(0.9999), "1.00 Мбит/с")
+        XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
+    }
 }

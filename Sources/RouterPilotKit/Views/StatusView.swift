@@ -197,7 +197,7 @@ private struct NowCard: View {
 
     var body: some View {
         Card(title: "Сейчас") {
-            let last = service.rates.last
+            let last = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
             row("Приём", last.map { Format.mbit($0.wanDown) } ?? "—")
             row("Отдача", last.map { Format.mbit($0.wanUp) } ?? "—")
             row("в сети", service.onlineCountText)

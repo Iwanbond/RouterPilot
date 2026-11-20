@@ -1496,14 +1496,49 @@ struct RatePoint: Identifiable {
     let vpnUp: Double
     let directDown: Double   // Mbit/s on the provider interface that was not tunnel traffic
     let directUp: Double
+    /// Measured provider WAN throughput before encapsulation filtering, when available.
+    let measuredWanDown: Double?
+    let measuredWanUp: Double?
     let cpuPercent: Double
     let memUsedPercent: Double
     let load1: Double
     let tempC: Int?
     let conns: Int
 
-    var wanUp: Double { vpnUp + directUp }
-    var wanDown: Double { vpnDown + directDown }
+    init(
+        time: Date,
+        segment: Int,
+        speedKnown: Bool,
+        vpnDown: Double,
+        vpnUp: Double,
+        directDown: Double,
+        directUp: Double,
+        cpuPercent: Double,
+        memUsedPercent: Double,
+        load1: Double,
+        tempC: Int?,
+        conns: Int,
+        measuredWanDown: Double? = nil,
+        measuredWanUp: Double? = nil
+    ) {
+        self.time = time
+        self.segment = segment
+        self.speedKnown = speedKnown
+        self.vpnDown = vpnDown
+        self.vpnUp = vpnUp
+        self.directDown = directDown
+        self.directUp = directUp
+        self.measuredWanDown = measuredWanDown
+        self.measuredWanUp = measuredWanUp
+        self.cpuPercent = cpuPercent
+        self.memUsedPercent = memUsedPercent
+        self.load1 = load1
+        self.tempC = tempC
+        self.conns = conns
+    }
+
+    var wanUp: Double { measuredWanUp ?? (vpnUp + directUp) }
+    var wanDown: Double { measuredWanDown ?? (vpnDown + directDown) }
 }
 
 /// Per-interface traffic for a calendar period, from vnstat on the router.
@@ -2142,10 +2177,11 @@ public enum Format {
         }
     }
 
-    public static func mbit(_ v: Double) -> String {
+    public static func mbit(_ value: Double) -> String {
+        let v = max(0, value)
         if v >= 100 { return String(format: "%.0f Мбит/с", v) }
         if v >= 10 { return String(format: "%.1f Мбит/с", v) }
-        if v >= 1 { return String(format: "%.2f Мбит/с", v) }
+        if v >= 0.9995 { return String(format: "%.2f Мбит/с", v) }
         return String(format: "%.0f кбит/с", v * 1000)
     }
 }

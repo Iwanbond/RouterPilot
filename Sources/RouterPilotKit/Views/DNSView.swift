@@ -19,8 +19,9 @@ struct DNSView: View {
             // Reload on every visit. A once-only load kept a list from earlier
             // in the same session and hid a server that was already on the router.
             guard service.connection == .connected else { return }
-            await service.loadDNS()
-            await service.loadAdblock()
+            async let d: Void = service.loadDNS()
+            async let a: Void = service.loadAdblock()
+            _ = await (d, a)
         }
     }
 }

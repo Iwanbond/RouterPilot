@@ -79,9 +79,11 @@ struct DesktopDevices: View {
             }
         }
         .loadWhenConnected {
-            if service.settings == nil { await service.loadSettings() }
-            await service.loadSplit()
-            await service.loadLimits()
+            let needSettings = service.settings == nil
+            async let s: Void = needSettings ? service.loadSettings() : ()
+            async let sp: Void = service.loadSplit()
+            async let l: Void = service.loadLimits()
+            _ = await (s, sp, l)
         }
         .onAppear { updateCachedShown() }
         .onChange(of: service.devices) { _, _ in updateCachedShown() }

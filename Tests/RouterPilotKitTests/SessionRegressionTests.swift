@@ -241,7 +241,11 @@ final class SessionRegressionTests: XCTestCase {
         for changeHost in [false, true] {
             let held = HeldReply()
             let service = RouterService()
-            service.commandRunner = { _, _, _ in await held.wait() }
+            service.commandRunner = { _, command, _ in
+                // refresh() now fetches status and iface-list together; hold only status.
+                if command.contains("status") { return await held.wait() }
+                return SSHResult(code: 0, out: "", err: "")
+            }
             let host = "audit-\(UUID().uuidString).invalid"
             defer {
                 UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
