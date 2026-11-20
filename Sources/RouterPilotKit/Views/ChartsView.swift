@@ -460,28 +460,21 @@ struct UsageChart: View {
                     knownTunnels: tunnelIDs
                 )
                 let rows = buildRows(items)
+                let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: monthly)
+                totals(u, pick: pick)
+                    .onAppear { syncScrollPosition(items) }
+                    .onChange(of: range) { _, _ in
+                        selectedDate = nil
+                        syncScrollPosition(items)
+                    }
+                    .onChange(of: items.last?.date) { _, _ in
+                        syncScrollPosition(items)
+                    }
                 if rows.isEmpty {
                     Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 60)
                 } else {
-                    let pick = selectedPick(from: items, monthly: monthly)
                     usageBars(rows, items: items, monthly: monthly, pick: pick)
-                    if range == 0 {
-                        Text("Окно — 7 дней, листать можно по дням за последний месяц.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    totals(u, pick: pick)
-                        .onAppear { syncScrollPosition(items) }
-                        .onChange(of: range) { _, _ in
-                            selectedDate = nil
-                            syncScrollPosition(items)
-                        }
-                        .onChange(of: items.last?.date) { _, _ in
-                            syncScrollPosition(items)
-                        }
-                }
-                if rows.isEmpty {
-                    totals(u)
                 }
             } else {
                 HStack {
@@ -517,8 +510,9 @@ struct UsageChart: View {
     }
 
     private func syncScrollPosition(_ items: [UsageReport.SeriesItem]) {
-        guard range == 0, let first = items.first?.date, let last = items.last?.date else { return }
-        let target = Calendar.current.date(byAdding: .day, value: -6, to: last) ?? last
+        guard range != 2, let first = items.first?.date, let last = items.last?.date else { return }
+        let visibleDays = range == 0 ? 3 : 7
+        let target = Calendar.current.date(byAdding: .day, value: 1 - visibleDays, to: last) ?? last
         scrollDate = max(first, target)
     }
 
@@ -535,18 +529,12 @@ struct UsageChart: View {
             .position(by: .value("Путь", r.kind))
             .foregroundStyle(by: .value("Путь", r.kind))
             .opacity(pick == nil || isSelected ? 1 : 0.35)
-            .annotation(position: .top, alignment: .center, spacing: 4) {
-                if r.kind == "Напрямую" && isSelected, let p = pick {
-                    columnBadge(p)
-                }
-            }
         }
         .chartXSelection(value: $selectedDate)
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
         .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
         .chartXAxis {
-            let dayStride = range == 1 ? 5 : 1
-            AxisMarks(values: .stride(by: unit, count: dayStride)) { _ in
+            AxisMarks(values: .stride(by: unit, count: 1)) { _ in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                 if monthly {
                     AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)
@@ -563,16 +551,26 @@ struct UsageChart: View {
                 }
             }
         }
-        .chartLegend(position: .top, alignment: .leading)
+        .chartLegend(.hidden)
         .chartPlotStyle { $0.background(.clear) }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let pick {
+                    selectionBadge(pick, proxy: proxy, geometry: geometry)
+                }
+            }
+        }
         .frame(height: 180)
-        if range == 0 {
+        // Selection must not animate the scrollable plot. An annotation inside
+        // a mark changes the plot size and the scrolled window jumps or blanks.
+        .animation(nil, value: pick?.date)
+        if monthly {
             chart
-                .chartScrollableAxes(.horizontal)
-                .chartXVisibleDomain(length: 7 * 86_400)
-                .chartScrollPosition(x: $scrollDate)
         } else {
             chart
+                .chartScrollableAxes(.horizontal)
+                .chartXVisibleDomain(length: (range == 0 ? 3 : 7) * 86_400)
+                .chartScrollPosition(x: $scrollDate)
         }
     }
 
@@ -658,16 +656,31 @@ struct UsageChart: View {
         let shown = pick.map {
             UsageSummaryFigures.selection(vpnBytes: $0.vpn, directBytes: $0.direct, totalBytes: $0.sum)
         } ?? period
-        let columns = HStack(alignment: .top, spacing: 24) {
+        return HStack(alignment: .top, spacing: 12) {
             total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
             total("Напрямую", shown: shown.direct, held: period.direct, .orange)
             total("Всего", shown: shown.total, held: period.total, .secondary)
+            Spacer(minLength: 0)
         }
-        let note = Text("«Напрямую» — провайдер минус туннели за каждый период (оценка).")
-            .font(.caption).foregroundStyle(.secondary)
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 24) { columns; Spacer(); note.frame(maxWidth: 260) }
-            VStack(alignment: .leading, spacing: 8) { columns; note }
+    }
+
+    /// Draws the selected-bar caption in the overlay, so it does not change
+    /// the scrollable plot's size.
+    @ViewBuilder
+    private func selectionBadge(_ pick: DayPick, proxy: ChartProxy, geometry: GeometryProxy) -> some View {
+        if let plotAnchor = proxy.plotFrame {
+            let plot = geometry[plotAnchor]
+            if let xInPlot = proxy.position(forX: pick.date) {
+                let top = max(pick.vpn, pick.direct)
+                let yInPlot = proxy.position(forY: top) ?? plot.height
+                let x = plot.origin.x + xInPlot
+                let y = max(18, plot.origin.y + yInPlot - 22)
+                if x >= plot.minX, x <= plot.maxX {
+                    columnBadge(pick)
+                        .position(x: x, y: y)
+                        .allowsHitTesting(false)
+                }
+            }
         }
     }
 
@@ -685,7 +698,10 @@ struct UsageChart: View {
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 8, height: 8)
-                Text(title).font(.callout)
+                Text(title)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             amountLine(arrow: split ? "↓" : nil, text: primary, dimmed: false)
             amountLine(arrow: split ? "↑" : nil, text: secondary, dimmed: true)
@@ -704,6 +720,8 @@ struct UsageChart: View {
             .accessibilityHidden(true)
             Text(text)
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .foregroundStyle(dimmed ? Color.secondary : Color.primary)
                 .contentTransition(.numericText())
         }
