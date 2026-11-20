@@ -4119,13 +4119,29 @@ final class SessionRegressionTests: XCTestCase {
     func testLoadedKeychainPasswordIsRedactedWithoutAnotherKeychainRead() async {
         let host = "loaded-secret.invalid"
         let secret = "ab"
+        let suiteName = "RouterPilotTests-loaded-secret-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let previousAdd = Keychain.secItemAddOverride
+        let previousCopy = Keychain.secItemCopyMatchingOverride
         defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.secItemAddOverride = previousAdd
+            Keychain.secItemCopyMatchingOverride = previousCopy
             Keychain.delete(for: host)
             UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+            UserDefaults.standard.removeObject(forKey: "rememberPassword")
+        }
+        MockKeychainStorage.shared.install()
+        var adds = 0
+        let installedAdd = Keychain.secItemAddOverride
+        Keychain.secItemAddOverride = { attributes in
+            adds += 1
+            return installedAdd?(attributes) ?? errSecParam
         }
         XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        XCTAssertGreaterThan(adds, 0, "the password must be stored through the test keychain")
 
-        let service = RouterService()
+        let service = RouterService(defaults: defaults)
         service.host = host
         service.rememberPassword = true
         service.password = nil
