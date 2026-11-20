@@ -3775,9 +3775,10 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(SSHClient.shouldRetry(command: setPassword, result: beforeExec, retry: false))
         let status = SSHClient.helperCommand + " status"
         XCTAssertTrue(SSHClient.shouldRetry(command: status, result: beforeExec, retry: true))
-        for verb in ["set-mode", "set-wifi", "apply-key", "safe-arm"] {
-            let command = SSHClient.helperCommand + " " + verb
+        for verb in ["set-mode", "set-wifi", "apply-key", "safe-arm", "iface-up", "iface-down", "iface-delete"] {
+            let command = SSHClient.helperCommand + " " + verb + " wan"
             XCTAssertFalse(SSHClient.shouldRetry(command: command, result: started, retry: true), verb)
+            XCTAssertFalse(SSHClient.shouldRetry(command: command, result: remote255, retry: true), verb)
         }
 
         var retries: [Bool] = []
@@ -3789,6 +3790,10 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(retries, [false])
         _ = try? await client.helper(["status"])
         XCTAssertEqual(retries, [false, true])
+        for verb in ["iface-up", "iface-down", "iface-delete"] {
+            _ = try? await client.helper([verb, "wan"])
+        }
+        XCTAssertEqual(Array(retries.suffix(3)), [false, false, false], "iface-up/down/delete must not run a second time after exit 255")
 
         let attempt = SSHExecAttempt()
         XCTAssertTrue(attempt.openTimeoutShouldAbort)

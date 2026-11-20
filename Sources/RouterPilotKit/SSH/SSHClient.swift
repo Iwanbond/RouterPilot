@@ -60,8 +60,11 @@ struct SSHClient {
         "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
     ]
     /// Running these twice after a channel-open timeout or exit 255 is not safe.
+    /// `iface-up` / `iface-down` / `iface-delete` are included: exit 255 can mean
+    /// the router already ran `ifup`, `ifdown`, or `uci delete`.
     static let mutatingHelperSubcommands: Set<String> = [
         "set-password", "set-mode", "set-wifi", "apply-key", "safe-arm",
+        "iface-up", "iface-down", "iface-delete",
     ]
 
     static func isHelperSubcommandAllowed(_ subcommand: String, lane: String) -> Bool {
@@ -146,7 +149,7 @@ struct SSHClient {
         guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
             throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
         }
-        // set-password, set-mode, set-wifi, apply-key and safe-arm must not run twice.
+        // Mutating helpers, including iface-up/down/delete, must not run twice.
         let allowRetry = retry && !Self.mutatingHelperSubcommands.contains(subcommand)
         let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: allowRetry, timeout: timeout, lane: lane)
         guard r.ok else {
