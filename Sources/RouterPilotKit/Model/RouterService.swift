@@ -2639,8 +2639,15 @@ public final class RouterService {
                 running.cancel()
                 settingsTask = nil
             } else {
+                // Another caller may cancel this shared read (an Apply that is
+                // itself cancelled). A refresh still waiting must load again
+                // instead of returning with the settings unchanged.
+                let publishedAt = settingsLoadedAt
                 await running.value
-                guard generation == sessionID else { return }
+                guard generation == sessionID, !Task.isCancelled else { return }
+                if settingsLoadedAt == publishedAt {
+                    await loadSettings(force: true)
+                }
                 return
             }
         }

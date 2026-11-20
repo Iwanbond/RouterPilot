@@ -468,6 +468,44 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    /// Pull-to-refresh joined the settings read that Apply later cancelled.
+    /// The refresh starts that read again and does not report a lost link.
+    @MainActor
+    func testSettingsRefreshRestartsWhenTheSharedLoadIsCancelled() async {
+        let service = RouterService()
+        service.host = "settings-refresh.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var settingsCalls = 0
+        service.commandRunner = { _, command, _ in
+            if command.contains("settings") {
+                settingsCalls += 1
+                if settingsCalls == 1 {
+                    probe.started = true
+                    try await Task.sleep(for: .seconds(30))
+                }
+                return SSHResult(code: 0, out: "hostname=from-refresh\n", err: "")
+            }
+            if command.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let apply = Task { await service.loadSettings(force: true) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        let refresh = Task { await service.loadSettings() }
+        for _ in 0..<30 { await Task.yield() }
+        apply.cancel()
+        _ = await apply.value
+        _ = await refresh.value
+        XCTAssertEqual(service.settings?.hostname, "from-refresh")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertGreaterThanOrEqual(settingsCalls, 2)
+    }
+
     func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
         let cancelled = SSHSessionPool.execOutcome(CancellationError())
         XCTAssertTrue(cancelled.retireConnection)
