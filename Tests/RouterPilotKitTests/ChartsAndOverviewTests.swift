@@ -159,6 +159,58 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(winMonthDefault.wanRx, 12 * 10_000)
     }
 
+    func testUsageSummaryShowsSelectedBarOrPeriodTotal() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let baseDate = cal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+
+        var report = UsageReport()
+        report.daily["wan"] = (0..<10).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .day, value: offset, to: baseDate)!, rx: 1000, tx: 500)
+        }
+        report.daily["awg0"] = (0..<10).map { offset in
+            UsagePeriod(date: cal.date(byAdding: .day, value: offset, to: baseDate)!, rx: 400, tx: 200)
+        }
+
+        let period = UsageSummaryFigures.period(report.window(provider: "wan", byMonth: false, limit: 7))
+        XCTAssertEqual(period.tunnel.rx, 7 * 400)
+        XCTAssertEqual(period.tunnel.tx, 7 * 200)
+        XCTAssertNil(period.tunnel.sum)
+        XCTAssertTrue(period.tunnel.showsDirection)
+        XCTAssertEqual(period.direct.rx, 7 * 600)
+        XCTAssertEqual(period.direct.tx, 7 * 300)
+        XCTAssertEqual(period.total.rx, 7 * 1000)
+        XCTAssertEqual(period.total.tx, 7 * 500)
+        XCTAssertTrue(period.total.showsDirection)
+
+        let day = report.series(provider: "wan", byMonth: false, limit: 7).last!
+        let selected = UsageSummaryFigures.selection(day)
+        XCTAssertEqual(selected.tunnel.sum, 600)
+        XCTAssertEqual(selected.direct.sum, 900)
+        XCTAssertEqual(selected.total.sum, 1500)
+        XCTAssertNil(selected.tunnel.rx)
+        XCTAssertNil(selected.tunnel.tx)
+        XCTAssertNil(selected.direct.rx)
+        XCTAssertNil(selected.direct.tx)
+        XCTAssertNil(selected.total.rx)
+        XCTAssertNil(selected.total.tx)
+        XCTAssertFalse(selected.tunnel.showsDirection)
+        XCTAssertFalse(selected.total.showsDirection)
+
+        let uncountedDay = cal.date(byAdding: .day, value: 20, to: baseDate)!
+        var providerOnly = UsageReport()
+        providerOnly.daily["wan"] = [UsagePeriod(date: uncountedDay, rx: 800, tx: 200)]
+        let missingTunnel = providerOnly.series(provider: "wan", byMonth: false, limit: 7)[0]
+        let partial = UsageSummaryFigures.selection(missingTunnel)
+        XCTAssertNil(partial.tunnel.sum)
+        XCTAssertNil(partial.tunnel.rx)
+        XCTAssertNil(partial.direct.sum)
+        XCTAssertNil(partial.direct.rx)
+        XCTAssertEqual(partial.total.sum, 1000)
+        XCTAssertNil(partial.total.rx)
+        XCTAssertFalse(partial.total.showsDirection)
+    }
+
     func testRouterStatusIndependentWANInternetStateVsTunnelState() {
         // Case 1: WAN is OK while tunnels are completely absent
         let noTunnelsStatus = RouterStatus.parse([

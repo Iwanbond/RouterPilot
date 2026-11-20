@@ -470,10 +470,7 @@ struct UsageChart: View {
                         Text("Окно — 7 дней, листать можно по дням за последний месяц.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if let pick {
-                        dayLine(pick)
-                    }
-                    totals(u)
+                    totals(u, pick: pick)
                         .onAppear { syncScrollPosition(items) }
                         .onChange(of: range) { _, _ in
                             selectedDate = nil
@@ -621,20 +618,6 @@ struct UsageChart: View {
         .fixedSize()
     }
 
-    private static let dailyFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = "d.MM"
-        return f
-    }()
-
-    private static let monthlyFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ru_RU")
-        f.dateFormat = "LLL yy"
-        return f
-    }()
-
     private func buildRows(_ items: [UsageReport.SeriesItem]) -> [Row] {
         var out: [Row] = []
         out.reserveCapacity(items.count * 2)
@@ -648,22 +631,18 @@ struct UsageChart: View {
 
     private struct DayPick {
         let date: Date
-        let label: String
         let tunnelCounted: Bool
         let vpn: Int
         let direct: Int
         let sum: Int
     }
 
-    /// Date formatting stays outside `@ViewBuilder`: assigning `locale` is `Void`, not a view.
     private func selectedPick(from items: [UsageReport.SeriesItem], monthly: Bool) -> DayPick? {
         guard let sel = selectedDate else { return nil }
         let unit: Calendar.Component = monthly ? .month : .day
         guard let item = items.first(where: { Calendar.current.isDate($0.date, equalTo: sel, toGranularity: unit) }) else { return nil }
-        let f = monthly ? Self.monthlyFormatter : Self.dailyFormatter
         return DayPick(
             date: item.date,
-            label: f.string(from: item.date),
             tunnelCounted: item.vpnBytes > 0 || item.directBytes > 0,
             vpn: item.vpnBytes,
             direct: item.directBytes,
@@ -671,42 +650,18 @@ struct UsageChart: View {
         )
     }
 
-    private func dayLine(_ day: DayPick) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(day.label).font(.caption.weight(.bold)).foregroundStyle(Color.primary)
-            if day.tunnelCounted {
-                HStack(spacing: 6) {
-                    Text("Туннель: \(Format.bytes(day.vpn))")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Color.green)
-                    Text("·")
-                        .foregroundStyle(Color.secondary)
-                    Text("Напрямую: \(Format.bytes(day.direct))")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(Color.orange)
-                    Text("·")
-                        .foregroundStyle(Color.secondary)
-                    Text("Сумма: \(Format.bytes(day.sum))")
-                        .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(Color.primary)
-                }
-            } else {
-                Text("туннель за этот день не посчитан · сумма \(Format.bytes(day.sum))")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(Color.primary)
-            }
-        }
-        .padding(.top, 2)
-    }
-
-    private func totals(_ u: UsageReport) -> some View {
+    private func totals(_ u: UsageReport, pick: DayPick? = nil) -> some View {
         let monthly = range == 2
         let limit = range == 0 ? 7 : (range == 1 ? 30 : 12)
         let slice = u.window(provider: accountedProvider(u), byMonth: monthly, limit: limit, knownTunnels: tunnelIDs)
+        let period = UsageSummaryFigures.period(slice)
+        let shown = pick.map {
+            UsageSummaryFigures.selection(vpnBytes: $0.vpn, directBytes: $0.direct, totalBytes: $0.sum)
+        } ?? period
         let columns = HStack(alignment: .top, spacing: 24) {
-            total("Через туннель", slice.vpnRx, slice.vpnTx, .green)
-            total("Напрямую", slice.directRx, slice.directTx, .orange)
-            total("Всего", slice.wanRx, slice.wanTx, .secondary)
+            total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
+            total("Напрямую", shown: shown.direct, held: period.direct, .orange)
+            total("Всего", shown: shown.total, held: period.total, .secondary)
         }
         let note = Text("«Напрямую» — провайдер минус туннели за каждый период (оценка).")
             .font(.caption).foregroundStyle(.secondary)
@@ -716,14 +671,46 @@ struct UsageChart: View {
         }
     }
 
-    private func total(_ t: String, _ rx: Int, _ tx: Int, _ c: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    /// One column of the usage summary. The arrow slot keeps a fixed width so
+    /// the unit does not jump when a bar is pressed or released, matching the
+    /// processor and memory figures on the router screen.
+    private func total(_ title: String, shown: UsageSummaryFigures.Column, held: UsageSummaryFigures.Column, _ color: Color) -> some View {
+        let split = shown.showsDirection
+        let primary: String = {
+            if split, let rx = shown.rx { return Format.bytes(rx) }
+            if let sum = shown.sum { return Format.bytes(sum) }
+            return "—"
+        }()
+        let secondary = Format.bytes(held.tx ?? 0)
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Circle().fill(c).frame(width: 8, height: 8)
-                Text(t).font(.callout)
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(title).font(.callout)
             }
-            Text("↓ \(Format.bytes(rx))").font(.callout.monospacedDigit())
-            Text("↑ \(Format.bytes(tx))").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+            amountLine(arrow: split ? "↓" : nil, text: primary, dimmed: false)
+            amountLine(arrow: split ? "↑" : nil, text: secondary, dimmed: true)
+                .opacity(split ? 1 : 0)
+                .accessibilityHidden(!split)
+                .animation(.easeInOut(duration: 0.25), value: split)
         }
+    }
+
+    private func amountLine(arrow: String?, text: String, dimmed: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            ZStack(alignment: .leading) {
+                Text("↓").opacity(0)
+                Text(arrow ?? "↓").opacity(arrow == nil ? 0 : 1)
+            }
+            .accessibilityHidden(true)
+            Text(text)
+                .monospacedDigit()
+                .foregroundStyle(dimmed ? Color.secondary : Color.primary)
+                .contentTransition(.numericText())
+        }
+        .font(.callout)
+        .animation(.easeInOut(duration: 0.25), value: text)
+        .animation(.easeInOut(duration: 0.25), value: arrow)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
     }
 }

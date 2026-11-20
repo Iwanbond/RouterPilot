@@ -1667,6 +1667,55 @@ struct UsageWindow {
     var wanTx = 0
 }
 
+/// Large figures on the usage card. With no bar held, each column is the
+/// period's receive and transmit split. A held bar replaces that split with
+/// the bar's tunnel and direct sums; those series have no direction split.
+struct UsageSummaryFigures: Equatable {
+    struct Column: Equatable {
+        var sum: Int? = nil
+        var rx: Int? = nil
+        var tx: Int? = nil
+
+        /// Period columns show ↓ and ↑. A selected bar does not.
+        var showsDirection: Bool { rx != nil && tx != nil }
+    }
+
+    var tunnel: Column
+    var direct: Column
+    var total: Column
+
+    static func period(_ window: UsageWindow) -> UsageSummaryFigures {
+        UsageSummaryFigures(
+            tunnel: Column(rx: window.vpnRx, tx: window.vpnTx),
+            direct: Column(rx: window.directRx, tx: window.directTx),
+            total: Column(rx: window.wanRx, tx: window.wanTx)
+        )
+    }
+
+    /// One chart bar. When the tunnel was not counted for that period, only
+    /// the provider total is a real reading — tunnel and direct stay empty
+    /// instead of a fabricated zero.
+    static func selection(vpnBytes: Int, directBytes: Int, totalBytes: Int) -> UsageSummaryFigures {
+        let tunnelCounted = vpnBytes > 0 || directBytes > 0 || totalBytes == 0
+        if tunnelCounted {
+            return UsageSummaryFigures(
+                tunnel: Column(sum: vpnBytes),
+                direct: Column(sum: directBytes),
+                total: Column(sum: totalBytes)
+            )
+        }
+        return UsageSummaryFigures(
+            tunnel: Column(),
+            direct: Column(),
+            total: Column(sum: totalBytes)
+        )
+    }
+
+    static func selection(_ item: UsageReport.SeriesItem) -> UsageSummaryFigures {
+        selection(vpnBytes: item.vpnBytes, directBytes: item.directBytes, totalBytes: item.totalBytes)
+    }
+}
+
 struct WiFiRadio: Identifiable, Equatable {
     let id: Int
     var on: Bool
