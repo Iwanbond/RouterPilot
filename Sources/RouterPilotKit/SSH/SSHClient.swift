@@ -6,6 +6,8 @@ struct SSHResult {
     let out: String
     let err: String
     var transportKind: SSHTransportError.Kind? = nil
+    /// Set when the transport failed after the exec request was submitted.
+    var commandMayHaveStarted: Bool = false
 
     var ok: Bool { code == 0 }
     var authFailed: Bool { code == 255 && err.contains("Permission denied") }
@@ -52,8 +54,14 @@ struct SSHClient {
     var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
     private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
+    /// iface-live is intentionally absent: a full iface-list on this lane can take 20 s
+    /// and would starve the short live-port read used after Apply.
     private static let pollLaneSubcommands: Set<String> = [
-        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list", "iface-live",
+        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
+    ]
+    /// Running these twice after a channel-open timeout or exit 255 is not safe.
+    static let mutatingHelperSubcommands: Set<String> = [
+        "set-password", "set-mode", "set-wifi", "apply-key", "safe-arm",
     ]
 
     static func isHelperSubcommandAllowed(_ subcommand: String, lane: String) -> Bool {
@@ -92,9 +100,10 @@ struct SSHClient {
         else { r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane) }
         try Task.checkCancellation()
         try await validateSession?()
-        if r.code == 255, retry, (r.isTransientTransport || Self.isTransient(r.err)), commandRunner == nil {
-            // SSHSessionPool.run already evicted the exact failed connection task for this lane
-            // without disturbing a newer connection opened by a concurrent sibling request.
+        if Self.shouldRetry(command: command, result: r, retry: retry), commandRunner == nil {
+            // Exit 255 with an active channel is not evicted by the pool. Drop this
+            // lane so the retry cannot reuse the same dead socket.
+            await SSHSessionPool.shared.dropAndWait(host: host, lane: lane)
             try await Task.sleep(for: .milliseconds(150))
             try await validateSession?()
             r = try await runOnce(command, stdin: stdin, connectTimeout: connectTimeout, timeout: timeout, lane: lane)
@@ -102,6 +111,29 @@ struct SSHClient {
             try await validateSession?()
         }
         return r
+    }
+
+    /// A second attempt is safe only when the first one did not already run on the router.
+    /// Mutating helpers are not repeated after a submitted exec or a remote exit 255.
+    static func shouldRetry(command: String, result: SSHResult, retry: Bool) -> Bool {
+        guard retry, result.code == 255 else { return false }
+        guard result.isTransientTransport || isTransient(result.err) else { return false }
+        if let sub = helperSubcommand(in: command), mutatingHelperSubcommands.contains(sub) {
+            if result.commandMayHaveStarted || !result.isTransientTransport {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// The helper verb after `pilot.sh`, if this command invokes the helper.
+    static func helperSubcommand(in command: String) -> String? {
+        guard let range = command.range(of: "pilot.sh") else { return nil }
+        let rest = command[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        guard let word = trimmed.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let name = String(word).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        return name.isEmpty ? nil : name
     }
 
     /// Runs a helper subcommand and returns stdout, or throws with stderr.
@@ -114,7 +146,9 @@ struct SSHClient {
         guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
             throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
         }
-        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: retry, timeout: timeout, lane: lane)
+        // set-password, set-mode, set-wifi, apply-key and safe-arm must not run twice.
+        let allowRetry = retry && !Self.mutatingHelperSubcommands.contains(subcommand)
+        let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: allowRetry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             if let kind = r.transportKind, !r.authFailed, !r.hostKeyChanged {
@@ -199,8 +233,14 @@ extension SSHClient {
                 err: String(decoding: r.stderr, as: UTF8.self)
             )
         } catch {
-            let kind = (error as? SSHTransportError)?.kind
-            return SSHResult(code: 255, out: "", err: Self.transportMessage(error), transportKind: kind)
+            let transport = error as? SSHTransportError
+            return SSHResult(
+                code: 255,
+                out: "",
+                err: Self.transportMessage(error),
+                transportKind: transport?.kind,
+                commandMayHaveStarted: transport?.commandMayHaveStarted ?? false
+            )
         }
     }
 

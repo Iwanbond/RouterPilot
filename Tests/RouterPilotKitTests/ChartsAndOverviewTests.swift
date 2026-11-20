@@ -907,6 +907,101 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     @MainActor
+    func testSampleStatsShowsRealBypassInFullTunnelAndBelowOldEightPercentGate() async {
+        let suiteName = "RouterPilotTests-bypass-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=1\ntunnels=awg0\nawg0_present=1\n")
+        XCTAssertEqual(service.status?.fullTunnel, true)
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=0\nif_wan_tx=0\nif_awg0_rx=0\nif_awg0_tx=0\nstate=awg0\n",
+                    err: ""
+                )
+            }
+            // 1 s: tunnel 100 Mbit/s, provider 120 Mbit/s. The extra 20 Mbit/s bypasses the tunnel.
+            return SSHResult(
+                code: 0,
+                out: "ts=1001\nuptime_s=101.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=15000000\nif_wan_tx=0\nif_awg0_rx=12500000\nif_awg0_tx=0\nstate=awg0\n",
+                err: ""
+            )
+        }
+        await service.sampleStats()
+        await service.sampleStats()
+        XCTAssertEqual(service.rates.count, 1)
+        XCTAssertEqual(service.rates[0].vpnDown, 100.0, accuracy: 0.1)
+        XCTAssertEqual(service.rates[0].directDown, 20.0, accuracy: 0.1)
+
+        step = 0
+        let split = RouterService(defaults: customDefaults)
+        split.connection = .connected
+        split.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=0\ntunnels=awg0\nawg0_present=1\n")
+        split.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=2000\nuptime_s=200.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=0\nif_wan_tx=0\nif_awg0_rx=0\nif_awg0_tx=0\nstate=awg0\n",
+                    err: ""
+                )
+            }
+            // 7 Mbit/s beside a 100 Mbit/s tunnel used to be hidden by the 8% gate.
+            return SSHResult(
+                code: 0,
+                out: "ts=2001\nuptime_s=201.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=13375000\nif_wan_tx=0\nif_awg0_rx=12500000\nif_awg0_tx=0\nstate=awg0\n",
+                err: ""
+            )
+        }
+        await split.sampleStats()
+        await split.sampleStats()
+        XCTAssertEqual(split.rates.count, 1)
+        XCTAssertEqual(split.rates[0].directDown, 7.0, accuracy: 0.1)
+    }
+
+    @MainActor
+    func testSampleStatsDoesNotTreatCounterResetNear4GiBAsWrap() async {
+        let suiteName = "RouterPilotTests-reset4g-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            if step == 1 {
+                return SSHResult(
+                    code: 0,
+                    out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=4000000000\nif_wan_tx=4000000000\nstate=wan\n",
+                    err: ""
+                )
+            }
+            // Interface restarted. 4_000_000_000 -> 1000 is a reset, not a 32-bit wrap.
+            return SSHResult(
+                code: 0,
+                out: "ts=1002\nuptime_s=102.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n",
+                err: ""
+            )
+        }
+        await service.sampleStats()
+        await service.sampleStats()
+        XCTAssertEqual(service.rates.count, 1)
+        XCTAssertFalse(service.rates[0].speedKnown)
+        XCTAssertLessThan(service.rates[0].directDown, 1)
+        XCTAssertLessThan(service.rates[0].directUp, 1)
+    }
+
+    @MainActor
     func testSampleStatsIgnoresForwardNTPJumpWhenMonotonicUptimePresent() async {
         let suiteName = "RouterPilotTests-ntpforward-\(UUID().uuidString)"
         let customDefaults = UserDefaults(suiteName: suiteName)!

@@ -1444,30 +1444,56 @@ list_tunnels() {
 	echo "$_tuns"
 }
 
-# Fast cached tunnel list for 3-second stats polls (30 s TTL, also picks up live sysfs tunnels).
+# Cheap signature of things LuCI or ip-link can change without a full UCI scan.
+# Names that fail valid_ifname never enter the signature or the cached list.
+tunnel_cache_fingerprint() {
+	_net_mtime=$(date -r /etc/config/network +%s 2>/dev/null || echo 0)
+	_active=$(read_ifname_file /tmp/vpnsplit.active)
+	_force=$(read_ifname_file /etc/vpnsplit/force)
+	_names=""
+	for _p in /sys/class/net/*; do
+		[ -e "$_p" ] || continue
+		_cand="${_p##*/}"
+		case "$_cand" in
+			wan|wan6|lan|lan[0-9]*|br-*|pppoe-*|ifb*|teql*|erspan*|gretap*|ip6gre*|veth*|docker*|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) continue ;;
+		esac
+		valid_ifname "$_cand" || continue
+		_names="${_names:+$_names }$_cand"
+	done
+	_live=""
+	if [ -n "$_names" ]; then
+		for _n in $(printf '%s\n' $_names | sort); do
+			_live="${_live:+$_live,}$_n"
+		done
+	fi
+	printf '%s\n' "${_net_mtime},${_active},${_force},${_live}"
+}
+
+# Cached tunnel list for 3-second stats polls. A matching signature skips UCI.
+# LuCI add/remove changes the signature, so the next poll rebuilds the list.
+# Every cached name is passed through remember_tunnel (valid_ifname).
 list_tunnels_cached() {
 	_tc_file=/tmp/pilot-tuns.cache
 	_tc_now=$(date +%s 2>/dev/null || echo 0)
+	_tc_fp=$(tunnel_cache_fingerprint)
 	_tuns=""
 	if [ -f "$_tc_file" ]; then
-		IFS='|' read -r _tc_ts _tc_list < "$_tc_file" 2>/dev/null || true
-		if [ -n "$_tc_ts" ] && [ $((_tc_now - _tc_ts)) -ge 0 ] && [ $((_tc_now - _tc_ts)) -lt 30 ] 2>/dev/null; then
-			_tuns="$_tc_list"
-			# Pick up any newly appeared active/force or tun_flags interface without full UCI scan.
-			for _p in /sys/class/net/*; do
-				[ -e "$_p" ] || continue
-				_cand="${_p##*/}"
-				case " $_tuns " in *" $_cand "*) continue ;; esac
-				if [ -e "$_p/tun_flags" ]; then
-					remember_tunnel "$_cand"
-				fi
+		IFS='|' read -r _tc_ts _tc_sig _tc_list < "$_tc_file" 2>/dev/null || true
+		if [ -n "$_tc_ts" ] && [ "$_tc_sig" = "$_tc_fp" ] && [ $((_tc_now - _tc_ts)) -ge 0 ] && [ $((_tc_now - _tc_ts)) -lt 30 ] 2>/dev/null; then
+			_stored=$_tc_list
+			for _cand in $_tc_list; do
+				remember_tunnel "$_cand"
 			done
+			# Drop names that no longer pass valid_ifname without a UCI scan.
+			if [ "$_tuns" != "$_stored" ]; then
+				printf '%s|%s|%s\n' "$_tc_ts" "$_tc_fp" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
+			fi
 			echo "$_tuns"
 			return 0
 		fi
 	fi
 	_tuns=$(list_tunnels)
-	printf '%s|%s\n' "$_tc_now" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
+	printf '%s|%s|%s\n' "$_tc_now" "$_tc_fp" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
 	echo "$_tuns"
 }
 
@@ -1692,6 +1718,12 @@ user_dns_list() {
 	echo "$_udns"
 }
 
+# One lost reply is not a dead link. Stop when the first of two pings is answered.
+wan_ping() {
+	ping -c 1 -W 1 -I "$1" "$2" >/dev/null 2>&1 && return 0
+	ping -c 1 -W 1 -I "$1" "$2" >/dev/null 2>&1
+}
+
 # Probe WAN connectivity strictly through WAN interface (-I $wan_dev).
 # Output: probe_ru|probe_ru_addr|probe_gw|wan_state|wan_dev|wan_gw
 probe_wan() {
@@ -1722,7 +1754,7 @@ probe_wan_unlocked() {
 
 	gw_ok=0
 	if valid_ipv4 "$w_gw"; then
-		if ping -c 1 -W 1 -I "$w_dev" "$w_gw" >/dev/null 2>&1; then
+		if wan_ping "$w_dev" "$w_gw"; then
 			gw_ok=1
 		fi
 	fi
@@ -1745,7 +1777,7 @@ probe_wan_unlocked() {
 	first_cand=""
 	for _ip in $cands; do
 		[ -z "$first_cand" ] && first_cand="$_ip"
-		if ping -c 1 -W 1 -I "$w_dev" "$_ip" >/dev/null 2>&1; then
+		if wan_ping "$w_dev" "$_ip"; then
 			ext_ok=1
 			ext_addr="$_ip"
 			break
@@ -2225,15 +2257,27 @@ stats)
 	# The default route is the tunnel while the house is on VPN. "Direct"
 	# speed is the ISP interface in table main, never a tunnel.
 	tuns=$(list_tunnels_cached)
-	wan_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
+	_route_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
 		$1=="default" || $1=="0.0.0.0/0" {
 			dev=""
 			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
 			if (dev != "" && index(tuns, " " dev " ") == 0) { print dev; exit }
 		}')
+	wan_dev=""
+	if valid_ifname "$_route_dev"; then
+		case " $tuns " in
+			*" $_route_dev "*) ;;
+			*) wan_dev=$_route_dev ;;
+		esac
+	fi
 	if [ -z "$wan_dev" ] && [ -f "$PROBE_FILE" ]; then
-		wan_dev=$(awk -F= '$1=="wan_dev" && $2!="" { print $2; exit }' "$PROBE_FILE" 2>/dev/null)
-		case " $tuns " in *" $wan_dev "*) wan_dev="" ;; esac
+		_probe_dev=$(awk -F= '$1=="wan_dev" && $2!="" { print $2; exit }' "$PROBE_FILE" 2>/dev/null | tr -d '\r')
+		if valid_ifname "$_probe_dev"; then
+			case " $tuns " in
+				*" $_probe_dev "*) ;;
+				*) wan_dev=$_probe_dev ;;
+			esac
+		fi
 	fi
 	[ -n "$wan_dev" ] || wan_dev=wan
 	echo "wan_dev=$wan_dev"
@@ -4501,7 +4545,8 @@ iface-list)
 	_uci_dhcp=$(uci -q show dhcp 2>/dev/null)
 	_now_ts=$(date +%s 2>/dev/null || echo 0)
 	_tuns=$(_UCI_NET_PRELOADED="$_uci_net" list_tunnels)
-	printf '%s|%s\n' "$_now_ts" "$_tuns" > "/tmp/pilot-tuns.cache.$$" 2>/dev/null && mv -f "/tmp/pilot-tuns.cache.$$" "/tmp/pilot-tuns.cache" 2>/dev/null || rm -f "/tmp/pilot-tuns.cache.$$" 2>/dev/null
+	_tc_fp=$(tunnel_cache_fingerprint)
+	printf '%s|%s|%s\n' "$_now_ts" "$_tc_fp" "$_tuns" > "/tmp/pilot-tuns.cache.$$" 2>/dev/null && mv -f "/tmp/pilot-tuns.cache.$$" "/tmp/pilot-tuns.cache" 2>/dev/null || rm -f "/tmp/pilot-tuns.cache.$$" 2>/dev/null
 
 	# Fetch ubus interface dump ONCE when available; otherwise fall back per-interface to ifstatus.
 	_ubus_dump=""

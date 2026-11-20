@@ -22,11 +22,60 @@ public struct SSHTransportError: Error, LocalizedError, Sendable {
     public enum Kind: Sendable { case auth, hostKey, timeout, network, closed, rejected }
     public let kind: Kind
     public let message: String
+    /// True once the exec request was handed to the session channel. A later
+    /// timeout may mean the router already started the command.
+    public let commandMayHaveStarted: Bool
     public var errorDescription: String? { message }
+
+    public init(kind: Kind, message: String, commandMayHaveStarted: Bool = false) {
+        self.kind = kind
+        self.message = message
+        self.commandMayHaveStarted = commandMayHaveStarted
+    }
 
     static let auth = SSHTransportError(kind: .auth, message: "Permission denied (publickey,password).")
     static let timeout = SSHTransportError(kind: .timeout, message: "Connection timed out")
     static let closed = SSHTransportError(kind: .closed, message: "Connection closed by remote host")
+}
+
+/// Tracks whether a channel-open timeout is still allowed to fail an exec.
+/// The short timer must not abort a command Dropbear has already started.
+final class SSHExecAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channelReady = false
+    private var submitted = false
+
+    func markChannelReady() {
+        lock.lock()
+        channelReady = true
+        lock.unlock()
+    }
+
+    func markCommandSubmitted() {
+        lock.lock()
+        submitted = true
+        lock.unlock()
+    }
+
+    var openTimeoutShouldAbort: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !channelReady
+    }
+
+    var commandMayHaveStarted: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return submitted
+    }
+
+    func timeoutError() -> SSHTransportError {
+        SSHTransportError(
+            kind: .timeout,
+            message: "Connection timed out",
+            commandMayHaveStarted: commandMayHaveStarted
+        )
+    }
 }
 
 /// In-process SSH client shared by iOS and macOS.
@@ -420,18 +469,24 @@ final class Connection: @unchecked Sendable {
         let handler = self.handler
         let seconds = max(Int64(timeout), 1)
         let openSeconds = min(max(Int64(channelOpenTimeout), 1), seconds)
+        let attempt = SSHExecAttempt()
         let timer = loop.scheduleTask(in: .seconds(seconds)) {
-            created.fail(SSHTransportError.timeout)
-            done.fail(SSHTransportError.timeout)
+            let error = attempt.timeoutError()
+            created.fail(error)
+            done.fail(error)
             created.futureResult.whenSuccess { $0.close(promise: nil) }
         }
         defer { timer.cancel() }
 
-        // Fail fast when a half-open zombie socket stalls SSH_MSG_CHANNEL_OPEN or ExecRequest,
-        // while keeping the full command timeout once Dropbear accepts exec.
+        // Fail fast when a half-open socket stalls SSH_MSG_CHANNEL_OPEN.
+        // The timer stops at channel-open: once the session channel exists the
+        // full command timeout applies, so this callback cannot kill an exec
+        // Dropbear has already started.
         let openTimer = loop.scheduleTask(in: .seconds(openSeconds)) {
-            created.fail(SSHTransportError.timeout)
-            done.fail(SSHTransportError.timeout)
+            guard attempt.openTimeoutShouldAbort else { return }
+            let error = attempt.timeoutError()
+            created.fail(error)
+            done.fail(error)
             created.futureResult.whenSuccess { $0.close(promise: nil) }
         }
         defer { openTimer.cancel() }
@@ -461,19 +516,34 @@ final class Connection: @unchecked Sendable {
             throw error
         }
 
+        // Channel exists. The open timer must not fire across ExecRequest.
+        openTimer.cancel()
+        attempt.markChannelReady()
+
         do {
+            // From here a failure can mean the router already received exec.
+            attempt.markCommandSubmitted()
             try await child.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
-            openTimer.cancel()
             if let stdin, !stdin.isEmpty {
                 try await child.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: stdin)))).get()
             }
             // EOF on stdin, so `cat > file` on the other side finishes.
             try await child.close(mode: .output).get()
         } catch {
-            openTimer.cancel()
-            done.fail(error)
+            if error is CancellationError {
+                done.fail(error)
+                child.close(promise: nil)
+                throw error
+            }
+            let transport = (error as? SSHTransportError) ?? SSHSessionPool.map(error)
+            let annotated = SSHTransportError(
+                kind: transport.kind,
+                message: transport.message,
+                commandMayHaveStarted: attempt.commandMayHaveStarted || transport.commandMayHaveStarted
+            )
+            done.fail(annotated)
             child.close(promise: nil)
-            throw error
+            throw annotated
         }
         return try await withTaskCancellationHandler {
             try await done.futureResult.get()

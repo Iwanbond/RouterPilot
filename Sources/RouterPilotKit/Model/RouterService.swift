@@ -70,6 +70,7 @@ public final class RouterService {
                 password = nil
                 hostKeyChanged = false
                 hostKeyDiffers = false
+                autoConnectSnapshot = nil
                 clearRouterData()
             }
             defaults.set(host, forKey: "routerHost")
@@ -140,6 +141,7 @@ public final class RouterService {
         SSHSessionPool.shared.drop(host: trimmed)
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
+        invalidateAutoConnectSnapshot()
         if host == trimmed || host == h {
             if let next = knownHosts.first {
                 host = next
@@ -166,7 +168,10 @@ public final class RouterService {
     public var hostKeyProbeRevision: Int = 0
     var password: String? = nil
     var rememberPassword: Bool {
-        didSet { defaults.set(rememberPassword, forKey: "rememberPassword") }
+        didSet {
+            defaults.set(rememberPassword, forKey: "rememberPassword")
+            autoConnectSnapshot = nil
+        }
     }
     var status: RouterStatus?
     var settings: RouterSettings?
@@ -337,9 +342,28 @@ public final class RouterService {
     private var settingsTask: Task<Void, Never>?
     private var splitTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    /// Bumped after an interface mutation so a load that started earlier is not the final state.
+    private var interfaceEpoch = 0
+    /// Epoch the in-flight refresh captured when it started.
+    private var refreshEpoch = 0
     private var healthTask: Task<Void, Never>?
     private var interfacesTask: Task<Void, Never>?
     public private(set) var isLoadingInterfaces = false
+    /// Live-port reads must not share the poll lane with a 20 s iface-list.
+    static let liveInterfaceLane = "iface"
+    /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
+    @ObservationIgnored private var autoConnectSnapshot: AutoConnectSnapshot?
+
+    private struct AutoConnectSnapshot {
+        var host: String
+        var remember: Bool
+        var typedPassword: Bool
+        var revision: Int
+        var verdict: SSHHostKeyVerdict
+        var gate: HostKeyGate
+        var approved: Bool
+        var savedPassword: String?
+    }
 
     public init(defaults: UserDefaults = RouterService.defaultDefaults) {
         self.defaults = defaults
@@ -391,22 +415,51 @@ public final class RouterService {
     }
 
     public var canAutoConnect: Bool {
-        if explicitlyDisconnected || hostKeyChanged { return false }
-        let gate = Self.hostKeyGate(for: host)
-        switch gate {
+        if explicitlyDisconnected || hostKeyChanged || hostKeyDiffers { return false }
+        let snap = loadAutoConnectSnapshot()
+        // A presented key that is not the pin must not reopen a saved session.
+        if snap.verdict == .differs { return false }
+        switch snap.gate {
         case .changed, .needsConfirmation:
             return false
         case .matchesApprovedPin:
             break
         case .notPresented, .sameProfilePin:
-            if commandRunner == nil, !SSHSessionPool.isHostKeyApproved(host: host) {
+            if commandRunner == nil, !snap.approved {
                 return false
             }
         }
-        // Read password without mutating @Observable state during SwiftUI body evaluation.
-        let pw: String? = password ?? (rememberPassword ? Keychain.password(for: host) : nil)
+        let pw: String? = password ?? (rememberPassword ? snap.savedPassword : nil)
         guard let pw, !pw.isEmpty else { return false }
         return true
+    }
+
+    /// One Keychain read per host / approval generation, reused across view redraws.
+    private func loadAutoConnectSnapshot() -> AutoConnectSnapshot {
+        let typed = password != nil
+        if let snap = autoConnectSnapshot,
+           snap.host == host,
+           snap.remember == rememberPassword,
+           snap.typedPassword == typed,
+           snap.revision == hostKeyProbeRevision {
+            return snap
+        }
+        let snap = AutoConnectSnapshot(
+            host: host,
+            remember: rememberPassword,
+            typedPassword: typed,
+            revision: hostKeyProbeRevision,
+            verdict: SSHSessionPool.hostKeyVerdict(host: host),
+            gate: Self.hostKeyGate(for: host),
+            approved: SSHSessionPool.isHostKeyApproved(host: host),
+            savedPassword: (rememberPassword && password == nil) ? Keychain.password(for: host) : nil
+        )
+        autoConnectSnapshot = snap
+        return snap
+    }
+
+    private func invalidateAutoConnectSnapshot() {
+        autoConnectSnapshot = nil
     }
 
     public func start() async {
@@ -656,6 +709,7 @@ public final class RouterService {
         needsPassword = true
         hostKeyChanged = false
         hostKeyDiffers = false
+        invalidateAutoConnectSnapshot()
         connection = .disconnected
         hostKeyProbeRevision += 1
         note(.info, "Ключ роутера \(h) подтверждён", "введите пароль администратора")
@@ -671,6 +725,7 @@ public final class RouterService {
         needsPassword = true
         hostKeyChanged = false
         hostKeyDiffers = false
+        invalidateAutoConnectSnapshot()
         hostKeyProbeRevision += 1
     }
 
@@ -1101,6 +1156,7 @@ public final class RouterService {
                 if r.authFailed {
                     needsPassword = true
                     Keychain.delete(for: host)
+                    invalidateAutoConnectSnapshot()
                     password = nil
                     connection = .failed("Роутер требует пароль.")
                     note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
@@ -1128,12 +1184,14 @@ public final class RouterService {
             }
             if rememberPassword {
                 let saved = Keychain.savePassword(pw, for: host)
+                invalidateAutoConnectSnapshot()
                 if !saved {
                     lastError = "Пароль не сохранён, связка ключей недоступна"
                     note(.fail, "Связка ключей", "Пароль не сохранён, связка ключей недоступна")
                 }
             } else {
                 Keychain.delete(for: host)
+                invalidateAutoConnectSnapshot()
             }
             hostKeyChanged = false
             hostKeyDiffers = false
@@ -1199,6 +1257,7 @@ public final class RouterService {
             SSHClient.dropAllConnections()
         }
         Keychain.delete(for: host)
+        invalidateAutoConnectSnapshot()
         password = nil
         invalidateSession()
         clearRouterData()
@@ -1277,6 +1336,16 @@ public final class RouterService {
         }
     }
 
+    /// Provider bytes that are not the tunnel. Encapsulation of about 5% of the
+    /// inner tunnel rate is not drawn; anything above that is real bypass and
+    /// stays visible in split mode and in full-tunnel mode.
+    static func visibleDirectMbps(residual: Double, tunnel: Double) -> Double {
+        let bypass = max(0, residual)
+        guard tunnel > 0.1 else { return bypass }
+        if bypass <= tunnel * 0.055 { return 0 }
+        return bypass
+    }
+
     func sampleStats() async {
         let out: String
         do {
@@ -1353,15 +1422,20 @@ public final class RouterService {
         } else {
             sampleTime = s.time > prevDisplayTime ? s.time : prevDisplayTime.addingTimeInterval(dt)
         }
-        // Distinguish genuine 32-bit kernel rollover (~4 GiB -> low) from an interface restart/reset.
+        // A 32-bit rollover is a small step across 2^32. A counter that restarts
+        // near 4 GiB must not be reconstructed into a multi-hundred-megabyte spike.
         func counterDelta(_ now: Int?, _ then: Int?) -> Int? {
             guard let now, let then else { return nil }
             if now >= then { return now - then }
             let wrap32 = 4_294_967_296
-            if then >= 3_500_000_000 && then < wrap32 && now < 1_000_000_000 {
-                return (wrap32 - then) + now
-            }
-            return nil
+            let window = 8_000_000
+            guard then >= wrap32 - window, then < wrap32, now < window else { return nil }
+            let before = wrap32 - then
+            // A restart lands near zero while most of the modulus is still "ahead".
+            if now < 65_536 && before > now + 65_536 { return nil }
+            let wrapped = before + now
+            guard wrapped <= window else { return nil }
+            return wrapped
         }
         func mbps(delta: Int) -> Double {
             Double(delta) * 8 / dt / 1_000_000
@@ -1387,13 +1461,10 @@ public final class RouterService {
         let wanUp = wanTxDelta.map(mbps(delta:)) ?? 0
         let vpnDown = wanDown > 0 ? min(rawVpnDown, wanDown) : max(0, rawVpnDown)
         let vpnUp = wanUp > 0 ? min(rawVpnUp, wanUp) : max(0, rawVpnUp)
-        // Outer WireGuard/AmneziaWG encapsulation (IP+UDP+AEAD+junk) adds ~6-8% on top of inner payload.
-        // Suppress that encapsulation residual from appearing as phantom "Напрямую" traffic.
-        let fullTunnelActive = status?.fullTunnel == true
         let residualDown = max(0, wanDown - vpnDown)
         let residualUp = max(0, wanUp - vpnUp)
-        let directDown = (fullTunnelActive || (vpnDown > 0.1 && residualDown <= vpnDown * 0.08)) ? 0 : residualDown
-        let directUp = (fullTunnelActive || (vpnUp > 0.1 && residualUp <= vpnUp * 0.08)) ? 0 : residualUp
+        let directDown = Self.visibleDirectMbps(residual: residualDown, tunnel: vpnDown)
+        let directUp = Self.visibleDirectMbps(residual: residualUp, tunnel: vpnUp)
         let cpu = Double(busy + idle) > 0 ? Double(busy) / Double(busy + idle) * 100 : 0
         let mem = s.memTotalKB > 0 ? Double(s.memTotalKB - s.memAvailKB) / Double(s.memTotalKB) * 100 : 0
         rates.append(RatePoint(
@@ -1706,19 +1777,43 @@ public final class RouterService {
     func refresh() async {
         guard connection != .disconnected else { return }
         let generation = sessionID
-        if let running = refreshTask {
+        let needed = interfaceEpoch
+        if let running = refreshTask, refreshEpoch >= needed {
             await running.value
             return
         }
+        if let running = refreshTask {
+            await running.value
+            guard generation == sessionID, connection != .disconnected else { return }
+            if refreshEpoch >= interfaceEpoch {
+                if let newer = refreshTask {
+                    await newer.value
+                }
+                return
+            }
+            if let newer = refreshTask {
+                await newer.value
+                if refreshEpoch >= interfaceEpoch { return }
+            }
+        }
+        guard generation == sessionID, connection != .disconnected else { return }
+        let epoch = interfaceEpoch
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.performRefresh(generation: generation)
         }
         refreshTask = task
+        refreshEpoch = epoch
         await task.value
         if generation == sessionID, refreshTask == task {
             refreshTask = nil
         }
+    }
+
+    /// The next refresh must observe state after an up/down/delete, not a load that started before it.
+    private func refreshAfterInterfaceChange() async {
+        interfaceEpoch += 1
+        await refresh()
     }
 
     private func performRefresh(generation: UUID) async {
@@ -3217,7 +3312,7 @@ public final class RouterService {
         let ok = await busy("Подъём интерфейса \(name)", "Поднимаю интерфейс \(name)…") {
             _ = try await ssh.helper(["iface-up", name])
         }
-        await refresh()
+        await refreshAfterInterfaceChange()
         return ok
     }
 
@@ -3226,7 +3321,7 @@ public final class RouterService {
         let ok = await busy("Остановка интерфейса \(name)", "Останавливаю интерфейс \(name)…") {
             _ = try await ssh.helper(["iface-down", name])
         }
-        await refresh()
+        await refreshAfterInterfaceChange()
         return ok
     }
 
@@ -3236,7 +3331,7 @@ public final class RouterService {
             _ = try await ssh.helper(["iface-delete", name])
         }
         removeInterfacePassword(interface: name)
-        await refresh()
+        await refreshAfterInterfaceChange()
         return ok
     }
 
@@ -3314,7 +3409,7 @@ public final class RouterService {
     func readLiveInterface(router: String, port: String) async -> InterfaceStateRow? {
         guard router == host, Self.isRouterName(router), InterfaceStateRow.isOnePort(port) else { return nil }
         guard connection == .connected else { return nil }
-        guard let text = try? await ssh.helper(["iface-live", port], timeout: 8, lane: "poll", retry: false) else {
+        guard let text = try? await ssh.helper(["iface-live", port], timeout: 8, lane: Self.liveInterfaceLane, retry: false) else {
             return nil
         }
         return InterfaceStateFile.parseLive(text, port: port)
@@ -3384,13 +3479,13 @@ public final class RouterService {
         if connection != .connected { return .dropped }
         let fileText: String
         do {
-            fileText = try await ssh.helper(["iface-state"], timeout: 5, lane: "iface", retry: false)
+            fileText = try await ssh.helper(["iface-state"], timeout: 5, lane: Self.liveInterfaceLane, retry: false)
         } catch {
             return Self.interfaceReadFailed(error)
         }
         let liveText: String
         do {
-            liveText = try await ssh.helper(["iface-live", port], timeout: 5, lane: "iface", retry: false)
+            liveText = try await ssh.helper(["iface-live", port], timeout: 5, lane: Self.liveInterfaceLane, retry: false)
         } catch {
             return Self.interfaceReadFailed(error)
         }
@@ -3418,7 +3513,7 @@ public final class RouterService {
                 ["iface-state", router, port],
                 stdin: Data(row.stdinBody().utf8),
                 timeout: 10,
-                lane: "iface",
+                lane: Self.liveInterfaceLane,
                 retry: false
             )
             return true

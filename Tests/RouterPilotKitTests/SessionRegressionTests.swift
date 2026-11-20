@@ -3757,4 +3757,159 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertLessThan(elapsed, .seconds(2), "connect() must not block waiting on set-self-model")
         service.disconnect()
     }
+
+    func testSSHRetryDoesNotRepeatMutatingCommandsAndRequiresAFreshConnection() async {
+        let setPassword = SSHClient.helperCommand + " set-password"
+        let started = SSHResult(
+            code: 255, out: "", err: "Connection timed out",
+            transportKind: .timeout, commandMayHaveStarted: true
+        )
+        XCTAssertFalse(SSHClient.shouldRetry(command: setPassword, result: started, retry: true))
+        let remote255 = SSHResult(code: 255, out: "", err: "Connection timed out")
+        XCTAssertFalse(SSHClient.shouldRetry(command: setPassword, result: remote255, retry: true))
+        let beforeExec = SSHResult(
+            code: 255, out: "", err: "Connection timed out",
+            transportKind: .timeout, commandMayHaveStarted: false
+        )
+        XCTAssertTrue(SSHClient.shouldRetry(command: setPassword, result: beforeExec, retry: true))
+        XCTAssertFalse(SSHClient.shouldRetry(command: setPassword, result: beforeExec, retry: false))
+        let status = SSHClient.helperCommand + " status"
+        XCTAssertTrue(SSHClient.shouldRetry(command: status, result: beforeExec, retry: true))
+        for verb in ["set-mode", "set-wifi", "apply-key", "safe-arm"] {
+            let command = SSHClient.helperCommand + " " + verb
+            XCTAssertFalse(SSHClient.shouldRetry(command: command, result: started, retry: true), verb)
+        }
+
+        var retries: [Bool] = []
+        let client = SSHClient(host: "192.0.2.9", commandRunner: { _, _, _, retry in
+            retries.append(retry)
+            return started
+        })
+        _ = try? await client.helper(["set-password"], stdin: Data("old\nnew-password\n".utf8))
+        XCTAssertEqual(retries, [false])
+        _ = try? await client.helper(["status"])
+        XCTAssertEqual(retries, [false, true])
+
+        let attempt = SSHExecAttempt()
+        XCTAssertTrue(attempt.openTimeoutShouldAbort)
+        XCTAssertFalse(attempt.timeoutError().commandMayHaveStarted)
+        attempt.markChannelReady()
+        XCTAssertFalse(attempt.openTimeoutShouldAbort)
+        attempt.markCommandSubmitted()
+        XCTAssertTrue(attempt.timeoutError().commandMayHaveStarted)
+        XCTAssertFalse(attempt.openTimeoutShouldAbort)
+    }
+
+    @MainActor
+    func testCanAutoConnectRejectsDifferingHostKeyWithoutRereadingKeychain() {
+        let host = "192.168.88.41"
+        let suiteName = "RouterPilotTests-autoconnect-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+            Keychain.deletePinnedHostKey(for: host)
+            Keychain.setHostKeyApproved(false, for: host)
+            MockKeychainStorage.shared.install()
+        }
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoConnectPinnedHostKey000000000000 root@openwrt"
+        let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoConnectDifferingHostKey0000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(pinned, host: host)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
+        XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = host
+        service.rememberPassword = true
+        service.password = nil
+
+        var reads = 0
+        let previous = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            reads += 1
+            return previous?(query, result) ?? errSecItemNotFound
+        }
+        XCTAssertTrue(service.canAutoConnect)
+        let firstRead = reads
+        XCTAssertGreaterThan(firstRead, 0)
+        _ = service.canAutoConnect
+        _ = service.canAutoConnect
+        XCTAssertEqual(reads, firstRead, "canAutoConnect must not query the keychain on every redraw")
+
+        XCTAssertEqual(service.recordPresentedHostKey(other), .differs)
+        XCTAssertFalse(service.canAutoConnect)
+        XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .differs)
+    }
+
+    @MainActor
+    func testInterfaceUpRefreshDoesNotKeepStateFromLoadStartedBeforeChange() async {
+        let held = HeldReply()
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        final class Phase: @unchecked Sendable {
+            var ifaceLists = 0
+            var statusCalls = 0
+            var upSeen = false
+        }
+        let phase = Phase()
+        let downList = """
+        [{"name":"wan","device":"eth0","isUp":false,"proto":"dhcp","protection":{"canDelete":false,"canDown":true}}]
+        """
+        let upList = """
+        [{"name":"wan","device":"eth0","isUp":true,"proto":"dhcp","protection":{"canDelete":false,"canDown":true}}]
+        """
+        service.commandRunner = { _, command, _ in
+            if command.contains("iface-up") {
+                phase.upSeen = true
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("iface-list") {
+                phase.ifaceLists += 1
+                return SSHResult(code: 0, out: phase.ifaceLists == 1 ? downList : upList, err: "")
+            }
+            if command.contains("status") {
+                phase.statusCalls += 1
+                if phase.statusCalls == 1 { return await held.wait() }
+                return SSHResult(code: 0, out: "mode=auto\nstate=wan\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let pending = Task { await service.refresh() }
+        while !(await held.started) || phase.ifaceLists < 1 { await Task.yield() }
+        let upTask = Task { await service.ifaceUp("wan") }
+        while !phase.upSeen || service.isBusy { await Task.yield() }
+        await Task.yield()
+        await held.finish(SSHResult(code: 0, out: "mode=auto\nstate=wan\n", err: ""))
+        await pending.value
+        let ok = await upTask.value
+        XCTAssertTrue(ok)
+        XCTAssertGreaterThanOrEqual(phase.statusCalls, 2)
+        XCTAssertEqual(service.status?.interfaces.first { $0.name == "wan" }?.isUp, true)
+    }
+
+    @MainActor
+    func testLiveInterfaceReadIsNotOnThePollLane() async {
+        XCTAssertNotEqual(
+            SSHSessionPool.normalizedLane("poll"),
+            SSHSessionPool.normalizedLane(RouterService.liveInterfaceLane)
+        )
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("iface-live", lane: "poll"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("iface-live", lane: RouterService.liveInterfaceLane))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("iface-list", lane: "poll"))
+
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        let line = "name=wan\tts=1\tproto=dhcp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername=\n"
+        service.commandRunner = { _, command, _ in
+            XCTAssertTrue(command.contains("iface-live"))
+            return SSHResult(code: 0, out: line, err: "")
+        }
+        let row = await service.readLiveInterface(router: service.host, port: "wan")
+        XCTAssertEqual(row?.name, "wan")
+        XCTAssertEqual(row?.proto, "dhcp")
+    }
 }

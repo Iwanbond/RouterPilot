@@ -111,6 +111,12 @@ elif name=='ping':
     delay=float(os.environ.get('PING_SLEEP') or 0)
     if delay: time.sleep(delay)
     target=args[-1] if args else ''
+    once=set(filter(None, os.environ.get('PING_FAIL_ONCE','').split()))
+    if target in once:
+        stamp=root/('ping-failed-once-'+target.replace(':','-'))
+        if not stamp.exists():
+            stamp.write_text('1')
+            sys.exit(1)
     ok_targets=set(os.environ.get('PING_OK','').split())
     if target in ok_targets:
         print(f'64 bytes from {target}: seq=0 ttl=56 time=12.3 ms')
@@ -945,7 +951,8 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('8.8.8.8', targets)
         self.assertNotIn('9.9.9.9', targets)
         external = [t for t in targets if t != '100.64.0.1']
-        self.assertEqual(external, dns[:4])
+        # Each unanswered target is tried twice; one loss is not "down".
+        self.assertEqual(external, [ip for ip in dns[:4] for _ in (0, 1)])
 
     def test_busy_probe_lock_does_not_record_wan_down(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
@@ -2310,6 +2317,97 @@ class HelperTests(unittest.TestCase):
         self.assertIn('wan_dev=pppoe-wan\n', out)
         self.assertIn('if_pppoe-wan_rx=5000\n', out)
         self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|3500000000|4200000000\n', out)
+
+    def test_wan_probe_tolerates_one_lost_ping(self):
+        self.write_wan_ifstatus(
+            up=True,
+            l3_device='eth1',
+            address='100.64.0.10',
+            nexthop='100.64.0.1',
+            dns=['195.208.4.1']
+        )
+        self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
+        self.env['PING_FAIL_ONCE'] = '100.64.0.1 195.208.4.1'
+        self.run_helper('probe')
+        text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('wan_state=ok\n', text)
+        self.assertIn('probe_gw=1\n', text)
+        self.assertIn('probe_ru=1\n', text)
+        gw = [args for args in self.logged_commands('ping') if args[-1] == '100.64.0.1']
+        ext = [args for args in self.logged_commands('ping') if args[-1] == '195.208.4.1']
+        self.assertEqual(len(gw), 2)
+        self.assertEqual(len(ext), 2)
+        self.assertTrue(all(a[a.index('-c') + 1] == '1' for a in gw + ext))
+
+    def test_tunnel_cache_tracks_luci_changes_and_revalidates_names(self):
+        (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True)
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('10\n')
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('11\n')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        first = self.run_helper('stats').stdout
+        self.assertIn('if_awg0_rx=10\n', first)
+        cache = self.root / 'pilot-tuns.cache'
+        self.assertTrue(cache.exists())
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        second = self.run_helper('stats').stdout
+        self.assertIn('if_awg0_rx=10\n', second)
+        self.assertEqual(self.logged_commands('uci'), [], 'unchanged tunnel set must reuse the cache')
+
+        (self.root / 'sys-net' / 'awg1' / 'statistics').mkdir(parents=True)
+        (self.root / 'sys-net' / 'awg1' / 'statistics' / 'rx_bytes').write_text('20\n')
+        (self.root / 'sys-net' / 'awg1' / 'statistics' / 'tx_bytes').write_text('21\n')
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.awg1'] = 'interface'
+        db['network.awg1.proto'] = 'wireguard'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        added = self.run_helper('stats').stdout
+        self.assertIn('if_awg1_rx=20\n', added)
+        self.assertTrue(self.logged_commands('uci'), 'a new tunnel must bypass the cache on the next poll')
+        cached_names = cache.read_text().strip().split('|')[-1].split()
+        self.assertIn('awg0', cached_names)
+        self.assertIn('awg1', cached_names)
+
+        shutil.rmtree(self.root / 'sys-net' / 'awg1')
+        db.pop('network.awg1', None)
+        db.pop('network.awg1.proto', None)
+        (self.root / 'uci.json').write_text(json.dumps(db))
+        removed = self.run_helper('stats').stdout
+        self.assertNotIn('if_awg1_rx=', removed)
+        cached_names = cache.read_text().strip().split('|')[-1].split()
+        self.assertNotIn('awg1', cached_names)
+        self.assertIn('awg0', cached_names)
+
+        poisoned = self.root / 'sys-net' / 'ab!'
+        (poisoned / 'statistics').mkdir(parents=True)
+        (poisoned / 'statistics' / 'rx_bytes').write_text('99\n')
+        (poisoned / 'statistics' / 'tx_bytes').write_text('99\n')
+        parts = cache.read_text().strip().split('|')
+        self.assertEqual(len(parts), 3)
+        parts[2] = (parts[2] + ' ab!').strip()
+        cache.write_text('|'.join(parts) + '\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        guarded = self.run_helper('stats').stdout
+        self.assertNotIn('if_ab!', guarded)
+        self.assertNotIn('ab!', cache.read_text().split('|')[-1])
+        self.assertEqual(self.logged_commands('uci'), [], 'revalidating a cached name must not force a UCI scan')
+
+    def test_stats_rejects_invalid_probe_wan_dev(self):
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        (self.root / 'ip_route.txt').write_text('default dev awg0\n')
+        (self.root / 'pilot-probe').write_text('wan_dev=eth0;touch /tmp/pwned\nwan_state=ok\n')
+        out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=wan\n', out)
+        self.assertNotIn('eth0;touch', out)
+        self.assertNotIn('pwned', out)
 
 
 
