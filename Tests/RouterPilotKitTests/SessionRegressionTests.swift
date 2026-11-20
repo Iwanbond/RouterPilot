@@ -380,7 +380,7 @@ final class SessionRegressionTests: XCTestCase {
     /// set-wifi has already returned. The three-second settle and the settings
     /// reload used to swallow cancellation, so an armed change was left in place.
     @MainActor
-    func testCancelledWiFiApplyDuringSettleStillRollsBack() async {
+    func testCancelledWiFiApplyDuringSettleStillRollsBack() async throws {
         let service = RouterService()
         service.host = "rollback-settle.invalid"
         service.connection = .connected
