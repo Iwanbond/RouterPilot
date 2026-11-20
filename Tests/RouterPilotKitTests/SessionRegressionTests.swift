@@ -4292,6 +4292,81 @@ final class SessionRegressionTests: XCTestCase {
         Keychain.secItemDeleteOverride = previousDelete
         XCTAssertEqual(Keychain.password(for: host), "stored-secret")
     }
+
+    @MainActor
+    func testKeychainReplacesAnItemThatAddStillSeesAsDuplicate() {
+        let host = "keychain-replace.invalid"
+        let suiteName = "RouterPilotTests-keychain-replace-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+
+        var adds = 0
+        var deletes = 0
+        var updatedAccessibility = false
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousUpdate = Keychain.secItemUpdateOverride
+        Keychain.secItemUpdateOverride = { _, update in
+            let dict = update as NSDictionary
+            let accessible = dict[kSecAttrAccessible as String] as? String
+            updatedAccessibility = accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+            return errSecItemNotFound
+        }
+        Keychain.secItemAddOverride = { attributes in
+            adds += 1
+            if adds == 1 { return errSecDuplicateItem }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { query in
+            deletes += 1
+            return previousDelete?(query) ?? errSecSuccess
+        }
+
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(updatedAccessibility)
+        XCTAssertEqual(deletes, 1)
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemUpdateOverride = previousUpdate
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+    }
+
+    @MainActor
+    func testConnectKeepsTheOldPasswordAndSaysSoWhenSaveFails() async {
+        let host = "keychain-unsaved.invalid"
+        let suiteName = "RouterPilotTests-keychain-unsaved-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let previousUpdate = Keychain.secItemUpdateOverride
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.secItemUpdateOverride = previousUpdate
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        let service = RouterService(defaults: defaults)
+        service.host = host
+        service.rememberPassword = true
+        service.commandRunner = { _, command, _ in
+            if command.contains("helper-current") || command.contains("pilot.sh") || command.contains("mkdir") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=router\n", err: "")
+        }
+        Keychain.secItemUpdateOverride = { _, _ in errSecInteractionNotAllowed }
+        await service.connect(with: "typed-secret")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.lastError, "Пароль не сохранён, связка ключей недоступна")
+        Keychain.secItemUpdateOverride = previousUpdate
+        XCTAssertEqual(Keychain.password(for: host), "old-secret")
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

@@ -274,7 +274,12 @@ public enum Keychain {
 
         let data = Data(value.utf8)
         let query = baseQuery(service: service, account: account)
-        let update = [kSecValueData as String: data] as CFDictionary
+        // Refresh accessibility on an existing item so an older attribute
+        // does not stay behind after a successful password change.
+        let update = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ] as CFDictionary
         let status = secItemUpdateOverride?(query as CFDictionary, update)
             ?? SecItemUpdate(query as CFDictionary, update)
         if status == errSecSuccess {
@@ -306,8 +311,17 @@ public enum Keychain {
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = secItemAddOverride?(add as CFDictionary)
+        var addStatus = secItemAddOverride?(add as CFDictionary)
             ?? SecItemAdd(add as CFDictionary, nil)
+        // Update reported the item missing, but add still sees a duplicate.
+        // That is an older item whose attributes no longer match the query.
+        // Replace it once so the new value and accessibility can be stored.
+        if addStatus == errSecDuplicateItem {
+            _ = secItemDeleteOverride?(query as CFDictionary)
+                ?? SecItemDelete(query as CFDictionary)
+            addStatus = secItemAddOverride?(add as CFDictionary)
+                ?? SecItemAdd(add as CFDictionary, nil)
+        }
         if addStatus == errSecSuccess {
             #if targetEnvironment(simulator)
             UserDefaults.standard.removeObject(forKey: fallbackKey(service: service, account: account))
