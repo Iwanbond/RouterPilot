@@ -68,6 +68,7 @@ public final class RouterService {
                 invalidateSession()
                 SSHSessionPool.shared.drop(host: oldValue)
                 password = nil
+                loadedKeychainPassword = nil
                 hostKeyChanged = false
                 hostKeyDiffers = false
                 autoConnectSnapshot = nil
@@ -169,6 +170,9 @@ public final class RouterService {
     var password: String? = nil
     /// Passphrases typed this session. An error can be redacted without reading the keychain.
     private var sessionSecrets: [String] = []
+    /// Router password last copied out of the keychain for a connection.
+    /// Error text on the main thread uses this copy and does not read the keychain again.
+    private var loadedKeychainPassword: String?
     var rememberPassword: Bool {
         didSet {
             defaults.set(rememberPassword, forKey: "rememberPassword")
@@ -490,6 +494,7 @@ public final class RouterService {
         }
         guard canAutoConnect else { return }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        noteLoadedPassword(password)
         restoreCache()
         if SSHSessionPool.presentedHostKey(host: host) != nil,
            SSHSessionPool.hostKeyVerdict(host: host) != .matches {
@@ -1150,6 +1155,7 @@ public final class RouterService {
             return
         }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
+        noteLoadedPassword(password)
         guard let pw = password, !pw.isEmpty else {
             needsPassword = true
             password = nil
@@ -1233,7 +1239,7 @@ public final class RouterService {
             startPolling(skipInitialHealth: true)
         } catch {
             guard !(error is CancellationError) else { return }
-            let rawMsg = error.localizedDescription
+            let rawMsg = redactSecrets(error.localizedDescription)
             connection = .failed(rawMsg)
             lastError = rawMsg
             note(.fail, "Подключение к \(host)", rawMsg)
@@ -3829,6 +3835,7 @@ public final class RouterService {
     func allKnownSecrets() -> [String] {
         var list: [String] = sessionSecrets
         if let p = password, !p.isEmpty { list.append(p) }
+        if let loaded = loadedKeychainPassword, !loaded.isEmpty { list.append(loaded) }
         if let radios = settings?.radios {
             for radio in radios where !radio.key.isEmpty { list.append(radio.key) }
         }
@@ -3847,9 +3854,17 @@ public final class RouterService {
         return list
     }
 
+    private func noteLoadedPassword(_ value: String?) {
+        guard let value else { return }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        loadedKeychainPassword = trimmed
+        rememberSecret(trimmed)
+    }
+
     private func rememberSecret(_ value: String) {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 4, !sessionSecrets.contains(trimmed) else { return }
+        guard !trimmed.isEmpty, !sessionSecrets.contains(trimmed) else { return }
         sessionSecrets.append(trimmed)
         if sessionSecrets.count > 32 {
             sessionSecrets.removeFirst(sessionSecrets.count - 32)

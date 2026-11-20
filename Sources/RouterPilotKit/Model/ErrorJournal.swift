@@ -50,11 +50,17 @@ public enum ErrorSanitizer {
     public static func sanitize(_ text: String, knownSecrets: [String] = []) -> String {
         var result = text
 
-        // 1. Replace known explicit secrets if provided
+        // 1. Replace known explicit secrets if provided.
+        // Four or more characters are replaced wherever they occur. Shorter
+        // ones are replaced only as a whole token, so a two-letter password
+        // does not eat the same letters inside another word.
         for secret in knownSecrets {
             let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count >= 4 { // Avoid replacing trivial short sequences
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.count >= 4 {
                 result = result.replacingOccurrences(of: trimmed, with: "(hidden)")
+            } else {
+                result = replaceToken(trimmed, in: result, with: "(hidden)")
             }
         }
 
@@ -83,6 +89,14 @@ public enum ErrorSanitizer {
         result = keyPatterns[5].stringByReplacingMatches(in: result, options: [], range: bearerRange, withTemplate: "Bearer (hidden)")
 
         return result
+    }
+
+    /// Replaces `secret` only when it is not part of a longer ASCII token.
+    private static func replaceToken(_ secret: String, in text: String, with replacement: String) -> String {
+        let pattern = "(?<![A-Za-z0-9])" + NSRegularExpression.escapedPattern(for: secret) + "(?![A-Za-z0-9])"
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return text }
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return expression.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
     }
 }
 

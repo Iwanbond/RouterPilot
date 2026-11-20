@@ -4102,6 +4102,50 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(report.exportableText.contains(loaded))
         XCTAssertFalse(report.exportableText.contains(typed))
     }
+
+    @MainActor
+    func testLoadedKeychainPasswordIsRedactedWithoutAnotherKeychainRead() async {
+        let host = "loaded-secret.invalid"
+        let secret = "ab"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+
+        let service = RouterService()
+        service.host = host
+        service.rememberPassword = true
+        service.password = nil
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 1, out: "", err: "router said \(secret) about")
+        }
+        await service.connect()
+
+        XCTAssertEqual(service.lastError, "router said (hidden) about")
+        XCTAssertFalse(service.activity.contains { $0.detail.contains("said ab") || $0.title.contains("said ab") })
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("about") })
+        XCTAssertFalse(service.errorJournal.contains { $0.errorMessage.contains("said ab") })
+
+        // The session field is gone. Redaction must use the copy taken at connect.
+        service.password = nil
+        var reads = 0
+        let previous = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            reads += 1
+            return previous?(query, result) ?? errSecItemNotFound
+        }
+        let event = service.recordError(
+            category: .ssh,
+            functionName: "connect",
+            operationStage: "ssh_connect",
+            outcome: .confirmedFailure,
+            errorMessage: "again \(secret) about"
+        )
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(event.errorMessage, "again (hidden) about")
+        XCTAssertTrue(event.errorMessage.contains("about"))
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {
