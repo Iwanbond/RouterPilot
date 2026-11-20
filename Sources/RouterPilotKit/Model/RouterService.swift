@@ -167,6 +167,8 @@ public final class RouterService {
     var hostKeyDiffers = false
     public var hostKeyProbeRevision: Int = 0
     var password: String? = nil
+    /// Passphrases typed this session. An error can be redacted without reading the keychain.
+    private var sessionSecrets: [String] = []
     var rememberPassword: Bool {
         didSet {
             defaults.set(rememberPassword, forKey: "rememberPassword")
@@ -415,6 +417,7 @@ public final class RouterService {
         healthFailures = 0; badInternet = 0; badVPN = 0; countedProbeMtime = nil; chartSegment = 0
         lastStatsReceivedAt = nil; lastStatsSampleGap = 0; pendingDeviceSegmentBreak.removeAll(); lastWidgetPublishAt = .distantPast
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
+        sessionSecrets.removeAll()
         WidgetSnapshotStore.clear()
     }
 
@@ -1262,6 +1265,8 @@ public final class RouterService {
             return false
         }
         let title = settings?.passwordSet == true ? "Пароль роутера изменён" : "Пароль роутера установлен"
+        rememberSecret(new)
+        if !old.isEmpty { rememberSecret(old) }
         let ok = await busy(title, "Ставлю пароль…") {
             let payload = old + "\n" + new + "\n"
             _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
@@ -2732,6 +2737,7 @@ public final class RouterService {
     }
 
     func saveWiFi(_ radio: WiFiRadio) async {
+        rememberSecret(radio.key)
         var body = "on=\(radio.on ? 1 : 0)\n"
         body += "ssid=\(radio.ssid)\n"
         if !radio.key.isEmpty { body += "key=\(radio.key)\n" }
@@ -3393,6 +3399,7 @@ public final class RouterService {
         }
         interfaceLiveCorrection = nil
         stopInterfaceApplyWatch()
+        if let pw = params["password"] { rememberSecret(pw) }
         let started = Date()
         let ok = await guarded(["network", "firewall"], "Настройка интерфейса \(name)", "Применяю параметры интерфейса \(name)…", celebrate: false, showVerify: false) {
             do {
@@ -3818,11 +3825,14 @@ public final class RouterService {
     }
 
     func allKnownSecrets() -> [String] {
-        var list: [String] = []
+        var list: [String] = sessionSecrets
         if let p = password, !p.isEmpty { list.append(p) }
+        if let radios = settings?.radios {
+            for radio in radios where !radio.key.isEmpty { list.append(radio.key) }
+        }
         // SecItemCopyMatching on the main thread deadlocks when securityd needs
-        // that thread, and the command dialog stays on «Выполняю…». The session
-        // password is already in memory; pattern sanitizing covers the rest.
+        // that thread, and the command dialog stays on «Выполняю…». Passphrases
+        // already in memory are listed above; the keychain is only for a background read.
         guard !Thread.isMainThread else { return list }
         if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
         if let ifaces = status?.interfaces {
@@ -3833,6 +3843,19 @@ public final class RouterService {
             }
         }
         return list
+    }
+
+    private func rememberSecret(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4, !sessionSecrets.contains(trimmed) else { return }
+        sessionSecrets.append(trimmed)
+        if sessionSecrets.count > 32 {
+            sessionSecrets.removeFirst(sessionSecrets.count - 32)
+        }
+    }
+
+    private func redactSecrets(_ text: String) -> String {
+        ErrorSanitizer.sanitize(text, knownSecrets: allKnownSecrets())
     }
 
     @discardableResult
@@ -3933,13 +3956,13 @@ public final class RouterService {
             commandStage = .idle
             return
         }
-        let msg = friendly(error.localizedDescription)
+        let rawErr = error.localizedDescription
+        let msg = redactSecrets(friendly(rawErr))
         lastError = msg
         commandStage = .error(description: msg)
         note(.fail, title, msg)
 
         let cat = categorize(title)
-        let rawErr = error.localizedDescription
         let outcome: ErrorOutcome
         if rawErr.contains("timed out") || rawErr.contains("Operation timed out") || rawErr.contains("Connection timed out") {
             outcome = .timeout
@@ -3964,7 +3987,7 @@ public final class RouterService {
             diagnosticContext: [
                 "router": host,
                 "connection": connDesc,
-                "rawError": rawErr
+                "rawError": redactSecrets(rawErr)
             ]
         )
         pendingActionFailure = ActionFailure(title: title, message: msg, event: event)

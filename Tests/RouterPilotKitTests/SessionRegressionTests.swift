@@ -4018,6 +4018,54 @@ final class SessionRegressionTests: XCTestCase {
         _ = await refresh.value
         XCTAssertEqual(service.connection, .connected)
     }
+
+    @MainActor
+    func testWiFiAndInterfacePassphrasesStayOutOfErrors() async {
+        let service = RouterService()
+        service.host = "secret-redact.invalid"
+        service.connection = .connected
+        let typed = "passphrase-correct-horse"
+        let loaded = "loaded-wifi-passphrase"
+        var settings = RouterSettings()
+        settings.radios = [WiFiRadio(
+            id: 1, on: true, band: "5g", channel: "36", ssid: "net",
+            key: loaded, encryption: "psk2", clients: 0
+        )]
+        service.settings = settings
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-wifi") {
+                return SSHResult(code: 1, out: "", err: "rejected \(typed)")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: typed, encryption: "psk2", clients: 0
+        )
+        await service.saveWiFi(radio)
+        XCTAssertFalse(service.lastError?.contains(typed) ?? false)
+        XCTAssertTrue(service.lastError?.contains("(hidden)") ?? false)
+        XCTAssertFalse(service.activity.contains { $0.detail.contains(typed) || $0.title.contains(typed) })
+        XCTAssertFalse(service.errorJournal.contains { event in
+            event.errorMessage.contains(typed)
+                || event.diagnosticContext.values.contains { $0.contains(typed) }
+        })
+
+        let event = service.recordError(
+            category: .wifi,
+            functionName: "settings",
+            operationStage: "read",
+            outcome: .confirmedFailure,
+            errorMessage: "radio kept \(loaded)"
+        )
+        XCTAssertFalse(event.errorMessage.contains(loaded))
+        let report = service.generateDiagnosticReport(for: event)
+        XCTAssertFalse(report.exportableText.contains(loaded))
+        XCTAssertFalse(report.exportableText.contains(typed))
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {
