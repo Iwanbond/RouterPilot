@@ -249,16 +249,15 @@ public enum Keychain {
     public static func get(service: String, account: String) -> String? {
         cleanSimStorage(service: service, account: account)
 
-        var query = baseQuery(service: service, account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = secItemCopyMatchingOverride?(query as CFDictionary, &item)
-            ?? SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess,
-           let data = item as? Data, !data.isEmpty,
-           let str = String(data: data, encoding: .utf8) {
-            return str
+        #if os(macOS)
+        // Save updates this local data-protection item. Read it with the same
+        // attributes, then the legacy store when that item is absent.
+        if let stored = copyStoredPassword(service: service, account: account, dataProtection: true) {
+            return stored
+        }
+        #endif
+        if let stored = copyStoredPassword(service: service, account: account, dataProtection: false) {
+            return stored
         }
 
         #if targetEnvironment(simulator)
@@ -357,6 +356,11 @@ public enum Keychain {
     }
 
     public static func remove(service: String, account: String) {
+        #if os(macOS)
+        let protected = localDataProtectionQuery(service: service, account: account)
+        _ = secItemDeleteOverride?(protected as CFDictionary)
+            ?? SecItemDelete(protected as CFDictionary)
+        #endif
         _ = secItemDeleteOverride?(baseQuery(service: service, account: account) as CFDictionary)
             ?? SecItemDelete(baseQuery(service: service, account: account) as CFDictionary)
         cleanSimStorage(service: service, account: account)
@@ -434,14 +438,19 @@ public enum Keychain {
         ]
     }
 
-    /// Updates this app's local data-protection item. The query leaves
-    /// `kSecAttrSynchronizable` false, so an iCloud item is not a match and
-    /// is not deleted.
+    /// Local data-protection item for this service and account.
+    /// `kSecAttrSynchronizable` stays false, so an iCloud item is not matched.
     #if os(macOS)
-    private static func updateLocalDataProtectionItem(service: String, account: String, data: Data) -> Bool {
+    private static func localDataProtectionQuery(service: String, account: String) -> [String: Any] {
         var query = baseQuery(service: service, account: account)
         query[kSecUseDataProtectionKeychain as String] = true
         query[kSecAttrSynchronizable as String] = false
+        return query
+    }
+
+    /// Updates this app's local data-protection item in place.
+    private static func updateLocalDataProtectionItem(service: String, account: String, data: Data) -> Bool {
+        let query = localDataProtectionQuery(service: service, account: account)
         let update = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
@@ -451,6 +460,28 @@ public enum Keychain {
         return status == errSecSuccess
     }
     #endif
+
+    private static func copyStoredPassword(service: String, account: String, dataProtection: Bool) -> String? {
+        #if os(macOS)
+        var query = dataProtection
+            ? localDataProtectionQuery(service: service, account: account)
+            : baseQuery(service: service, account: account)
+        #else
+        var query = baseQuery(service: service, account: account)
+        _ = dataProtection
+        #endif
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = secItemCopyMatchingOverride?(query as CFDictionary, &item)
+            ?? SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess,
+           let data = item as? Data, !data.isEmpty,
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return nil
+    }
 
     /// Replaces a local item the default query can read. If the new value
     /// cannot be written, the previous value is stored again. An item this
@@ -471,6 +502,9 @@ public enum Keychain {
 
     private static func writeLocalItem(_ data: Data, service: String, account: String) -> OSStatus {
         var add = baseQuery(service: service, account: account)
+        #if os(macOS)
+        add = localDataProtectionQuery(service: service, account: account)
+        #endif
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return secItemAddOverride?(add as CFDictionary) ?? SecItemAdd(add as CFDictionary, nil)

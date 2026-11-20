@@ -4497,6 +4497,38 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(deletes, 0)
     }
 
+    /// The data-protection update and the following read must use the same
+    /// query. A plain read still sees the previous value and must not win.
+    @MainActor
+    func testKeychainGetReadsTheDataProtectionItemSaveUpdated() {
+        #if os(macOS)
+        let host = "keychain-read-dp.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var updated = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                updated = true
+                return errSecSuccess
+            }
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            let value = (updated && Self.isLocalDataProtectionQuery(query)) ? "new-secret" : "old-secret"
+            result?.pointee = Data(value.utf8) as CFData
+            return errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { _ in errSecSuccess }
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(updated)
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+        #endif
+    }
+
     /// The local record was removed and the new write failed. The previous
     /// password has to be put back.
     @MainActor
