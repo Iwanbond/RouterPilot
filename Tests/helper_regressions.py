@@ -2251,6 +2251,66 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('\tts=100\t', lan_row)
         self.assertNotIn('\tts=0\t', lan_row)
 
+    def test_iface_list_uses_batched_uci_show_without_fork_storm(self):
+        uci_config = {
+            'network.loopback': 'interface', 'network.loopback.proto': 'static', 'network.loopback.device': 'lo',
+            'network.lan': 'interface', 'network.lan.proto': 'static', 'network.lan.ipaddr': '192.168.1.1', 'network.lan.device': 'br-lan',
+            'network.wan': 'interface', 'network.wan.proto': 'dhcp', 'network.wan.device': 'eth0',
+            'network.guest': 'interface', 'network.guest.proto': 'static', 'network.guest.ipaddr': '192.168.2.1',
+            'network.awg0': 'interface', 'network.awg0.proto': 'amneziawg',
+            'network.wg1': 'interface', 'network.wg1.proto': 'wireguard',
+            'firewall.@zone[0].name': 'lan', 'firewall.@zone[0].network': ['lan'],
+            'firewall.@zone[1].name': 'wan', 'firewall.@zone[1].network': ['wan'],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        names = [item['name'] for item in data]
+        self.assertEqual(names, ['loopback', 'lan', 'wan', 'guest', 'awg0', 'wg1'])
+        by_name = {item['name']: item for item in data}
+        self.assertTrue(by_name['awg0']['isVPN'])
+        self.assertTrue(by_name['wg1']['isVPN'])
+        self.assertEqual(by_name['lan']['zone'], 'lan')
+        self.assertEqual(by_name['wan']['zone'], 'wan')
+
+        uci_calls = self.logged_commands('uci')
+        self.assertLessEqual(len(uci_calls), 5, f'Expected batched uci show calls, got {len(uci_calls)}: {uci_calls}')
+
+    def test_client_rates_preserves_64bit_counters_and_sums_roaming_aps(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'phy1-ap0').mkdir(parents=True, exist_ok=True)
+        sta_file = self.root / 'iw_station_dump.txt'
+        # Each AP mock emits 2,000,000,000 rx / 1,500,000,000 tx -> summed = 4,000,000,000 / 3,000,000,000 (> INT32_MAX)
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on ap)\n\trx bytes: 2000000000\n\ttx bytes: 1500000000\n")
+
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        out = self.run_helper('client-rates').stdout
+        data = json.loads(out)
+        wifi = next(r for r in data['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(wifi['rx_bytes'], 4000000000)
+        self.assertEqual(wifi['tx_bytes'], 3000000000)
+
+    def test_stats_uses_probe_wan_dev_fallback_and_large_wifi_counters(self):
+        (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('1000\n')
+        (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('2000\n')
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics' / 'rx_bytes').write_text('5000\n')
+        (self.root / 'sys-net' / 'pppoe-wan' / 'statistics' / 'tx_bytes').write_text('6000\n')
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({'network.awg0': 'interface', 'network.awg0.proto': 'amneziawg'}))
+        (self.root / 'pilot-probe').write_text('wan_dev=pppoe-wan\nwan_state=ok\n')
+        (self.root / 'ip_route.txt').write_text('default dev awg0\n')
+        (self.root / 'iw_station_dump.txt').write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 3500000000\n\ttx bytes: 4200000000\n")
+
+        out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=pppoe-wan\n', out)
+        self.assertIn('if_pppoe-wan_rx=5000\n', out)
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|3500000000|4200000000\n', out)
+
 
 
 
