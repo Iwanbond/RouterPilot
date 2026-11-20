@@ -387,6 +387,13 @@ final class SessionRegressionTests: XCTestCase {
         let auth = SSHSessionPool.execOutcome(SSHTransportError.auth)
         XCTAssertFalse(auth.retireConnection)
         XCTAssertFalse(auth.cancellation)
+        let cancel = SSHSessionPool.execOutcome(CancellationError())
+        XCTAssertFalse(
+            SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: true, othersInFlight: true),
+            "cancelling one exec must not close a lane another command is using"
+        )
+        XCTAssertTrue(SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: true, othersInFlight: false))
+        XCTAssertTrue(SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: false, othersInFlight: true))
     }
 
     func testSSHSessionPoolErrorMapping() {

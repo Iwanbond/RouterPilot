@@ -106,6 +106,9 @@ public actor SSHSessionPool {
     }
 
     private var entries: [Key: Task<Connection, Error>] = [:]
+    /// Execs currently using each pooled connection. One lane is one connection,
+    /// and a slow read can share it with Apply.
+    private var inflight: [Key: Int] = [:]
     private var pathMonitor: NWPathMonitor?
     private var lastPathSignature: String?
 
@@ -136,14 +139,23 @@ public actor SSHSessionPool {
         startPathMonitorIfNeeded()
         let key = Key(host: host, password: password, lane: lane)
         let (task, conn) = try await connectionEntry(for: key, password: password, connectTimeout: connectTimeout)
+        inflight[key, default: 0] += 1
+        func finishInflight() {
+            let left = (inflight[key] ?? 1) - 1
+            if left <= 0 { inflight[key] = nil } else { inflight[key] = left }
+        }
         do {
-            return try await conn.exec(command, stdin: stdin, timeout: timeout)
+            let result = try await conn.exec(command, stdin: stdin, timeout: timeout)
+            finishInflight()
+            return result
         } catch {
-            // Cancellation is not a lost link, but the exec channel may already
-            // be half-closed. Drop this connection so the next command opens a
-            // clean one instead of reusing it.
+            // Cancellation is not a lost link. The exec channel is already
+            // closed by Connection.exec. Close the shared connection only when
+            // this command is the last one on it, or the socket is already dead.
             let outcome = Self.execOutcome(error)
-            if outcome.retireConnection || !conn.channel.isActive {
+            let others = (inflight[key] ?? 1) > 1
+            finishInflight()
+            if Self.shouldCloseConnection(outcome: outcome, channelActive: conn.channel.isActive, othersInFlight: others) {
                 forget(key, ifStill: task)
                 try? await conn.channel.close().get()
             }
@@ -172,6 +184,13 @@ public actor SSHSessionPool {
         let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
         let retire = kind == .closed || kind == .timeout || kind == .network
         return ExecOutcome(retireConnection: retire, cancellation: false)
+    }
+
+    /// A cancelled exec must not close a connection another command is still using.
+    static func shouldCloseConnection(outcome: ExecOutcome, channelActive: Bool, othersInFlight: Bool) -> Bool {
+        if !channelActive { return true }
+        if outcome.cancellation && othersInFlight { return false }
+        return outcome.retireConnection
     }
 
     /// Closes every connection to `host` asynchronously for synchronous callers.
