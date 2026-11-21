@@ -1256,9 +1256,18 @@ final class ChartsAndOverviewTests: XCTestCase {
             TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         up.fullTunnel = true
-        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .auto), .split)
-        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .direct), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .auto), .tunnelOnly)
         XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: nil), .tunnelOnly)
+        var directLive = up
+        directLive.fullTunnel = false
+        directLive.forcedMode = "direct"
+        XCTAssertEqual(ChartSeriesMode.current(status: directLive, selectedPolicy: .auto), .noTunnel)
+        var unreadable = up
+        unreadable.fullTunnel = false
+        unreadable.forcedMode = "bad name"
+        XCTAssertNil(unreadable.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: unreadable, selectedPolicy: .full), .tunnelOnly)
+        XCTAssertEqual(ChartSeriesMode.current(status: unreadable, selectedPolicy: nil), .split)
         XCTAssertEqual(ChartSeriesMode.current(status: nil, selectedPolicy: .direct), .split)
     }
 

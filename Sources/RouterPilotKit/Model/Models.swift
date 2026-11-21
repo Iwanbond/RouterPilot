@@ -2052,10 +2052,11 @@ enum ChartSeriesMode: Equatable, Sendable {
         return .split
     }
 
-    /// Selected policy wins when the settings screen has it. Otherwise the
-    /// live status reading (full flag and force file) is the policy.
+    /// A status reading that states a policy wins over a saved settings mode.
+    /// The traffic screen refreshes status, not settings. Settings are only
+    /// the fallback when this reading does not name a policy.
     static func current(status: RouterStatus?, selectedPolicy: PathMode?) -> ChartSeriesMode {
-        resolve(tunnel: status?.tunnelCardMode, policy: selectedPolicy ?? status?.routingPolicy)
+        resolve(tunnel: status?.tunnelCardMode, policy: status?.routingPolicy ?? selectedPolicy)
     }
 }
 
