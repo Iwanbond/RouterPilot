@@ -464,9 +464,9 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
-                    titleText
-                    Spacer()
-                    trailingText
+                    titleText.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    trailingText.fixedSize(horizontal: true, vertical: false)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     titleText

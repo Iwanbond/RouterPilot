@@ -95,72 +95,402 @@ struct SpeedChart: View {
     @Environment(\.isCompactWidth) private var compact
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filterSelection = SpeedFilterSelection()
+    @State private var page: CGFloat = 0
+    @State private var drag: CGFloat = 0
+    @State private var pickerPage = 0
+    @State private var heightIndex = 0
+    @State private var pageWidth: CGFloat = 0
+    @State private var dragDecided = false
+    @State private var dragPages = false
+    @State private var dragOrigin = 0
+    @State private var settleID = 0
+    @State private var aligned = false
+    @State private var cardHeights: [SpeedFilter: CGFloat] = [:]
 
     /// Confirmed down (every tunnel stopped, or none configured). Unknown stays split.
     private var tunnelSeriesHidden: Bool {
         service.status?.tunnelCardMode.hidesTunnelSeries == true
     }
 
+    private var filters: [SpeedFilter] {
+        SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)
+    }
+
+    private var shownFilter: SpeedFilter {
+        filterSelection.shown(tunnelSeriesHidden: tunnelSeriesHidden)
+    }
+
+    private var shownIndex: Int {
+        filters.firstIndex(of: shownFilter) ?? 0
+    }
+
+    private var visualPage: CGFloat {
+        aligned ? page : CGFloat(shownIndex)
+    }
+
+    private var sizerIndex: Int {
+        let index = aligned ? heightIndex : shownIndex
+        return min(max(0, index), max(0, filters.count - 1))
+    }
+
+    private var cardRevision: SpeedCardRevision {
+        let known = service.rates.filter(\.speedKnown)
+        return SpeedCardRevision(
+            tunnelSeriesHidden: tunnelSeriesHidden,
+            compact: compact,
+            typeSize: typeSize,
+            knownCount: known.count,
+            lastTime: known.last?.time,
+            missing: service.missingInterfaceCounter
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                SpeedFilterPicker(selection: $filterSelection, tunnelSeriesHidden: tunnelSeriesHidden)
+                    .frame(maxWidth: 440)
+                Spacer(minLength: 8)
+                ChartDelayBadge()
+            }
+            cardPager
+        }
+        .onAppear { snapToShown() }
+        .onChange(of: SpeedPageAnchor(filters: filters, shown: shownFilter)) { old, new in
+            let index = new.filters.firstIndex(of: new.shown) ?? 0
+            if old.filters != new.filters {
+                snap(to: index)
+            } else if aligned, index != pickerPage {
+                settle(to: index, velocity: 0)
+            }
+        }
+    }
+
+    /// Page position while a slide is in flight. `page` stays put until the spring ends.
+    private var visualIndex: CGFloat {
+        let travel = max(pageWidth + UsageCardSlide.gap, 1)
+        let visual = visualPage - drag / travel
+        let last = CGFloat(max(0, filters.count - 1))
+        return min(max(0, visual), last)
+    }
+
+    /// Height follows the slide, so the taller «Все» card opens with the same spring.
+    private var interpolatedHeight: CGFloat? {
+        guard !filters.isEmpty else { return nil }
+        let index = visualIndex
+        let lower = Int(index.rounded(.down))
+        let upper = min(filters.count - 1, lower + 1)
+        guard let start = cardHeights[filters[lower]] else { return nil }
+        let end = cardHeights[filters[upper]] ?? start
+        let fraction = index - CGFloat(lower)
+        return start + (end - start) * fraction
+    }
+
+    private var cardPager: some View {
+        SpeedFilterCard(filter: filters[sizerIndex], revision: cardRevision)
+            .equatable()
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .frame(height: interpolatedHeight, alignment: .top)
+            .overlay(alignment: .topLeading) {
+                GeometryReader { geo in
+                    let width = geo.size.width
+                    let travel = width + UsageCardSlide.gap
+                    HStack(alignment: .top, spacing: UsageCardSlide.gap) {
+                        ForEach(Array(filters.enumerated()), id: \.element) { _, filter in
+                            SpeedFilterCard(filter: filter, revision: cardRevision)
+                                .equatable()
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: width, alignment: .topLeading)
+                                .geometryGroup()
+                                .background(alignment: .leading) {
+                                    UsageCardSlide.band
+                                        .frame(width: UsageCardSlide.gap)
+                                        .frame(maxHeight: .infinity)
+                                        .offset(x: -UsageCardSlide.gap)
+                                }
+                                .background(alignment: .trailing) {
+                                    UsageCardSlide.band
+                                        .frame(width: UsageCardSlide.gap)
+                                        .frame(maxHeight: .infinity)
+                                        .offset(x: UsageCardSlide.gap)
+                                }
+                        }
+                    }
+                    .offset(x: -visualPage * travel + drag)
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .background { cardHeightProbe }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+            .simultaneousGesture(cardSwipe)
+    }
+
+    /// Ideal heights, outside the clipped page, so a short page does not report the tall card as short.
+    private var cardHeightProbe: some View {
+        VStack(spacing: 0) {
+            ForEach(filters, id: \.self) { filter in
+                SpeedFilterCard(filter: filter, revision: cardRevision)
+                    .equatable()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        guard abs((cardHeights[filter] ?? 0) - height) > 0.5 else { return }
+                        cardHeights[filter] = height
+                    }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private var cardSwipe: some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .local)
+            .onChanged { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !dragDecided {
+                    guard hypot(dx, dy) > 8 else { return }
+                    dragDecided = true
+                    settleID += 1
+                    rebaseToRest()
+                    dragOrigin = min(max(0, filters.count - 1), Int(visualPage.rounded()))
+                    dragPages = abs(dx) > abs(dy)
+                }
+                guard dragPages else { return }
+                var quiet = Transaction()
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { drag = resisted(dx) }
+            }
+            .onEnded { value in
+                let paging = dragPages
+                let origin = dragOrigin
+                dragDecided = false
+                dragPages = false
+                guard paging else {
+                    if drag != 0 { settle(to: origin, velocity: value.velocity.width) }
+                    return
+                }
+                let width = max(pageWidth, 1)
+                var next = origin
+                let dx = value.translation.width
+                let predicted = value.predictedEndTranslation.width
+                if dx < -width * 0.22 || predicted < -width * 0.5 {
+                    next = min(filters.count - 1, origin + 1)
+                } else if dx > width * 0.22 || predicted > width * 0.5 {
+                    next = max(0, origin - 1)
+                }
+                settle(to: next, velocity: value.velocity.width)
+            }
+    }
+
+    private func snapToShown() {
+        snap(to: shownIndex)
+    }
+
+    private func snap(to index: Int) {
+        let index = min(max(0, index), max(0, filters.count - 1))
+        settleID += 1
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            page = CGFloat(index)
+            drag = 0
+            pickerPage = index
+            heightIndex = index
+            aligned = true
+        }
+    }
+
+    private func rebaseToRest() {
+        let travel = max(pageWidth + UsageCardSlide.gap, 1)
+        let visual = visualPage - drag / travel
+        guard drag != 0 || visual != page else { return }
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) {
+            page = visual
+            drag = 0
+            aligned = true
+        }
+    }
+
+    private func settle(to next: Int, velocity: CGFloat) {
+        let last = max(0, filters.count - 1)
+        let next = min(last, max(0, next))
+        let travel = max(pageWidth + UsageCardSlide.gap, 1)
+        let target = (visualPage - CGFloat(next)) * travel
+        pickerPage = next
+        if filters.indices.contains(next) {
+            let choice = filters[next]
+            if filterSelection.shown(tunnelSeriesHidden: tunnelSeriesHidden) != choice {
+                filterSelection = filterSelection.userPicked(choice)
+            }
+        }
+        settleID += 1
+        let token = settleID
+        let delta = target - drag
+        let initial: Double
+        if abs(delta) > 1 {
+            initial = min(6, max(0, Double(velocity / delta)))
+        } else {
+            initial = 0
+        }
+        aligned = true
+        withAnimation(.interpolatingSpring(duration: 0.38, bounce: 0, initialVelocity: initial)) {
+            drag = target
+        } completion: {
+            guard token == settleID else { return }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) {
+                page = CGFloat(next)
+                drag = 0
+                heightIndex = next
+            }
+        }
+    }
+
+    private func resisted(_ dx: CGFloat) -> CGFloat {
+        let origin = dragOrigin
+        let last = max(0, filters.count - 1)
+        let travel = pageWidth + UsageCardSlide.gap
+        if origin == 0 && dx > 0 { return rubber(dx) }
+        if origin == last && dx < 0 { return rubber(dx) }
+        guard travel > 0 else { return dx }
+        return min(max(dx, -travel), travel)
+    }
+
+    private func rubber(_ dx: CGFloat) -> CGFloat {
+        let limit: CGFloat = 72
+        let sign: CGFloat = dx < 0 ? -1 : 1
+        let mag = abs(dx)
+        return sign * (1 - 1 / (mag / limit + 1)) * limit
+    }
+}
+
+private struct SpeedPageAnchor: Equatable {
+    var filters: [SpeedFilter]
+    var shown: SpeedFilter
+}
+
+private struct SpeedCardRevision: Equatable {
+    var tunnelSeriesHidden: Bool
+    var compact: Bool
+    var typeSize: DynamicTypeSize
+    var knownCount: Int
+    var lastTime: Date?
+    var missing: String?
+}
+
+/// One speed filter. The plot frame stays up while the first samples arrive,
+/// so the traffic list does not jump when the lines appear.
+private struct SpeedFilterCard: View, Equatable {
+    let filter: SpeedFilter
+    let revision: SpeedCardRevision
+
+    static func == (lhs: SpeedFilterCard, rhs: SpeedFilterCard) -> Bool {
+        lhs.filter == rhs.filter && lhs.revision == rhs.revision
+    }
+
+    @Environment(RouterService.self) private var service
+
+    private var plotHeight: CGFloat { revision.compact ? 70 : 80 }
+
     var body: some View {
         let known = service.rates.filter(\.speedKnown)
         let lastKnown = service.isStatsDelayed() ? nil : known.last
-        let shown = filterSelection.shown(tunnelSeriesHidden: tunnelSeriesHidden)
-        Card(title: "Скорость", trailing: "сейчас: \(shown.nowText(lastKnown, tunnelSeriesHidden: tunnelSeriesHidden))") {
-            HStack(spacing: 8) {
-                SpeedFilterPicker(selection: $filterSelection, tunnelSeriesHidden: tunnelSeriesHidden)
-                Spacer(minLength: 4)
-                ChartDelayBadge()
-            }
-            if let missing = service.missingInterfaceCounter {
-                Text("нет счётчика интерфейса \(missing)")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80)
-            } else if known.count < 2 {
-                waiting
+        let ready = revision.missing == nil && known.count >= 2
+        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown, tunnelSeriesHidden: revision.tunnelSeriesHidden))") {
+            if ready {
+                chartBody(known: known, lastKnown: lastKnown)
             } else {
-                let segmentCounts = Dictionary(known.map { ($0.segment, 1) }, uniquingKeysWith: +)
-                VStack(spacing: 8) {
-                    switch shown {
-                    case .vpn:
-                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: false, foldTunnelIntoDirect: false)
-                    case .direct:
-                        downloadRow("Приём (оценка)", known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true, foldTunnelIntoDirect: tunnelSeriesHidden)
-                    case .upload:
-                        uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
-                    case .all:
-                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: !tunnelSeriesHidden, showDirect: true, foldTunnelIntoDirect: tunnelSeriesHidden)
-                        uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
-                    }
-                }
-                let vpn = legend("Туннель", .green, lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
-                let directRate = lastKnown.map { $0.displayedDirectDown(tunnelSeriesHidden: tunnelSeriesHidden) }
-                let direct = legend((tunnelSeriesHidden ? TunnelCardMode.hidden : .visible).directSpeedTitle, .orange, directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
-                let upload = legend("Отдача", .blue, lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
-                let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
-                    .font(.caption).foregroundStyle(.secondary)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 16) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
-                        Spacer()
-                        if !tunnelSeriesHidden {
-                            note
+                VStack(alignment: .leading, spacing: 8) {
+                    speedSkeleton
+                        .overlay {
+                            if let missing = revision.missing {
+                                Text("нет счётчика интерфейса \(missing)")
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity)
+                            }
                         }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
-                        if !tunnelSeriesHidden {
-                            note
-                        }
-                    }
+                    legendBlock(lastKnown: nil, placeholder: true)
                 }
-                .animation(.easeInOut(duration: 0.25), value: lastKnown?.id)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Собираю первые замеры…")
+            }
+        }
+    }
+
+    private func chartBody(known: [RatePoint], lastKnown: RatePoint?) -> some View {
+        let segmentCounts = Dictionary(known.map { ($0.segment, 1) }, uniquingKeysWith: +)
+        let hidden = revision.tunnelSeriesHidden
+        return VStack(alignment: .leading, spacing: 8) {
+            switch filter {
+            case .vpn:
+                downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: false, foldTunnelIntoDirect: false)
+            case .direct:
+                downloadRow("Приём (оценка)", known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true, foldTunnelIntoDirect: hidden)
+            case .upload:
+                uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
+            case .all:
+                downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: !hidden, showDirect: true, foldTunnelIntoDirect: hidden)
+                uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
+            }
+            legendBlock(lastKnown: lastKnown)
+        }
+    }
+
+    /// Same stack as the live rows: a caption and a plot of fixed height.
+    private var speedSkeleton: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch filter {
+            case .vpn:
+                skeletonPlot("Приём", phase: 0.4)
+            case .direct:
+                skeletonPlot("Приём (оценка)", phase: 1.1)
+            case .upload:
+                skeletonPlot("Отдача", phase: 2.0)
+            case .all:
+                skeletonPlot("Приём", phase: 0.4)
+                skeletonPlot("Отдача", phase: 2.2)
+            }
+        }
+    }
+
+    private func skeletonPlot(_ title: String, phase: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            ChartSkeleton(height: plotHeight, phase: phase)
+        }
+    }
+
+    private func legendBlock(lastKnown: RatePoint?, placeholder: Bool = false) -> some View {
+        let hidden = revision.tunnelSeriesHidden
+        let vpn = legend("Туннель", .green, placeholder ? nil : lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
+        let directRate = lastKnown.map { $0.displayedDirectDown(tunnelSeriesHidden: hidden) }
+        let direct = legend((hidden ? TunnelCardMode.hidden : .visible).directSpeedTitle, .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
+        let upload = legend("Отдача", .blue, placeholder ? nil : lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
+        let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
+            .font(.caption).foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                legendItems(vpn: vpn, direct: direct, upload: upload, tunnelSeriesHidden: hidden)
+                if !hidden { note.lineLimit(1).fixedSize(horizontal: true, vertical: false) }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                legendItems(vpn: vpn, direct: direct, upload: upload, tunnelSeriesHidden: hidden)
+                if !hidden { note }
             }
         }
     }
 
     @ViewBuilder
-    private func legendItems(vpn: some View, direct: some View, upload: some View, shown: SpeedFilter, tunnelSeriesHidden: Bool) -> some View {
-        switch shown {
+    private func legendItems(vpn: some View, direct: some View, upload: some View, tunnelSeriesHidden: Bool) -> some View {
+        switch filter {
         case .vpn:
             vpn
         case .direct:
@@ -233,17 +563,10 @@ struct SpeedChart: View {
                 }
             }
             .chartYScale(domain: 0...yMax)
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(Format.mbit(d)).font(.caption2) }
-                    }
-                }
-            }
+            .chartYAxis { speedYAxis(max: yMax) }
             .chartXAxis { ChartTimeAxisConfig.axisMarks(for: known) }
             .chartPlotStyle { $0.background(.clear) }
-            .frame(height: compact ? 70 : 80)
+            .frame(height: plotHeight)
         }
     }
 
@@ -272,43 +595,139 @@ struct SpeedChart: View {
                 }
             }
             .chartYScale(domain: 0...yMax)
-            .chartYAxis {
-                AxisMarks(position: .leading) { v in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) { Text(Format.mbit(d)).font(.caption2) }
-                    }
-                }
-            }
+            .chartYAxis { speedYAxis(max: yMax) }
             .chartXAxis { ChartTimeAxisConfig.axisMarks(for: known) }
             .chartPlotStyle { $0.background(.clear) }
-            .frame(height: compact ? 70 : 80)
+            .frame(height: plotHeight)
         }
     }
 
-    private var waiting: some View {
-        HStack {
-            ProgressView().controlSize(.small)
-            Text("Собираю первые замеры…").foregroundStyle(.secondary)
+    /// Two ticks only. A short plot cannot hold a full automatic scale without
+    /// the unit text landing on the next number.
+    @AxisContentBuilder
+    private func speedYAxis(max yMax: Double) -> some AxisContent {
+        AxisMarks(position: .leading, values: [0, yMax]) { v in
+            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+            AxisValueLabel(horizontalSpacing: 4) {
+                if let d = v.as(Double.self) {
+                    Text(Format.mbit(d)).font(.caption2).lineLimit(1)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 80)
     }
 
-    private func legend(_ t: String, _ c: Color, _ v: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+    private func legend(_ t: String, _ c: Color, _ v: String?) -> some View {
+        let compact = revision.compact
+        let name = Text(t)
+            .font(compact ? .subheadline.weight(.medium) : .callout)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle().fill(c).frame(width: 8, height: 8)
-            // Very large text puts the numbers under the name.
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                : AnyLayout(HStackLayout(spacing: 6))
-            layout {
-                Text(t).font(compact ? .subheadline.weight(.medium) : .callout)
-                Text(v).font((compact ? Font.subheadline : .callout).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    name
+                    legendValue(v, compact: compact)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    name
+                    legendValue(v, compact: compact)
+                }
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func legendValue(_ v: String?, compact: Bool) -> some View {
+        if let v {
+            Text(v)
+                .font((compact ? Font.subheadline : .callout).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .contentTransition(.numericText())
+        } else {
+            SkeletonLine(width: 52)
+        }
+    }
+}
+
+/// Pulsing line and grid that stand in for a chart. The frame stays fixed
+/// so the traffic list does not jump when the real plot arrives.
+private struct ChartSkeleton: View {
+    var height: CGFloat
+    var phase: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            ChartSkeletonGrid()
+            ChartSkeletonWave(phase: phase)
+                .stroke(
+                    Color.primary.opacity(0.22),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .modifier(SkeletonPulse())
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ChartSkeletonGrid: View {
+    var body: some View {
+        Canvas { context, size in
+            for step in 1...3 {
+                let y = size.height * CGFloat(step) / 4
+                var line = Path()
+                line.move(to: CGPoint(x: 0, y: y))
+                line.addLine(to: CGPoint(x: size.width, y: y))
+                context.stroke(line, with: .color(Color.primary.opacity(0.08)), lineWidth: 1)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ChartSkeletonWave: Shape {
+    var phase: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let steps = 28
+        for index in 0...steps {
+            let t = CGFloat(index) / CGFloat(steps)
+            let x = rect.minX + t * rect.width
+            let wave = sin(t * .pi * 2 + phase) * 0.16 + sin(t * .pi * 5 + phase * 0.6) * 0.06
+            let y = min(rect.maxY - 3, max(rect.minY + 3, rect.midY - wave * rect.height))
+            let point = CGPoint(x: x, y: y)
+            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
+    }
+}
+
+/// A short rounded bar that stands in for a number.
+private struct SkeletonLine: View {
+    var width: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(Color.primary.opacity(0.12))
+            .frame(width: width, height: 12)
+            .modifier(SkeletonPulse())
+    }
+}
+
+/// Opacity pulse. The frame stays put while the fill breathes.
+private struct SkeletonPulse: ViewModifier {
+    func body(content: Content) -> some View {
+        content.phaseAnimator([false, true]) { view, dim in
+            view.opacity(dim ? 0.4 : 1)
+        } animation: { _ in
+            .easeInOut(duration: 0.9)
+        }
     }
 }
 
@@ -356,18 +775,41 @@ struct LoadChart: View {
 
     var body: some View {
         let last = service.rates.last
+        let ready = service.rates.count >= 2
         Card(title: "Нагрузка", trailing: last.map { String(format: "CPU %.0f%%  ·  память %.0f%%", $0.cpuPercent, $0.memUsedPercent) }) {
-            if service.rates.count < 2 {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Собираю первые замеры…").foregroundStyle(.secondary)
+            ZStack {
+                if ready {
+                    loadPlot
+                } else {
+                    ChartSkeleton(height: 140, phase: 0.8)
+                        .accessibilityLabel("Собираю первые замеры…")
                 }
-                .frame(maxWidth: .infinity, minHeight: 80)
-            } else {
-                let rates = service.rates
-                let loadSeries = contiguousLoadPoints(rates)
-                let segmentCounts = Dictionary(loadSeries.map { ($0.gapSegment, 1) }, uniquingKeysWith: +)
-                Chart {
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 140)
+            let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready)
+            let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready)
+            let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—", placeholder: !ready)
+            let clients = stat("В сети", service.onlineCountText, placeholder: !ready)
+            HStack(alignment: .bottom, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 18) { load; temp; conns; clients; Spacer(minLength: 0) }
+                    Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
+                        GridRow { load; temp }
+                        GridRow { conns; clients }
+                    }
+                }
+                ChartDelayBadge()
+            }
+            .animation(.easeInOut(duration: 0.25), value: last?.id)
+        }
+    }
+
+    private var loadPlot: some View {
+        let rates = service.rates
+        let loadSeries = contiguousLoadPoints(rates)
+        let segmentCounts = Dictionary(loadSeries.map { ($0.gapSegment, 1) }, uniquingKeysWith: +)
+        return Chart {
                     ForEach(loadSeries, id: \.point.id) { entry in
                         let p = entry.point
                         let seg = entry.gapSegment
@@ -404,23 +846,6 @@ struct LoadChart: View {
                 .chartLegend(position: .top, alignment: .leading)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 140)
-                let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—")
-                let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—")
-                let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—")
-                let clients = stat("В сети", service.onlineCountText)
-                HStack(alignment: .bottom, spacing: 8) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 18) { load; temp; conns; clients; Spacer(minLength: 0) }
-                        Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 8) {
-                            GridRow { load; temp }
-                            GridRow { conns; clients }
-                        }
-                    }
-                    ChartDelayBadge()
-                }
-                .animation(.easeInOut(duration: 0.25), value: last?.id)
-            }
-        }
     }
 
     /// Groups CPU/memory samples solely by time gaps (>15 s), ignoring WAN counter resets.
@@ -439,10 +864,17 @@ struct LoadChart: View {
         return result
     }
 
-    private func stat(_ k: String, _ v: String) -> some View {
+    private func stat(_ k: String, _ v: String, placeholder: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(k).font(.caption).foregroundStyle(.secondary)
-            Text(v).font(.callout.monospacedDigit()).contentTransition(.numericText())
+            if placeholder {
+                Text("—")
+                    .font(.callout.monospacedDigit())
+                    .hidden()
+                    .overlay(alignment: .leading) { SkeletonLine(width: 48) }
+            } else {
+                Text(v).font(.callout.monospacedDigit()).contentTransition(.numericText())
+            }
         }
     }
 }
@@ -760,16 +1192,14 @@ private struct UsagePeriodCard: View, Equatable {
                     }
                 if rows.isEmpty {
                     Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 60)
+                        .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
                     usageBars(rows, items: items, pick: pick, index: index, scrolls: scrolls)
                 }
             } else {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Загружаю статистику…").foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 60)
+                placeholderTotals
+                ChartSkeleton(height: 180, phase: 1.4)
+                    .accessibilityLabel("Загружаю статистику…")
             }
         }
     }
@@ -954,6 +1384,38 @@ private struct UsagePeriodCard: View, Equatable {
             direct: shown.directBytes,
             sum: shown.totalBytes
         )
+    }
+
+    private var placeholderTotals: some View {
+        HStack(alignment: .top, spacing: 12) {
+            if !revision.tunnelSeriesHidden {
+                skeletonColumn("Через туннель", .green)
+            }
+            skeletonColumn((revision.tunnelSeriesHidden ? TunnelCardMode.hidden : .visible).directUsageTitle, .orange)
+            skeletonColumn("Всего", .secondary)
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// Title stays, because it is not data. The two number lines match the loaded column.
+    private func skeletonColumn(_ title: String, _ color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(title)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            Text("—")
+                .font(.callout)
+                .hidden()
+                .overlay(alignment: .leading) { SkeletonLine(width: 72) }
+            Text("—")
+                .font(.callout)
+                .hidden()
+                .overlay(alignment: .leading) { SkeletonLine(width: 56) }
+        }
     }
 
     private func totals(_ u: UsageReport, pick: DayPick? = nil) -> some View {
