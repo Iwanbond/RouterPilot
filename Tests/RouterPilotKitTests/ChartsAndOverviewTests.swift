@@ -1229,4 +1229,121 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(Format.mbit(0.9999), "1.00 Мбит/с")
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
     }
+
+    func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
+        func tunnel(_ id: String, present: Bool, age: Int? = nil, probeOK: Bool = false, answered: Bool = false) -> TunnelStatus {
+            TunnelStatus(
+                id: id, role: id, present: present, endpoint: "", address: "",
+                handshakeAge: age, probeOK: probeOK, probeAnswered: answered,
+                pingMs: nil, rx: "", tx: ""
+            )
+        }
+
+        var oneOfTwo = RouterStatus()
+        oneOfTwo.tunnels = [
+            tunnel("awg0", present: true, age: 400, probeOK: false, answered: true),
+            tunnel("awg1", present: false),
+        ]
+        XCTAssertFalse(oneOfTwo.tunnels[0].alive)
+        XCTAssertEqual(oneOfTwo.tunnelCardMode, .visible)
+        XCTAssertFalse(oneOfTwo.tunnelCardMode.hidesTunnelSeries)
+
+        var bothDown = RouterStatus()
+        bothDown.tunnels = [tunnel("awg0", present: false), tunnel("awg1", present: false)]
+        XCTAssertEqual(bothDown.tunnelCardMode, .hidden)
+        XCTAssertTrue(bothDown.tunnelCardMode.hidesTunnelSeries)
+
+        var missing = RouterStatus()
+        missing.tunnelsMissing = true
+        XCTAssertEqual(missing.tunnelCardMode, .hidden)
+        XCTAssertTrue(missing.tunnelCardMode.hidesTunnelSeries)
+
+        let unknown = RouterStatus()
+        XCTAssertEqual(unknown.tunnelCardMode, .unknown)
+        XCTAssertFalse(unknown.tunnelCardMode.hidesTunnelSeries)
+    }
+
+    func testStoredTunnelFilterDrawsAsAllWhileSeriesIsHiddenAndComesBack() {
+        let stored = SpeedFilter.vpn
+        XCTAssertEqual(stored.displayed(tunnelSeriesHidden: true), .all)
+        XCTAssertEqual(stored, .vpn, "Hiding the series must not overwrite the stored filter")
+        XCTAssertEqual(stored.displayed(tunnelSeriesHidden: false), .vpn)
+
+        XCTAssertEqual(SpeedFilter.direct.displayed(tunnelSeriesHidden: true), .direct)
+        XCTAssertEqual(SpeedFilter.all.displayed(tunnelSeriesHidden: true), .all)
+        XCTAssertEqual(
+            SpeedFilter.pickerCases(tunnelSeriesHidden: true),
+            [.direct, .upload, .all]
+        )
+        XCTAssertEqual(SpeedFilter.pickerCases(tunnelSeriesHidden: false), SpeedFilter.allCases)
+    }
+
+    func testHiddenTunnelFoldsRatesAndUsageWithoutDeletingStoredData() {
+        let point = RatePoint(
+            time: Date(), segment: 0, speedKnown: true,
+            vpnDown: 20, vpnUp: 5, directDown: 30, directUp: 10,
+            cpuPercent: 1, memUsedPercent: 1, load1: 0, tempC: nil, conns: 1
+        )
+        XCTAssertEqual(point.displayedDirectDown(tunnelSeriesHidden: true), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(tunnelSeriesHidden: false), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.vpnDown, 20, accuracy: 0.0001)
+        XCTAssertEqual(point.directDown, 30, accuracy: 0.0001)
+        XCTAssertEqual(point.wanDown, 50, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, tunnelSeriesHidden: true), "↓ \(Format.mbit(50))")
+        XCTAssertEqual(SpeedFilter.direct.nowText(point), "↓ \(Format.mbit(30))")
+        XCTAssertEqual(SpeedFilter.all.nowText(point, tunnelSeriesHidden: true), SpeedFilter.all.nowText(point))
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 1))!
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 3, day: 2))!
+        var report = UsageReport()
+        report.daily["wan"] = [
+            UsagePeriod(date: day1, rx: 1000, tx: 100),
+            UsagePeriod(date: day2, rx: 50, tx: 50),
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: day1, rx: 400, tx: 40),
+            UsagePeriod(date: day1, rx: 9_999, tx: 9_999),
+        ]
+        report.daily["wg1"] = [UsagePeriod(date: day1, rx: 100, tx: 10)]
+        let storedAwg = report.daily["awg0"]?.map { ($0.rx, $0.tx) }
+
+        let original = report.series(provider: "wan", byMonth: false, limit: 7)
+        let folded = original.map { $0.displayed(tunnelSeriesHidden: true) }
+        XCTAssertEqual(original.map(\.vpnBytes), [550, 0])
+        XCTAssertEqual(original.map(\.directBytes), [550, 0])
+        XCTAssertEqual(folded.map(\.vpnBytes), [0, 0])
+        XCTAssertEqual(folded.map(\.directBytes), [1100, 0])
+        XCTAssertEqual(folded.map(\.totalBytes), original.map(\.totalBytes))
+        let split = original[0].barColumns(tunnelSeriesHidden: false)
+        let foldedBars = original[0].barColumns(tunnelSeriesHidden: true)
+        let splitKinds: [UsageReport.UsageBarColumn.Kind] = split.map(\.kind)
+        let foldedKinds: [UsageReport.UsageBarColumn.Kind] = foldedBars.map(\.kind)
+        XCTAssertEqual(splitKinds, [.tunnel, .direct])
+        XCTAssertEqual(split.map(\.bytes), [550, 550])
+        XCTAssertEqual(foldedKinds, [.direct])
+        XCTAssertEqual(foldedBars.map(\.bytes), [1100])
+        XCTAssertEqual(original[1].barColumns(tunnelSeriesHidden: true).map(\.bytes), [0])
+
+        let window = report.window(provider: "wan", byMonth: false, limit: 7)
+        let foldedWindow = window.displayed(tunnelSeriesHidden: true)
+        XCTAssertEqual(window.vpnRx, 500)
+        XCTAssertEqual(window.vpnTx, 50)
+        XCTAssertEqual(foldedWindow.vpnRx, 0)
+        XCTAssertEqual(foldedWindow.vpnTx, 0)
+        XCTAssertEqual(foldedWindow.directRx, window.directRx + window.vpnRx)
+        XCTAssertEqual(foldedWindow.directTx, window.directTx + window.vpnTx)
+        XCTAssertEqual(foldedWindow.wanRx, window.wanRx)
+        XCTAssertEqual(foldedWindow.wanTx, window.wanTx)
+        let figures = UsageSummaryFigures.period(foldedWindow)
+        XCTAssertEqual(figures.total.rx, .some(window.wanRx))
+        XCTAssertEqual(figures.total.tx, .some(window.wanTx))
+        XCTAssertEqual(figures.direct.rx, .some(window.directRx + window.vpnRx))
+        XCTAssertEqual(figures.tunnel.rx, .some(0))
+        XCTAssertEqual(window.displayed(tunnelSeriesHidden: false).vpnRx, window.vpnRx)
+
+        XCTAssertEqual(report.series(provider: "wan", byMonth: false, limit: 7), original)
+        XCTAssertEqual(report.daily["awg0"]?.map { ($0.rx, $0.tx) }, storedAwg)
+    }
 }
