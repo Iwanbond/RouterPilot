@@ -1541,6 +1541,12 @@ struct RatePoint: Identifiable {
 
     var wanUp: Double { measuredWanUp ?? (vpnUp + directUp) }
     var wanDown: Double { measuredWanDown ?? (vpnDown + directDown) }
+
+    /// Direct download drawn on the speed chart. A hidden tunnel series is added
+    /// here; the stored point is left unchanged.
+    func displayedDirectDown(tunnelSeriesHidden: Bool) -> Double {
+        tunnelSeriesHidden ? directDown + vpnDown : directDown
+    }
 }
 
 /// Per-interface traffic for a calendar period, from vnstat on the router.
@@ -1608,6 +1614,39 @@ struct UsageReport {
         let directBytes: Int
         let totalBytes: Int
         var id: Date { date }
+
+        /// Draw-time split. Hidden tunnel bytes move into direct; `totalBytes` stays.
+        func displayed(tunnelSeriesHidden: Bool) -> SeriesItem {
+            guard tunnelSeriesHidden else { return self }
+            return SeriesItem(
+                date: date,
+                vpnBytes: 0,
+                directBytes: directBytes + vpnBytes,
+                totalBytes: totalBytes
+            )
+        }
+
+        /// Bar columns for one period. A hidden tunnel has no column of its own.
+        func barColumns(tunnelSeriesHidden: Bool) -> [UsageReport.UsageBarColumn] {
+            let shown = displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+            if tunnelSeriesHidden {
+                return [UsageReport.UsageBarColumn(kind: .direct, bytes: shown.directBytes)]
+            }
+            return [
+                UsageReport.UsageBarColumn(kind: .tunnel, bytes: shown.vpnBytes),
+                UsageReport.UsageBarColumn(kind: .direct, bytes: shown.directBytes),
+            ]
+        }
+    }
+
+    /// One stacked usage bar. The raw values are the existing chart labels.
+    struct UsageBarColumn: Equatable, Sendable {
+        enum Kind: String, Equatable, Sendable {
+            case tunnel = "Туннель"
+            case direct = "Напрямую"
+        }
+        var kind: Kind
+        var bytes: Int
     }
 
     /// First row per tunnel per day, summed across tunnels. Later duplicate rows
@@ -1666,6 +1705,17 @@ struct UsageWindow {
     var directTx = 0
     var wanRx = 0
     var wanTx = 0
+
+    /// Draw-time totals. Hidden tunnel bytes are added to direct; WAN totals stay.
+    func displayed(tunnelSeriesHidden: Bool) -> UsageWindow {
+        guard tunnelSeriesHidden else { return self }
+        var copy = self
+        copy.directRx += copy.vpnRx
+        copy.directTx += copy.vpnTx
+        copy.vpnRx = 0
+        copy.vpnTx = 0
+        return copy
+    }
 }
 
 /// The period the usage filter is showing. Totals and the chart window both
@@ -1939,6 +1989,9 @@ public enum TunnelCardMode: Equatable, Sendable {
     case hidden
     case unknown
     case visible
+
+    /// Charts keep the tunnel split until every tunnel is confirmed down.
+    var hidesTunnelSeries: Bool { self == .hidden }
 }
 
 public enum CommandExecutionStage: Equatable, Sendable {

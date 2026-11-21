@@ -33,23 +33,44 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    func nowText(_ p: RatePoint?) -> String {
+    func nowText(_ p: RatePoint?, tunnelSeriesHidden: Bool = false) -> String {
         guard let p else { return "—" }
         switch self {
         case .vpn: return "↓ \(Format.mbit(p.vpnDown))"
-        case .direct: return "↓ \(Format.mbit(p.directDown))"
+        case .direct: return "↓ \(Format.mbit(p.displayedDirectDown(tunnelSeriesHidden: tunnelSeriesHidden)))"
         case .upload: return "↑ \(Format.mbit(p.wanUp))"
         case .all: return "↓ \(Format.mbit(p.wanDown))  ↑ \(Format.mbit(p.wanUp))"
         }
+    }
+
+    /// Picker segments. «Туннель» is omitted while that series is hidden.
+    static func pickerCases(tunnelSeriesHidden: Bool) -> [SpeedFilter] {
+        tunnelSeriesHidden ? allCases.filter { $0 != .vpn } : allCases
+    }
+
+    /// Selection the chart draws. A stored `.vpn` choice reads as `.all` while
+    /// the series is hidden and is still `.vpn` when the series returns.
+    func displayed(tunnelSeriesHidden: Bool) -> SpeedFilter {
+        tunnelSeriesHidden && self == .vpn ? .all : self
     }
 }
 
 struct SpeedFilterPicker: View {
     @Binding var filter: SpeedFilter
+    var tunnelSeriesHidden = false
 
     var body: some View {
-        Picker("Поток", selection: $filter) {
-            ForEach(SpeedFilter.allCases) { f in
+        let shown = filter.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+        Picker("Поток", selection: Binding(
+            get: { shown },
+            set: { newValue in
+                // The picker reports the stand-in «Все» while «Туннель» is stored.
+                // Ignore that write so the stored choice comes back with the series.
+                if tunnelSeriesHidden && filter == .vpn && newValue == .all { return }
+                filter = newValue
+            }
+        )) {
+            ForEach(SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)) { f in
                 Text(f.title).tag(f)
             }
         }

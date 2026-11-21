@@ -96,12 +96,18 @@ struct SpeedChart: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var filter: SpeedFilter = .all
 
+    /// Confirmed down (every tunnel stopped, or none configured). Unknown stays split.
+    private var tunnelSeriesHidden: Bool {
+        service.status?.tunnelCardMode.hidesTunnelSeries == true
+    }
+
     var body: some View {
         let known = service.rates.filter(\.speedKnown)
         let lastKnown = service.isStatsDelayed() ? nil : known.last
-        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown))") {
+        let shown = filter.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+        Card(title: "Скорость", trailing: "сейчас: \(shown.nowText(lastKnown, tunnelSeriesHidden: tunnelSeriesHidden))") {
             HStack(spacing: 8) {
-                SpeedFilterPicker(filter: $filter)
+                SpeedFilterPicker(filter: $filter, tunnelSeriesHidden: tunnelSeriesHidden)
                 Spacer(minLength: 4)
                 ChartDelayBadge()
             }
@@ -114,30 +120,31 @@ struct SpeedChart: View {
             } else {
                 let segmentCounts = Dictionary(known.map { ($0.segment, 1) }, uniquingKeysWith: +)
                 VStack(spacing: 8) {
-                    switch filter {
+                    switch shown {
                     case .vpn:
-                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: false)
+                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: false, foldTunnelIntoDirect: false)
                     case .direct:
-                        downloadRow("Приём (оценка)", known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true)
+                        downloadRow("Приём (оценка)", known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true, foldTunnelIntoDirect: tunnelSeriesHidden)
                     case .upload:
                         uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
                     case .all:
-                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: true)
+                        downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: !tunnelSeriesHidden, showDirect: true, foldTunnelIntoDirect: tunnelSeriesHidden)
                         uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
                     }
                 }
                 let vpn = legend("Туннель", .green, lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
-                let direct = legend("Напрямую", .orange, lastKnown.map { "↓ \(Format.mbit($0.directDown))" } ?? "—")
+                let directRate = lastKnown.map { $0.displayedDirectDown(tunnelSeriesHidden: tunnelSeriesHidden) }
+                let direct = legend("Напрямую", .orange, directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
                 let upload = legend("Отдача", .blue, lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
                 let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
                     .font(.caption).foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload)
+                        legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
                         Spacer(); note
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        legendItems(vpn: vpn, direct: direct, upload: upload)
+                        legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
                         note
                     }
                 }
@@ -147,8 +154,8 @@ struct SpeedChart: View {
     }
 
     @ViewBuilder
-    private func legendItems(vpn: some View, direct: some View, upload: some View) -> some View {
-        switch filter {
+    private func legendItems(vpn: some View, direct: some View, upload: some View, shown: SpeedFilter, tunnelSeriesHidden: Bool) -> some View {
+        switch shown {
         case .vpn:
             vpn
         case .direct:
@@ -156,20 +163,26 @@ struct SpeedChart: View {
         case .upload:
             upload
         case .all:
-            vpn
-            direct
-            upload
+            if tunnelSeriesHidden {
+                direct
+                upload
+            } else {
+                vpn
+                direct
+                upload
+            }
         }
     }
 
-    private func downloadRow(_ title: String, known: [RatePoint], segmentCounts: [Int: Int], showTunnel: Bool, showDirect: Bool) -> some View {
+    private func downloadRow(_ title: String, known: [RatePoint], segmentCounts: [Int: Int], showTunnel: Bool, showDirect: Bool, foldTunnelIntoDirect: Bool) -> some View {
         let peak = known.reduce(0.0) { acc, p in
             var v = acc
             if showTunnel {
                 v = max(v, p.vpnDown < 0.0005 ? 0 : p.vpnDown)
             }
             if showDirect {
-                v = max(v, p.directDown < 0.0005 ? 0 : p.directDown)
+                let direct = p.displayedDirectDown(tunnelSeriesHidden: foldTunnelIntoDirect)
+                v = max(v, direct < 0.0005 ? 0 : direct)
             }
             return v
         }
@@ -195,7 +208,8 @@ struct SpeedChart: View {
                         }
                     }
                     if showDirect {
-                        let y = p.directDown < 0.0005 ? 0 : p.directDown
+                        let direct = p.displayedDirectDown(tunnelSeriesHidden: foldTunnelIntoDirect)
+                        let y = direct < 0.0005 ? 0 : direct
                         LineMark(
                             x: .value("Время", p.time),
                             y: .value("Мбит/с", y),
@@ -452,7 +466,8 @@ struct UsageChart: View {
             hasUsage: service.usage != nil,
             loadedAt: service.usageLoadedAt,
             provider: service.providerInterface,
-            tunnels: service.status?.tunnels.map(\.id).sorted() ?? []
+            tunnels: service.status?.tunnels.map(\.id).sorted() ?? [],
+            tunnelSeriesHidden: service.status?.tunnelCardMode.hidesTunnelSeries == true
         )
     }
 
@@ -900,11 +915,14 @@ private struct UsagePeriodCard: View, Equatable {
 
     private func buildRows(_ items: [UsageReport.SeriesItem]) -> [Row] {
         var out: [Row] = []
-        out.reserveCapacity(items.count * 2)
+        let hidden = revision.tunnelSeriesHidden
+        out.reserveCapacity(items.count * (hidden ? 1 : 2))
         for item in items {
             let stamp = Int(item.date.timeIntervalSince1970)
-            out.append(Row(id: "\(stamp)-v", date: item.date, kind: "Туннель", bytes: item.vpnBytes))
-            out.append(Row(id: "\(stamp)-d", date: item.date, kind: "Напрямую", bytes: item.directBytes))
+            for column in item.barColumns(tunnelSeriesHidden: hidden) {
+                let suffix = column.kind == .tunnel ? "v" : "d"
+                out.append(Row(id: "\(stamp)-\(suffix)", date: item.date, kind: column.kind.rawValue, bytes: column.bytes))
+            }
         }
         return out
     }
@@ -921,12 +939,13 @@ private struct UsagePeriodCard: View, Equatable {
         guard let sel = selectedDate else { return nil }
         let unit: Calendar.Component = monthly ? .month : .day
         guard let item = items.first(where: { Calendar.current.isDate($0.date, equalTo: sel, toGranularity: unit) }) else { return nil }
+        let shown = item.displayed(tunnelSeriesHidden: revision.tunnelSeriesHidden)
         return DayPick(
-            date: item.date,
-            tunnelCounted: item.vpnBytes > 0 || item.directBytes > 0,
-            vpn: item.vpnBytes,
-            direct: item.directBytes,
-            sum: item.totalBytes
+            date: shown.date,
+            tunnelCounted: shown.vpnBytes > 0 || shown.directBytes > 0,
+            vpn: shown.vpnBytes,
+            direct: shown.directBytes,
+            sum: shown.totalBytes
         )
     }
 
@@ -937,13 +956,15 @@ private struct UsagePeriodCard: View, Equatable {
             byMonth: selection.byMonth,
             limit: selection.totalLimit,
             knownTunnels: tunnelIDs
-        )
+        ).displayed(tunnelSeriesHidden: revision.tunnelSeriesHidden)
         let period = UsageSummaryFigures.period(slice)
         let shown = pick.map {
             UsageSummaryFigures.selection(vpnBytes: $0.vpn, directBytes: $0.direct, totalBytes: $0.sum)
         } ?? period
         return HStack(alignment: .top, spacing: 12) {
-            total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
+            if !revision.tunnelSeriesHidden {
+                total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
+            }
             total("Напрямую", shown: shown.direct, held: period.direct, .orange)
             total("Всего", shown: shown.total, held: period.total, .secondary)
             Spacer(minLength: 0)
@@ -1033,6 +1054,8 @@ private struct UsageCardRevision: Equatable {
     var loadedAt: Date?
     var provider: String
     var tunnels: [String]
+    /// `.hidden` must redraw the card even when the tunnel names stay the same.
+    var tunnelSeriesHidden: Bool
 }
 
 /// Set while a bar is held and the figures above it are visible.
