@@ -529,13 +529,13 @@ struct UsageChart: View {
                                 .frame(width: width, alignment: .topLeading)
                                 .geometryGroup()
                                 .background(alignment: .leading) {
-                                    Color.black
+                                    UsageCardSlide.band
                                         .frame(width: UsageCardSlide.gap)
                                         .frame(maxHeight: .infinity)
                                         .offset(x: -UsageCardSlide.gap)
                                 }
                                 .background(alignment: .trailing) {
-                                    Color.black
+                                    UsageCardSlide.band
                                         .frame(width: UsageCardSlide.gap)
                                         .frame(maxHeight: .infinity)
                                         .offset(x: UsageCardSlide.gap)
@@ -1042,9 +1042,19 @@ private struct UsagePeriodCard: View, Equatable {
 
 /// Slide used when the usage period changes, by the filter or by a swipe.
 private enum UsageCardSlide {
-    /// Black band between the two cards, as in the Photos pager.
+    /// Gap between the two cards, as in the Photos pager.
     static let gap: CGFloat = 20
     static let space = "usagePages"
+
+    /// Page color. Dark mode is black, so the gap stays black there.
+    /// Light mode uses the same grouped background as the screen.
+    static var band: Color {
+        #if os(iOS)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
 }
 
 /// Data the period card must redraw for. A swipe does not change it, so the
