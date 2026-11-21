@@ -1401,4 +1401,77 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(report.daily["awg0"]?.map(\.rx), storedAwgRx)
         XCTAssertEqual(report.daily["awg0"]?.map(\.tx), storedAwgTx)
     }
+
+    func testSpeedChartHeightInterpolatorVisualIndex() {
+        let count = 4
+        let travel: CGFloat = 380
+
+        // At rest
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 0, drag: 0, travel: travel, count: count), 0)
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 2, drag: 0, travel: travel, count: count), 2)
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: 0, travel: travel, count: count), 3)
+
+        // Dragging left (towards higher index)
+        let halfwayLeft = SpeedChartHeightInterpolator.visualIndex(visualPage: 2, drag: -190, travel: travel, count: count)
+        XCTAssertEqual(halfwayLeft, 2.5, accuracy: 0.0001)
+
+        // Dragging right (towards lower index)
+        let halfwayRight = SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: 190, travel: travel, count: count)
+        XCTAssertEqual(halfwayRight, 2.5, accuracy: 0.0001)
+
+        // Rubber-band clamps
+        let overRight = SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: -100, travel: travel, count: count)
+        XCTAssertEqual(overRight, 3.0)
+
+        let overLeft = SpeedChartHeightInterpolator.visualIndex(visualPage: 0, drag: 100, travel: travel, count: count)
+        XCTAssertEqual(overLeft, 0.0)
+    }
+
+    func testSpeedChartHeightInterpolatorInterpolatedHeight() {
+        let allFilters = SpeedFilter.pickerCases(tunnelSeriesHidden: false)
+        let cardHeights: [SpeedFilter: CGFloat] = [
+            .vpn: 185,
+            .direct: 185,
+            .upload: 185,
+            .all: 285
+        ]
+
+        // Exact positions
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 0, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 3, filters: allFilters, cardHeights: cardHeights), 285)
+
+        // Smooth transition between .upload (2) and .all (3)
+        let h25 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.25, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h25, 210, accuracy: 0.0001)
+
+        let h50 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.5, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h50, 235, accuracy: 0.0001)
+
+        let h75 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.75, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h75, 260, accuracy: 0.0001)
+
+        // Constant between .vpn (0) and .direct (1) and .upload (2)
+        let hBetweenShort = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1.5, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(hBetweenShort, 185, accuracy: 0.0001)
+
+        // When empty
+        XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: [], cardHeights: cardHeights))
+        XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: [:]))
+
+        // When tunnels are hidden: [.direct, .upload, .all]
+        let hiddenFilters = SpeedFilter.pickerCases(tunnelSeriesHidden: true)
+        let hiddenHeights: [SpeedFilter: CGFloat] = [
+            .direct: 185,
+            .upload: 185,
+            .all: 285
+        ]
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 0, filters: hiddenFilters, cardHeights: hiddenHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1, filters: hiddenFilters, cardHeights: hiddenHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: hiddenFilters, cardHeights: hiddenHeights), 285)
+
+        let hiddenH50 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1.5, filters: hiddenFilters, cardHeights: hiddenHeights)!
+        XCTAssertEqual(hiddenH50, 235, accuracy: 0.0001)
+    }
 }

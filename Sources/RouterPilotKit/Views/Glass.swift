@@ -154,11 +154,17 @@ extension View {
     }
 }
 
+enum PageMetrics {
+    /// Inset `pagePadding()` puts around a page. The chart slide uses the same
+    /// value so a card leaves at the screen edge, not inside that inset.
+    static func inset(compact: Bool) -> CGFloat { compact ? 16 : 20 }
+}
+
 private struct PagePadding: ViewModifier {
     @Environment(\.isCompactWidth) private var compact
 
     func body(content: Content) -> some View {
-        content.padding(compact ? 16 : 20)
+        content.padding(PageMetrics.inset(compact: compact))
     }
 }
 

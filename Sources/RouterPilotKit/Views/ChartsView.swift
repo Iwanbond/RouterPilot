@@ -168,22 +168,21 @@ struct SpeedChart: View {
 
     /// Page position while a slide is in flight. `page` stays put until the spring ends.
     private var visualIndex: CGFloat {
-        let travel = max(pageWidth + UsageCardSlide.gap, 1)
-        let visual = visualPage - drag / travel
-        let last = CGFloat(max(0, filters.count - 1))
-        return min(max(0, visual), last)
+        SpeedChartHeightInterpolator.visualIndex(
+            visualPage: visualPage,
+            drag: drag,
+            travel: pageWidth + UsageCardSlide.gap,
+            count: filters.count
+        )
     }
 
     /// Height follows the slide, so the taller «Все» card opens with the same spring.
     private var interpolatedHeight: CGFloat? {
-        guard !filters.isEmpty else { return nil }
-        let index = visualIndex
-        let lower = Int(index.rounded(.down))
-        let upper = min(filters.count - 1, lower + 1)
-        guard let start = cardHeights[filters[lower]] else { return nil }
-        let end = cardHeights[filters[upper]] ?? start
-        let fraction = index - CGFloat(lower)
-        return start + (end - start) * fraction
+        SpeedChartHeightInterpolator.interpolatedHeight(
+            visualIndex: visualIndex,
+            filters: filters,
+            cardHeights: cardHeights
+        )
     }
 
     private var cardPager: some View {
@@ -194,57 +193,39 @@ struct SpeedChart: View {
             .accessibilityHidden(true)
             .frame(height: interpolatedHeight, alignment: .top)
             .overlay(alignment: .topLeading) {
-                GeometryReader { geo in
-                    let width = geo.size.width
-                    let travel = width + UsageCardSlide.gap
+                if pageWidth > 1 {
+                    let travel = pageWidth + UsageCardSlide.gap
                     HStack(alignment: .top, spacing: UsageCardSlide.gap) {
-                        ForEach(Array(filters.enumerated()), id: \.element) { _, filter in
+                        ForEach(filters) { filter in
                             SpeedFilterCard(filter: filter, revision: cardRevision)
                                 .equatable()
+                                .frame(width: pageWidth, alignment: .top)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .frame(width: width, alignment: .topLeading)
                                 .geometryGroup()
-                                .background(alignment: .leading) {
-                                    UsageCardSlide.band
-                                        .frame(width: UsageCardSlide.gap)
-                                        .frame(maxHeight: .infinity)
-                                        .offset(x: -UsageCardSlide.gap)
-                                }
-                                .background(alignment: .trailing) {
-                                    UsageCardSlide.band
-                                        .frame(width: UsageCardSlide.gap)
-                                        .frame(maxHeight: .infinity)
-                                        .offset(x: UsageCardSlide.gap)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    rememberCardHeight(filter, height)
                                 }
                         }
                     }
-                    .offset(x: -visualPage * travel + drag)
+                    .modifier(ScreenEdgeSlide(
+                        pageWidth: pageWidth,
+                        bleed: PageMetrics.inset(compact: compact),
+                        offset: -visualPage * travel + drag,
+                        slotHeight: interpolatedHeight
+                    ))
                 }
             }
-            .clipped()
             .contentShape(Rectangle())
-            .background { cardHeightProbe }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .simultaneousGesture(cardSwipe)
     }
 
-    /// Ideal heights, outside the clipped page, so a short page does not report the tall card as short.
-    private var cardHeightProbe: some View {
-        VStack(spacing: 0) {
-            ForEach(filters, id: \.self) { filter in
-                SpeedFilterCard(filter: filter, revision: cardRevision)
-                    .equatable()
-                    .hidden()
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        guard abs((cardHeights[filter] ?? 0) - height) > 0.5 else { return }
-                        cardHeights[filter] = height
-                    }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .top)
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
+    /// The clipped slot reports one height for every filter. Remember the card's own height instead.
+    private func rememberCardHeight(_ filter: SpeedFilter, _ height: CGFloat) {
+        guard height > 1, abs((cardHeights[filter] ?? 0) - height) > 0.5 else { return }
+        var quiet = Transaction()
+        quiet.disablesAnimations = true
+        withTransaction(quiet) { cardHeights[filter] = height }
     }
 
     private var cardSwipe: some Gesture {
@@ -882,6 +863,7 @@ struct LoadChart: View {
 /// Traffic accounting from vnstat: VPN vs. direct per day, plus totals.
 struct UsageChart: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
     /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
     @State private var page: CGFloat = 0
     /// Finger offset while a swipe is in progress, in points.
@@ -949,8 +931,7 @@ struct UsageChart: View {
         }
     }
 
-    /// Fixed window. A swipe moves the card with the finger; the black band
-    /// stays between this card and the next one.
+    /// The card rides to the screen edge. The page shows through the gap.
     private var cardPager: some View {
         UsagePeriodCard(index: heightIndex, scrolls: false, revision: cardRevision, hold: barHold)
             .equatable()
@@ -958,33 +939,23 @@ struct UsageChart: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
-                GeometryReader { geo in
-                    let width = geo.size.width
-                    let travel = width + UsageCardSlide.gap
+                if pageWidth > 1 {
+                    let travel = pageWidth + UsageCardSlide.gap
                     HStack(alignment: .top, spacing: UsageCardSlide.gap) {
                         ForEach(0..<3, id: \.self) { index in
                             UsagePeriodCard(index: index, scrolls: true, revision: cardRevision, hold: barHold)
                                 .equatable()
-                                .frame(width: width, alignment: .topLeading)
+                                .frame(width: pageWidth, alignment: .topLeading)
                                 .geometryGroup()
-                                .background(alignment: .leading) {
-                                    UsageCardSlide.band
-                                        .frame(width: UsageCardSlide.gap)
-                                        .frame(maxHeight: .infinity)
-                                        .offset(x: -UsageCardSlide.gap)
-                                }
-                                .background(alignment: .trailing) {
-                                    UsageCardSlide.band
-                                        .frame(width: UsageCardSlide.gap)
-                                        .frame(maxHeight: .infinity)
-                                        .offset(x: UsageCardSlide.gap)
-                                }
                         }
                     }
-                    .offset(x: -page * travel + drag)
+                    .modifier(ScreenEdgeSlide(
+                        pageWidth: pageWidth,
+                        bleed: PageMetrics.inset(compact: compact),
+                        offset: -page * travel + drag
+                    ))
                 }
             }
-            .clipped()
             .contentShape(Rectangle())
             .coordinateSpace(name: UsageCardSlide.space)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
@@ -1509,20 +1480,60 @@ private struct UsagePeriodCard: View, Equatable {
     }
 }
 
-/// Slide used when the usage period changes, by the filter or by a swipe.
+/// Slide used when a chart card changes, by the filter or by a swipe.
 private enum UsageCardSlide {
     /// Gap between the two cards, as in the Photos pager.
     static let gap: CGFloat = 20
     static let space = "usagePages"
+}
 
-    /// Page color. Dark mode is black, so the gap stays black there.
-    /// Light mode uses the same grouped background as the screen.
-    static var band: Color {
-        #if os(iOS)
-        Color(uiColor: .systemGroupedBackground)
-        #else
-        Color(nsColor: .windowBackgroundColor)
-        #endif
+/// Pure math for height and index interpolation of the speed chart pages.
+struct SpeedChartHeightInterpolator {
+    static func visualIndex(visualPage: CGFloat, drag: CGFloat, travel: CGFloat, count: Int) -> CGFloat {
+        let travel = max(travel, 1)
+        let visual = visualPage - drag / travel
+        let last = CGFloat(max(0, count - 1))
+        return min(max(0, visual), last)
+    }
+
+    static func interpolatedHeight(
+        visualIndex: CGFloat,
+        filters: [SpeedFilter],
+        cardHeights: [SpeedFilter: CGFloat]
+    ) -> CGFloat? {
+        guard !filters.isEmpty else { return nil }
+        let lower = Int(visualIndex.rounded(.down))
+        let upper = min(filters.count - 1, lower + 1)
+        guard let start = cardHeights[filters[lower]] else { return nil }
+        let end = cardHeights[filters[upper]] ?? start
+        let fraction = visualIndex - CGFloat(lower)
+        return start + (end - start) * fraction
+    }
+}
+
+/// The clip rectangle itself reaches both screen edges. A visual offset is not
+/// enough: `clipped()` uses the layout bounds, so the left edge stayed on the card.
+private struct ScreenEdgeSlide: ViewModifier {
+    var pageWidth: CGFloat
+    var bleed: CGFloat
+    var offset: CGFloat
+    /// When set, the slot folds to this height. It tracks the finger the same way the slide does.
+    var slotHeight: CGFloat? = nil
+
+    func body(content: Content) -> some View {
+        let wide = content
+            .offset(x: offset)
+            .frame(width: pageWidth, alignment: .topLeading)
+            .padding(.horizontal, bleed)
+        return Group {
+            if let slotHeight {
+                wide.frame(height: slotHeight, alignment: .top)
+            } else {
+                wide.frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+        .clipped()
+        .padding(.horizontal, -bleed)
     }
 }
 

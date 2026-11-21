@@ -134,7 +134,7 @@ RouterPilot is a SwiftUI app for macOS and iOS that manages an OpenWrt router ov
 - `WiFiView`, `WiFiAirView`: Wi-Fi. `LANView`: DHCP/leases. `SystemView`: system settings.
 - `DiagnosticsView`: ping/trace/lookup/path, plus diagnostic report card. `JournalView`: router command log, activity log, error journal, and diagnostic report export sheet. `DiagnosticReportSheet`: native diagnostic report preview, native `ShareLink`, and `.fileExporter`.
 - `ConnectView`: address/password/host-key screen. `RouterSelectionView`: saved/discovered routers, delete with confirmation.
-- `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
+- `ChartsView.swift`: `SpeedChart` (live VPN vs direct Mbit/s, `speedRow`, series split by `segment`, horizontal paging with `SpeedChartHeightInterpolator`), `LoadChart`, `UsageChart` (vnstat). `TrafficView.swift` just stacks these three. `SpeedFilter.swift`: chart filter.
 - `SafeApplyBanner.swift`: `ApplyRequest`, `CommandDialog`, `SafeApplyBanner`, and `commandStatusAlerts` system alerts for ask, progress, result, and Safe Apply confirmation. The router still rolls back on its own timer.
 - `MenuBarStatus`: macOS menu-bar item.
 - Shared UI helpers: `Components`, `Fields`, `Glass`, `PlatformStyles`, `RouterArt`.
