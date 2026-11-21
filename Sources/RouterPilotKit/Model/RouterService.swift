@@ -2640,12 +2640,13 @@ public final class RouterService {
                 settingsTask = nil
             } else {
                 // Another caller may cancel this shared read (an Apply that is
-                // itself cancelled). A refresh still waiting must load again
-                // instead of returning with the settings unchanged.
+                // itself cancelled). A refresh still waiting must load again.
+                // A real error was already reported by that read; starting it
+                // again would be a second SSH request for the same failure.
                 let publishedAt = settingsLoadedAt
                 await running.value
                 guard generation == sessionID, !Task.isCancelled else { return }
-                if settingsLoadedAt == publishedAt {
+                if running.isCancelled, settingsLoadedAt == publishedAt {
                     await loadSettings(force: true)
                 }
                 return

@@ -506,6 +506,44 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(settingsCalls, 2)
     }
 
+    /// The shared read failed on its own. The waiter used to treat "nothing
+    /// published" as cancellation and send the request again.
+    @MainActor
+    func testSettingsRefreshDoesNotRestartWhenTheSharedLoadFails() async {
+        let service = RouterService()
+        service.host = "settings-error.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        let gate = HeldReply()
+        var settingsCalls = 0
+        service.commandRunner = { _, command, _ in
+            if command.contains("settings") {
+                settingsCalls += 1
+                if settingsCalls == 1 {
+                    probe.started = true
+                    _ = await gate.wait()
+                }
+                return SSHResult(code: 1, out: "", err: "router refused settings")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let first = Task { await service.loadSettings(force: true) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        let refresh = Task { await service.loadSettings() }
+        let joined = Date().addingTimeInterval(1)
+        while Date() < joined { await Task.yield() }
+        await gate.finish(SSHResult(code: 0, out: "", err: ""))
+        _ = await first.value
+        _ = await refresh.value
+        XCTAssertEqual(settingsCalls, 1, "a failed shared read must not be sent again")
+        XCTAssertEqual(service.lastError, "router refused settings")
+        XCTAssertNil(service.settings?.hostname)
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.isBusy)
+    }
+
     func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
         let cancelled = SSHSessionPool.execOutcome(CancellationError())
         XCTAssertTrue(cancelled.retireConnection)
