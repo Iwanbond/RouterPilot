@@ -1278,6 +1278,20 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(SpeedFilter.pickerCases(tunnelSeriesHidden: false), SpeedFilter.allCases)
     }
 
+    func testUserPickWhileTunnelIsHiddenReplacesTheStoredFilter() {
+        let parked = SpeedFilterSelection(stored: .vpn)
+        XCTAssertEqual(parked.shown(tunnelSeriesHidden: true), .all)
+        XCTAssertEqual(parked.stored, .vpn)
+        XCTAssertEqual(parked.shown(tunnelSeriesHidden: false), .vpn)
+
+        for choice in [SpeedFilter.all, .direct, .upload] {
+            let picked = parked.userPicked(choice)
+            XCTAssertEqual(picked.stored, choice)
+            XCTAssertEqual(picked.shown(tunnelSeriesHidden: true), choice)
+            XCTAssertEqual(picked.shown(tunnelSeriesHidden: false), choice)
+        }
+    }
+
     func testHiddenTunnelFoldsRatesAndUsageWithoutDeletingStoredData() {
         let point = RatePoint(
             time: Date(), segment: 0, speedKnown: true,

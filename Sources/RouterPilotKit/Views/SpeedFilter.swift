@@ -55,26 +55,63 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// Stored speed filter. «Туннель» is drawn as «Все» while the series is hidden.
+/// A tap, including another tap on «Все», replaces the stored choice, so it
+/// does not jump back when the series returns.
+struct SpeedFilterSelection: Equatable {
+    var stored: SpeedFilter = .all
+
+    func shown(tunnelSeriesHidden: Bool) -> SpeedFilter {
+        stored.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+    }
+
+    func userPicked(_ choice: SpeedFilter) -> SpeedFilterSelection {
+        SpeedFilterSelection(stored: choice)
+    }
+}
+
 struct SpeedFilterPicker: View {
-    @Binding var filter: SpeedFilter
+    @Binding var selection: SpeedFilterSelection
     var tunnelSeriesHidden = false
 
     var body: some View {
-        let shown = filter.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+        let shown = selection.shown(tunnelSeriesHidden: tunnelSeriesHidden)
+        let cases = SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)
         Picker("Поток", selection: Binding(
             get: { shown },
             set: { newValue in
-                // The picker reports the stand-in «Все» while «Туннель» is stored.
-                // Ignore that write so the stored choice comes back with the series.
-                if tunnelSeriesHidden && filter == .vpn && newValue == .all { return }
-                filter = newValue
+                // An echo of the stand-in «Все» is not a tap. A different segment is.
+                guard newValue != shown else { return }
+                selection = selection.wrappedValue.userPicked(newValue)
             }
         )) {
-            ForEach(SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)) { f in
+            ForEach(cases) { f in
                 Text(f.title).tag(f)
             }
         }
         .pickerStyle(.segmented)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .overlay {
+            GeometryReader { geo in
+                let width = geo.size.width / CGFloat(max(cases.count, 1))
+                HStack(spacing: 0) {
+                    ForEach(cases) { f in
+                        Button {
+                            selection = selection.wrappedValue.userPicked(f)
+                        } label: {
+                            Color.clear
+                                .frame(width: width, height: geo.size.height)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(f.title)
+                        .accessibilityAddTraits(shown == f ? [.isButton, .isSelected] : .isButton)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("speed.filter")
     }
 }

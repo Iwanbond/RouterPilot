@@ -94,7 +94,7 @@ struct SpeedChart: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var filter: SpeedFilter = .all
+    @State private var filterSelection = SpeedFilterSelection()
 
     /// Confirmed down (every tunnel stopped, or none configured). Unknown stays split.
     private var tunnelSeriesHidden: Bool {
@@ -104,10 +104,10 @@ struct SpeedChart: View {
     var body: some View {
         let known = service.rates.filter(\.speedKnown)
         let lastKnown = service.isStatsDelayed() ? nil : known.last
-        let shown = filter.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+        let shown = filterSelection.shown(tunnelSeriesHidden: tunnelSeriesHidden)
         Card(title: "Скорость", trailing: "сейчас: \(shown.nowText(lastKnown, tunnelSeriesHidden: tunnelSeriesHidden))") {
             HStack(spacing: 8) {
-                SpeedFilterPicker(filter: $filter, tunnelSeriesHidden: tunnelSeriesHidden)
+                SpeedFilterPicker(selection: $filterSelection, tunnelSeriesHidden: tunnelSeriesHidden)
                 Spacer(minLength: 4)
                 ChartDelayBadge()
             }
