@@ -55,18 +55,76 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// Stored speed filter. «Туннель» is drawn as «Все» while the series is hidden.
-/// A tap, including another tap on «Все», replaces the stored choice, so it
-/// does not jump back when the series returns.
+/// Stored speed filter and the segmented control's value.
+/// Hiding the series moves the control to «Все» with `applyingStandIn` set,
+/// so that write is not stored. A later control change, including «Все», is.
 struct SpeedFilterSelection: Equatable {
     var stored: SpeedFilter = .all
+    var displayed: SpeedFilter = .all
+    var restoreTunnel = false
+    var applyingStandIn = false
 
     func shown(tunnelSeriesHidden: Bool) -> SpeedFilter {
         stored.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
     }
 
+    /// Segment actually offered to the picker. A stored «Туннель» is not a tag while hidden.
+    func pickerValue(tunnelSeriesHidden: Bool) -> SpeedFilter {
+        let allowed = SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)
+        if allowed.contains(displayed) { return displayed }
+        return shown(tunnelSeriesHidden: tunnelSeriesHidden)
+    }
+
+    /// Programmatic. Keeps `stored`. Moves `displayed` onto «Все» or back to «Туннель».
+    func seriesHiddenChanged(_ hidden: Bool) -> SpeedFilterSelection {
+        var copy = self
+        if hidden {
+            copy.restoreTunnel = stored == .vpn
+            if copy.restoreTunnel && copy.displayed != .all {
+                copy.applyingStandIn = true
+                copy.displayed = .all
+            }
+        } else if copy.restoreTunnel {
+            copy.restoreTunnel = false
+            if copy.displayed != stored {
+                copy.applyingStandIn = true
+                copy.displayed = stored
+            }
+        } else {
+            copy.restoreTunnel = false
+        }
+        return copy
+    }
+
     func userPicked(_ choice: SpeedFilter) -> SpeedFilterSelection {
-        SpeedFilterSelection(stored: choice)
+        SpeedFilterSelection(stored: choice, displayed: choice)
+    }
+
+    /// Picker `set`. The same value is not a new choice. Moving off «Туннель»
+    /// onto the stand-in «Все» is marked so `displayedChanged` does not store it.
+    func controlReported(_ choice: SpeedFilter, tunnelSeriesHidden: Bool) -> SpeedFilterSelection {
+        if choice == displayed { return self }
+        if tunnelSeriesHidden && stored == .vpn && displayed == .vpn && choice == .all {
+            var copy = self
+            copy.displayed = .all
+            copy.restoreTunnel = true
+            copy.applyingStandIn = true
+            return copy
+        }
+        var copy = self
+        copy.displayed = choice
+        return copy
+    }
+
+    /// Follows `displayed`. The stand-in write is dropped; any other change is stored.
+    func displayedChanged(_ choice: SpeedFilter) -> SpeedFilterSelection {
+        if applyingStandIn {
+            var copy = self
+            copy.displayed = choice
+            copy.applyingStandIn = false
+            return copy
+        }
+        return userPicked(choice)
     }
 }
 
@@ -75,44 +133,24 @@ struct SpeedFilterPicker: View {
     var tunnelSeriesHidden = false
 
     var body: some View {
-        let shown = selection.shown(tunnelSeriesHidden: tunnelSeriesHidden)
-        let cases = SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)
         Picker("Поток", selection: Binding(
-            get: { shown },
+            get: { selection.pickerValue(tunnelSeriesHidden: tunnelSeriesHidden) },
             set: { newValue in
-                // An echo of the stand-in «Все» is not a tap. A different segment is.
-                guard newValue != shown else { return }
-                selection = selection.wrappedValue.userPicked(newValue)
+                selection = selection.controlReported(newValue, tunnelSeriesHidden: tunnelSeriesHidden)
             }
         )) {
-            ForEach(cases) { f in
+            ForEach(SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)) { f in
                 Text(f.title).tag(f)
             }
         }
         .pickerStyle(.segmented)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .overlay {
-            GeometryReader { geo in
-                let width = geo.size.width / CGFloat(max(cases.count, 1))
-                HStack(spacing: 0) {
-                    ForEach(cases) { f in
-                        Button {
-                            selection = selection.wrappedValue.userPicked(f)
-                        } label: {
-                            Color.clear
-                                .frame(width: width, height: geo.size.height)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(f.title)
-                        .accessibilityAddTraits(shown == f ? [.isButton, .isSelected] : .isButton)
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("speed.filter")
+        .onChange(of: tunnelSeriesHidden) { _, hidden in
+            selection = selection.seriesHiddenChanged(hidden)
+        }
+        .onChange(of: selection.displayed) { _, newValue in
+            selection = selection.displayedChanged(newValue)
+        }
     }
 }
 

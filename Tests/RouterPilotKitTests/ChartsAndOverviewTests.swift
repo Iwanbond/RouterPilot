@@ -1279,16 +1279,35 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     func testUserPickWhileTunnelIsHiddenReplacesTheStoredFilter() {
-        let parked = SpeedFilterSelection(stored: .vpn)
+        let parked = SpeedFilterSelection(stored: .vpn, displayed: .vpn)
         XCTAssertEqual(parked.shown(tunnelSeriesHidden: true), .all)
+        XCTAssertEqual(parked.pickerValue(tunnelSeriesHidden: true), .all)
         XCTAssertEqual(parked.stored, .vpn)
         XCTAssertEqual(parked.shown(tunnelSeriesHidden: false), .vpn)
 
+        let hiding = parked.seriesHiddenChanged(true)
+        XCTAssertEqual(hiding.stored, .vpn)
+        XCTAssertEqual(hiding.displayed, .all)
+        XCTAssertTrue(hiding.applyingStandIn)
+        let standIn = hiding.displayedChanged(.all)
+        XCTAssertEqual(standIn.stored, .vpn)
+        XCTAssertFalse(standIn.applyingStandIn)
+        let returned = standIn.seriesHiddenChanged(false).displayedChanged(.vpn)
+        XCTAssertEqual(returned.stored, .vpn)
+        XCTAssertEqual(returned.displayed, .vpn)
+
+        let coerced = parked.controlReported(.all, tunnelSeriesHidden: true).displayedChanged(.all)
+        XCTAssertEqual(coerced.stored, .vpn)
+        XCTAssertEqual(coerced.displayed, .all)
+
+        XCTAssertFalse(SpeedFilterSelection(stored: .direct, displayed: .direct).seriesHiddenChanged(true).restoreTunnel)
+
         for choice in [SpeedFilter.all, .direct, .upload] {
-            let picked = parked.userPicked(choice)
+            let picked = standIn.displayedChanged(choice)
             XCTAssertEqual(picked.stored, choice)
-            XCTAssertEqual(picked.shown(tunnelSeriesHidden: true), choice)
-            XCTAssertEqual(picked.shown(tunnelSeriesHidden: false), choice)
+            XCTAssertEqual(picked.displayed, choice)
+            XCTAssertFalse(picked.restoreTunnel)
+            XCTAssertEqual(picked.seriesHiddenChanged(false).shown(tunnelSeriesHidden: false), choice)
         }
     }
 

@@ -141,11 +141,16 @@ struct SpeedChart: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
                         legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
-                        Spacer(); note
+                        Spacer()
+                        if !tunnelSeriesHidden {
+                            note
+                        }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         legendItems(vpn: vpn, direct: direct, upload: upload, shown: shown, tunnelSeriesHidden: tunnelSeriesHidden)
-                        note
+                        if !tunnelSeriesHidden {
+                            note
+                        }
                     }
                 }
                 .animation(.easeInOut(duration: 0.25), value: lastKnown?.id)
