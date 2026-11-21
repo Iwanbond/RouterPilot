@@ -1307,7 +1307,8 @@ final class ChartsAndOverviewTests: XCTestCase {
             UsagePeriod(date: day1, rx: 9_999, tx: 9_999),
         ]
         report.daily["wg1"] = [UsagePeriod(date: day1, rx: 100, tx: 10)]
-        let storedAwg = report.daily["awg0"]?.map { ($0.rx, $0.tx) }
+        let storedAwgRx = report.daily["awg0"]?.map(\.rx)
+        let storedAwgTx = report.daily["awg0"]?.map(\.tx)
 
         let original = report.series(provider: "wan", byMonth: false, limit: 7)
         let folded = original.map { $0.displayed(tunnelSeriesHidden: true) }
@@ -1344,6 +1345,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(window.displayed(tunnelSeriesHidden: false).vpnRx, window.vpnRx)
 
         XCTAssertEqual(report.series(provider: "wan", byMonth: false, limit: 7), original)
-        XCTAssertEqual(report.daily["awg0"]?.map { ($0.rx, $0.tx) }, storedAwg)
+        XCTAssertEqual(report.daily["awg0"]?.map(\.rx), storedAwgRx)
+        XCTAssertEqual(report.daily["awg0"]?.map(\.tx), storedAwgTx)
     }
 }
