@@ -307,11 +307,18 @@ sequenceDiagram
 - In the UI (`DNSView`), lists reload on every visit, after Apply, and after Safe Apply confirm/rollback unless unsaved edits exist.
 
 ### Traffic accounting & charts
-- **Counters**: Tunnel bytes are always read directly from tunnel interfaces (`/proc/net/dev` for live `stats`; `vnstat --json d 31` / `m 12` for `usage`), never derived. Provider bytes come from the physical WAN interface. Direct traffic is `max(0, provider - tunnel)`.
+- **Counters**: Tunnel bytes are always counted on the tunnel interface itself, never derived. History: helper `usage` returns `vnstat --json d 31` and `m 12`. Live speed: helper `stats` reads the same interface counters from `/proc/net/dev`, falling back to `/sys/class/net/<if>/statistics` when the interface is missing there.
+- **Which interface is what (`UsageReport`, `RouterService` provider detection)**: `awg*`/`wg*`/`tun*`/`tap*` and the tunnels from `status` are tunnels. The provider is the physical WAN (`wan` or `providerInterface`), never a tunnel, even when a tunnel is the default route.
+- **«Напрямую» is not measured**: per period it is `max(0, provider - tunnel)` (`UsageReport.window`); live, `RouterService.sampleStats` takes the same remainder and `visibleDirectMbps` hides it while it is within about 5.5% of the tunnel rate (encapsulation, not real bypass). The provider always counts slightly more than the tunnel (encryption overhead and the router's own traffic); this is expected, not a chart error.
 - **Display modes (`ChartSeriesMode` in `Models.swift`)**: Derived solely from confirmed `status` (`full` + non-empty `force`), never from optimistic `settings.mode`:
   - `.noTunnel`: Confirmed-down tunnel or `.direct` policy — folds tunnel bytes into reception; single-path labels.
   - `.tunnelOnly`: `.full` policy with tunnel up — hides direct series; reception/upload/totals show tunnel figures only.
   - `.split`: Any other known policy with tunnel up, or any unknown tunnel/policy state — shows separate tunnel and direct series.
+- **`wan*` trap in «Только туннель»**: `UsageWindow.displayed` copies the tunnel sums into `wanRx`/`wanTx`, so in `.tunnelOnly` `wan*` means the displayed total, not provider bytes. Do not read them as provider traffic in that mode.
+- **Display only, data untouched**: modes change what is drawn, never what is collected. Folding tunnel bytes into reception in `.noTunnel` happens at render time; `RatePoint`, `vnstat` and helper commands are unchanged, and switching back restores the split, past days included.
+- **Labels follow the mode (`SpeedFilter.title(for:)`, `receptionTitle(for:)`)**: in `.noTunnel` the direct series is «Приём» (speed) and «Трафик» (usage); «(оценка)» and the «"Напрямую" = …» note appear only in `.split`. «Скорость» is the card title only, never a series, segment or legend name.
+- **Filter fallback (`SpeedFilterSelection`)**: when the chosen segment disappears with a mode change, the nearest allowed segment is shown; the user's choice is restored when the segment returns, unless the user picked another segment meanwhile.
+- **Timing**: the mode switches only after the next confirmed status poll, so after a policy change or tunnel stop the charts may keep the old layout for a few seconds.
 - **Per-device rates**: `client-rates` tracks per-device rx/tx counters with delta timestamps, rollover protection, and zero vs missing vs stale distinction (`DeviceRate` / `DeviceTrafficView`).
 
 ### Device identity, local icons & limits
