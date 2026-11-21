@@ -315,26 +315,16 @@ public enum Keychain {
             return false
         }
 
-        // The default query can see this item, but the accessibility change
-        // was refused. Remember the current password, replace only that local
-        // record, and put the old one back if the new write does not land.
-        var restoreAfterFailedAdd: Data?
-        if status == errSecDuplicateItem {
-            guard let existing = get(service: service, account: account) else { return false }
-            restoreAfterFailedAdd = Data(existing.utf8)
-            let removed = (secItemDeleteOverride?(query as CFDictionary) ?? SecItemDelete(query as CFDictionary)) == errSecSuccess
-            guard removed else { return false }
-        }
-
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        var addStatus = secItemAddOverride?(add as CFDictionary)
-            ?? SecItemAdd(add as CFDictionary, nil)
+        // Store the new password before removing anything. On macOS the
+        // data-protection keychain is tried first. errSecMissingEntitlement
+        // (-34018) and any other failure there fall back to the legacy
+        // keychain, which is where swift test and an unsigned build write.
+        var addStatus = writeLocalItem(data, service: service, account: account)
         if addStatus == errSecDuplicateItem {
             // Add can see a record this query cannot. That record may be the
             // iCloud copy. Do not delete it. Replace a local record only when
-            // we can read it back first, and restore that copy if the new add fails.
+            // we can read that exact record first, and put those bytes back
+            // into the same keychain if the new write does not land.
             addStatus = replaceVisibleLocalItem(service: service, account: account, data: data, query: query)
         }
         if addStatus == errSecSuccess {
@@ -344,9 +334,6 @@ public enum Keychain {
             return true
         }
 
-        if let backup = restoreAfterFailedAdd {
-            _ = writeLocalItem(backup, service: service, account: account)
-        }
         #if targetEnvironment(simulator)
         UserDefaults.standard.set(value, forKey: fallbackKey(service: service, account: account))
         return true
@@ -483,31 +470,96 @@ public enum Keychain {
         return nil
     }
 
-    /// Replaces a local item the default query can read. If the new value
-    /// cannot be written, the previous value is stored again. An item this
-    /// query cannot read is left alone: it may be the iCloud copy.
+    /// Replaces a local item the default query can read. The caller has already
+    /// tried to write the new value and was told it is a duplicate, so this
+    /// item is what blocks the add. The backup is that item's own bytes, not
+    /// `get()`: on macOS `get()` prefers the data-protection item, which can
+    /// be a different password. If the new write fails, those bytes go back
+    /// into this same query. An item this query cannot read is left alone.
     private static func replaceVisibleLocalItem(service: String, account: String, data: Data, query: [String: Any]) -> OSStatus {
-        guard let existing = get(service: service, account: account) else {
+        guard let backup = copyItemData(query) else {
             return errSecDuplicateItem
         }
-        let backup = Data(existing.utf8)
-        let removed = (secItemDeleteOverride?(query as CFDictionary) ?? SecItemDelete(query as CFDictionary)) == errSecSuccess
-        guard removed else { return errSecDuplicateItem }
+        guard deleteItem(query) else { return errSecDuplicateItem }
         let added = writeLocalItem(data, service: service, account: account)
         if added != errSecSuccess {
-            _ = writeLocalItem(backup, service: service, account: account)
+            restoreItem(backup, query: query)
         }
         return added
     }
 
+    /// Writes `data` for this service and account.
+    /// On macOS the data-protection keychain is preferred. Any failure there,
+    /// including a missing entitlement, is retried in the legacy keychain.
+    /// Success means a later `get()` observes `data`: a data-protection item
+    /// that still holds something else hides a legacy write, so that write is
+    /// not reported as saved.
     private static func writeLocalItem(_ data: Data, service: String, account: String) -> OSStatus {
-        var add = baseQuery(service: service, account: account)
         #if os(macOS)
-        add = localDataProtectionQuery(service: service, account: account)
+        let protectedQuery = localDataProtectionQuery(service: service, account: account)
+        let protected = addItem(data, query: protectedQuery)
+        // Read the bytes back before touching the legacy item. A reported
+        // success that get() cannot see must not be a reason to delete the
+        // password the legacy keychain still holds.
+        if protected == errSecSuccess, copyItemData(protectedQuery) == data {
+            let legacyQuery = baseQuery(service: service, account: account)
+            if let stale = copyItemData(legacyQuery), stale != data {
+                _ = deleteItem(legacyQuery)
+            }
+            return errSecSuccess
+        }
+        let legacyStatus = addItem(data, query: baseQuery(service: service, account: account))
+        if legacyStatus == errSecSuccess,
+           let visible = copyItemData(protectedQuery),
+           visible != data {
+            // get() still returns the data-protection item. Drop the legacy
+            // row just added so it cannot resurface later, and do not report
+            // success. A data-protection status of errSecSuccess is not
+            // reused here: that add was not readable.
+            let legacyQuery = baseQuery(service: service, account: account)
+            if copyItemData(legacyQuery) == data {
+                _ = deleteItem(legacyQuery)
+            }
+            return protected == errSecSuccess ? errSecDuplicateItem : protected
+        }
+        return legacyStatus
+        #else
+        return addItem(data, query: baseQuery(service: service, account: account))
         #endif
+    }
+
+    private static func addItem(_ data: Data, query: [String: Any]) -> OSStatus {
+        var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return secItemAddOverride?(add as CFDictionary) ?? SecItemAdd(add as CFDictionary, nil)
+    }
+
+    /// Bytes of the item `query` matches. Empty and missing items are nil,
+    /// so a backup is never taken from a different keychain.
+    private static func copyItemData(_ query: [String: Any]) -> Data? {
+        var read = query
+        read[kSecReturnData as String] = true
+        read[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = secItemCopyMatchingOverride?(read as CFDictionary, &item)
+            ?? SecItemCopyMatching(read as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data, !data.isEmpty else { return nil }
+        return data
+    }
+
+    private static func deleteItem(_ query: [String: Any]) -> Bool {
+        let status = secItemDeleteOverride?(query as CFDictionary) ?? SecItemDelete(query as CFDictionary)
+        return status == errSecSuccess
+    }
+
+    /// Puts `data` back into the keychain `query` names. Add is enough after
+    /// a successful delete; update covers an item that reappeared underneath.
+    private static func restoreItem(_ data: Data, query: [String: Any]) {
+        if addItem(data, query: query) == errSecSuccess { return }
+        let update = [kSecValueData as String: data] as CFDictionary
+        _ = secItemUpdateOverride?(query as CFDictionary, update)
+            ?? SecItemUpdate(query as CFDictionary, update)
     }
 
     public static func legacyURL(for host: String) -> URL? {

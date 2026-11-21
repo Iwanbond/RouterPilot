@@ -4568,7 +4568,9 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     /// The local record was removed and the new write failed. The previous
-    /// password has to be put back.
+    /// password has to be put back into that same keychain. On macOS a
+    /// data-protection add that returns -34018 must not be the only restore
+    /// path: an unsigned build and swift test have no entitlement for it.
     @MainActor
     func testKeychainRestoresLocalPasswordWhenReplacementAddFails() {
         let host = "keychain-restore.\(UUID().uuidString).invalid"
@@ -4579,25 +4581,180 @@ final class SessionRegressionTests: XCTestCase {
         }
         MockKeychainStorage.shared.install()
         XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
-        var adds = 0
         let previousAdd = Keychain.secItemAddOverride
         let previousDelete = Keychain.secItemDeleteOverride
-        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        let previousCopy = Keychain.secItemCopyMatchingOverride
+        var removedLocal = false
+        var removedProtected = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            #endif
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            #endif
+            return previousCopy?(query, result) ?? errSecItemNotFound
+        }
         Keychain.secItemDeleteOverride = { query in
             if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) {
+                removedProtected = true
+                return errSecMissingEntitlement
+            }
+            #endif
+            removedLocal = true
             return previousDelete?(query) ?? errSecSuccess
         }
         Keychain.secItemAddOverride = { attributes in
-            adds += 1
-            if adds == 1 { return errSecDuplicateItem }
-            if adds == 2 { return errSecAuthFailed }
+            if Self.queryWidensPastLocalItem(attributes) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecMissingEntitlement }
+            #endif
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8) {
+                return removedLocal ? errSecAuthFailed : errSecDuplicateItem
+            }
             return previousAdd?(attributes) ?? errSecSuccess
         }
         XCTAssertFalse(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(removedLocal, "the blocking local item is removed only after the first add collides")
+        XCTAssertFalse(removedProtected)
         Keychain.secItemAddOverride = previousAdd
         Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemCopyMatchingOverride = previousCopy
         Keychain.secItemUpdateOverride = nil
         XCTAssertEqual(Keychain.password(for: host), "old-secret")
+    }
+
+    /// swift test and an unsigned Mac build cannot write the data-protection
+    /// keychain. The new password still has to land in the legacy item.
+    @MainActor
+    func testKeychainMissingEntitlementWritesTheLegacyPassword() {
+        #if os(macOS)
+        let host = "keychain-34018.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousCopy = Keychain.secItemCopyMatchingOverride
+        var removedLocal = false
+        var removedProtected = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            return previousCopy?(query, result) ?? errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                removedProtected = true
+                return errSecMissingEntitlement
+            }
+            removedLocal = true
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            if Self.queryWidensPastLocalItem(attributes) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecMissingEntitlement }
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8), !removedLocal { return errSecDuplicateItem }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(removedLocal)
+        XCTAssertFalse(removedProtected)
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemCopyMatchingOverride = previousCopy
+        Keychain.secItemUpdateOverride = nil
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+        #endif
+    }
+
+    /// get() reads the data-protection item first. The backup for a legacy
+    /// replace has to be the legacy bytes, or the old data-protection
+    /// password is written over the item that was deleted.
+    @MainActor
+    func testKeychainBackupComesFromTheItemBeingDeleted() {
+        #if os(macOS)
+        let host = "keychain-backup.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        let protected = Data("protected-secret".utf8)
+        let legacySecret = Data("legacy-secret".utf8)
+        var legacy: Data? = legacySecret
+        var deletedProtected = false
+        var widened = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) { return errSecAuthFailed }
+            return errSecDuplicateItem
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) {
+                result?.pointee = protected as CFData
+                return errSecSuccess
+            }
+            guard let legacy else { return errSecItemNotFound }
+            result?.pointee = legacy as CFData
+            return errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) {
+                deletedProtected = true
+                return errSecSuccess
+            }
+            legacy = nil
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            if Self.queryWidensPastLocalItem(attributes) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecDuplicateItem }
+            if legacy != nil { return errSecDuplicateItem }
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8) { return errSecAuthFailed }
+            legacy = data
+            return errSecSuccess
+        }
+        XCTAssertFalse(Keychain.savePassword("new-secret", for: host))
+        XCTAssertFalse(widened)
+        XCTAssertFalse(deletedProtected)
+        XCTAssertEqual(legacy, legacySecret)
+        XCTAssertEqual(Keychain.password(for: host), "protected-secret")
+        #endif
     }
 
     private static func queryWidensPastLocalItem(_ query: CFDictionary) -> Bool {
