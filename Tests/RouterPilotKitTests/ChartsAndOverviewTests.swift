@@ -1230,24 +1230,36 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
     }
 
-    func testDirectSeriesTitlesFollowTunnelCardMode() {
-        XCTAssertEqual(TunnelCardMode.hidden.directSpeedTitle, "Скорость")
-        XCTAssertEqual(TunnelCardMode.hidden.directUsageTitle, "Трафик")
-        XCTAssertEqual(TunnelCardMode.visible.directSpeedTitle, "Напрямую")
-        XCTAssertEqual(TunnelCardMode.visible.directUsageTitle, "Напрямую")
-        XCTAssertEqual(TunnelCardMode.unknown.directSpeedTitle, "Напрямую")
-        XCTAssertEqual(TunnelCardMode.unknown.directUsageTitle, "Напрямую")
+    func testChartSeriesModeFromTunnelAndPolicy() {
+        let policies: [PathMode] = [.auto, .full, .direct, .wan, .awg0]
+        for policy in policies {
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: nil, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .unknown, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: policy), .noTunnel)
+        }
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .direct), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .full), .tunnelOnly)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .auto), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .wan), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .awg0), .split)
 
-        XCTAssertEqual(SpeedFilter.direct.title(tunnelSeriesHidden: true), TunnelCardMode.hidden.directSpeedTitle)
-        XCTAssertEqual(SpeedFilter.direct.title(), "Напрямую")
-        XCTAssertEqual(SpeedFilter.vpn.title(tunnelSeriesHidden: true), "Туннель")
-        XCTAssertEqual(SpeedFilter.upload.title(tunnelSeriesHidden: true), "Отдача")
-        XCTAssertEqual(SpeedFilter.all.title(tunnelSeriesHidden: true), "Все")
+        var stopped = RouterStatus()
+        stopped.tunnelsMissing = true
+        stopped.forcedMode = "direct"
+        XCTAssertEqual(stopped.routingPolicy, .direct)
+        XCTAssertEqual(ChartSeriesMode.current(status: stopped, selectedPolicy: nil), .noTunnel)
 
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(tunnelSeriesHidden: true), TunnelCardMode.hidden.directUsageTitle)
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(tunnelSeriesHidden: false), "Напрямую")
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(tunnelSeriesHidden: true), "Туннель")
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(tunnelSeriesHidden: false), "Туннель")
+        var up = RouterStatus()
+        up.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        up.fullTunnel = true
+        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .auto), .split)
+        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .direct), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: nil), .tunnelOnly)
+        XCTAssertEqual(ChartSeriesMode.current(status: nil, selectedPolicy: .direct), .split)
     }
 
     func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
@@ -1283,52 +1295,46 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertFalse(unknown.tunnelCardMode.hidesTunnelSeries)
     }
 
-    func testStoredTunnelFilterDrawsAsAllWhileSeriesIsHiddenAndComesBack() {
-        let stored = SpeedFilter.vpn
-        XCTAssertEqual(stored.displayed(tunnelSeriesHidden: true), .all)
-        XCTAssertEqual(stored, .vpn, "Hiding the series must not overwrite the stored filter")
-        XCTAssertEqual(stored.displayed(tunnelSeriesHidden: false), .vpn)
-
-        XCTAssertEqual(SpeedFilter.direct.displayed(tunnelSeriesHidden: true), .direct)
-        XCTAssertEqual(SpeedFilter.all.displayed(tunnelSeriesHidden: true), .all)
-        XCTAssertEqual(
-            SpeedFilter.pickerCases(tunnelSeriesHidden: true),
-            [.direct, .upload, .all]
-        )
-        XCTAssertEqual(SpeedFilter.pickerCases(tunnelSeriesHidden: false), SpeedFilter.allCases)
+    func testSpeedFilterSegmentsAndTitlesForEachChartMode() {
+        XCTAssertEqual(SpeedFilter.segments(for: .noTunnel).map { $0.title(for: .noTunnel) }, ["Приём", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .tunnelOnly).map { $0.title(for: .tunnelOnly) }, ["Туннель", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .split).map { $0.title(for: .split) }, ["Туннель", "Напрямую", "Отдача", "Все"])
+        for mode in [ChartSeriesMode.noTunnel, .tunnelOnly, .split] {
+            for filter in SpeedFilter.segments(for: mode) {
+                XCTAssertFalse(filter.title(for: mode).contains("Скорость"))
+            }
+        }
+        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .noTunnel), "Приём")
+        XCTAssertEqual(SpeedFilter.all.receptionTitle(for: .noTunnel), "Приём")
+        XCTAssertFalse(SpeedFilter.direct.receptionTitle(for: .noTunnel).contains("оценка"))
+        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .split), "Приём (оценка)")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .noTunnel), "Трафик")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .split), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .tunnelOnly), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(for: .tunnelOnly), "Туннель")
     }
 
-    func testUserPickWhileTunnelIsHiddenReplacesTheStoredFilter() {
-        let parked = SpeedFilterSelection(stored: .vpn, displayed: .vpn)
-        XCTAssertEqual(parked.shown(tunnelSeriesHidden: true), .all)
-        XCTAssertEqual(parked.pickerValue(tunnelSeriesHidden: true), .all)
-        XCTAssertEqual(parked.stored, .vpn)
-        XCTAssertEqual(parked.shown(tunnelSeriesHidden: false), .vpn)
+    func testMissingSpeedFilterFallsBackAndReturns() {
+        XCTAssertEqual(SpeedFilter.nearest(to: .vpn, in: SpeedFilter.segments(for: .noTunnel)), .direct)
+        XCTAssertEqual(SpeedFilter.nearest(to: .direct, in: SpeedFilter.segments(for: .tunnelOnly)), .vpn)
+        XCTAssertEqual(SpeedFilter.nearest(to: .all, in: SpeedFilter.segments(for: .noTunnel)), .all)
 
-        let hiding = parked.seriesHiddenChanged(true)
-        XCTAssertEqual(hiding.stored, .vpn)
-        XCTAssertEqual(hiding.displayed, .all)
-        XCTAssertTrue(hiding.applyingStandIn)
-        let standIn = hiding.displayedChanged(.all)
-        XCTAssertEqual(standIn.stored, .vpn)
-        XCTAssertFalse(standIn.applyingStandIn)
-        let returned = standIn.seriesHiddenChanged(false).displayedChanged(.vpn)
-        XCTAssertEqual(returned.stored, .vpn)
-        XCTAssertEqual(returned.displayed, .vpn)
+        let chosenTunnel = SpeedFilterSelection(chosen: .vpn, displayed: .vpn)
+        let hidden = chosenTunnel.aligned(to: .noTunnel).displayedChanged(.direct)
+        XCTAssertEqual(hidden.chosen, .vpn)
+        XCTAssertEqual(hidden.displayed, .direct)
+        let restored = hidden.aligned(to: .split).displayedChanged(.vpn)
+        XCTAssertEqual(restored.chosen, .vpn)
+        XCTAssertEqual(restored.displayed, .vpn)
 
-        let coerced = parked.controlReported(.all, tunnelSeriesHidden: true).displayedChanged(.all)
-        XCTAssertEqual(coerced.stored, .vpn)
-        XCTAssertEqual(coerced.displayed, .all)
+        let chosenDirect = SpeedFilterSelection(chosen: .direct, displayed: .direct)
+        let onlyTunnel = chosenDirect.aligned(to: .tunnelOnly).displayedChanged(.vpn)
+        XCTAssertEqual(onlyTunnel.chosen, .direct)
+        XCTAssertEqual(onlyTunnel.displayed, .vpn)
+        XCTAssertEqual(onlyTunnel.aligned(to: .split).visible(for: .split), .direct)
 
-        XCTAssertFalse(SpeedFilterSelection(stored: .direct, displayed: .direct).seriesHiddenChanged(true).restoreTunnel)
-
-        for choice in [SpeedFilter.all, .direct, .upload] {
-            let picked = standIn.displayedChanged(choice)
-            XCTAssertEqual(picked.stored, choice)
-            XCTAssertEqual(picked.displayed, choice)
-            XCTAssertFalse(picked.restoreTunnel)
-            XCTAssertEqual(picked.seriesHiddenChanged(false).shown(tunnelSeriesHidden: false), choice)
-        }
+        let overridden = hidden.userPicked(.upload)
+        XCTAssertEqual(overridden.aligned(to: .split).visible(for: .split), .upload)
     }
 
     func testHiddenTunnelFoldsRatesAndUsageWithoutDeletingStoredData() {
@@ -1337,14 +1343,15 @@ final class ChartsAndOverviewTests: XCTestCase {
             vpnDown: 20, vpnUp: 5, directDown: 30, directUp: 10,
             cpuPercent: 1, memUsedPercent: 1, load1: 0, tempC: nil, conns: 1
         )
-        XCTAssertEqual(point.displayedDirectDown(tunnelSeriesHidden: true), 50, accuracy: 0.0001)
-        XCTAssertEqual(point.displayedDirectDown(tunnelSeriesHidden: false), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .noTunnel), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .split), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .tunnelOnly), 30, accuracy: 0.0001)
         XCTAssertEqual(point.vpnDown, 20, accuracy: 0.0001)
         XCTAssertEqual(point.directDown, 30, accuracy: 0.0001)
         XCTAssertEqual(point.wanDown, 50, accuracy: 0.0001)
-        XCTAssertEqual(SpeedFilter.direct.nowText(point, tunnelSeriesHidden: true), "↓ \(Format.mbit(50))")
-        XCTAssertEqual(SpeedFilter.direct.nowText(point), "↓ \(Format.mbit(30))")
-        XCTAssertEqual(SpeedFilter.all.nowText(point, tunnelSeriesHidden: true), SpeedFilter.all.nowText(point))
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .noTunnel), "↓ \(Format.mbit(50))")
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .split), "↓ \(Format.mbit(30))")
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .noTunnel), SpeedFilter.all.nowText(point, mode: .split))
 
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -1364,24 +1371,30 @@ final class ChartsAndOverviewTests: XCTestCase {
         let storedAwgTx = report.daily["awg0"]?.map(\.tx)
 
         let original = report.series(provider: "wan", byMonth: false, limit: 7)
-        let folded = original.map { $0.displayed(tunnelSeriesHidden: true) }
+        let folded = original.map { $0.displayed(for: .noTunnel) }
+        let tunnelOnly = original.map { $0.displayed(for: .tunnelOnly) }
         XCTAssertEqual(original.map(\.vpnBytes), [550, 0])
         XCTAssertEqual(original.map(\.directBytes), [550, 0])
         XCTAssertEqual(folded.map(\.vpnBytes), [0, 0])
         XCTAssertEqual(folded.map(\.directBytes), [1100, 0])
         XCTAssertEqual(folded.map(\.totalBytes), original.map(\.totalBytes))
-        let split = original[0].barColumns(tunnelSeriesHidden: false)
-        let foldedBars = original[0].barColumns(tunnelSeriesHidden: true)
-        let splitKinds: [UsageReport.UsageBarColumn.Kind] = split.map(\.kind)
-        let foldedKinds: [UsageReport.UsageBarColumn.Kind] = foldedBars.map(\.kind)
-        XCTAssertEqual(splitKinds, [.tunnel, .direct])
+        XCTAssertEqual(tunnelOnly.map(\.vpnBytes), original.map(\.vpnBytes))
+        XCTAssertEqual(tunnelOnly.map(\.directBytes), original.map(\.directBytes))
+        let split = original[0].barColumns(for: .split)
+        let foldedBars = original[0].barColumns(for: .noTunnel)
+        let tunnelBars = original[0].barColumns(for: .tunnelOnly)
+        XCTAssertEqual(split.map(\.kind), [.tunnel, .direct])
         XCTAssertEqual(split.map(\.bytes), [550, 550])
-        XCTAssertEqual(foldedKinds, [.direct])
+        XCTAssertEqual(foldedBars.map(\.kind), [.direct])
         XCTAssertEqual(foldedBars.map(\.bytes), [1100])
-        XCTAssertEqual(original[1].barColumns(tunnelSeriesHidden: true).map(\.bytes), [0])
+        XCTAssertEqual(foldedBars.map { $0.kind.label(for: .noTunnel) }, ["Трафик"])
+        XCTAssertEqual(tunnelBars.map(\.kind), [.tunnel])
+        XCTAssertEqual(tunnelBars.map(\.bytes), [550])
+        XCTAssertEqual(original[1].barColumns(for: .noTunnel).map(\.bytes), [0])
 
         let window = report.window(provider: "wan", byMonth: false, limit: 7)
-        let foldedWindow = window.displayed(tunnelSeriesHidden: true)
+        let foldedWindow = window.displayed(for: .noTunnel)
+        let tunnelWindow = window.displayed(for: .tunnelOnly)
         XCTAssertEqual(window.vpnRx, 500)
         XCTAssertEqual(window.vpnTx, 50)
         XCTAssertEqual(foldedWindow.vpnRx, 0)
@@ -1390,12 +1403,15 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(foldedWindow.directTx, window.directTx + window.vpnTx)
         XCTAssertEqual(foldedWindow.wanRx, window.wanRx)
         XCTAssertEqual(foldedWindow.wanTx, window.wanTx)
+        XCTAssertEqual(tunnelWindow.vpnRx, window.vpnRx)
+        XCTAssertEqual(tunnelWindow.directRx, window.directRx)
+        XCTAssertEqual(tunnelWindow.wanRx, window.wanRx)
         let figures = UsageSummaryFigures.period(foldedWindow)
         XCTAssertEqual(figures.total.rx, .some(window.wanRx))
         XCTAssertEqual(figures.total.tx, .some(window.wanTx))
         XCTAssertEqual(figures.direct.rx, .some(window.directRx + window.vpnRx))
         XCTAssertEqual(figures.tunnel.rx, .some(0))
-        XCTAssertEqual(window.displayed(tunnelSeriesHidden: false).vpnRx, window.vpnRx)
+        XCTAssertEqual(window.displayed(for: .split).vpnRx, window.vpnRx)
 
         XCTAssertEqual(report.series(provider: "wan", byMonth: false, limit: 7), original)
         XCTAssertEqual(report.daily["awg0"]?.map(\.rx), storedAwgRx)
@@ -1428,7 +1444,7 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     func testSpeedChartHeightInterpolatorInterpolatedHeight() {
-        let allFilters = SpeedFilter.pickerCases(tunnelSeriesHidden: false)
+        let allFilters = SpeedFilter.segments(for: .split)
         let cardHeights: [SpeedFilter: CGFloat] = [
             .vpn: 185,
             .direct: 185,
@@ -1461,7 +1477,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: [:]))
 
         // When tunnels are hidden: [.direct, .upload, .all]
-        let hiddenFilters = SpeedFilter.pickerCases(tunnelSeriesHidden: true)
+        let hiddenFilters = SpeedFilter.segments(for: .noTunnel)
         let hiddenHeights: [SpeedFilter: CGFloat] = [
             .direct: 185,
             .upload: 185,

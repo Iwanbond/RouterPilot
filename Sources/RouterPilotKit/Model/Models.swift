@@ -339,6 +339,21 @@ struct RouterStatus {
         return .hidden
     }
 
+    /// Routing policy this reading states. Empty force and no full-tunnel flag is
+    /// «Автоматически». An unreadable force name is unknown.
+    var routingPolicy: PathMode? {
+        if fullTunnel { return .full }
+        switch forcedMode {
+        case "", "auto": return .auto
+        case "direct": return .direct
+        case "wan": return .wan
+        case "full": return .full
+        default:
+            guard Self.isValidTunnelName(forcedMode) else { return nil }
+            return PathMode(rawValue: forcedMode)
+        }
+    }
+
     /// «Внешний» with the address, where it came from, and when it was checked.
     public func externalAddressLine(countryName: String? = nil, flag: String? = nil) -> String {
         let when: String
@@ -1542,10 +1557,10 @@ struct RatePoint: Identifiable {
     var wanUp: Double { measuredWanUp ?? (vpnUp + directUp) }
     var wanDown: Double { measuredWanDown ?? (vpnDown + directDown) }
 
-    /// Direct download drawn on the speed chart. A hidden tunnel series is added
-    /// here; the stored point is left unchanged.
-    func displayedDirectDown(tunnelSeriesHidden: Bool) -> Double {
-        tunnelSeriesHidden ? directDown + vpnDown : directDown
+    /// Direct download drawn on the speed chart. Only «Без туннеля» adds the
+    /// tunnel rate here. The stored point is left unchanged.
+    func displayedDirectDown(for mode: ChartSeriesMode) -> Double {
+        mode.foldsTunnelIntoDirect ? directDown + vpnDown : directDown
     }
 }
 
@@ -1615,27 +1630,36 @@ struct UsageReport {
         let totalBytes: Int
         var id: Date { date }
 
-        /// Draw-time split. Hidden tunnel bytes move into direct; `totalBytes` stays.
-        func displayed(tunnelSeriesHidden: Bool) -> SeriesItem {
-            guard tunnelSeriesHidden else { return self }
-            return SeriesItem(
-                date: date,
-                vpnBytes: 0,
-                directBytes: directBytes + vpnBytes,
-                totalBytes: totalBytes
-            )
+        /// Draw-time split. Only «Без туннеля» moves tunnel bytes into direct.
+        /// «Только туннель» hides the direct column without adding it to the tunnel.
+        /// `totalBytes` stays the provider total.
+        func displayed(for mode: ChartSeriesMode) -> SeriesItem {
+            switch mode {
+            case .noTunnel:
+                return SeriesItem(
+                    date: date,
+                    vpnBytes: 0,
+                    directBytes: directBytes + vpnBytes,
+                    totalBytes: totalBytes
+                )
+            case .tunnelOnly, .split:
+                return self
+            }
         }
 
-        /// Bar columns for one period. A hidden tunnel has no column of its own.
-        func barColumns(tunnelSeriesHidden: Bool) -> [UsageReport.UsageBarColumn] {
-            let shown = displayed(tunnelSeriesHidden: tunnelSeriesHidden)
-            if tunnelSeriesHidden {
-                return [UsageReport.UsageBarColumn(kind: .direct, bytes: shown.directBytes)]
+        /// Bar columns for one period. Bytes are not deleted from the report.
+        func barColumns(for mode: ChartSeriesMode) -> [UsageReport.UsageBarColumn] {
+            switch mode {
+            case .noTunnel:
+                return [UsageReport.UsageBarColumn(kind: .direct, bytes: directBytes + vpnBytes)]
+            case .tunnelOnly:
+                return [UsageReport.UsageBarColumn(kind: .tunnel, bytes: vpnBytes)]
+            case .split:
+                return [
+                    UsageReport.UsageBarColumn(kind: .tunnel, bytes: vpnBytes),
+                    UsageReport.UsageBarColumn(kind: .direct, bytes: directBytes),
+                ]
             }
-            return [
-                UsageReport.UsageBarColumn(kind: .tunnel, bytes: shown.vpnBytes),
-                UsageReport.UsageBarColumn(kind: .direct, bytes: shown.directBytes),
-            ]
         }
     }
 
@@ -1645,11 +1669,11 @@ struct UsageReport {
             case tunnel = "Туннель"
             case direct = "Напрямую"
 
-            /// Drawn and spoken name. Bytes stay on `.direct` either way.
-            func label(tunnelSeriesHidden: Bool) -> String {
+            /// Drawn and spoken name. Bytes stay on the same kind either way.
+            func label(for mode: ChartSeriesMode) -> String {
                 switch self {
                 case .tunnel: return rawValue
-                case .direct: return (tunnelSeriesHidden ? TunnelCardMode.hidden : TunnelCardMode.visible).directUsageTitle
+                case .direct: return mode == .noTunnel ? "Трафик" : rawValue
                 }
             }
         }
@@ -1714,9 +1738,10 @@ struct UsageWindow {
     var wanRx = 0
     var wanTx = 0
 
-    /// Draw-time totals. Hidden tunnel bytes are added to direct; WAN totals stay.
-    func displayed(tunnelSeriesHidden: Bool) -> UsageWindow {
-        guard tunnelSeriesHidden else { return self }
+    /// Draw-time totals. Only «Без туннеля» adds tunnel bytes to direct.
+    /// WAN totals stay. «Только туннель» does not sum anything.
+    func displayed(for mode: ChartSeriesMode) -> UsageWindow {
+        guard mode.foldsTunnelIntoDirect else { return self }
         var copy = self
         copy.directRx += copy.vpnRx
         copy.directTx += copy.vpnTx
@@ -2000,12 +2025,38 @@ public enum TunnelCardMode: Equatable, Sendable {
 
     /// Charts keep the tunnel split until every tunnel is confirmed down.
     var hidesTunnelSeries: Bool { self == .hidden }
+}
 
-    /// Speed-chart name of the direct series. Hidden tunnel traffic is folded into it.
-    var directSpeedTitle: String { hidesTunnelSeries ? "Скорость" : "Напрямую" }
+/// How the load and usage charts draw tunnel and direct traffic.
+/// Unknown tunnel state or an unknown policy stays `.split` and hides nothing.
+enum ChartSeriesMode: Equatable, Sendable {
+    /// Tunnel interface is confirmed down, or the policy is «Без туннеля».
+    case noTunnel
+    /// Policy is «Всё через туннель» and the tunnel interface is up.
+    case tunnelOnly
+    /// Both series, including when the tunnel or the policy is not known yet.
+    case split
 
-    /// Usage-chart name of the direct series. Hidden tunnel traffic is folded into it.
-    var directUsageTitle: String { hidesTunnelSeries ? "Трафик" : "Напрямую" }
+    var foldsTunnelIntoDirect: Bool { self == .noTunnel }
+    var showsTunnelSeries: Bool { self != .noTunnel }
+    var showsDirectSeries: Bool { self != .tunnelOnly }
+    var showsDirectEstimateNote: Bool { self == .split }
+
+    /// `tunnel` nil or `.unknown`, or `policy` nil, is `.split`.
+    /// A confirmed-down tunnel is `.noTunnel` for every known policy.
+    static func resolve(tunnel: TunnelCardMode?, policy: PathMode?) -> ChartSeriesMode {
+        guard let tunnel, tunnel != .unknown, let policy else { return .split }
+        if tunnel == .hidden { return .noTunnel }
+        if policy == .direct { return .noTunnel }
+        if policy == .full { return .tunnelOnly }
+        return .split
+    }
+
+    /// Selected policy wins when the settings screen has it. Otherwise the
+    /// live status reading (full flag and force file) is the policy.
+    static func current(status: RouterStatus?, selectedPolicy: PathMode?) -> ChartSeriesMode {
+        resolve(tunnel: status?.tunnelCardMode, policy: selectedPolicy ?? status?.routingPolicy)
+    }
 }
 
 public enum CommandExecutionStage: Equatable, Sendable {

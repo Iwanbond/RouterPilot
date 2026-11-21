@@ -6,13 +6,20 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    func title(tunnelSeriesHidden: Bool = false) -> String {
+    func title(for mode: ChartSeriesMode) -> String {
         switch self {
         case .vpn: return "Туннель"
-        case .direct: return (tunnelSeriesHidden ? TunnelCardMode.hidden : TunnelCardMode.visible).directSpeedTitle
+        case .direct: return mode == .noTunnel ? "Приём" : "Напрямую"
         case .upload: return "Отдача"
         case .all: return "Все"
         }
+    }
+
+    /// Caption above the reception graph. The estimate mark stays only while
+    /// direct traffic is still a remainder beside the tunnel.
+    func receptionTitle(for mode: ChartSeriesMode) -> String {
+        if self == .direct && mode == .split { return "Приём (оценка)" }
+        return "Приём"
     }
 
     func down(_ p: RatePoint) -> Double {
@@ -33,82 +40,88 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    func nowText(_ p: RatePoint?, tunnelSeriesHidden: Bool = false) -> String {
+    func nowText(_ p: RatePoint?, mode: ChartSeriesMode = .split) -> String {
         guard let p else { return "—" }
         switch self {
         case .vpn: return "↓ \(Format.mbit(p.vpnDown))"
-        case .direct: return "↓ \(Format.mbit(p.displayedDirectDown(tunnelSeriesHidden: tunnelSeriesHidden)))"
+        case .direct: return "↓ \(Format.mbit(p.displayedDirectDown(for: mode)))"
         case .upload: return "↑ \(Format.mbit(p.wanUp))"
         case .all: return "↓ \(Format.mbit(p.wanDown))  ↑ \(Format.mbit(p.wanUp))"
         }
     }
 
-    /// Picker segments. «Туннель» is omitted while that series is hidden.
-    static func pickerCases(tunnelSeriesHidden: Bool) -> [SpeedFilter] {
-        tunnelSeriesHidden ? allCases.filter { $0 != .vpn } : allCases
+    /// Segments for one chart state, in picker order.
+    static func segments(for mode: ChartSeriesMode) -> [SpeedFilter] {
+        switch mode {
+        case .noTunnel: return [.direct, .upload, .all]
+        case .tunnelOnly: return [.vpn, .upload, .all]
+        case .split: return [.vpn, .direct, .upload, .all]
+        }
     }
 
-    /// Selection the chart draws. A stored `.vpn` choice reads as `.all` while
-    /// the series is hidden and is still `.vpn` when the series returns.
-    func displayed(tunnelSeriesHidden: Bool) -> SpeedFilter {
-        tunnelSeriesHidden && self == .vpn ? .all : self
+    /// Closest segment that is still on screen. A tie prefers the other reception series.
+    static func nearest(to target: SpeedFilter, in allowed: [SpeedFilter]) -> SpeedFilter {
+        let order: [SpeedFilter] = [.vpn, .direct, .upload, .all]
+        guard let origin = order.firstIndex(of: target), let fallback = allowed.first else {
+            return allowed.first ?? .all
+        }
+        var best = fallback
+        var bestDistance = Int.max
+        for candidate in allowed {
+            guard let index = order.firstIndex(of: candidate) else { continue }
+            let distance = abs(index - origin)
+            let closer = distance < bestDistance
+            let candidateReception = candidate == .vpn || candidate == .direct
+            let bestReception = best == .vpn || best == .direct
+            let tiedReception = distance == bestDistance && candidateReception && !bestReception
+            if closer || tiedReception {
+                best = candidate
+                bestDistance = distance
+            }
+        }
+        return best
     }
 }
 
-/// Stored speed filter and the segmented control's value.
-/// Hiding the series moves the control to «Все» with `applyingStandIn` set,
-/// so that write is not stored. A later control change, including «Все», is.
+/// User's speed-filter choice and the segment the picker is showing.
+/// A missing segment is replaced by the nearest one and comes back with the state.
 struct SpeedFilterSelection: Equatable {
-    var stored: SpeedFilter = .all
+    var chosen: SpeedFilter = .all
     var displayed: SpeedFilter = .all
-    var restoreTunnel = false
-    var applyingStandIn = false
+    /// The next displayed write puts the stored choice back, or the fallback on screen.
+    var applyingProgrammatic = false
 
-    func shown(tunnelSeriesHidden: Bool) -> SpeedFilter {
-        stored.displayed(tunnelSeriesHidden: tunnelSeriesHidden)
+    func visible(for mode: ChartSeriesMode) -> SpeedFilter {
+        let allowed = SpeedFilter.segments(for: mode)
+        if allowed.contains(chosen) { return chosen }
+        return SpeedFilter.nearest(to: chosen, in: allowed)
     }
 
-    /// Segment actually offered to the picker. A stored «Туннель» is not a tag while hidden.
-    func pickerValue(tunnelSeriesHidden: Bool) -> SpeedFilter {
-        let allowed = SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)
-        if allowed.contains(displayed) { return displayed }
-        return shown(tunnelSeriesHidden: tunnelSeriesHidden)
-    }
-
-    /// Programmatic. Keeps `stored`. Moves `displayed` onto «Все» or back to «Туннель».
-    func seriesHiddenChanged(_ hidden: Bool) -> SpeedFilterSelection {
+    func aligned(to mode: ChartSeriesMode) -> SpeedFilterSelection {
+        let next = visible(for: mode)
         var copy = self
-        if hidden {
-            copy.restoreTunnel = stored == .vpn
-            if copy.restoreTunnel && copy.displayed != .all {
-                copy.applyingStandIn = true
-                copy.displayed = .all
-            }
-        } else if copy.restoreTunnel {
-            copy.restoreTunnel = false
-            if copy.displayed != stored {
-                copy.applyingStandIn = true
-                copy.displayed = stored
-            }
-        } else {
-            copy.restoreTunnel = false
+        if copy.displayed != next {
+            copy.applyingProgrammatic = true
+            copy.displayed = next
         }
         return copy
     }
 
     func userPicked(_ choice: SpeedFilter) -> SpeedFilterSelection {
-        SpeedFilterSelection(stored: choice, displayed: choice)
+        SpeedFilterSelection(chosen: choice, displayed: choice)
     }
 
-    /// Picker `set`. The same value is not a new choice. Moving off «Туннель»
-    /// onto the stand-in «Все» is marked so `displayedChanged` does not store it.
-    func controlReported(_ choice: SpeedFilter, tunnelSeriesHidden: Bool) -> SpeedFilterSelection {
-        if choice == displayed { return self }
-        if tunnelSeriesHidden && stored == .vpn && displayed == .vpn && choice == .all {
+    /// Picker `set`. Repeating the value already on screen is not a new choice.
+    /// Landing on the fallback while the user's segment is hidden is programmatic.
+    func controlReported(_ choice: SpeedFilter, mode: ChartSeriesMode) -> SpeedFilterSelection {
+        let allowed = SpeedFilter.segments(for: mode)
+        let onScreen = allowed.contains(displayed) ? displayed : visible(for: mode)
+        if choice == onScreen { return self }
+        let fallback = visible(for: mode)
+        if choice == fallback && !allowed.contains(chosen) {
             var copy = self
-            copy.displayed = .all
-            copy.restoreTunnel = true
-            copy.applyingStandIn = true
+            copy.displayed = choice
+            copy.applyingProgrammatic = true
             return copy
         }
         var copy = self
@@ -116,12 +129,11 @@ struct SpeedFilterSelection: Equatable {
         return copy
     }
 
-    /// Follows `displayed`. The stand-in write is dropped; any other change is stored.
     func displayedChanged(_ choice: SpeedFilter) -> SpeedFilterSelection {
-        if applyingStandIn {
+        if applyingProgrammatic {
             var copy = self
             copy.displayed = choice
-            copy.applyingStandIn = false
+            copy.applyingProgrammatic = false
             return copy
         }
         return userPicked(choice)
@@ -130,23 +142,27 @@ struct SpeedFilterSelection: Equatable {
 
 struct SpeedFilterPicker: View {
     @Binding var selection: SpeedFilterSelection
-    var tunnelSeriesHidden = false
+    var mode: ChartSeriesMode
 
     var body: some View {
         Picker("Поток", selection: Binding(
-            get: { selection.pickerValue(tunnelSeriesHidden: tunnelSeriesHidden) },
+            get: {
+                let allowed = SpeedFilter.segments(for: mode)
+                if allowed.contains(selection.displayed) { return selection.displayed }
+                return selection.visible(for: mode)
+            },
             set: { newValue in
-                selection = selection.controlReported(newValue, tunnelSeriesHidden: tunnelSeriesHidden)
+                selection = selection.controlReported(newValue, mode: mode)
             }
         )) {
-            ForEach(SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)) { f in
-                Text(f.title(tunnelSeriesHidden: tunnelSeriesHidden)).tag(f)
+            ForEach(SpeedFilter.segments(for: mode)) { f in
+                Text(f.title(for: mode)).tag(f)
             }
         }
         .pickerStyle(.segmented)
         .accessibilityIdentifier("speed.filter")
-        .onChange(of: tunnelSeriesHidden) { _, hidden in
-            selection = selection.seriesHiddenChanged(hidden)
+        .onChange(of: mode) { _, mode in
+            selection = selection.aligned(to: mode)
         }
         .onChange(of: selection.displayed) { _, newValue in
             selection = selection.displayedChanged(newValue)
