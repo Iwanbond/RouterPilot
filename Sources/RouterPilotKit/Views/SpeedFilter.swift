@@ -6,10 +6,10 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(tunnelSeriesHidden: Bool = false) -> String {
         switch self {
         case .vpn: return "Туннель"
-        case .direct: return "Напрямую"
+        case .direct: return (tunnelSeriesHidden ? TunnelCardMode.hidden : TunnelCardMode.visible).directSpeedTitle
         case .upload: return "Отдача"
         case .all: return "Все"
         }
@@ -140,7 +140,7 @@ struct SpeedFilterPicker: View {
             }
         )) {
             ForEach(SpeedFilter.pickerCases(tunnelSeriesHidden: tunnelSeriesHidden)) { f in
-                Text(f.title).tag(f)
+                Text(f.title(tunnelSeriesHidden: tunnelSeriesHidden)).tag(f)
             }
         }
         .pickerStyle(.segmented)

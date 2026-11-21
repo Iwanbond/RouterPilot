@@ -1230,6 +1230,26 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
     }
 
+    func testDirectSeriesTitlesFollowTunnelCardMode() {
+        XCTAssertEqual(TunnelCardMode.hidden.directSpeedTitle, "Скорость")
+        XCTAssertEqual(TunnelCardMode.hidden.directUsageTitle, "Трафик")
+        XCTAssertEqual(TunnelCardMode.visible.directSpeedTitle, "Напрямую")
+        XCTAssertEqual(TunnelCardMode.visible.directUsageTitle, "Напрямую")
+        XCTAssertEqual(TunnelCardMode.unknown.directSpeedTitle, "Напрямую")
+        XCTAssertEqual(TunnelCardMode.unknown.directUsageTitle, "Напрямую")
+
+        XCTAssertEqual(SpeedFilter.direct.title(tunnelSeriesHidden: true), TunnelCardMode.hidden.directSpeedTitle)
+        XCTAssertEqual(SpeedFilter.direct.title(), "Напрямую")
+        XCTAssertEqual(SpeedFilter.vpn.title(tunnelSeriesHidden: true), "Туннель")
+        XCTAssertEqual(SpeedFilter.upload.title(tunnelSeriesHidden: true), "Отдача")
+        XCTAssertEqual(SpeedFilter.all.title(tunnelSeriesHidden: true), "Все")
+
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(tunnelSeriesHidden: true), TunnelCardMode.hidden.directUsageTitle)
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(tunnelSeriesHidden: false), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(tunnelSeriesHidden: true), "Туннель")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(tunnelSeriesHidden: false), "Туннель")
+    }
+
     func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
         func tunnel(_ id: String, present: Bool, age: Int? = nil, probeOK: Bool = false, answered: Bool = false) -> TunnelStatus {
             TunnelStatus(

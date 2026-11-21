@@ -134,7 +134,7 @@ struct SpeedChart: View {
                 }
                 let vpn = legend("Туннель", .green, lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
                 let directRate = lastKnown.map { $0.displayedDirectDown(tunnelSeriesHidden: tunnelSeriesHidden) }
-                let direct = legend("Напрямую", .orange, directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
+                let direct = legend((tunnelSeriesHidden ? TunnelCardMode.hidden : .visible).directSpeedTitle, .orange, directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
                 let upload = legend("Отдача", .blue, lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
                 let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
                     .font(.caption).foregroundStyle(.secondary)
@@ -222,10 +222,12 @@ struct SpeedChart: View {
                         )
                         .foregroundStyle(Color.orange)
                         .interpolationMethod(.linear)
+                        .accessibilityLabel((foldTunnelIntoDirect ? TunnelCardMode.hidden : .visible).directSpeedTitle)
                         if isolated {
                             PointMark(x: .value("Время", p.time), y: .value("Мбит/с", y))
                                 .symbolSize(24)
                                 .foregroundStyle(Color.orange)
+                                .accessibilityLabel((foldTunnelIntoDirect ? TunnelCardMode.hidden : .visible).directSpeedTitle)
                         }
                     }
                 }
@@ -828,7 +830,7 @@ private struct UsagePeriodCard: View, Equatable {
             .opacity(pick == nil || isSelected ? 1 : 0.35)
         }
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
-        .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75)])
+        .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75), "Трафик": Color.orange.opacity(0.75)])
         .chartXAxis {
             AxisMarks(values: .stride(by: unit, count: 1)) { _ in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
@@ -926,7 +928,7 @@ private struct UsagePeriodCard: View, Equatable {
             let stamp = Int(item.date.timeIntervalSince1970)
             for column in item.barColumns(tunnelSeriesHidden: hidden) {
                 let suffix = column.kind == .tunnel ? "v" : "d"
-                out.append(Row(id: "\(stamp)-\(suffix)", date: item.date, kind: column.kind.rawValue, bytes: column.bytes))
+                out.append(Row(id: "\(stamp)-\(suffix)", date: item.date, kind: column.kind.label(tunnelSeriesHidden: hidden), bytes: column.bytes))
             }
         }
         return out
@@ -970,7 +972,7 @@ private struct UsagePeriodCard: View, Equatable {
             if !revision.tunnelSeriesHidden {
                 total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
             }
-            total("Напрямую", shown: shown.direct, held: period.direct, .orange)
+            total((revision.tunnelSeriesHidden ? TunnelCardMode.hidden : .visible).directUsageTitle, shown: shown.direct, held: period.direct, .orange)
             total("Всего", shown: shown.total, held: period.total, .secondary)
             Spacer(minLength: 0)
         }

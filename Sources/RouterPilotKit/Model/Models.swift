@@ -1644,6 +1644,14 @@ struct UsageReport {
         enum Kind: String, Equatable, Sendable {
             case tunnel = "Туннель"
             case direct = "Напрямую"
+
+            /// Drawn and spoken name. Bytes stay on `.direct` either way.
+            func label(tunnelSeriesHidden: Bool) -> String {
+                switch self {
+                case .tunnel: return rawValue
+                case .direct: return (tunnelSeriesHidden ? TunnelCardMode.hidden : TunnelCardMode.visible).directUsageTitle
+                }
+            }
         }
         var kind: Kind
         var bytes: Int
@@ -1992,6 +2000,12 @@ public enum TunnelCardMode: Equatable, Sendable {
 
     /// Charts keep the tunnel split until every tunnel is confirmed down.
     var hidesTunnelSeries: Bool { self == .hidden }
+
+    /// Speed-chart name of the direct series. Hidden tunnel traffic is folded into it.
+    var directSpeedTitle: String { hidesTunnelSeries ? "Скорость" : "Напрямую" }
+
+    /// Usage-chart name of the direct series. Hidden tunnel traffic is folded into it.
+    var directUsageTitle: String { hidesTunnelSeries ? "Трафик" : "Напрямую" }
 }
 
 public enum CommandExecutionStage: Equatable, Sendable {
