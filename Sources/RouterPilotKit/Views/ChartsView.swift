@@ -108,7 +108,7 @@ struct SpeedChart: View {
     @State private var cardHeights: [SpeedFilter: CGFloat] = [:]
 
     private var chartMode: ChartSeriesMode {
-        ChartSeriesMode.current(status: service.status, selectedPolicy: service.settings?.mode)
+        ChartSeriesMode.current(status: service.status)
     }
 
     private var filters: [SpeedFilter] {
@@ -547,10 +547,15 @@ private struct SpeedFilterCardContent: View {
 
     private func legendBlock(lastKnown: RatePoint?, placeholder: Bool = false) -> some View {
         let mode = revision.seriesMode
-        let vpn = legend("Туннель", .green, placeholder ? nil : lastKnown.map { "↓ \(Format.mbit($0.vpnDown))" } ?? "—")
+        let reception = lastKnown.map { point -> Double in
+            if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
+            return point.vpnDown
+        }
+        let vpn = legend("Туннель", .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—")
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
         let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
-        let upload = legend("Отдача", .blue, placeholder ? nil : lastKnown.map { "↑ \(Format.mbit($0.wanUp))" } ?? "—")
+        let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
+        let upload = legend("Отдача", .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—")
         let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
@@ -648,15 +653,18 @@ private struct SpeedFilterCardContent: View {
     }
 
     private func uploadRow(_ title: String, known: [RatePoint], segmentCounts: [Int: Int]) -> some View {
+        let mode = revision.seriesMode
         let peak = known.reduce(0.0) { acc, p in
-            max(acc, p.wanUp < 0.0005 ? 0 : p.wanUp)
+            let rate = p.displayedUpload(for: mode)
+            return max(acc, rate < 0.0005 ? 0 : rate)
         }
         let yMax = max(0.05, peak * 1.15)
         return VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
                 ForEach(known) { p in
-                    let y = p.wanUp < 0.0005 ? 0 : p.wanUp
+                    let rate = p.displayedUpload(for: mode)
+                    let y = rate < 0.0005 ? 0 : rate
                     LineMark(
                         x: .value("Время", p.time),
                         y: .value("Мбит/с", y),
@@ -984,7 +992,7 @@ struct UsageChart: View {
             loadedAt: service.usageLoadedAt,
             provider: service.providerInterface,
             tunnels: service.status?.tunnels.map(\.id).sorted() ?? [],
-            seriesMode: ChartSeriesMode.current(status: service.status, selectedPolicy: service.settings?.mode)
+            seriesMode: ChartSeriesMode.current(status: service.status)
         )
     }
 

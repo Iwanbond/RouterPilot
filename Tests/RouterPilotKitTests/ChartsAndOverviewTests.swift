@@ -1249,26 +1249,67 @@ final class ChartsAndOverviewTests: XCTestCase {
         stopped.tunnelsMissing = true
         stopped.forcedMode = "direct"
         XCTAssertEqual(stopped.routingPolicy, .direct)
-        XCTAssertEqual(ChartSeriesMode.current(status: stopped, selectedPolicy: nil), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: stopped), .noTunnel)
 
         var up = RouterStatus()
         up.tunnels = [
             TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         up.fullTunnel = true
-        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: .auto), .tunnelOnly)
-        XCTAssertEqual(ChartSeriesMode.current(status: up, selectedPolicy: nil), .tunnelOnly)
+        XCTAssertEqual(ChartSeriesMode.current(status: up), .tunnelOnly)
         var directLive = up
         directLive.fullTunnel = false
         directLive.forcedMode = "direct"
-        XCTAssertEqual(ChartSeriesMode.current(status: directLive, selectedPolicy: .auto), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: directLive), .noTunnel)
         var unreadable = up
         unreadable.fullTunnel = false
         unreadable.forcedMode = "bad name"
         XCTAssertNil(unreadable.routingPolicy)
-        XCTAssertEqual(ChartSeriesMode.current(status: unreadable, selectedPolicy: .full), .tunnelOnly)
-        XCTAssertEqual(ChartSeriesMode.current(status: unreadable, selectedPolicy: nil), .split)
-        XCTAssertEqual(ChartSeriesMode.current(status: nil, selectedPolicy: .direct), .split)
+        XCTAssertEqual(ChartSeriesMode.current(status: unreadable), .split)
+        XCTAssertEqual(ChartSeriesMode.current(status: nil), .split)
+    }
+
+    func testOptimisticSettingsModeDoesNotChangeChartsUntilStatus() {
+        var live = RouterStatus()
+        live.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        live.forcedMode = "direct"
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .noTunnel)
+        let before = ChartSeriesMode.current(status: live)
+        live.fullTunnel = true
+        live.forcedMode = ""
+        XCTAssertEqual(before, .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .tunnelOnly)
+        XCTAssertNotEqual(ChartSeriesMode.current(status: live), before)
+    }
+
+    func testEmptyModeIsSplitNotAuto() {
+        var empty = RouterStatus()
+        empty.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        empty.forcedMode = ""
+        XCTAssertNil(empty.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: empty), .split)
+
+        var missing = RouterStatus.parse("hostname=r\n")
+        missing.tunnels = empty.tunnels
+        XCTAssertEqual(missing.forcedMode, "")
+        XCTAssertNil(missing.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: missing), .split)
+
+        var down = RouterStatus()
+        down.tunnelsMissing = true
+        down.forcedMode = ""
+        XCTAssertEqual(down.tunnelCardMode, .hidden)
+        XCTAssertNil(down.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: down), .split)
+
+        var namedAuto = empty
+        namedAuto.forcedMode = "auto"
+        XCTAssertEqual(namedAuto.routingPolicy, .auto)
+        XCTAssertEqual(ChartSeriesMode.current(status: namedAuto), .split)
     }
 
     func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
@@ -1361,6 +1402,15 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .noTunnel), "↓ \(Format.mbit(50))")
         XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .split), "↓ \(Format.mbit(30))")
         XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .noTunnel), SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .tunnelOnly), 20, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .split), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .tunnelOnly), 5, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .split), 15, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .noTunnel), 15, accuracy: 0.0001)
+        let tunnelNow = "↓ \(Format.mbit(20))  ↑ \(Format.mbit(5))"
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .tunnelOnly), tunnelNow)
+        XCTAssertNotEqual(tunnelNow, SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.upload.nowText(point, mode: .tunnelOnly), "↑ \(Format.mbit(5))")
 
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -1389,6 +1439,8 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(folded.map(\.totalBytes), original.map(\.totalBytes))
         XCTAssertEqual(tunnelOnly.map(\.vpnBytes), original.map(\.vpnBytes))
         XCTAssertEqual(tunnelOnly.map(\.directBytes), original.map(\.directBytes))
+        XCTAssertEqual(tunnelOnly.map(\.totalBytes), original.map(\.vpnBytes))
+        XCTAssertNotEqual(tunnelOnly[0].totalBytes, original[0].directBytes + original[0].vpnBytes)
         let split = original[0].barColumns(for: .split)
         let foldedBars = original[0].barColumns(for: .noTunnel)
         let tunnelBars = original[0].barColumns(for: .tunnelOnly)
@@ -1413,8 +1465,20 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(foldedWindow.wanRx, window.wanRx)
         XCTAssertEqual(foldedWindow.wanTx, window.wanTx)
         XCTAssertEqual(tunnelWindow.vpnRx, window.vpnRx)
+        XCTAssertEqual(tunnelWindow.vpnTx, window.vpnTx)
         XCTAssertEqual(tunnelWindow.directRx, window.directRx)
-        XCTAssertEqual(tunnelWindow.wanRx, window.wanRx)
+        XCTAssertEqual(tunnelWindow.directTx, window.directTx)
+        XCTAssertEqual(tunnelWindow.wanRx, window.vpnRx)
+        XCTAssertEqual(tunnelWindow.wanTx, window.vpnTx)
+        XCTAssertNotEqual(tunnelWindow.wanRx, window.directRx + window.vpnRx)
+        let tunnelFigures = UsageSummaryFigures.period(tunnelWindow)
+        XCTAssertEqual(tunnelFigures.total.rx, .some(window.vpnRx))
+        XCTAssertEqual(tunnelFigures.total.tx, .some(window.vpnTx))
+        XCTAssertEqual(tunnelFigures.tunnel.rx, .some(window.vpnRx))
+        let held = UsageSummaryFigures.selection(tunnelOnly[0])
+        XCTAssertEqual(held.total.sum, .some(original[0].vpnBytes))
+        XCTAssertEqual(held.tunnel.sum, .some(original[0].vpnBytes))
+        XCTAssertNotEqual(held.total.sum, .some(original[0].vpnBytes + original[0].directBytes))
         let figures = UsageSummaryFigures.period(foldedWindow)
         XCTAssertEqual(figures.total.rx, .some(window.wanRx))
         XCTAssertEqual(figures.total.tx, .some(window.wanTx))

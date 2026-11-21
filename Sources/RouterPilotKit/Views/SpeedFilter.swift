@@ -40,13 +40,19 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Reception beside the «Все» legend and in «сейчас». «Только туннель»
+    /// is the tunnel download. Direct traffic is not added.
+    func allReception(_ p: RatePoint, mode: ChartSeriesMode) -> Double {
+        mode == .tunnelOnly ? p.vpnDown : p.wanDown
+    }
+
     func nowText(_ p: RatePoint?, mode: ChartSeriesMode = .split) -> String {
         guard let p else { return "—" }
         switch self {
         case .vpn: return "↓ \(Format.mbit(p.vpnDown))"
         case .direct: return "↓ \(Format.mbit(p.displayedDirectDown(for: mode)))"
-        case .upload: return "↑ \(Format.mbit(p.wanUp))"
-        case .all: return "↓ \(Format.mbit(p.wanDown))  ↑ \(Format.mbit(p.wanUp))"
+        case .upload: return "↑ \(Format.mbit(p.displayedUpload(for: mode)))"
+        case .all: return "↓ \(Format.mbit(allReception(p, mode: mode)))  ↑ \(Format.mbit(p.displayedUpload(for: mode)))"
         }
     }
 

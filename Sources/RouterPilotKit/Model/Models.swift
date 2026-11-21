@@ -339,12 +339,14 @@ struct RouterStatus {
         return .hidden
     }
 
-    /// Routing policy this reading states. Empty force and no full-tunnel flag is
-    /// «Автоматически». An unreadable force name is unknown.
+    /// Policy this status reading confirms. An empty or missing force is not
+    /// «Автоматически»: charts treat that as unknown. `full=1` is confirmed
+    /// full even when the force file is empty. An unreadable force name is unknown.
     var routingPolicy: PathMode? {
         if fullTunnel { return .full }
         switch forcedMode {
-        case "", "auto": return .auto
+        case "": return nil
+        case "auto": return .auto
         case "direct": return .direct
         case "wan": return .wan
         case "full": return .full
@@ -1562,6 +1564,12 @@ struct RatePoint: Identifiable {
     func displayedDirectDown(for mode: ChartSeriesMode) -> Double {
         mode.foldsTunnelIntoDirect ? directDown + vpnDown : directDown
     }
+
+    /// Upload drawn and spoken on the chart. «Только туннель» is the tunnel's
+    /// own upload. Direct upload is not added to it.
+    func displayedUpload(for mode: ChartSeriesMode) -> Double {
+        mode == .tunnelOnly ? vpnUp : wanUp
+    }
 }
 
 /// Per-interface traffic for a calendar period, from vnstat on the router.
@@ -1632,7 +1640,8 @@ struct UsageReport {
 
         /// Draw-time split. Only «Без туннеля» moves tunnel bytes into direct.
         /// «Только туннель» hides the direct column without adding it to the tunnel.
-        /// `totalBytes` stays the provider total.
+        /// `totalBytes` stays the provider total, except «Только туннель»,
+        /// where the drawn «Всего» is the tunnel alone. Direct is not added.
         func displayed(for mode: ChartSeriesMode) -> SeriesItem {
             switch mode {
             case .noTunnel:
@@ -1642,7 +1651,14 @@ struct UsageReport {
                     directBytes: directBytes + vpnBytes,
                     totalBytes: totalBytes
                 )
-            case .tunnelOnly, .split:
+            case .tunnelOnly:
+                return SeriesItem(
+                    date: date,
+                    vpnBytes: vpnBytes,
+                    directBytes: directBytes,
+                    totalBytes: vpnBytes
+                )
+            case .split:
                 return self
             }
         }
@@ -1739,15 +1755,24 @@ struct UsageWindow {
     var wanTx = 0
 
     /// Draw-time totals. Only «Без туннеля» adds tunnel bytes to direct.
-    /// WAN totals stay. «Только туннель» does not sum anything.
+    /// «Только туннель» shows the tunnel as «Всего» and does not add direct.
     func displayed(for mode: ChartSeriesMode) -> UsageWindow {
-        guard mode.foldsTunnelIntoDirect else { return self }
-        var copy = self
-        copy.directRx += copy.vpnRx
-        copy.directTx += copy.vpnTx
-        copy.vpnRx = 0
-        copy.vpnTx = 0
-        return copy
+        switch mode {
+        case .noTunnel:
+            var copy = self
+            copy.directRx += copy.vpnRx
+            copy.directTx += copy.vpnTx
+            copy.vpnRx = 0
+            copy.vpnTx = 0
+            return copy
+        case .tunnelOnly:
+            var copy = self
+            copy.wanRx = copy.vpnRx
+            copy.wanTx = copy.vpnTx
+            return copy
+        case .split:
+            return self
+        }
     }
 }
 
@@ -2052,11 +2077,11 @@ enum ChartSeriesMode: Equatable, Sendable {
         return .split
     }
 
-    /// A status reading that states a policy wins over a saved settings mode.
-    /// The traffic screen refreshes status, not settings. Settings are only
-    /// the fallback when this reading does not name a policy.
-    static func current(status: RouterStatus?, selectedPolicy: PathMode?) -> ChartSeriesMode {
-        resolve(tunnel: status?.tunnelCardMode, policy: status?.routingPolicy ?? selectedPolicy)
+    /// Charts use only the policy this status confirms. `settings.mode` is
+    /// written before `set-mode` answers, so it is not a policy. An empty or
+    /// missing force is unknown and stays `.split`.
+    static func current(status: RouterStatus?) -> ChartSeriesMode {
+        resolve(tunnel: status?.tunnelCardMode, policy: status?.routingPolicy)
     }
 }
 
