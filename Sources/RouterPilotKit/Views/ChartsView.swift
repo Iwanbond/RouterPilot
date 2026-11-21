@@ -186,38 +186,68 @@ struct SpeedChart: View {
     }
 
     private var cardPager: some View {
-        SpeedFilterCard(filter: filters[sizerIndex], revision: cardRevision)
-            .equatable()
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .frame(height: interpolatedHeight, alignment: .top)
+        cardSizer
             .overlay(alignment: .topLeading) {
                 if pageWidth > 1 {
                     let travel = pageWidth + UsageCardSlide.gap
                     HStack(alignment: .top, spacing: UsageCardSlide.gap) {
                         ForEach(filters) { filter in
-                            SpeedFilterCard(filter: filter, revision: cardRevision)
-                                .equatable()
-                                .frame(width: pageWidth, alignment: .top)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .geometryGroup()
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                    rememberCardHeight(filter, height)
-                                }
+                            let fullHeight = cardHeights[filter]
+                            let displayedHeight = SpeedChartHeightInterpolator.displayedCardHeight(
+                                fullHeight: fullHeight,
+                                slotHeight: interpolatedHeight
+                            )
+                            SpeedFilterCard(
+                                filter: filter,
+                                revision: cardRevision,
+                                displayedHeight: displayedHeight
+                            )
+                            .equatable()
+                            .frame(width: pageWidth, alignment: .top)
+                            .geometryGroup()
                         }
                     }
                     .modifier(ScreenEdgeSlide(
                         pageWidth: pageWidth,
                         bleed: PageMetrics.inset(compact: compact),
-                        offset: -visualPage * travel + drag,
-                        slotHeight: interpolatedHeight
+                        offset: -visualPage * travel + drag
                     ))
+                }
+            }
+            .background(alignment: .topLeading) {
+                if pageWidth > 1 {
+                    HStack(alignment: .top, spacing: UsageCardSlide.gap) {
+                        ForEach(filters) { filter in
+                            SpeedFilterCardContent(filter: filter, revision: cardRevision)
+                                .frame(width: pageWidth, alignment: .top)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    rememberCardHeight(filter, height)
+                                }
+                        }
+                    }
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .simultaneousGesture(cardSwipe)
+    }
+
+    private var cardSizer: some View {
+        Group {
+            if !filters.isEmpty, sizerIndex < filters.count {
+                SpeedFilterCardContent(filter: filters[sizerIndex], revision: cardRevision)
+            } else {
+                Color.clear.frame(height: 185)
+            }
+        }
+        .frame(height: interpolatedHeight, alignment: .top)
+        .opacity(0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// The clipped slot reports one height for every filter. Remember the card's own height instead.
@@ -367,15 +397,81 @@ private struct SpeedCardRevision: Equatable {
     var missing: String?
 }
 
-/// One speed filter. The plot frame stays up while the first samples arrive,
-/// so the traffic list does not jump when the lines appear.
+#if os(iOS)
+private let speedCardCornerRadius: CGFloat = 18
+#else
+private let speedCardCornerRadius: CGFloat = 12
+#endif
+
+/// Chrome for speed cards without glassCard, so the height frame and rounded clipping
+/// can be applied before the glass background.
+private struct SpeedCardShell<Content: View>: View {
+    let title: String
+    var trailing: String? = nil
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    titleText.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    trailingText.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    titleText
+                    trailingText
+                }
+            }
+            content
+        }
+        .cardPadding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var titleText: some View {
+        Text(title.uppercased())
+            #if os(iOS)
+            .font(.footnote.weight(.semibold))
+            #else
+            .font(.caption.weight(.semibold))
+            #endif
+            .tracking(0.5)
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var trailingText: some View {
+        if let trailing {
+            Text(trailing).font(.caption).foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// One speed filter card with dynamic folded height, continuous corner radius,
+/// and glass background applied outside the height constraint.
 private struct SpeedFilterCard: View, Equatable {
     let filter: SpeedFilter
     let revision: SpeedCardRevision
+    var displayedHeight: CGFloat? = nil
 
     static func == (lhs: SpeedFilterCard, rhs: SpeedFilterCard) -> Bool {
-        lhs.filter == rhs.filter && lhs.revision == rhs.revision
+        lhs.filter == rhs.filter &&
+        lhs.revision == rhs.revision &&
+        lhs.displayedHeight == rhs.displayedHeight
     }
+
+    var body: some View {
+        SpeedFilterCardContent(filter: filter, revision: revision)
+            .frame(height: displayedHeight, alignment: .top)
+            .clipShape(RoundedRectangle(cornerRadius: speedCardCornerRadius, style: .continuous))
+            .glassCard()
+    }
+}
+
+/// Inner contents and charts of a speed filter card without height restriction or glass chrome.
+private struct SpeedFilterCardContent: View {
+    let filter: SpeedFilter
+    let revision: SpeedCardRevision
 
     @Environment(RouterService.self) private var service
 
@@ -385,7 +481,7 @@ private struct SpeedFilterCard: View, Equatable {
         let known = service.rates.filter(\.speedKnown)
         let lastKnown = service.isStatsDelayed() ? nil : known.last
         let ready = revision.missing == nil && known.count >= 2
-        Card(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown, tunnelSeriesHidden: revision.tunnelSeriesHidden))") {
+        SpeedCardShell(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown, tunnelSeriesHidden: revision.tunnelSeriesHidden))") {
             if ready {
                 chartBody(known: known, lastKnown: lastKnown)
             } else {
@@ -1509,31 +1605,42 @@ struct SpeedChartHeightInterpolator {
         let fraction = visualIndex - CGFloat(lower)
         return start + (end - start) * fraction
     }
+
+    static func displayedCardHeight(fullHeight: CGFloat?, slotHeight: CGFloat?) -> CGFloat? {
+        guard let fullHeight else { return slotHeight }
+        guard let slotHeight else { return fullHeight }
+        return min(fullHeight, slotHeight)
+    }
 }
 
-/// The clip rectangle itself reaches both screen edges. A visual offset is not
-/// enough: `clipped()` uses the layout bounds, so the left edge stayed on the card.
+/// The clip rectangle reaches both screen edges horizontally.
+/// Vertical clipping is omitted so individual card frames and rounded backgrounds control vertical bounds.
 private struct ScreenEdgeSlide: ViewModifier {
     var pageWidth: CGFloat
     var bleed: CGFloat
     var offset: CGFloat
-    /// When set, the slot folds to this height. It tracks the finger the same way the slide does.
-    var slotHeight: CGFloat? = nil
 
     func body(content: Content) -> some View {
-        let wide = content
+        content
             .offset(x: offset)
             .frame(width: pageWidth, alignment: .topLeading)
             .padding(.horizontal, bleed)
-        return Group {
-            if let slotHeight {
-                wide.frame(height: slotHeight, alignment: .top)
-            } else {
-                wide.frame(maxHeight: .infinity, alignment: .top)
-            }
-        }
-        .clipped()
-        .padding(.horizontal, -bleed)
+            .clipShape(HorizontalClipShape())
+            .padding(.horizontal, -bleed)
+    }
+}
+
+private struct HorizontalClipShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let verticalBleed: CGFloat = 2000
+        path.addRect(CGRect(
+            x: rect.minX,
+            y: rect.minY - verticalBleed,
+            width: rect.width,
+            height: rect.height + verticalBleed * 2
+        ))
+        return path
     }
 }
 

@@ -1474,4 +1474,21 @@ final class ChartsAndOverviewTests: XCTestCase {
         let hiddenH50 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1.5, filters: hiddenFilters, cardHeights: hiddenHeights)!
         XCTAssertEqual(hiddenH50, 235, accuracy: 0.0001)
     }
+
+    func testSpeedChartHeightInterpolatorDisplayedCardHeight() {
+        // Full height is larger than slot height (folding .all)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 235), 235)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 185), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 285), 285)
+
+        // Full height is smaller than slot height (short card like .upload remains at full height)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 235), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 285), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 185), 185)
+
+        // Unconstrained or missing measurements
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: nil), 285)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: 235), 235)
+        XCTAssertNil(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: nil))
+    }
 }
