@@ -49,3 +49,22 @@
 
 ## Architecture
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership, embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
+
+## Skills
+Installed global skills (`~/.gemini/config/skills/`). Read a skill's `SKILL.md` before working on a matching task:
+
+| Skill | What it does | When to use |
+|---|---|---|
+| `swiftui-specialist` | Apple authoritative SwiftUI best practices and performance guidance (`@Observable`, `@Entry`/Environment, `@Animatable`/`AnimatableValues`, dataflow, soft-deprecated APIs). | Writing, reviewing, or refactoring SwiftUI views, state/environment propagation, animations, or fixing SwiftUI performance/invalidation issues. |
+| `swiftui-whats-new-27` | SDK 27 SwiftUI API changes, deprecations, and compiler fixes (`@State` macro init/redeclaration errors, `@ContentBuilder` ambiguity, `reorderable`, `AsyncImage(request:)`, `ToolbarOverflowMenu`, item-bound `alert`/`confirmationDialog`, `swipeActionsContainer`). | Resolving SwiftUI compile errors after Xcode 27 / iOS 27 SDK updates (always consult before touching `@State` init errors) or adopting SDK 27 SwiftUI APIs. |
+| `swiftui-expert-skill` | Practical SwiftUI review and refactoring checklist for iOS/macOS layout, safe areas, Liquid Glass, list performance, and view composition. | General SwiftUI layout, styling, or view-composition reviews alongside `swiftui-specialist`. |
+| `swift-concurrency` | Diagnoses Swift Concurrency issues, `@MainActor`/actor isolation, `Sendable`, task cancellation, data races, and Swift 6 migration. | Changing `SSHSessionPool` actor logic, `RouterService` polling/async tasks, or resolving Swift concurrency/Sendable warnings. |
+| `app-resizability` | Modernizes window/layout adaptation for dynamically resizing windows, multi-window scenes, iPad split-screen / Stage Manager, and foldable layouts. | Fixing macOS/iPadOS window resize glitches, multi-window layout bugs, or adapting screens for resizable containers. |
+| `app-intents-specialist` | Apple authoritative App Intents guidance (execution model, `AppEntity`/`EntityQuery`, `AppEnum`, `@Dependency`, Shortcuts, `WidgetConfigurationIntent`). | Adding or modifying Shortcuts, App Intents, or configurable WidgetKit intents. |
+| `app-intents-whats-new-27` | iOS 26/27 App Intents API changes (`supportedModes`/`IntentModes`, `continueInForeground`, `UndoableIntent`, deprecations). | Adopting SDK 26/27 App Intents features or migrating off deprecated App Intents APIs (e.g. `openAppWhenRun`). |
+| `building-document-based-swiftui-applications` | SwiftUI `Document` protocol (`DocumentGroup`, `DocumentReader`/`DocumentWriter`, `FileWrapper`, document open/save/export flows). | Working on document export/import flows or migrating `FileDocument` types (such as `DiagnosticReportDocument`). |
+| `modernize-tests` | Guides migrating XCTest suites to Swift Testing (`@Test`, `#expect`, parameterized tests) and modernizing assertions. | Explicitly requested test-suite modernization or migration from XCTest to Swift Testing (do not rewrite existing tests unasked). |
+| `audit-xcode-security-settings` | Audits and progressively enables Xcode security build settings, compiler warnings, static analyzer checkers, and Enhanced Security hardening. | Reviewing or hardening `iOS/RouterPilot.xcodeproj` or `Mac/RouterPilotWidget.xcodeproj` build settings and compiler security flags. |
+| `xctrace` | Authoritative CLI workflow for Instruments (`xctrace`) — capturing, symbolizing, and triaging `.trace`/`.atrc` files for CPU, memory, and hangs. | Profiling performance, memory growth, UI hangs, or analyzing `.trace` / `.atrc` files from the command line. |
+| `device-interaction` | Verifies app UI on a simulator or device via screenshots, UI hierarchy inspection, and touch/click interactions. | Only when the owner explicitly asks to verify UI behavior on a simulator/device (normal tasks stay unit-test-only per Workflow). |
+| `adopt-c-bounds-safety` | Guide for C `-fbounds-safety` annotations (`__counted_by`, `__sized_by`, etc.), build flags, and runtime bounds debugging. | Only if C/Objective-C code using or adopting `-fbounds-safety` is added or reviewed. |
