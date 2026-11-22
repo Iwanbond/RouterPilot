@@ -64,7 +64,6 @@ flowchart LR
 | Path | Purpose |
 |---|---|
 | `Package.swift` | SwiftPM manifest (`swift-tools-version:6.4`, Swift 5 language mode, `.macOS(.v14)` / `.iOS(.v27)`). Defines `RouterPilotSSH`, `RouterPilotKit` (library product + `Resources`), `RouterPilot` (macOS executable), and `RouterPilotKitTests`. |
-| `ARCHITECTURE.md` | This document: system architecture, module ownership, helper protocol, data flows, and testing architecture. |
 | `AGENTS.md` | Repository rules, workflow, product invariants, and UI guidelines. |
 | `Sources/RouterPilot/RouterPilotApp.swift` | macOS entry point (`WindowGroup(id: "main")` + `MenuBarExtra`), legacy password migration, and `SMAppService.mainApp` login item registration. |
 | `Sources/RouterPilotSSH/` | SSH session pool, host-key pinning, and Keychain storage (`SSHSessionPool.swift`, `Keychain.swift`). |
@@ -79,7 +78,7 @@ flowchart LR
 | `scripts/make-icon.swift`, `scripts/export-device-art.swift` | App icon and device artwork generators. |
 | `Tests/RouterPilotKitTests/` | Swift XCTest suite (12 test files). |
 | `Tests/helper_regressions.py`, `Tests/test_routing_modes.py` | Offline Python test suites for the embedded OpenWrt helper script. |
-| `docs/` | `ACCEPTANCE_MATRIX_PR4.md` (PR4 acceptance matrix and OpenWrt QEMU VM stand verification), `DEVICE_ICONS_SPEC.md` (`clients-json` and local icon spec). |
+| `docs/` | `ARCHITECTURE.md` (this document: system architecture, module ownership, helper protocol, data flows, and testing architecture), `ACCEPTANCE_MATRIX_PR4.md` (PR4 acceptance matrix and OpenWrt QEMU VM stand verification), `DEVICE_ICONS_SPEC.md` (`clients-json` and local icon spec). |
 | `README.md` | User-facing documentation. |
 
 ---

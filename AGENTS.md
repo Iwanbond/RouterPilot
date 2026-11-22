@@ -10,13 +10,13 @@
 - Before every push, scan the diff for secrets (passwords, keys, tokens, real configs). Never commit them.
 
 ## Workflow
-- Read `ARCHITECTURE.md` first and go straight to the right file instead of searching.
+- Read `docs/ARCHITECTURE.md` first and go straight to the right file instead of searching.
 - Use subagents for independent items.
 - Do exactly what the task says. No scope creep — note extra findings in the report instead.
 - Finish with `swift build`, `swift test`, `python3 Tests/helper_regressions.py --work-dir <tmp>`, `python3 Tests/test_routing_modes.py` — all green.
 - Never weaken, skip or delete assertions to make tests pass. If a test fails for a real reason, fix the code.
 - Write unit tests only. Do not test on a live router or the test VM — the owner does that.
-- Keep docs current. If the project changes — architecture, data flow, helper subcommands, folder layout, or module ownership — update `ARCHITECTURE.md` in the same commit; if workflow or product rules change, update `AGENTS.md`. Do not leave either stale.
+- Keep docs current. If the project changes — architecture, data flow, helper subcommands, folder layout, or module ownership — update `docs/ARCHITECTURE.md` in the same commit; if workflow or product rules change, update `AGENTS.md`. Do not leave either stale.
 - Report: per item — commit SHA, tests added, anything left undone.
 
 ## Product rules
@@ -45,7 +45,7 @@
 - Unknown, missing and confirmed failure are different states. Never collapse them in the UI.
 - Do not invent data, status fields or routes to match a picture. Navigation must use real routes, not placeholder comments.
 - Visual materials (mockups, screenshots, design files) are optional references. They do not define behaviour, data or navigation unless the task explicitly states agreed requirements.
-- A visual task does not cover the helper, probes, SSH or Keychain. Change those only when the task names them. Agreed architectural changes are allowed; keep `ARCHITECTURE.md` updated per Workflow.
+- A visual task does not cover the helper, probes, SSH or Keychain. Change those only when the task names them. Agreed architectural changes are allowed; keep `docs/ARCHITECTURE.md` updated per Workflow.
 
 ## Architecture
-See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership, embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership, embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
