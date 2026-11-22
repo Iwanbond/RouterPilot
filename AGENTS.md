@@ -51,7 +51,7 @@
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership, embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
 
 ## Skills
-Installed global skills (`~/.gemini/config/skills/`). Read a skill's `SKILL.md` before working on a matching task:
+Use the matching installed skill (read its `SKILL.md` from your agent's skills directory before starting work):
 
 | Skill | What it does | When to use |
 |---|---|---|
