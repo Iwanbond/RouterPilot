@@ -2462,6 +2462,71 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('eth0;touch', out)
         self.assertNotIn('pwned', out)
 
+    def test_ensure_probe_cron_does_not_touch_flash_when_already_installed(self):
+        cron = self.root / 'cron'
+        cron.write_text('* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe\n')
+        old_mtime = 1_700_000_000
+        os.utime(cron, (old_mtime, old_mtime))
+        self.env['PIDOF_ALIVE'] = 'crond'
+        self.run_helper('health')
+        self.assertEqual(int(cron.stat().st_mtime), old_mtime, 'health must not touch crontab when probe lines already exist')
+
+    def test_probe_does_not_failover_to_direct_when_tunnel_targets_are_unknown(self):
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        (self.root / 'active').write_text('awg0\n')
+        (self.root / 'vpnsplit').mkdir(exist_ok=True)
+        (self.root / 'vpnsplit' / 'dns.conf').write_text('')
+        self.env['TEST_IFSTATUS'] = json.dumps({
+            'up': True, 'l3_device': 'eth0',
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.0.1'}],
+            'ipv4-address': [{'address': '10.0.0.2', 'mask': 24}],
+            'dns-server': ['10.0.0.53'],
+        })
+        self.env['PING_OK'] = '10.0.0.1 10.0.0.53'
+        res = self.run_helper('probe')
+        self.assertIn('probe_awg0=unknown\n', res.stdout)
+        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0', 'unknown tunnel targets must not trigger failover to direct')
+
+    def test_probe_wan_skips_zero_gateway_on_pppoe(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self.env['TEST_IFSTATUS'] = json.dumps({
+            'up': True, 'l3_device': 'pppoe-wan',
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '0.0.0.0'}],
+            'ipv4-address': [{'address': '198.51.100.2', 'mask': 32}],
+            'dns-server': ['198.51.100.53'],
+        })
+        self.env['PING_OK'] = '198.51.100.53'
+        res = self.run_helper('probe')
+        self.assertIn('wan_state=ok\n', res.stdout)
+        pings = self.logged_commands('ping')
+        self.assertFalse(any('0.0.0.0' in args for args in pings), f'must not ping 0.0.0.0 gateway: {pings}')
+
+    def test_iface_set_preserves_glob_characters_in_pppoe_password(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'pppoe',
+        }))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+        self.run_helper(
+            'iface-set', 'wan',
+            stdin='proto=pppoe\nusername=user1\npassword=p*a?s[1]s\n',
+        )
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.wan.password'), 'p*a?s[1]s')
+
+    def test_update_zapret_rejects_invalid_version(self):
+        res = self.run_helper('update-zapret', '../evil;id', ok=False)
+        self.assertIn('invalid_version=1', res.stderr)
+
 
 
 
