@@ -166,9 +166,10 @@ flowchart TD
 4. **Background & wake**: On iOS, loops pause when `sceneInBackground` is true and schedule `LocalAlerts.schedule()` (`BGTaskScheduler` `HealthRefresh.taskID`). Foregrounding (iOS) and wake (macOS) use `runCoalescedResume(attempts:dropStaleSockets:)`.
 
 ### Caching & persistence
+- **`CachePersistence` actor**: Serializes disk writes (`RouterCache.saveAsync`, `InterfaceCache.saveAsync`, and `WidgetSnapshotStore.publish`) to utility background tasks off `@MainActor`, eliminating main-thread stalls and frame drops during frequent health and stats ticks.
 - **`RouterCache`**: Per-host JSON (`Caches/RouterPilot/router-<host>.json`) storing raw responses for `caps`, `settings`, `status`, `devices`, `domains`, `leases`, `dns`, `adblock`, `wifi-air`, `device-info`, `clients-json`, and `iface-list`. Strips `wifi*_key=` before writing; invalidated whenever `RouterHelperScript.version` changes. Restored with `statusFromCache = true`.
 - **`InterfaceCache`**: Per-router-identity JSON (`Caches/RouterPilot/interfaces-<fingerprint>.json`) keyed by SHA-256 SSH host-key fingerprint to prevent cross-router contamination; restored rows are marked `isStale = true`.
-- **`WidgetSnapshotStore`**: Writes `widget-snapshot.json` into App Group `group.local.vanya.routerpilot` (throttled to 30 s during polls). Widgets read this snapshot only.
+- **`WidgetSnapshotStore`**: Writes `widget-snapshot.json` into App Group `group.local.vanya.routerpilot` via background `CachePersistence` (throttled to 30 s during polls). Widgets read this snapshot only.
 - **`LocalAlerts`**: Stateful notification deduplicator (15-min `repeatWindow`, keyed by router fingerprint or host). Stays silent while readings are cached or `unknown`; `unreachable` alerts are macOS-only.
 
 ---
@@ -180,18 +181,18 @@ flowchart TD
 - `Keychain.swift`: Platform Keychain wrapper, legacy password migration, simulator fallback, unit-test overrides.
 
 ### `Sources/RouterPilotKit/SSH/`
-- `SSHClient.swift`: Nonisolated retry/quoting/allowlist transport over `SSHSessionPool`, `SSHResult`, `SSHError`, `@MainActor` test/session hooks.
+- `SSHClient.swift`: Nonisolated retry/quoting/allowlist transport over `SSHSessionPool`, `SSHResult`, `SSHError`, `@MainActor` test/session hooks. Implements strict lane command allowlists, newline-safe POSIX shell argument escaping, idempotency checks before retry (mutating commands are rejected from retries after start), and error message secret sanitization.
 
 ### `Sources/RouterPilotKit/Model/` (21 files)
 - `RouterService.swift`: `@Observable` app coordinator (sessions, host-key gate, helper deployment, polling, probe streaks & alerts, live stats, interfaces & apply-watch, all mutating actions, Safe Apply & `commandDialog`, error journal & `generateDiagnosticReport`, caches, widget snapshots).
-- `Models.swift`: Pure domain models and parsers — `InternetState`, `TunnelStatus`, `CapabilityState`, `HousePath`, `ModeApply`, `PathMode`, `ChartSeriesMode`, `TunnelCardMode`, `NetworkInterfaceInfo` (`InterfaceKind`, `InterfaceProtection`, `ProtectionReason`, `InterfaceOperationalState`, `InterfaceAction`), `DeviceRate`/`DeviceRatePoint`/`ClientRatesResponse`, `PendingChange`, `CommandExecutionStage`, `RouterStatus.parse`.
+- `Models.swift`: Pure domain models and parsers with synthesized/custom `Equatable` implementations (`RouterStatus`, `UsageReport`, `DNSSettings`, `RouterSettings`, `TunnelStatus`, `NetworkInterfaceInfo`) — `InternetState`, `TunnelStatus`, `CapabilityState`, `HousePath`, `ModeApply`, `PathMode`, `ChartSeriesMode`, `TunnelCardMode`, `NetworkInterfaceInfo` (`InterfaceKind`, `InterfaceProtection`, `ProtectionReason`, `InterfaceOperationalState`, `InterfaceAction`), `DeviceRate`/`DeviceRatePoint`/`ClientRatesResponse`, `PendingChange`, `CommandExecutionStage`, `RouterStatus.parse`.
 - `RouterHelperScript.swift`: Embedded BusyBox `ash` script (`text`), `path` (`/etc/vpnsplit/pilot.sh`), and 64-bit FNV-1a `version`.
 - `LocalAlerts.swift`: Notification state machine (`consider`) and iOS `HealthRefresh` background task identifier.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` Codable payload and `WidgetSnapshotStore` App Group reader/writer.
-- `RouterCache.swift`: Versioned per-host raw helper cache (excludes Wi-Fi keys).
+- `RouterCache.swift`: Versioned per-host raw helper cache (excludes Wi-Fi keys), async write offloading via `CachePersistence`.
 - `InterfaceCache.swift`: Fingerprint-keyed interface snapshot cache.
 - `InterfaceStateFile.swift`: `/tmp/pilot-ifaces` & `iface-live` parser, canonicalizer, `InterfaceLiveCorrection`, `InterfaceEditorSeed`, `InterfaceApplyWatch`.
-- `DeviceIdentity.swift`: Local device fingerprinting (`DeviceInfo`/`DeviceKind`) from mDNS, UPnP, DHCP vendor/options, and bundled `oui.txt`.
+- `DeviceIdentity.swift`: Local device fingerprinting (`DeviceInfo`/`DeviceKind`) from mDNS, UPnP, DHCP vendor/options, and bundled `oui.txt` (warmed up asynchronously via `OUI.warmUp()`).
 - `ClientsJSON.swift`: Parser for `clients-json` (DHCP option 55 fingerprint and same-device UPnP icon URL).
 - `IconURLPolicy.swift`: Same-device literal-IP HTTP URL validator and bounded PNG/JPEG byte checker.
 - `DeviceIconCache.swift`: Ephemeral `URLSession` icon fetcher (no cookies/credentials/redirects, streaming byte cap).
