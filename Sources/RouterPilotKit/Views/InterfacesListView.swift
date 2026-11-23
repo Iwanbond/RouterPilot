@@ -374,7 +374,15 @@ public struct InterfacesListView: View {
                 Button {
                     Task { await openInterfaceEditor(for: iface) }
                 } label: {
-                    Label("Редактировать интерфейс", systemImage: "pencil")
+                    if loadingInterfaceName == iface.name {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Загрузка…")
+                        }
+                    } else {
+                        Label("Редактировать интерфейс", systemImage: "pencil")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
@@ -426,7 +434,7 @@ public struct InterfacesListView: View {
             } label: {
                 Label("Запустить интерфейс", systemImage: "play.circle")
             }
-            .disabled(restartingIface != nil)
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
         } else {
             Button {
                 Task {
@@ -438,14 +446,14 @@ public struct InterfacesListView: View {
             } label: {
                 Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
             }
-            .disabled(restartingIface != nil)
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
 
             Button {
                 confirmingDown = iface
             } label: {
                 Label("Остановить интерфейс", systemImage: "stop.circle")
             }
-            .disabled(!iface.protection.canDown || iface.protection.isActiveSession)
+            .disabled(!iface.protection.canDown || iface.protection.isActiveSession || service.isBusy || service.interfaceEditIsLocked(iface.name))
         }
 
         Button {

@@ -368,16 +368,16 @@ public struct RulesImportSheet: View {
         }
     }
 
-    @State public var target: TargetList
-    @State public var inputMethod: InputMethod = .url
-    @State public var urlString: String = ""
-    @State public var pastedText: String = ""
-    @State public var importMode: ImportMode = .merge
-    @State public var isLoading: Bool = false
-    @State public var errorMessage: String? = nil
-    @State public var importedRules: [String] = []
-    @State public var rejectedEntries: [String] = []
-    @State public var hasParsed: Bool = false
+    @State private var target: TargetList
+    @State private var inputMethod: InputMethod = .url
+    @State private var urlString: String = ""
+    @State private var pastedText: String = ""
+    @State private var importMode: ImportMode = .merge
+    @State private var isLoading: Bool = false
+    @State private var errorMessage: String? = nil
+    @State private var importedRules: [String] = []
+    @State private var rejectedEntries: [String] = []
+    @State private var hasParsed: Bool = false
     @State private var diff: RulesDiff = .init()
 
     public init(
@@ -667,7 +667,7 @@ public struct RulesImportSheet: View {
                         DisclosureGroup("Отброшенные строки (⚠️ \(diff.rejectedCount))") {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 4) {
-                                    ForEach(Array(diff.rejected.enumerated()), id: \.offset) { _, line in
+                                    ForEach(Array(diff.rejected.enumerated()), id: \.element) { _, line in
                                         HStack(spacing: 6) {
                                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption)
                                             Text(line).font(.callout.monospaced()).foregroundStyle(.secondary)

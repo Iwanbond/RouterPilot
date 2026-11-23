@@ -236,17 +236,16 @@ struct SpeedChart: View {
     }
 
     private var cardSizer: some View {
-        Group {
-            if !filters.isEmpty, sizerIndex < filters.count {
-                SpeedFilterCardContent(filter: filters[sizerIndex], revision: cardRevision)
-            } else {
-                Color.clear.frame(height: 185)
+        let fallbackHeight: CGFloat = {
+            if !filters.isEmpty, sizerIndex < filters.count, let h = cardHeights[filters[sizerIndex]] {
+                return h
             }
-        }
-        .frame(height: interpolatedHeight, alignment: .top)
-        .opacity(0)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+            return 185
+        }()
+        return Color.clear
+            .frame(height: interpolatedHeight ?? fallbackHeight, alignment: .top)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     /// The clipped slot reports one height for every filter. Remember the card's own height instead.

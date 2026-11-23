@@ -138,6 +138,18 @@ private struct DeviceLink: View {
     }
 }
 
+private struct DeviceRowItem: View {
+    let device: LANDevice
+
+    var body: some View {
+        if device.ip.isEmpty {
+            DeviceNameRow(device: device)
+        } else {
+            DeviceLink(device: device)
+        }
+    }
+}
+
 private let listLegend = "Зелёная точка — в сети. Оранжевая стрелка — исключение «Всегда напрямую»; красный знак — интернет выключен. Нажмите на устройство, чтобы управлять им. Карточка открывается, только если адрес известен."
 
 /// Wired, offline, undetermined or all devices.
@@ -175,11 +187,7 @@ struct DeviceListScreen: View {
                             Text("На порту никого нет").foregroundStyle(.secondary)
                         }
                         ForEach(section.devices) { device in
-                            if device.ip.isEmpty {
-                                DeviceNameRow(device: device)
-                            } else {
-                                DeviceLink(device: device)
-                            }
+                            DeviceRowItem(device: device)
                         }
                     } header: {
                         Text("\(section.port.title) · \(section.port.speedLabel)")
@@ -192,11 +200,7 @@ struct DeviceListScreen: View {
             } else if !shown.isEmpty {
                 Section {
                     ForEach(shown) { device in
-                        if device.ip.isEmpty {
-                            DeviceNameRow(device: device)
-                        } else {
-                            DeviceLink(device: device)
-                        }
+                        DeviceRowItem(device: device)
                     }
                 } footer: {
                     Text(footer)

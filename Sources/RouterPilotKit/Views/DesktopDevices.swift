@@ -192,11 +192,11 @@ struct DesktopDevices: View {
                     // headers get an opaque bar that hides the glass.
                     if !online.isEmpty {
                         groupTitle("В сети · \(online.count)")
-                        ForEach(online) { row($0) }
+                        ForEach(online) { DesktopDeviceRow(device: $0) }
                     }
                     if !offline.isEmpty {
                         groupTitle("Не в сети · \(offline.count)")
-                        ForEach(offline) { row($0) }
+                        ForEach(offline) { DesktopDeviceRow(device: $0) }
                     }
                 } else if source == .wired {
                     let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
@@ -207,7 +207,7 @@ struct DesktopDevices: View {
                                 .foregroundStyle(.secondary)
                                 .selectionDisabled()
                         }
-                        ForEach(section.devices) { row($0) }
+                        ForEach(section.devices) { DesktopDeviceRow(device: $0) }
                         if section.id == sections.last?.id {
                             Text("роутер не видит порты свитча за этим кабелем")
                                 .font(.caption)
@@ -216,7 +216,7 @@ struct DesktopDevices: View {
                         }
                     }
                 } else {
-                    ForEach(shown) { row($0) }
+                    ForEach(shown) { DesktopDeviceRow(device: $0) }
                 }
             }
             .listStyle(.inset)
@@ -315,70 +315,6 @@ struct DesktopDevices: View {
             .padding(.top, 6)
             .listRowSeparator(.hidden)
             .selectionDisabled()
-    }
-
-    private func row(_ d: LANDevice) -> some View {
-        let id = service.identity(for: d)
-        let title: String = {
-            if !d.name.isEmpty || d.ip.isEmpty { return d.displayName }
-            if let announced = id.announcedName, !announced.isEmpty { return announced }
-            return "Без имени · \(d.ip)"
-        }()
-        return HStack(spacing: 8) {
-            DeviceIconView(device: d, identity: id, info: service.info(for: d), size: 22)
-            Circle()
-                .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
-                .frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
-                    .lineLimit(1)
-                if id.kind != .unknown || id.manufacturer != nil {
-                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 6)
-            if let rate = service.rate(for: d), d.online {
-                if rate.hasActiveTraffic {
-                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                } else if rate.isZeroTraffic {
-                    Text("0 Б/с")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            if !d.staticName.isEmpty {
-                Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
-            }
-            if d.blocked {
-                Image(systemName: "nosign").foregroundStyle(.red).help("Интернет выключен")
-            } else if d.bypass {
-                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("исключение")
-            }
-        }
-        .padding(.vertical, 2)
-        .tag(d.id)
-        .selectionDisabled(d.ip.isEmpty)
-        .contextMenu {
-            if !d.ip.isEmpty {
-                Toggle("Всегда напрямую", isOn: Binding(
-                    get: { d.bypass },
-                    set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }
-                ))
-                .disabled(service.isBusy)
-                Toggle("Доступ в интернет", isOn: Binding(
-                    get: { !d.blocked },
-                    set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }
-                ))
-                .disabled(service.isBusy)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply))
-        .accessibilityIdentifier("device.\(d.ip.isEmpty ? d.id : d.ip)")
     }
 
     /// Named devices alphabetically, then the nameless ones by address.
@@ -698,6 +634,75 @@ struct DesktopDeviceDetail: View {
                 .disabled(d.blocked || service.isBusy)
                 .accessibilityIdentifier("device.forget")
         }
+    }
+}
+
+private struct DesktopDeviceRow: View {
+    @Environment(RouterService.self) private var service
+    let device: LANDevice
+
+    var body: some View {
+        let id = service.identity(for: device)
+        let title: String = {
+            if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
+            if let announced = id.announcedName, !announced.isEmpty { return announced }
+            return "Без имени · \(device.ip)"
+        }()
+        HStack(spacing: 8) {
+            DeviceIconView(device: device, identity: id, info: service.info(for: device), size: 22)
+            Circle()
+                .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                if id.kind != .unknown || id.manufacturer != nil {
+                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            if let rate = service.rate(for: device), device.online {
+                if rate.hasActiveTraffic {
+                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if rate.isZeroTraffic {
+                    Text("0 Б/с")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            if !device.staticName.isEmpty {
+                Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
+            }
+            if device.blocked {
+                Image(systemName: "nosign").foregroundStyle(.red).help("Интернет выключен")
+            } else if device.bypass {
+                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("исключение")
+            }
+        }
+        .padding(.vertical, 2)
+        .tag(device.id)
+        .selectionDisabled(device.ip.isEmpty)
+        .contextMenu {
+            if !device.ip.isEmpty {
+                Toggle("Всегда напрямую", isOn: Binding(
+                    get: { device.bypass },
+                    set: { on in service.requestApply(description: service.bypassQuestion(device, on: on)) { await service.setBypass(device, on: on) } }
+                ))
+                .disabled(service.isBusy)
+                Toggle("Доступ в интернет", isOn: Binding(
+                    get: { !device.blocked },
+                    set: { on in service.requestApply(description: service.internetQuestion(device, on: on)) { await service.setBlocked(device, on: !on) } }
+                ))
+                .disabled(service.isBusy)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(DevicePath.sentence(device: device, status: service.status, modeApply: service.modeApply))
+        .accessibilityIdentifier("device.\(device.ip.isEmpty ? device.id : device.ip)")
     }
 }
 #endif

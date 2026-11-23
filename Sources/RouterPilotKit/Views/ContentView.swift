@@ -243,8 +243,8 @@ private struct DesktopRoot: View {
         Binding(get: { page }, set: { page = $0 })
     }
 
-    private var isConnected: Bool {
-        service.connection == .connected
+    private var showWorkspace: Bool {
+        service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
     }
 
     private var isAutoConnecting: Bool {
@@ -252,7 +252,7 @@ private struct DesktopRoot: View {
     }
 
     private var isAutoConnectFailed: Bool {
-        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged {
+        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged, service.status == nil {
             return true
         }
         return false
@@ -260,7 +260,7 @@ private struct DesktopRoot: View {
 
     var body: some View {
         Group {
-            if isConnected {
+            if showWorkspace {
                 connectedWorkspace
             } else if isAutoConnecting {
                 AutoConnectConnectingView()

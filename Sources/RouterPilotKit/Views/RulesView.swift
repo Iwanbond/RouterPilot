@@ -18,6 +18,7 @@ struct RulesView: View {
     @State private var vpnDraft: [String] = []
     @State private var newDirect = ""
     @State private var newVPN = ""
+    @State private var domainError: String? = nil
     @State private var showLists = false
     @State private var showImport = false
     @State private var importTarget: TargetList = .direct
@@ -213,6 +214,9 @@ struct RulesView: View {
                 Button("Добавить") { add(field, to: draft) }
                     .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if let domainError, !field.wrappedValue.isEmpty {
+                Text(domainError).font(.caption).foregroundStyle(.red)
+            }
             if draft.wrappedValue.isEmpty {
                 Text("Список пуст.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
@@ -241,9 +245,10 @@ struct RulesView: View {
         d = d.split(separator: "/").first.map(String.init) ?? ""
         if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
         guard !d.isEmpty, d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
-            service.lastError = "Введите домен вида example.com (латиница, без пути и протокола)."
+            domainError = "Введите домен вида example.com (латиница, без пути и протокола)."
             return
         }
+        domainError = nil
         guard !draft.wrappedValue.contains(d) else { field.wrappedValue = ""; return }
         directDraft.removeAll { $0 == d }
         vpnDraft.removeAll { $0 == d }

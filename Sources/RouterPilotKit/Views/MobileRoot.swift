@@ -76,8 +76,8 @@ struct MobileRoot: View {
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
 
-    private var isConnected: Bool {
-        service.connection == .connected
+    private var showWorkspace: Bool {
+        service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
     }
 
     private var isAutoConnecting: Bool {
@@ -85,7 +85,7 @@ struct MobileRoot: View {
     }
 
     private var isAutoConnectFailed: Bool {
-        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged {
+        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged, service.status == nil {
             return true
         }
         return false
@@ -93,7 +93,7 @@ struct MobileRoot: View {
 
     var body: some View {
         Group {
-            if isConnected {
+            if showWorkspace {
                 TabView(selection: $tab) {
                     Tab(MobileTab.overview.title, systemImage: MobileTab.overview.icon, value: .overview) {
                         stack(.overview) {

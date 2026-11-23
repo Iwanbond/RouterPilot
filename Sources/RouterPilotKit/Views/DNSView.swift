@@ -36,6 +36,7 @@ private struct DNSCard: View {
     @State private var newRU = ""
     @State private var newGlobal = ""
     @State private var redirect53 = false
+    @State private var localError: String? = nil
     /// Last lists taken from the router. Edits are unsaved only when the fields differ from this.
     @State private var adoptedRU: [String] = []
     @State private var adoptedGlobal: [String] = []
@@ -172,12 +173,20 @@ private struct DNSCard: View {
                         addButton(field, items)
                     }
                     presetsMenu(items, presets)
+                    if let localError, !field.wrappedValue.isEmpty {
+                        Text(localError).font(.caption).foregroundStyle(.red)
+                    }
                 }
             } else {
-                HStack {
-                    addressField(field, items).frame(maxWidth: 180)
-                    addButton(field, items)
-                    presetsMenu(items, presets).frame(maxWidth: 110)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        addressField(field, items).frame(maxWidth: 180)
+                        addButton(field, items)
+                        presetsMenu(items, presets).frame(maxWidth: 110)
+                    }
+                    if let localError, !field.wrappedValue.isEmpty {
+                        Text(localError).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
         }
@@ -209,9 +218,10 @@ private struct DNSCard: View {
         let v = field.wrappedValue.trimmingCharacters(in: .whitespaces)
         let parts = v.split(separator: ".")
         guard parts.count == 4, parts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) else {
-            service.lastError = "Нужен IPv4-адрес вида 1.1.1.1."
+            localError = "Нужен IPv4-адрес вида 1.1.1.1."
             return
         }
+        localError = nil
         if !items.wrappedValue.contains(v) { items.wrappedValue.append(v) }
         field.wrappedValue = ""
     }
