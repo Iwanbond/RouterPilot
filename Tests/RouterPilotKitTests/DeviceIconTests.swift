@@ -60,4 +60,20 @@ final class DeviceIconTests: XCTestCase {
         let throughTunnel = !device.bypass
         XCTAssertFalse(throughTunnel)
     }
+
+    func testIconURLRejectsLoopbackMetadataAndMalformedIPv6() {
+        XCTAssertNil(IconURLPolicy.canonical("http://127.0.0.1/icon.png", deviceIP: "127.0.0.1"))
+        XCTAssertNil(IconURLPolicy.canonical("http://0.0.0.0/icon.png", deviceIP: "0.0.0.0"))
+        XCTAssertNil(IconURLPolicy.canonical("http://169.254.169.254/latest/meta-data", deviceIP: "169.254.169.254"))
+        XCTAssertNil(IconURLPolicy.canonical("http://[::1]/icon.png", deviceIP: "::1"))
+        XCTAssertNil(IconURLPolicy.canonical("http://[::]/icon.png", deviceIP: "::"))
+        XCTAssertNil(IconURLPolicy.canonical("http://[fe80::1::2]/icon.png", deviceIP: "fe80::1::2"))
+    }
+
+    func testDeviceIconCacheUsesSHA256Filename() {
+        let url = DeviceIconCache.fileURL(for: "http://10.0.0.5/icon.png")
+        XCTAssertNotNil(url)
+        // SHA-256 hex digest is 64 chars + ".img"
+        XCTAssertEqual(url?.lastPathComponent.count, 68)
+    }
 }

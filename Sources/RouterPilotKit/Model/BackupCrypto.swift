@@ -42,8 +42,16 @@ public enum BackupCrypto: Sendable {
         }
 
         var derivedKey = [UInt8](repeating: 0, count: keyLength)
-        let passwordData = Array(password.utf8)
+        var passwordData = Array(password.utf8)
         let saltArray = Array(salt)
+        defer {
+            derivedKey.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress { _ = memset_s(base, buf.count, 0, buf.count) }
+            }
+            passwordData.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress { _ = memset_s(base, buf.count, 0, buf.count) }
+            }
+        }
 
         let status = CCKeyDerivationPBKDF(
             CCPBKDFAlgorithm(kCCPBKDF2),
@@ -108,11 +116,11 @@ public enum BackupCrypto: Sendable {
             throw BackupCryptoError.invalidMagic
         }
 
-        let saltStart = magic.count
-        let saltEnd = saltStart + saltLength
-        let salt = encryptedData.subdata(in: saltStart..<saltEnd)
+        let saltStart = encryptedData.index(encryptedData.startIndex, offsetBy: magic.count)
+        let saltEnd = encryptedData.index(saltStart, offsetBy: saltLength)
+        let salt = encryptedData[saltStart..<saltEnd]
 
-        let combined = encryptedData.subdata(in: saltEnd..<encryptedData.count)
+        let combined = encryptedData[saltEnd..<encryptedData.endIndex]
 
         let key = try deriveKey(password: password, salt: salt)
 

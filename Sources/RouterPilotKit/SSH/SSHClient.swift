@@ -60,11 +60,20 @@ struct SSHClient {
         "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
     ]
     /// Running these twice after a channel-open timeout or exit 255 is not safe.
-    /// `iface-up` / `iface-down` / `iface-delete` are included: exit 255 can mean
-    /// the router already ran `ifup`, `ifdown`, or `uci delete`.
+    /// Includes all state-changing helper subcommands so a mid-execution timeout
+    /// or transport drop never silently executes a mutation twice.
     static let mutatingHelperSubcommands: Set<String> = [
         "set-password", "set-mode", "set-wifi", "apply-key", "safe-arm",
-        "iface-up", "iface-down", "iface-delete",
+        "safe-confirm", "safe-rollback", "safe-timer",
+        "iface-up", "iface-down", "iface-delete", "iface-set",
+        "set-domains", "set-dns", "set-self-model", "set-vendor-hook",
+        "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
+        "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
+        "export-key", "delete-key", "restart-tunnel",
+        "delete-lease", "set-dhcp", "set-upnp",
+        "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
+        "set-hostname", "set-timezone", "restart-wifi", "reboot",
+        "probe",
     ]
 
     static func isHelperSubcommandAllowed(_ subcommand: String, lane: String) -> Bool {
@@ -86,7 +95,8 @@ struct SSHClient {
         let rest = command.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty,
               !rest.contains(";"), !rest.contains("|"), !rest.contains("&"),
-              !rest.contains("`"), !rest.contains("$("), !rest.contains("\n") else { return false }
+              !rest.contains("`"), !rest.contains("$"), !rest.contains("\n"),
+              !rest.contains("\r"), !rest.contains("<"), !rest.contains(">") else { return false }
         let subcommand = String(rest.split(whereSeparator: \.isWhitespace).first ?? "")
             .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
         return isHelperSubcommandAllowed(subcommand, lane: lane)
@@ -117,11 +127,11 @@ struct SSHClient {
     }
 
     /// A second attempt is safe only when the first one did not already run on the router.
-    /// Mutating helpers are not repeated after a submitted exec or a remote exit 255.
+    /// Mutating helpers (and 2-arg `iface-state` rewrites) are not repeated after a submitted exec or a remote exit 255.
     static func shouldRetry(command: String, result: SSHResult, retry: Bool) -> Bool {
         guard retry, result.code == 255 else { return false }
         guard result.isTransientTransport || isTransient(result.err) else { return false }
-        if let sub = helperSubcommand(in: command), mutatingHelperSubcommands.contains(sub) {
+        if isMutatingHelperCommand(command) {
             if result.commandMayHaveStarted || !result.isTransientTransport {
                 return false
             }
@@ -129,10 +139,30 @@ struct SSHClient {
         return true
     }
 
+    static func isMutatingHelperCommand(_ command: String) -> Bool {
+        guard let sub = helperSubcommand(in: command) else { return false }
+        if mutatingHelperSubcommands.contains(sub) { return true }
+        if sub == "iface-state" {
+            // `iface-state` with no extra arguments is read-only; with arguments it rewrites `/tmp/pilot-ifaces`.
+            guard let range = command.range(of: "iface-state") else { return false }
+            return !command[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return false
+    }
+
     /// The helper verb after `pilot.sh`, if this command invokes the helper.
     static func helperSubcommand(in command: String) -> String? {
-        guard let range = command.range(of: "pilot.sh") else { return nil }
-        let rest = command[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        let afterHelper: Substring
+        if command.hasPrefix(Self.helperCommand) {
+            afterHelper = command.dropFirst(Self.helperCommand.count)
+        } else if let range = command.range(of: RouterHelperScript.path) {
+            afterHelper = command[range.upperBound...]
+        } else if let range = command.range(of: "pilot.sh") {
+            afterHelper = command[range.upperBound...]
+        } else {
+            return nil
+        }
+        let rest = afterHelper.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmed = rest.trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
         guard let word = trimmed.split(whereSeparator: \.isWhitespace).first else { return nil }
         let name = String(word).trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
@@ -149,8 +179,9 @@ struct SSHClient {
         guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
             throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
         }
-        // Mutating helpers, including iface-up/down/delete, must not run twice.
-        let allowRetry = retry && !Self.mutatingHelperSubcommands.contains(subcommand)
+        // Mutating helpers (including 2-arg `iface-state` rewrites) must not run twice.
+        let isMutating = Self.mutatingHelperSubcommands.contains(subcommand) || (subcommand == "iface-state" && args.count > 1)
+        let allowRetry = retry && !isMutating
         let r = try await run(Self.helperCommand + " " + args.map(Self.quote).joined(separator: " "), stdin: stdin, retry: allowRetry, timeout: timeout, lane: lane)
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -175,7 +206,16 @@ struct SSHClient {
     /// Quotes a word for the router's shell. Plain words stay as they are so
     /// commands read the same in logs; anything else goes in single quotes.
     static func quote(_ s: String) -> String {
-        if s.range(of: "^[A-Za-z0-9@%+=:,./_-]+$", options: .regularExpression) != nil { return s }
+        if !s.isEmpty, s.utf8.allSatisfy({ b in
+            (b >= 48 && b <= 57) // 0-9
+                || (b >= 65 && b <= 90) // A-Z
+                || (b >= 97 && b <= 122) // a-z
+                || b == 64 || b == 37 || b == 43 || b == 61 // @ % + =
+                || b == 58 || b == 44 || b == 46 || b == 47 // : , . /
+                || b == 95 || b == 45 // _ -
+        }) {
+            return s
+        }
         return "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 

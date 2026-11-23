@@ -747,6 +747,7 @@ public final class RouterService {
     public func forgetHostKey(for targetHost: String? = nil) {
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        dropHostSessions(h)
         SSHSessionPool.forgetHostKey(host: h)
         Keychain.delete(for: h)
         password = nil
@@ -3308,12 +3309,15 @@ public final class RouterService {
     @discardableResult
     public func saveInterfacePassword(_ password: String, interface: String) -> Bool {
         guard !host.isEmpty else { return false }
+        rememberSecret(password)
         return Keychain.saveInterfacePassword(password, host: host, interface: interface)
     }
 
     public func interfacePassword(interface: String) -> String? {
         guard !host.isEmpty else { return nil }
-        return Keychain.interfacePassword(host: host, interface: interface)
+        let pw = Keychain.interfacePassword(host: host, interface: interface)
+        if let pw, !pw.isEmpty { rememberSecret(pw) }
+        return pw
     }
 
     public func interfacePassword(_ interface: String) -> String? {

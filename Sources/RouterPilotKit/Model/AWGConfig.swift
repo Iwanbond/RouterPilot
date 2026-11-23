@@ -165,8 +165,13 @@ public struct AWGConfig {
 
     public static func derivePublicKey(fromPrivateKeyBase64 privateKey: String) -> String? {
         let trimmed = privateKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = Data(base64Encoded: trimmed), data.count == 32 else {
+        guard var data = Data(base64Encoded: trimmed), data.count == 32 else {
             return nil
+        }
+        defer {
+            data.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress { _ = memset_s(base, buf.count, 0, buf.count) }
+            }
         }
         guard let key = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: data) else {
             return nil

@@ -80,7 +80,7 @@ final class HTTPSRedirectDelegate: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        if let scheme = request.url?.scheme?.lowercased(), scheme == "https" {
+        if let url = request.url, RulesImporter.isAllowedRemoteURL(url) {
             completionHandler(request)
         } else {
             completionHandler(nil)
@@ -260,13 +260,47 @@ public struct RulesImporter {
         }
     }
 
+    public static func isAllowedRemoteURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" else { return false }
+        guard url.user == nil, url.password == nil else { return false }
+        guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else { return false }
+        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") {
+            return false
+        }
+        var addr4 = in_addr()
+        if host.withCString({ inet_pton(AF_INET, $0, &addr4) }) == 1 {
+            let ip = UInt32(bigEndian: addr4.s_addr)
+            let a = (ip >> 24) & 0xFF
+            let b = (ip >> 16) & 0xFF
+            if a == 0 || a == 10 || a == 127 { return false }
+            if a == 169 && b == 254 { return false }
+            if a == 172 && (16...31).contains(b) { return false }
+            if a == 192 && b == 168 { return false }
+            if a == 100 && (64...127).contains(b) { return false }
+            if a >= 224 { return false }
+        }
+        var addr6 = in6_addr()
+        if host.withCString({ inet_pton(AF_INET6, $0, &addr6) }) == 1 {
+            let bytes = withUnsafeBytes(of: &addr6) { Array($0) }
+            let isAllZero = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
+            let isULA = (bytes[0] & 0xFE) == 0xFC
+            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80
+            let isMulticast = bytes[0] == 0xFF
+            if isAllZero || isLoopback || isULA || isLinkLocal || isMulticast { return false }
+        }
+        return true
+    }
+
     public static func download(from urlString: String, session: URLSession? = nil) async throws -> String {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(), scheme == "https" else {
+        guard let url = URL(string: trimmed), isAllowedRemoteURL(url) else {
             throw RulesImportError.invalidProtocol
         }
 
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.httpShouldHandleCookies = false
 
         let isCustomSession = (session != nil)
         let activeSession: URLSession
@@ -274,6 +308,9 @@ public struct RulesImporter {
             activeSession = session
         } else {
             let config = URLSessionConfiguration.ephemeral
+            config.httpShouldSetCookies = false
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
             activeSession = URLSession(configuration: config, delegate: HTTPSRedirectDelegate(), delegateQueue: nil)
         }
         defer {

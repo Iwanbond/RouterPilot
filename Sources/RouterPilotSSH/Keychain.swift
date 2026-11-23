@@ -137,7 +137,19 @@ public enum Keychain {
         cleanSimStorage(service: hostKeyService, account: host)
         let data = Data(key.utf8)
         let query = baseQuery(service: hostKeyService, account: host)
-        let update = [kSecValueData as String: data] as CFDictionary
+        let update = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ] as CFDictionary
+        #if os(macOS)
+        // Keep macOS data-protection keychain synchronized with `get()`, which reads it first.
+        if updateLocalDataProtectionItem(service: hostKeyService, account: host, data: data) {
+            _ = secItemUpdateOverride?(query as CFDictionary, update)
+                ?? SecItemUpdate(query as CFDictionary, update)
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return succeed()
+        }
+        #endif
         let status = secItemUpdateOverride?(query as CFDictionary, update)
             ?? SecItemUpdate(query as CFDictionary, update)
         if status == errSecSuccess {
@@ -376,7 +388,13 @@ public enum Keychain {
             return
         }
         for fileURL in files {
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values?.isRegularFile == true, values?.isSymbolicLink != true,
+                  (values?.fileSize ?? 0) <= 4096 else {
+                continue
+            }
             let host = fileURL.lastPathComponent
+            guard legacyURL(for: host) != nil else { continue }
             if get(service: passwordService, account: host) == nil {
                 guard let data = try? Data(contentsOf: fileURL), !data.isEmpty,
                       let password = String(data: data, encoding: .utf8) else {

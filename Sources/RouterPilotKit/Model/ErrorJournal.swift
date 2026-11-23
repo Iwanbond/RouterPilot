@@ -33,60 +33,63 @@ public enum ErrorOutcome: String, Codable, Sendable, CaseIterable {
 /// Sanitizer ensuring all sensitive data (passwords, tokens, private keys) are stripped before storage or export.
 public enum ErrorSanitizer {
     private static let keyPatterns: [NSRegularExpression] = [
-        // password=... or password: ... or password = ... or key=...
-        try! NSRegularExpression(pattern: #"(?i)(password|passwd|pass|psk|secret|token|key|private_key|preshared_key|privatekey|presharedkey|auth_token)\s*[:=]\s*(['"]?)([^'"\s,;]+)\2"#, options: []),
-        // option password '...' or option key '...' in OpenWrt uci
-        try! NSRegularExpression(pattern: #"(?i)option\s+(password|key|private_key|preshared_key)\s+['"]([^'"]+)['"]"#, options: []),
+        // Quoted values (allowing spaces/commas/semicolons inside quotes) or unquoted tokens:
+        // password='my secret pass', password="a b", password=secret, passphrase=..., pwd=...
+        try! NSRegularExpression(pattern: #"(?i)(password|passwd|passphrase|pass|pwd|psk|secret|token|key|private_key|preshared_key|privatekey|presharedkey|auth_token)\s*[:=]\s*(?:'([^']+)'|"([^"]+)"|([^'"\s,;]+))"#, options: []),
+        // option password '...' or option password secret in OpenWrt uci
+        try! NSRegularExpression(pattern: #"(?i)(?:option|list)\s+(password|key|private_key|preshared_key|secret|passphrase|awg_header_protection_key)\s+(?:'([^']+)'|"([^"]+)"|(\S+))"#, options: []),
         // WireGuard PrivateKey = ... or PresharedKey = ...
         try! NSRegularExpression(pattern: #"(?i)(PrivateKey|PresharedKey)\s*=\s*([A-Za-z0-9+/=]{40,45})"#, options: []),
         // Base64 32-byte keys (Curve25519 keys: 42-43 chars + '=')
         try! NSRegularExpression(pattern: #"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{42,43}=(?![A-Za-z0-9+/])"#, options: []),
         // 64-hexadecimal pre-shared keys or secrets
         try! NSRegularExpression(pattern: #"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])"#, options: []),
-        // Bearer tokens
-        try! NSRegularExpression(pattern: #"(?i)Bearer\s+([A-Za-z0-9._~+/-]+)"#, options: []),
+        // Bearer tokens (including trailing base64 padding '=')
+        try! NSRegularExpression(pattern: #"(?i)Bearer\s+([A-Za-z0-9._~+/=-]+)"#, options: []),
+        // URLs with embedded userinfo (e.g. https://user:password@host)
+        try! NSRegularExpression(pattern: #"(?i)(https?|ssh|ftp)://([^/\s:@]+):([^/\s@]+)@"#, options: []),
     ]
 
     public static func sanitize(_ text: String, knownSecrets: [String] = []) -> String {
         var result = text
 
-        // 1. Replace known explicit secrets if provided.
-        // Four or more characters are replaced wherever they occur. Shorter
-        // ones are replaced only as a whole token, so a two-letter password
-        // does not eat the same letters inside another word.
-        for secret in knownSecrets {
-            let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
+        // 1. Structured key-value, UCI, WireGuard, Bearer, and URL userinfo patterns first
+        // so a short knownSecret (e.g. "pass") cannot mangle keywords like "password" or "passphrase"
+        // before their full values are redacted.
+        let kvRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[0].stringByReplacingMatches(in: result, options: [], range: kvRange, withTemplate: "$1=(hidden)")
+
+        let uciRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[1].stringByReplacingMatches(in: result, options: [], range: uciRange, withTemplate: "option $1 '(hidden)'")
+
+        let wgRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[2].stringByReplacingMatches(in: result, options: [], range: wgRange, withTemplate: "$1 = (hidden)")
+
+        let b64Range = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[3].stringByReplacingMatches(in: result, options: [], range: b64Range, withTemplate: "(hidden-key)")
+
+        let hexRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[4].stringByReplacingMatches(in: result, options: [], range: hexRange, withTemplate: "(hidden-hex)")
+
+        let bearerRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[5].stringByReplacingMatches(in: result, options: [], range: bearerRange, withTemplate: "Bearer (hidden)")
+
+        let urlRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[6].stringByReplacingMatches(in: result, options: [], range: urlRange, withTemplate: "$1://$2:(hidden)@")
+
+        // 2. Replace any remaining occurrences of known explicit secrets longest-first
+        // so a short secret never partially masks a longer one.
+        let orderedSecrets = knownSecrets
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .sorted { $0.count > $1.count }
+        for trimmed in orderedSecrets {
             if trimmed.count >= 4 {
                 result = result.replacingOccurrences(of: trimmed, with: "(hidden)")
             } else {
                 result = replaceToken(trimmed, in: result, with: "(hidden)")
             }
         }
-
-        // 2. password / secret key-value pairs
-        let kvRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[0].stringByReplacingMatches(in: result, options: [], range: kvRange, withTemplate: "$1=(hidden)")
-
-        // 3. UCI options
-        let uciRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[1].stringByReplacingMatches(in: result, options: [], range: uciRange, withTemplate: "option $1 '(hidden)'")
-
-        // 4. WG PrivateKey / PresharedKey
-        let wgRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[2].stringByReplacingMatches(in: result, options: [], range: wgRange, withTemplate: "$1 = (hidden)")
-
-        // 5. Standalone base64 Curve25519 keys
-        let b64Range = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[3].stringByReplacingMatches(in: result, options: [], range: b64Range, withTemplate: "(hidden-key)")
-
-        // 6. Standalone 64-hex keys
-        let hexRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[4].stringByReplacingMatches(in: result, options: [], range: hexRange, withTemplate: "(hidden-hex)")
-
-        // 7. Bearer tokens
-        let bearerRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[5].stringByReplacingMatches(in: result, options: [], range: bearerRange, withTemplate: "Bearer (hidden)")
 
         return result
     }

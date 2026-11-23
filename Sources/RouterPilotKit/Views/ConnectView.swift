@@ -146,14 +146,20 @@ public struct ConnectView: View {
                 passwordField = ""
             }
             probeTask?.cancel()
-            probeTask = Task {
-                await service.probeHostKey(for: currentHost, force: true)
+            if service.connection != .connected || service.host != currentHost {
+                probeTask = Task {
+                    await service.probeHostKey(for: currentHost, force: true)
+                }
             }
         }
         .onDisappear {
             probeTask?.cancel()
             probeTask = nil
-            service.cancelHostKeyProbe(for: currentHost)
+            // Do not drop active pooled sessions when ConnectView disappears
+            // right after a successful connect() transition.
+            if service.connection != .connected || service.host != currentHost {
+                service.cancelHostKeyProbe(for: currentHost)
+            }
         }
         .onChange(of: service.host) { _, newHost in
             let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
