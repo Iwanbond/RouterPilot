@@ -6,6 +6,8 @@ It shows router status (load, firmware, tunnel headline, exit country, online de
 
 ## Architecture
 
+For the full architecture narrative and data flows, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 | Target | Role |
 | --- | --- |
 | `RouterPilot` | macOS executable (`Sources/RouterPilot`). Window, menu bar, login-item note. Depends on the two libraries below. |
@@ -71,7 +73,7 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 
 `swift test` covers model and session parsing in `RouterPilotKit`. The Python tests run the helper offline with fake router commands. They do not connect to a router.
 
-For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](file:///Users/vanya/Documents/RouterPilot/docs/ACCEPTANCE_MATRIX_PR4.md).
+For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md).
 
 ## Project layout
 
@@ -83,7 +85,7 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 - `Mac/` — macOS widget Xcode project, copied into the app by `scripts/build-app.sh`.
 - `scripts/` — Mac app packaging (`build-app.sh`), `.rpbackup` offline decryptor (`decrypt-backup.py`), OUI database builder (`make-oui.py`), icon and device-art helpers.
 - `Tests/` — Swift package tests and offline Python helper tests.
-- `docs/` — acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)) and device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)).
+- `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)) and device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
 
 ## Connection security
