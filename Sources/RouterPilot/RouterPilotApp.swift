@@ -44,6 +44,7 @@ struct RouterPilotApp: App {
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
+@MainActor
 enum LoginItem {
     static var note: String?
 }
@@ -52,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Keychain.migrateAndPurgeLegacyFiles()
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         Task { @MainActor in
             await RouterService.shared.start()
         }

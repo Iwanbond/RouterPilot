@@ -29,6 +29,12 @@ public enum InterfaceCache {
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    public static func saveAsync(_ interfaces: [NetworkInterfaceInfo], forFingerprint fingerprint: String) {
+        Task.detached(priority: .utility) {
+            await CachePersistence.shared.writeInterfaces(interfaces, fingerprint: fingerprint)
+        }
+    }
+
     public static func remove(fingerprint: String) {
         guard let url = url(fingerprint: fingerprint) else { return }
         try? FileManager.default.removeItem(at: url)

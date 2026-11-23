@@ -4,7 +4,24 @@ import Foundation
 /// right away while fresh answers load in the background. Stored per router
 /// address as the helper's raw text, and dropped whole when the helper
 /// changes, because its output format may have changed with it.
-struct RouterCache: Codable {
+/// Serializes background disk writes off `@MainActor` so polling never blocks UI frames.
+actor CachePersistence {
+    static let shared = CachePersistence()
+
+    func write(_ snapshot: RouterCache, host: String) {
+        snapshot.save(host: host)
+    }
+
+    func writeInterfaces(_ interfaces: [NetworkInterfaceInfo], fingerprint: String) {
+        InterfaceCache.save(interfaces, forFingerprint: fingerprint)
+    }
+
+    func writeWidgetSnapshot(_ snapshot: WidgetSnapshot) {
+        WidgetSnapshotStore.save(snapshot)
+    }
+}
+
+struct RouterCache: Codable, Sendable {
     var helper = ""
     var texts: [String: String] = [:]
     var times: [String: Date] = [:]
@@ -43,6 +60,18 @@ struct RouterCache: Codable {
         guard let url = Self.url(host: host), let data = try? JSONEncoder().encode(self) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func saveAsync(host: String) {
+        let snapshot = self
+        Task.detached(priority: .utility) {
+            await CachePersistence.shared.write(snapshot, host: host)
+        }
+    }
+
+    static func remove(host: String) {
+        guard let url = url(host: host) else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     private static func url(host: String) -> URL? {

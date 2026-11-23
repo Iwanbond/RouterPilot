@@ -29,7 +29,7 @@ public enum InternetState: String, Equatable, Sendable {
     }
 }
 
-struct TunnelStatus: Identifiable {
+struct TunnelStatus: Identifiable, Equatable {
     static let maxHandshakeAge = 180
 
     let id: String
@@ -140,7 +140,7 @@ enum ModeApply: Equatable {
     case noTunnels
 }
 
-struct RouterStatus {
+struct RouterStatus: Equatable {
     static let maxProbeAge = 120
 
     /// Names that may be substituted into a shell command.
@@ -1504,7 +1504,7 @@ struct StatsSample {
 }
 
 /// A point on the live charts, computed from two consecutive samples.
-struct RatePoint: Identifiable {
+struct RatePoint: Identifiable, Equatable {
     let id = UUID()
     let time: Date
     /// Changes when a sample was skipped, so the line does not invent a curve across the gap.
@@ -1573,7 +1573,7 @@ struct RatePoint: Identifiable {
 }
 
 /// Per-interface traffic for a calendar period, from vnstat on the router.
-struct UsagePeriod: Identifiable {
+struct UsagePeriod: Identifiable, Equatable {
     let date: Date
     let rx: Int
     let tx: Int
@@ -1581,10 +1581,19 @@ struct UsagePeriod: Identifiable {
     var total: Int { rx + tx }
 }
 
-struct UsageReport {
+struct UsageReport: Equatable {
     var daily: [String: [UsagePeriod]] = [:]    // interface -> last days
     var monthly: [String: [UsagePeriod]] = [:]
     var totals: [String: (rx: Int, tx: Int)] = [:]
+
+    static func == (lhs: UsageReport, rhs: UsageReport) -> Bool {
+        guard lhs.daily == rhs.daily, lhs.monthly == rhs.monthly,
+              lhs.totals.count == rhs.totals.count else { return false }
+        for (key, value) in lhs.totals {
+            guard let other = rhs.totals[key], other.rx == value.rx, other.tx == value.tx else { return false }
+        }
+        return true
+    }
 
     /// Parses `vnstat --json d N` / `--json m N` output.
     static func parse(daily dailyJSON: Data, monthly monthlyJSON: Data) -> UsageReport {
@@ -1946,7 +1955,7 @@ struct StaticLease: Identifiable, Hashable {
 }
 
 /// adblock-fast on the router: DNS-level ad blocking for the whole network.
-struct AdblockStatus {
+struct AdblockStatus: Equatable {
     struct List: Identifiable, Hashable {
         let index: Int
         var enabled: Bool
@@ -2157,7 +2166,7 @@ struct TimeZoneChoice: Identifiable, Hashable {
     ]
 }
 
-struct DNSSettings {
+struct DNSSettings: Equatable {
     var ru: [String] = []
     var global: [String] = []
     var mode = ""        // tunnel | direct | "" (unknown yet)
@@ -2255,7 +2264,7 @@ struct DNSSettings {
     ]
 }
 
-struct RouterSettings {
+struct RouterSettings: Equatable {
     var mode: PathMode = .auto
     var migratedFrom: String?
     var passwordSet = false

@@ -538,7 +538,10 @@ struct BackupCard: View {
                 return nil
             }
             do {
-                let enc = try BackupCrypto.encrypt(data: raw, password: password)
+                let pw = password
+                let enc = try await Task.detached(priority: .userInitiated) {
+                    try BackupCrypto.encrypt(data: raw, password: pw)
+                }.value
                 return (enc, filename)
             } catch {
                 service.lastError = "Ошибка шифрования: \(error.localizedDescription)"
@@ -551,7 +554,10 @@ struct BackupCard: View {
     private func decryptAndSave() async {
         guard let data = pendingRestoreData else { return }
         do {
-            let decrypted = try BackupCrypto.decrypt(encryptedData: data, password: restorePassword)
+            let pw = restorePassword
+            let decrypted = try await Task.detached(priority: .userInitiated) {
+                try BackupCrypto.decrypt(encryptedData: data, password: pw)
+            }.value
             showRestoreSheet = false
             pendingRestoreData = nil
             #if os(macOS)

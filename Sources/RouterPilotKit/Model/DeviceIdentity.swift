@@ -399,6 +399,12 @@ enum OUI {
         return t
     }()
 
+    static func warmUp() {
+        Task.detached(priority: .utility) {
+            _ = table.count
+        }
+    }
+
     static func vendor(_ mac: String) -> String? {
         let hex = mac.replacingOccurrences(of: ":", with: "").replacingOccurrences(of: "-", with: "")
         guard hex.count >= 6, let p = UInt32(hex.prefix(6), radix: 16) else { return nil }

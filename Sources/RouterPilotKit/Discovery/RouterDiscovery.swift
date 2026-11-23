@@ -75,24 +75,34 @@ enum RouterDiscovery {
     }
 
     static func portOpen(_ host: String, port: UInt16 = 22, timeout: TimeInterval = 1.5) async -> Bool {
-        await withCheckedContinuation { cont in
-            let box = ResumeOnce(cont)
-            let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
-            conn.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    box.resume(true); conn.cancel()
-                case .failed, .cancelled:
+        if Task.isCancelled { return false }
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                let box = ResumeOnce(cont)
+                if Task.isCancelled {
                     box.resume(false)
-                default:
-                    break
+                    conn.cancel()
+                    return
+                }
+                conn.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        box.resume(true); conn.cancel()
+                    case .failed, .cancelled:
+                        box.resume(false)
+                    default:
+                        break
+                    }
+                }
+                conn.start(queue: DispatchQueue.global(qos: .utility))
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                    box.resume(false)
+                    conn.cancel()
                 }
             }
-            conn.start(queue: DispatchQueue.global(qos: .utility))
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                box.resume(false)
-                conn.cancel()
-            }
+        } onCancel: {
+            conn.cancel()
         }
     }
 

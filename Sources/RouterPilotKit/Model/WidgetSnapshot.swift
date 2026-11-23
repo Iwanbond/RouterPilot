@@ -192,7 +192,7 @@ public enum WidgetSnapshotStore {
         busyWiFi: String?,
         fromCache: Bool
     ) {
-        save(.make(
+        let snapshot = WidgetSnapshot.make(
             status: status,
             updatedAt: updatedAt,
             model: model,
@@ -201,7 +201,10 @@ public enum WidgetSnapshotStore {
             onlineText: onlineText,
             busyWiFi: busyWiFi,
             fromCache: fromCache
-        ))
+        )
+        Task.detached(priority: .utility) {
+            await CachePersistence.shared.writeWidgetSnapshot(snapshot)
+        }
     }
 
     static func clear() {

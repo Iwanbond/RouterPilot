@@ -280,6 +280,8 @@ public final class RouterService {
     private var statsTask: Task<Void, Never>?
     private var successTask: Task<Void, Never>?
     private var resumeTask: Task<Void, Never>?
+    private var pendingResumeAttempts: Int = 0
+    private var pendingResumeDropSockets: Bool = false
     private var selfModelTask: Task<Void, Never>?
     private var pollFailures = 0
     private var healthFailures = 0
@@ -492,6 +494,7 @@ public final class RouterService {
         guard !didStart else { return }
         didStart = true
         lastActiveAt = Date()
+        OUI.warmUp()
         LocalAlerts.shared.requestOnce()
         if connection == .connected {
             return
@@ -579,7 +582,7 @@ public final class RouterService {
 
     private func remember(_ command: String, _ text: String) {
         cache.store(command, text)
-        cache.save(host: cacheHost)
+        cache.saveAsync(host: cacheHost)
     }
 
     #if os(iOS)
@@ -645,13 +648,21 @@ public final class RouterService {
     #endif
 
     private func runCoalescedResume(attempts: Int, dropStaleSockets: Bool) async {
+        pendingResumeAttempts = max(pendingResumeAttempts, attempts)
+        pendingResumeDropSockets = pendingResumeDropSockets || dropStaleSockets
         if let existing = resumeTask {
             await existing.value
             return
         }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.resumeAfterPause(attempts: attempts, dropStaleSockets: dropStaleSockets)
+            while self.pendingResumeAttempts > 0 {
+                let currentAttempts = self.pendingResumeAttempts
+                let currentDrop = self.pendingResumeDropSockets
+                self.pendingResumeAttempts = 0
+                self.pendingResumeDropSockets = false
+                await self.resumeAfterPause(attempts: currentAttempts, dropStaleSockets: currentDrop)
+            }
         }
         resumeTask = task
         await task.value
@@ -1382,14 +1393,21 @@ public final class RouterService {
     }
 
     func sampleStats() async {
+        let generation = sessionID
         let out: String
         do {
             out = try await ssh.helper("stats", timeout: 4, lane: "stats")
         } catch {
+            if error is CancellationError { return }
+            guard generation == sessionID else { return }
             chartSegment += 1
             return
         }
-        guard let s = StatsSample.parse(out) else { chartSegment += 1; return }
+        guard generation == sessionID else { return }
+        guard let s = StatsSample.parse(out) else {
+            if generation == sessionID { chartSegment += 1 }
+            return
+        }
         let receivedAt = Date()
         lastActiveAt = receivedAt
         lastStatsReceivedAt = receivedAt
@@ -1672,10 +1690,11 @@ public final class RouterService {
                     guard !Task.isCancelled else { return }
                 }
                 guard let self else { return }
+                let canProbe = self.connection == .connected || (self.isConnectionFailed && !self.explicitlyDisconnected && !self.needsPassword && !self.hostKeyChanged)
                 #if os(iOS)
-                let active = self.connection == .connected && !self.sceneInBackground
+                let active = canProbe && !self.sceneInBackground
                 #else
-                let active = self.connection == .connected
+                let active = canProbe
                 #endif
                 if active {
                     await self.pollHealth()
@@ -1721,6 +1740,16 @@ public final class RouterService {
         statusTask = nil
         devicePollTask?.cancel()
         devicePollTask = nil
+        splitTask?.cancel()
+        splitTask = nil
+        settingsTask?.cancel()
+        settingsTask = nil
+        countryTask?.cancel()
+        countryTask = nil
+        selfModelTask?.cancel()
+        selfModelTask = nil
+        interfacesTask?.cancel()
+        interfacesTask = nil
         // The poll loop awaits these as unstructured tasks. Cancelling the loop
         // alone left the SSH read running and able to revive a paused session.
         healthTask?.cancel()
@@ -1901,7 +1930,7 @@ public final class RouterService {
                 status = parsed
                 remember("iface-list", ifaceOut)
                 if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
-                    InterfaceCache.save(merged, forFingerprint: fp)
+                    InterfaceCache.saveAsync(merged, forFingerprint: fp)
                 }
             } else if generation == sessionID, !Task.isCancelled {
                 let shown = status?.interfaces ?? []
@@ -2083,7 +2112,9 @@ public final class RouterService {
                 }
             }
             updated.interfaces = ifaces
-            status = updated
+            if status != updated {
+                status = updated
+            }
         } else {
             status = h
         }
@@ -2509,9 +2540,11 @@ public final class RouterService {
             flashSuccess(title)
         } else {
             note(.info, "туннель поднят, рукопожатия ещё нет", iface)
+            let generation = sessionID
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(4))
-                await self?.pollHealth()
+                guard let self, self.sessionID == generation else { return }
+                await self.pollHealth()
             }
         }
     }
@@ -3397,7 +3430,7 @@ public final class RouterService {
         status?.interfaces = merged
         remember("iface-list", out)
         if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
-            InterfaceCache.save(merged, forFingerprint: fp)
+            InterfaceCache.saveAsync(merged, forFingerprint: fp)
         }
     }
 
