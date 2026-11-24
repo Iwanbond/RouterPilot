@@ -5,8 +5,13 @@ import CryptoKit
 /// Preserve the original portable file (sections, comments and other options);
 /// the helper snapshots and validates consumed fields before applying them.
 public struct AWGConfig {
-    static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
+    static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
     private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey", "HeaderProtectionKey"]
+    private static let initPacketFields: Set<String> = ["I1", "I2", "I3", "I4", "I5"]
+    private static let forbiddenCommandDirectives: Set<String> = [
+        "postup", "preup", "postdown", "predown",
+        "exec", "execute", "command", "script", "hook"
+    ]
     private static let numberFields: Set<String> = [
         "Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4",
         "H1", "H2", "H3", "H4", "RekeyAfterTime", "RekeyTimeout",
@@ -100,8 +105,8 @@ public struct AWGConfig {
             }
             guard let eq = t.firstIndex(of: "=") else { continue }
             let key = t[..<eq].trimmingCharacters(in: whitespace)
-            let kl = key.lowercased()
-            if kl.hasPrefix("postup") || kl.hasPrefix("preup") || kl.hasPrefix("postdown") || kl.hasPrefix("predown") || kl.hasPrefix("exec") || kl.hasPrefix("command") || kl.hasPrefix("script") {
+            let normalizedKey = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+            if forbiddenCommandDirectives.contains(normalizedKey) {
                 errors.append("запрещённая директива выполнения команд: \(key)")
                 continue
             }
@@ -115,7 +120,7 @@ public struct AWGConfig {
                 valid = !val.isEmpty && val.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 43 || $0 == 47 || $0 == 61 }
             } else if numberFields.contains(key) {
                 valid = val.range(of: #"^[0-9]+(-[0-9]+)?$"#, options: .regularExpression) != nil
-            } else if key == "I1" {
+            } else if initPacketFields.contains(key) {
                 valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<r[dc]? [0-9]+>|<t>)[ ]*)+$"#, options: .regularExpression) != nil
             } else if key == "Address" {
                 valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.:/ ,]+$"#, options: .regularExpression) != nil

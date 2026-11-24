@@ -452,8 +452,35 @@ final class ModelRegressionTests: XCTestCase {
         let evilExec = base + "Endpoint=host:443\nExec = /bin/sh\n"
         XCTAssertFalse(AWGConfig.parse(evilExec).isComplete)
 
-        let evilI1Injection = base + "Endpoint=host:443\nI1 = <r 2>; iptables -F\n"
-        XCTAssertFalse(AWGConfig.parse(evilI1Injection).isComplete)
+        // Exact forbidden directive names (including underscore/hyphen variants) must be rejected
+        let evilDirectives = ["PostUp", "PreUp", "PostDown", "PreDown", "post_up", "pre-down", "Exec", "Execute", "Command", "Script", "Hook"]
+        for d in evilDirectives {
+            let parsed = AWGConfig.parse(base + "Endpoint=host:443\n\(d) = /bin/sh\n")
+            XCTAssertFalse(parsed.isComplete, "Directive \(d) should be rejected")
+            XCTAssertTrue(parsed.problems.contains { $0.contains("запрещённая директива выполнения команд") })
+        }
+
+        // Benign keys that merely share a prefix with forbidden words must NOT be rejected
+        let benignPrefixConfig = base + "Endpoint=host:443\nScriptTimeout = 30\nCommandOption = fast\nPostUpdate = off\n"
+        let parsedBenign = AWGConfig.parse(benignPrefixConfig)
+        XCTAssertTrue(parsedBenign.isComplete)
+        XCTAssertFalse(parsedBenign.problems.contains { $0.contains("запрещённая директива выполнения команд") })
+
+        // Single I1 test verifying rejection is strictly from ';' / invalid format, NOT from duplicate field
+        let singleI1Injection = base + "Endpoint=host:443\nI1 = <r 2>; iptables -F\n"
+        let parsedSingleI1 = AWGConfig.parse(singleI1Injection)
+        XCTAssertFalse(parsedSingleI1.isComplete)
+        XCTAssertTrue(parsedSingleI1.problems.contains("недопустимый формат I1"))
+        XCTAssertFalse(parsedSingleI1.problems.contains("повторное поле I1"))
+
+        // Single I2–I5 tests verifying each init packet format is validated and commands are rejected
+        for idx in 2...5 {
+            let singleIInjection = base + "Endpoint=host:443\nI\(idx) = <r 2>; iptables -F\n"
+            let parsedI = AWGConfig.parse(singleIInjection)
+            XCTAssertFalse(parsedI.isComplete, "I\(idx) injection should be rejected")
+            XCTAssertTrue(parsedI.problems.contains("недопустимый формат I\(idx)"))
+            XCTAssertFalse(parsedI.problems.contains("повторное поле I\(idx)"))
+        }
 
         let evilI1Subst = base + "Endpoint=host:443\nI1 = <r 2>$(reboot)\n"
         XCTAssertFalse(AWGConfig.parse(evilI1Subst).isComplete)
@@ -483,6 +510,10 @@ final class ModelRegressionTests: XCTestCase {
         MaxHandshakeAttempts = 15-20
         ContentPaddingAddition = 10-100
         I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>
+        I2 = <rd 4>
+        I3 = <rc 8>
+        I4 = <t>
+        I5 = <b 0xabcd>
         [Peer]
         PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
         PresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=

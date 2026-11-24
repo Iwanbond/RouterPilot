@@ -713,7 +713,7 @@ devinfo_refresh() {
 parse_awg() {
 	LC_ALL=C awk '
 		BEGIN {
-			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
+			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
 			for(i=1;i<=n;i++) known[order[i]]=1
 			split("PrivateKey PublicKey PresharedKey HeaderProtectionKey", keys, " ")
 			for(i in keys) is_key[keys[i]]=1
@@ -728,8 +728,8 @@ parse_awg() {
 		  if (line ~ /[$][(]|`/) { bad=1; next }
 		  eq=index(line,"="); if (!eq) next
 		  k=substr(line,1,eq-1); sub(/[ \t]+$/, "", k)
-		  kl=tolower(k)
-		  if (kl ~ /^(postup|preup|postdown|predown|exec|command|script)/) {
+		  kn=tolower(k); gsub(/[-_]/, "", kn)
+		  if (kn ~ /^(postup|preup|postdown|predown|exec|execute|command|script|hook)$/) {
 		    printf "forbidden command directive: %s\n", k > "/dev/stderr"
 		    bad=1
 		    next
@@ -742,7 +742,7 @@ parse_awg() {
 		    if (v !~ /^[A-Za-z0-9+\/=]+$/) fmt_ok=0
 		  } else if (k in is_num) {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
-		  } else if (k == "I1") {
+		  } else if (k ~ /^I[1-5]$/) {
 		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>])[ ]*)+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
@@ -3589,8 +3589,14 @@ apply-key)
 	uci_set_safe "network.$IF.awg_h2" "$(kv H2)"
 	uci_set_safe "network.$IF.awg_h3" "$(kv H3)"
 	uci_set_safe "network.$IF.awg_h4" "$(kv H4)"
-	I1=$(kv I1)
-	if [ -n "$I1" ]; then uci_set_safe "network.$IF.awg_i1" "$I1"; else uci -q delete "network.$IF.awg_i1"; fi
+	for n in 1 2 3 4 5; do
+		_val=$(kv "I$n")
+		if [ -n "$_val" ]; then
+			uci_set_safe "network.$IF.awg_i$n" "$_val"
+		else
+			uci -q delete "network.$IF.awg_i$n"
+		fi
+	done
 	HPK=$(kv HeaderProtectionKey)
 	if [ -n "$HPK" ]; then uci_set_safe "network.$IF.awg_header_protection_key" "$HPK"; else uci -q delete "network.$IF.awg_header_protection_key"; fi
 	uci_set_safe "network.$IF.awg_content_padding_addition" "$(kv ContentPaddingAddition)"
@@ -3696,7 +3702,10 @@ export-key)
 		v=$(uci -q get "network.$IF.awg_jmax"); [ -n "$v" ] && echo "Jmax = $v"
 		for n in 1 2 3 4; do v=$(uci -q get "network.$IF.awg_s$n"); [ -n "$v" ] && echo "S$n = $v"; done
 		for n in 1 2 3 4; do v=$(uci -q get "network.$IF.awg_h$n"); [ -n "$v" ] && echo "H$n = $v"; done
-		i1=$(uci -q get "network.$IF.awg_i1"); [ -n "$i1" ] && echo "I1 = $i1"
+		for n in 1 2 3 4 5; do
+			v=$(uci -q get "network.$IF.awg_i$n")
+			[ -n "$v" ] && echo "I$n = $v"
+		done
 		hp=$(uci -q get "network.$IF.awg_header_protection_key"); [ -n "$hp" ] && echo "HeaderProtectionKey = $hp"
 		for field in ContentPaddingAddition:content_padding_addition RekeyAfterTime:rekey_after_time RekeyTimeout:rekey_timeout RejectAfterTime:reject_after_time KeepaliveTimeout:keepalive_timeout MaxHandshakeAttempts:max_handshake_attempts; do
 			value=$(uci -q get "network.$IF.awg_${field#*:}")
