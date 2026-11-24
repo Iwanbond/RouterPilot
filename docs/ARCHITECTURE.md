@@ -183,21 +183,25 @@ flowchart TD
 ### `Sources/RouterPilotKit/SSH/`
 - `SSHClient.swift`: Nonisolated retry/quoting/allowlist transport over `SSHSessionPool`, `SSHResult`, `SSHError`, `@MainActor` test/session hooks. Implements strict lane command allowlists, newline-safe POSIX shell argument escaping, idempotency checks before retry (mutating commands are rejected from retries after start), and error message secret sanitization.
 
-### `Sources/RouterPilotKit/Model/` (21 files)
+### `Sources/RouterPilotKit/Model/` (22 files)
 - `RouterService.swift`: `@Observable` app coordinator (sessions, host-key gate, helper deployment, polling, probe streaks & alerts, live stats, interfaces & apply-watch, all mutating actions, Safe Apply & `commandDialog`, error journal & `generateDiagnosticReport`, caches, widget snapshots).
+- `TelemetryCoordinator.swift`: Telemetry rate calculation engine, 32-bit counter rollover handling, NTP jump smoothing, and per-device rate history buffer.
 - `Models.swift`: Pure domain models and parsers with synthesized/custom `Equatable` implementations (`RouterStatus`, `UsageReport`, `DNSSettings`, `RouterSettings`, `TunnelStatus`, `NetworkInterfaceInfo`) — `InternetState`, `TunnelStatus`, `CapabilityState`, `HousePath`, `ModeApply`, `PathMode`, `ChartSeriesMode`, `TunnelCardMode`, `NetworkInterfaceInfo` (`InterfaceKind`, `InterfaceProtection`, `ProtectionReason`, `InterfaceOperationalState`, `InterfaceAction`), `DeviceRate`/`DeviceRatePoint`/`ClientRatesResponse`, `PendingChange`, `CommandExecutionStage`, `RouterStatus.parse`.
 - `RouterHelperScript.swift`: Embedded BusyBox `ash` script (`text`), `path` (`/etc/vpnsplit/pilot.sh`), and 64-bit FNV-1a `version`.
 - `LocalAlerts.swift`: Notification state machine (`consider`) and iOS `HealthRefresh` background task identifier.
-- `WidgetSnapshot.swift`: `WidgetSnapshot` Codable payload and `WidgetSnapshotStore` App Group reader/writer.
+- `WidgetSnapshot.swift`: `WidgetSnapshot` Codable payload and `WidgetSnapshotStore` container-first reader/writer (persisting to App Group file URL and eliminating spurious `cfprefsd` detach logs).
 - `RouterCache.swift`: Versioned per-host raw helper cache (excludes Wi-Fi keys), async write offloading via `CachePersistence`.
 - `InterfaceCache.swift`: Fingerprint-keyed interface snapshot cache.
 - `InterfaceStateFile.swift`: `/tmp/pilot-ifaces` & `iface-live` parser, canonicalizer, `InterfaceLiveCorrection`, `InterfaceEditorSeed`, `InterfaceApplyWatch`.
 - `DeviceIdentity.swift`: Local device fingerprinting (`DeviceInfo`/`DeviceKind`) from mDNS, UPnP, DHCP vendor/options, and bundled `oui.txt` (warmed up asynchronously via `OUI.warmUp()`).
-- `ClientsJSON.swift`: Parser for `clients-json` (DHCP option 55 fingerprint and same-device UPnP icon URL).
+- `ClientsJSON.swift`: Parser for `clients-json` (DHCP option 55 fingerprint and same-device UPnP icon URL), parsed asynchronously in detached background tasks.
 - `IconURLPolicy.swift`: Same-device literal-IP HTTP URL validator and bounded PNG/JPEG byte checker.
-- `DeviceIconCache.swift`: Ephemeral `URLSession` icon fetcher (no cookies/credentials/redirects, streaming byte cap).
+- `DeviceIconCache.swift`: Ephemeral `URLSession` icon fetcher with in-flight request deduplication and negative cache (1-hour TTL for TCP RST / unreachable ports).
 - `DeviceLimits.swift`: Per-device speed, daily time, and schedule models (`ctl-list` / `ctl-set`).
 - `ScheduleClock.swift`: Phone wall-clock + IANA timezone semantics and legacy-rule migration.
+
+### `Sources/RouterPilotKit/Intents/`
+- `RouterIntents.swift`: Siri Shortcuts and App Intents definitions. Exposes safe informational intents (`GetConnectedDevicesCountIntent`, `GetTodayTrafficIntent`, `GetTunnelStatusIntent`, `GetRouterStatusIntent`) via `RouterPilotShortcuts: AppShortcutsProvider`, and guards mutating/destructive intents (`RebootRouterIntent`) behind mandatory user confirmation (`requestConfirmation`).
 - `WiFiAir.swift`: `wifi-air` parser (channels, utilization, neighbors) and channel recommendations.
 - `AWGConfig.swift`: AmneziaWG `.conf` parser/formatter (matches helper `parse_awg`) and Curve25519 public-key derivation (`derivePublicKey`).
 - `ErrorJournal.swift`: Structured error log (`ErrorCategory`, `ErrorOutcome`, `ErrorJournalEvent`, `ActionFailure`) and `ErrorSanitizer`.
