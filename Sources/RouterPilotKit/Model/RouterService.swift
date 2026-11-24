@@ -229,6 +229,7 @@ public final class RouterService {
     var errorJournal: [ErrorJournalEvent] = []
     var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
+    let telemetry = TelemetryCoordinator()
     var rates: [RatePoint] = []
     var deviceRates: [String: DeviceRate] = [:]
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
@@ -1400,10 +1401,7 @@ public final class RouterService {
     /// inner tunnel rate is not drawn; anything above that is real bypass and
     /// stays visible in split mode and in full-tunnel mode.
     static func visibleDirectMbps(residual: Double, tunnel: Double) -> Double {
-        let bypass = max(0, residual)
-        guard tunnel > 0.1 else { return bypass }
-        if bypass <= tunnel * 0.055 { return 0 }
-        return bypass
+        TelemetryCoordinator.visibleDirectMbps(residual: residual, tunnel: tunnel)
     }
 
     func sampleStats() async {
@@ -1492,17 +1490,7 @@ public final class RouterService {
         // A 32-bit rollover is a small step across 2^32. A counter that restarts
         // near 4 GiB must not be reconstructed into a multi-hundred-megabyte spike.
         func counterDelta(_ now: Int?, _ then: Int?) -> Int? {
-            guard let now, let then else { return nil }
-            if now >= then { return now - then }
-            let wrap32 = 4_294_967_296
-            let window = 8_000_000
-            guard then >= wrap32 - window, then < wrap32, now < window else { return nil }
-            let before = wrap32 - then
-            // A restart lands near zero while most of the modulus is still "ahead".
-            if now < 65_536 && before > now + 65_536 { return nil }
-            let wrapped = before + now
-            guard wrapped <= window else { return nil }
-            return wrapped
+            TelemetryCoordinator.counterDelta(now, then)
         }
         func mbps(delta: Int) -> Double {
             Double(delta) * 8 / dt / 1_000_000
@@ -1551,79 +1539,21 @@ public final class RouterService {
     }
 
     private func appendDeviceRateHistory(id: String, rxRate: Double, txRate: Double, at timestamp: Date, forceNewSegment: Bool = false) {
-        var hist = deviceRateHistory[id] ?? []
-        if let last = hist.last, timestamp <= last.timestamp {
-            return
-        }
-        let pendingBreak = pendingDeviceSegmentBreak.remove(id) != nil
-        let segment: Int
-        if let last = hist.last {
-            let split = forceNewSegment || pendingBreak || timestamp.timeIntervalSince(last.timestamp) > 15
-            segment = split ? last.segment + 1 : last.segment
-        } else {
-            segment = 0
-        }
-        hist.append(DeviceRatePoint(timestamp: timestamp, rxRate: rxRate, txRate: txRate, segment: segment))
-        if hist.count > Self.maxDeviceRatePoints {
-            hist.removeFirst(hist.count - Self.maxDeviceRatePoints)
-        }
-        deviceRateHistory[id] = hist
+        telemetry.deviceRateHistory = deviceRateHistory
+        telemetry.pendingDeviceSegmentBreak = pendingDeviceSegmentBreak
+        telemetry.appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: timestamp, forceNewSegment: forceNewSegment)
+        deviceRateHistory = telemetry.deviceRateHistory
+        pendingDeviceSegmentBreak = telemetry.pendingDeviceSegmentBreak
     }
 
     func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval, timestamp: Date? = nil) {
-        guard dt >= 0.5, dt <= 120 else { return }
-        let now = timestamp ?? s.time
-        let onlineDevices = devices.filter(\.online)
-        let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
-
-        for d in devices {
-            let mac = d.mac.lowercased()
-            let id = d.id
-            if !d.online {
-                pendingDeviceSegmentBreak.insert(id)
-                if let existing = deviceRates[id], !existing.isStale {
-                    deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
-                }
-                continue
-            }
-            guard !mac.isEmpty, let cur = s.devCounters[mac] else {
-                pendingDeviceSegmentBreak.insert(id)
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-                continue
-            }
-            guard let prev = p.devCounters[mac] else {
-                pendingDeviceSegmentBreak.insert(id)
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-                continue
-            }
-            let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
-            let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-            let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-            let rxRate = Double(drx) / dt
-            let txRate = Double(dtx) / dt
-            let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
-            deviceRates[id] = rate
-            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
-        }
-
-        for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
-            let id = "mac:\(mac)"
-            if let prev = p.devCounters[mac] {
-                let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
-                let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-                let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-                let rxRate = Double(drx) / dt
-                let txRate = Double(dtx) / dt
-                let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
-                deviceRates[id] = rate
-                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
-            } else {
-                pendingDeviceSegmentBreak.insert(id)
-                deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
-            }
-        }
+        telemetry.deviceRates = deviceRates
+        telemetry.deviceRateHistory = deviceRateHistory
+        telemetry.pendingDeviceSegmentBreak = pendingDeviceSegmentBreak
+        telemetry.updateDeviceRates(sample: s, previous: p, dt: dt, devices: devices, timestamp: timestamp)
+        deviceRates = telemetry.deviceRates
+        deviceRateHistory = telemetry.deviceRateHistory
+        pendingDeviceSegmentBreak = telemetry.pendingDeviceSegmentBreak
     }
 
     func rate(for device: LANDevice) -> DeviceRate? {
@@ -1683,7 +1613,12 @@ public final class RouterService {
             let out = try await ssh.helper("usage")
             let parts = out.components(separatedBy: "\n---\n")
             guard parts.count == 2 else { throw SSHError.failed("vnstat вернул неожиданный ответ") }
-            usage = UsageReport.parse(daily: Data(parts[0].utf8), monthly: Data(parts[1].utf8))
+            let d1 = Data(parts[0].utf8)
+            let d2 = Data(parts[1].utf8)
+            let parsed = await Task.detached(priority: .userInitiated) {
+                UsageReport.parse(daily: d1, monthly: d2)
+            }.value
+            usage = parsed
             usageLoadedAt = Date()
         } catch {
             fail("Статистика потребления", error)
@@ -2318,8 +2253,14 @@ public final class RouterService {
             remember("device-info", infoOut)
         }
         if let jsonOut {
-            applyClientsJSON(jsonOut)
-            remember("clients-json", jsonOut)
+            let parsed = await Task.detached(priority: .utility) {
+                ClientsJSON.parse(jsonOut)
+            }.value
+            guard generation == sessionID else { return }
+            if let parsed {
+                applyParsedClientsJSON(parsed)
+                remember("clients-json", jsonOut)
+            }
         }
     }
 
@@ -2333,6 +2274,10 @@ public final class RouterService {
     /// on that row's own address is dropped; the SF Symbol stays.
     private func applyClientsJSON(_ text: String) {
         guard let parsed = ClientsJSON.parse(text) else { return }
+        applyParsedClientsJSON(parsed)
+    }
+
+    private func applyParsedClientsJSON(_ parsed: ClientsJSON) {
         for fp in parsed.clients {
             let mac = fp.mac.lowercased()
             var info = deviceInfo[mac] ?? DeviceInfo(mac: mac)
