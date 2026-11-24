@@ -205,6 +205,10 @@ elif name=='sysupgrade':
         (root/'backup_mode.txt').write_text(oct(mode))
         tar_path.write_bytes(b'dummy-backup-archive-content')
         sys.exit(0)
+elif name=='iwinfo':
+    if 'phyname' in args:
+        print('phy0')
+        sys.exit(0)
 elif name=='iw':
     if 'station' in args and 'dump' in args:
         sta_file = root / 'iw_station_dump.txt'
@@ -212,6 +216,16 @@ elif name=='iw':
             sys.stdout.write(sta_file.read_text())
         else:
             print("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 2000")
+    elif 'survey' in args and 'dump' in args:
+        print("frequency: 5180 MHz [in use]\nnoise: -95 dBm\nchannel active time: 1000 ms\nchannel busy time: 100 ms\nchannel receive time: 50 ms\nchannel transmit time: 50 ms")
+    elif 'info' in args:
+        print("\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
+    elif 'phy' in args and 'channels' in args:
+        print("* 5180 MHz [36] (20.0 dBm)\n  Maximum TX power: 20.0 dBm\n  Channel widths: 20MHz 40MHz 80MHz 160MHz")
+    elif 'reg' in args and 'get' in args:
+        print("global\ncountry RU: DFS-UNSET")
+    elif 'scan' in args and 'dump' in args:
+        print("BSS 00:11:22:33:44:55(on phy0-ap0)\n\tfreq: 5180\n\tsignal: -60 dBm\n\tlast seen: 120 ms ago\n\tSSID: NeighborWiFi\n\t* primary channel: 36")
     sys.exit(0)
 '''
 
@@ -224,10 +238,17 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
+        (self.root/'proc').mkdir(parents=True, exist_ok=True)
+        (self.root/'proc'/'uptime').write_text('1000.00 2000.00\n')
+        (self.root/'dnsmasq.d').mkdir(parents=True, exist_ok=True)
+        (self.root/'config').mkdir(parents=True, exist_ok=True)
+        (self.root/'sys-net').mkdir(parents=True, exist_ok=True)
+        (self.root/'sys-net'/'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        (self.root/'backups').mkdir(parents=True, exist_ok=True)
         self.routes=self.router/'tunnel-routes.sh'
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
@@ -246,7 +267,9 @@ class HelperTests(unittest.TestCase):
                       '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
                       '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
                       '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active'),
-                      '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug')}
+                      '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
+                      '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
+                      '/proc/uptime':str(self.root/'proc'/'uptime')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -2526,6 +2549,62 @@ class HelperTests(unittest.TestCase):
     def test_update_zapret_rejects_invalid_version(self):
         res = self.run_helper('update-zapret', '../evil;id', ok=False)
         self.assertIn('invalid_version=1', res.stderr)
+
+    def test_safe_arm_validation_and_confirm(self):
+        res_sec = self.run_helper('safe-arm', '5', 'network', ok=False)
+        self.assertIn('seconds must be 20..600', res_sec.stderr)
+
+        res_cfg = self.run_helper('safe-arm', '30', 'unsupported_config', ok=False)
+        self.assertIn('cannot be guarded', res_cfg.stderr)
+
+        (self.root / 'config' / 'network').write_text('config interface "lan"\n')
+        res_arm = self.run_helper('safe-arm', '45', 'network', stdin='Test safe change\n')
+        self.assertIn('remaining=45', res_arm.stdout)
+        safe_dir = self.root / 'pilot-safe'
+        self.assertTrue(safe_dir.exists())
+        self.assertTrue((safe_dir / 'network.cfg').exists())
+
+        res_confirm = self.run_helper('safe-confirm')
+        self.assertIn('ok', res_confirm.stdout)
+        self.assertFalse(safe_dir.exists())
+
+        res_confirm2 = self.run_helper('safe-confirm')
+        self.assertIn('nothing pending', res_confirm2.stdout)
+
+    def test_safe_rollback_restores_config(self):
+        cfg_file = self.root / 'config' / 'wireless'
+        cfg_file.write_text('original wireless config\n')
+        self.run_helper('safe-arm', '60', 'wireless', stdin='Updating wifi\n')
+
+        cfg_file.write_text('broken wireless config\n')
+
+        self.run_helper('safe-rollback')
+        self.assertEqual(cfg_file.read_text(), 'original wireless config\n')
+
+    def test_domains_and_set_domains_roundtrip(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        res_set = self.run_helper(
+            'set-domains',
+            stdin='direct=yandex.ru\ndirect=vk.com\nvpn=netflix.com\n'
+        )
+        self.assertIn('ok', res_set.stdout)
+
+        res_get = self.run_helper('domains')
+        self.assertIn('direct:yandex.ru', res_get.stdout)
+        self.assertIn('direct:vk.com', res_get.stdout)
+        self.assertIn('vpn:netflix.com', res_get.stdout)
+
+    def test_wifi_air_validation_and_reporting(self):
+        res_bad = self.run_helper('wifi-air', '15', ok=False)
+        self.assertIn('seconds must be 1..10', res_bad.stderr)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'wireless.radio0': 'wifi-device',
+            'wireless.radio0.band': '5g',
+        }))
+        res = self.run_helper('wifi-air', '1')
+        self.assertIn('radio=0|', res.stdout)
+        self.assertIn('bss=0|', res.stdout)
 
 
 
