@@ -436,6 +436,73 @@ final class ModelRegressionTests: XCTestCase {
 
         let evilJc = base.replacingOccurrences(of: "Jc = 4", with: "Jc = $(reboot)") + "Endpoint=host:443\n"
         XCTAssertFalse(AWGConfig.parse(evilJc).isComplete)
+
+        let evilComment = base + "# $(reboot)\nEndpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilComment).isComplete)
+
+        let evilBacktick = base + "Endpoint=host:443\n# `reboot`\n"
+        XCTAssertFalse(AWGConfig.parse(evilBacktick).isComplete)
+
+        let evilPostUp = base + "Endpoint=host:443\nPostUp = iptables -I INPUT -p tcp --dport 22 -j ACCEPT\n"
+        XCTAssertFalse(AWGConfig.parse(evilPostUp).isComplete)
+
+        let evilPreUp = base + "Endpoint=host:443\nPreUp = /bin/sh -c 'reboot'\n"
+        XCTAssertFalse(AWGConfig.parse(evilPreUp).isComplete)
+
+        let evilExec = base + "Endpoint=host:443\nExec = /bin/sh\n"
+        XCTAssertFalse(AWGConfig.parse(evilExec).isComplete)
+
+        let evilI1Injection = base + "Endpoint=host:443\nI1 = <r 2>; iptables -F\n"
+        XCTAssertFalse(AWGConfig.parse(evilI1Injection).isComplete)
+
+        let evilI1Subst = base + "Endpoint=host:443\nI1 = <r 2>$(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilI1Subst).isComplete)
+    }
+
+    func testAmneziaWG2InitPacketFormatsAccepted() {
+        let awg2Config = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 100.101.219.172/32
+        Jc = 5
+        Jmin = 10
+        Jmax = 80
+        S1 = 1131
+        S2 = 1018
+        S3 = 943
+        S4 = 12
+        H1 = 1
+        H2 = 2
+        H3 = 3
+        H4 = 4
+        HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=
+        RekeyAfterTime = 100-120
+        RekeyTimeout = 3-8
+        RejectAfterTime = 150-180
+        KeepaliveTimeout = 7-13
+        MaxHandshakeAttempts = 15-20
+        ContentPaddingAddition = 10-100
+        I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        PresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=
+        Endpoint = 153.76.213.249:1961
+        PersistentKeepalive = 25-35
+        """
+        let parsed = AWGConfig.parse(awg2Config)
+        XCTAssertTrue(parsed.isComplete)
+        XCTAssertEqual(parsed.endpoint, "153.76.213.249:1961")
+        XCTAssertEqual(parsed.jc, "5")
+        XCTAssertTrue(parsed.hasHeaderKey)
+        XCTAssertTrue(parsed.hasPresharedKey)
+
+        // Multiple token types in I1: <r N>, <rd N>, <rc N>, <t>, <b 0xHEX>
+        let multiToken = awg2Config.replacingOccurrences(
+            of: "I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>",
+            with: "I1 = <r 2> <rd 4> <rc 8> <t> <b 0x1234>"
+        )
+        let parsedMulti = AWGConfig.parse(multiToken)
+        XCTAssertTrue(parsedMulti.isComplete)
     }
 
     func testRealAmneziaWGConfigWithRangesAndBase64HPK() {

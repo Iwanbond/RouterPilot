@@ -203,7 +203,7 @@ flowchart TD
 ### `Sources/RouterPilotKit/Intents/`
 - `RouterIntents.swift`: Siri Shortcuts and App Intents definitions. Exposes safe informational intents (`GetConnectedDevicesCountIntent`, `GetTodayTrafficIntent`, `GetTunnelStatusIntent`, `GetRouterStatusIntent`) via `RouterPilotShortcuts: AppShortcutsProvider`, and guards mutating/destructive intents (`RebootRouterIntent`) behind mandatory user confirmation (`requestConfirmation`).
 - `WiFiAir.swift`: `wifi-air` parser (channels, utilization, neighbors) and channel recommendations.
-- `AWGConfig.swift`: AmneziaWG `.conf` parser/formatter (matches helper `parse_awg`) and Curve25519 public-key derivation (`derivePublicKey`).
+- `AWGConfig.swift`: AmneziaWG `.conf` parser/formatter (matches helper `parse_awg`) and Curve25519 public-key derivation (`derivePublicKey`). Validates AWG 2.0 init packet grammar (`<b 0xHEX>`, `<r N>`, `<rd N>`, `<rc N>`, `<t>`) and strictly defends against command injection (disallows command substitutions `$(...)` / backticks anywhere in the file and forbids command directives like `PostUp`, `PreUp`, `Exec`, `Script`).
 - `ErrorJournal.swift`: Structured error log (`ErrorCategory`, `ErrorOutcome`, `ErrorJournalEvent`, `ActionFailure`) and `ErrorSanitizer`.
 - `DiagnosticReport.swift`: Sanitized diagnostic report generator and `DiagnosticReportDocument` (`FileDocument`).
 - `BackupCrypto.swift`: `.rpbackup` AES-256-GCM / PBKDF2-HMAC-SHA256 encryption/decryption.

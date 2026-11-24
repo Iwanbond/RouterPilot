@@ -721,9 +721,19 @@ parse_awg() {
 			for(i in nums) is_num[nums[i]]=1
 		}
 		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
-		  if (line ~ /^[#;]/) next
+		  if (line ~ /^[#;]/) {
+		    if (line ~ /[$][(]|`/) { bad=1; next }
+		    next
+		  }
+		  if (line ~ /[$][(]|`/) { bad=1; next }
 		  eq=index(line,"="); if (!eq) next
 		  k=substr(line,1,eq-1); sub(/[ \t]+$/, "", k)
+		  kl=tolower(k)
+		  if (kl ~ /^(postup|preup|postdown|predown|exec|command|script)/) {
+		    printf "forbidden command directive: %s\n", k > "/dev/stderr"
+		    bad=1
+		    next
+		  }
 		  if (!(k in known)) next
 		  v=substr(line,eq+1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
 		  if (v ~ /[^ -~]/ || k in seen) { bad=1; next }
@@ -733,7 +743,7 @@ parse_awg() {
 		  } else if (k in is_num) {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
 		  } else if (k == "I1") {
-		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])[ ]*)+$/) fmt_ok=0
+		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>])[ ]*)+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
 		  } else if (k == "Endpoint") {

@@ -88,9 +88,23 @@ public struct AWGConfig {
             let line = String(decoding: bytes, as: UTF8.self)
             let unixLine = line.hasSuffix("\r") ? line.dropLast() : line[...]
             let t = unixLine.trimmingCharacters(in: whitespace)
-            if t.hasPrefix("#") || t.hasPrefix(";") { continue }
+            if t.hasPrefix("#") || t.hasPrefix(";") {
+                if t.contains("$(") || t.contains("`") {
+                    errors.append("обнаружена попытка внедрения команд оболочки в комментарии")
+                }
+                continue
+            }
+            if t.contains("$(") || t.contains("`") {
+                errors.append("обнаружена попытка внедрения команд оболочки")
+                continue
+            }
             guard let eq = t.firstIndex(of: "=") else { continue }
             let key = t[..<eq].trimmingCharacters(in: whitespace)
+            let kl = key.lowercased()
+            if kl.hasPrefix("postup") || kl.hasPrefix("preup") || kl.hasPrefix("postdown") || kl.hasPrefix("predown") || kl.hasPrefix("exec") || kl.hasPrefix("command") || kl.hasPrefix("script") {
+                errors.append("запрещённая директива выполнения команд: \(key)")
+                continue
+            }
             guard fields.contains(key) else { continue }
             let val = t[t.index(after: eq)...].trimmingCharacters(in: whitespace)
             guard val.utf8.allSatisfy({ (32...126).contains($0) }) else {
@@ -102,7 +116,7 @@ public struct AWGConfig {
             } else if numberFields.contains(key) {
                 valid = val.range(of: #"^[0-9]+(-[0-9]+)?$"#, options: .regularExpression) != nil
             } else if key == "I1" {
-                valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<rd [0-9]+>)[ ]*)+$"#, options: .regularExpression) != nil
+                valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<r[dc]? [0-9]+>|<t>)[ ]*)+$"#, options: .regularExpression) != nil
             } else if key == "Address" {
                 valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.:/ ,]+$"#, options: .regularExpression) != nil
             } else if key == "Endpoint" {

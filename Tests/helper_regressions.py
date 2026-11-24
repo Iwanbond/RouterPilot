@@ -681,6 +681,70 @@ class HelperTests(unittest.TestCase):
         self.run_helper('apply-key', 'awg0', str(p4), ok=False)
         self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
 
+        p5 = self.config(extra='PostUp = iptables -I INPUT -p tcp --dport 22 -j ACCEPT\n')
+        self.run_helper('apply-key', 'awg0', str(p5), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p6 = self.config(extra='PreUp = /bin/sh -c reboot\n')
+        self.run_helper('apply-key', 'awg0', str(p6), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p7 = self.config(extra='# $(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p7), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p8 = self.config(extra='I1 = <r 2>; iptables -F\n')
+        self.run_helper('apply-key', 'awg0', str(p8), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+        p9 = self.config(extra='I1 = <r 2>$(reboot)\n')
+        self.run_helper('apply-key', 'awg0', str(p9), ok=False)
+        self.assertEqual(json.loads((self.root / 'uci.json').read_text()), {})
+
+    def test_amnezia_wg_2_random_bytes_init_packet_accepted(self):
+        awg2_conf = (
+            "[Interface]\n"
+            "PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n"
+            "Address = 100.101.219.172/32\n"
+            "Jc = 5\n"
+            "Jmin = 10\n"
+            "Jmax = 80\n"
+            "S1 = 1131\n"
+            "S2 = 1018\n"
+            "S3 = 943\n"
+            "S4 = 12\n"
+            "H1 = 1\n"
+            "H2 = 2\n"
+            "H3 = 3\n"
+            "H4 = 4\n"
+            "HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=\n"
+            "RekeyAfterTime = 100-120\n"
+            "RekeyTimeout = 3-8\n"
+            "RejectAfterTime = 150-180\n"
+            "KeepaliveTimeout = 7-13\n"
+            "MaxHandshakeAttempts = 15-20\n"
+            "ContentPaddingAddition = 10-100\n"
+            "I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>\n"
+            "\n"
+            "[Peer]\n"
+            "PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n"
+            "PresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=\n"
+            "Endpoint = 153.76.213.249:1961\n"
+            "AllowedIPs = 0.0.0.0/0, ::/0\n"
+            "PersistentKeepalive = 25-35\n"
+        )
+        p = self.router / 'secrets' / 'awg2.conf'
+        p.write_text(awg2_conf)
+        res = self.run_helper('apply-key', 'awg0', str(p))
+        self.assertIn('address=100.101.219.172/32', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('network.awg0.awg_jc'), '5')
+        self.assertEqual(data.get('network.awg0.awg_s3'), '943')
+        self.assertEqual(data.get('network.awg0.awg_s4'), '12')
+        self.assertEqual(data.get('network.awg0.awg_i1'), '<r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>')
+        self.assertEqual(data.get('network.awg0.awg_rekey_after_time'), '100-120')
+        self.assertEqual(data.get('network.awg0_peer.persistent_keepalive'), '25-35')
+
     def test_real_amnezia_wg_config_accepted(self):
         real_conf = (
             "[Interface]\n"
