@@ -1338,8 +1338,22 @@ public final class RouterService {
             country: exitCountryName,
             onlineText: onlineCountText,
             busyWiFi: busyWiFiLine,
-            fromCache: statusFromCache
+            fromCache: statusFromCache,
+            todayTraffic: todayTrafficText
         )
+    }
+
+    var todayTrafficText: String? {
+        guard let usage = usage else { return nil }
+        let cal = Calendar.current
+        var totalTodayBytes = 0
+        for (_, periods) in usage.daily {
+            if let today = periods.first(where: { cal.isDateInToday($0.date) }) {
+                totalTodayBytes += (today.rx + today.tx)
+            }
+        }
+        guard totalTodayBytes > 0 else { return nil }
+        return Format.bytes(totalTodayBytes)
     }
 
     private func publishWidgetSnapshotIfStale(interval: TimeInterval = 30) {
