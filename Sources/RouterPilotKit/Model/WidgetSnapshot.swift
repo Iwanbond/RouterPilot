@@ -165,7 +165,10 @@ public enum WidgetSnapshotStore {
            let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
             return snap
         }
-        if let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
+        // Fall back to UserDefaults only when containerURL is completely unavailable
+        // to avoid spurious cfprefsd detachment warnings on iOS.
+        if fileURL == nil,
+           let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
            let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
             return snap
         }
@@ -177,8 +180,9 @@ public enum WidgetSnapshotStore {
         if let url = fileURL {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic])
+        } else {
+            UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         }
-        UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         reloadTimelines()
     }
 

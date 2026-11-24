@@ -262,7 +262,7 @@ public actor SSHSessionPool {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let ignoredPrefixes = ["awdl", "llw", "anpi"]
+            let ignoredPrefixes = ["awdl", "llw", "anpi", "utun", "ipsec", "pdp_ip"]
             let interfaces = path.availableInterfaces
                 .filter { iface in !ignoredPrefixes.contains(where: { iface.name.hasPrefix($0) }) }
                 .map { "\($0.name):\($0.type)" }

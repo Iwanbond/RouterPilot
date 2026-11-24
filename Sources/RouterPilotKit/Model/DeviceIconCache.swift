@@ -22,6 +22,21 @@ enum DeviceIconCache {
     }()
     #endif
 
+    private static let lock = NSLock()
+    private static var inFlight: Set<String> = []
+    private static var negativeCache: [String: Date] = [:]
+    private static let negativeCacheTTL: TimeInterval = 3600 // 1 hour TTL for unreachable hosts
+
+    public static func resetTestingState() {
+        lock.withLock {
+            inFlight.removeAll()
+            negativeCache.removeAll()
+        }
+        #if os(macOS) || os(iOS)
+        decodedCache.removeAllObjects()
+        #endif
+    }
+
     private static var dir: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("RouterPilot/DeviceIcons", isDirectory: true)
@@ -76,9 +91,28 @@ enum DeviceIconCache {
               let remoteURL = URL(string: canonical),
               let dest = fileURL(for: canonical) else { return }
         if FileManager.default.fileExists(atPath: dest.path) { return }
+
+        let shouldFetch = lock.withLock { () -> Bool in
+            if let failedAt = negativeCache[canonical], Date().timeIntervalSince(failedAt) < negativeCacheTTL {
+                return false
+            }
+            if inFlight.contains(canonical) {
+                return false
+            }
+            inFlight.insert(canonical)
+            return true
+        }
+        guard shouldFetch else { return }
+
         Task.detached(priority: .utility) {
+            defer {
+                lock.withLock { _ = inFlight.remove(canonical) }
+            }
             guard let data = await IconTransfer.fetch(remoteURL),
-                  IconImageBytes.isPNGOrJPEG(data) else { return }
+                  IconImageBytes.isPNGOrJPEG(data) else {
+                lock.withLock { negativeCache[canonical] = Date() }
+                return
+            }
             let dir = dest.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dest, options: .atomic)

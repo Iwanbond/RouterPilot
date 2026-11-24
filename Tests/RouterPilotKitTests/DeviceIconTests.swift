@@ -76,4 +76,13 @@ final class DeviceIconTests: XCTestCase {
         // SHA-256 hex digest is 64 chars + ".img"
         XCTAssertEqual(url?.lastPathComponent.count, 68)
     }
+
+    func testDeviceIconCacheResetTestingState() {
+        DeviceIconCache.resetTestingState()
+        // Prefetch an unreachable host
+        DeviceIconCache.prefetch("http://192.168.1.254/favicon.ico", deviceIP: "192.168.1.254")
+        // Calling prefetch a second time is deduplicated via inFlight or negativeCache
+        DeviceIconCache.prefetch("http://192.168.1.254/favicon.ico", deviceIP: "192.168.1.254")
+        DeviceIconCache.resetTestingState()
+    }
 }
