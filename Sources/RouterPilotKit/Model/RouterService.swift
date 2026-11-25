@@ -2493,18 +2493,20 @@ public final class RouterService {
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(iface)-\(base)-\(stamp).conf"
         var handshake = false
+        var applied: KeyApplyResult?
         let ok = await busy("Новая конфигурация для \(iface) из \(originalName)", "Ставлю конфигурацию на \(iface)… туннель перезапустится", celebrate: false) {
             try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
-            keyResult = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
-            handshake = r.out.contains("handshake=1") || keyResult?.ok == true
+            applied = Self.parseApply(r.out, iface: iface, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
+            keyResult = applied
+            handshake = r.out.contains("handshake=1") || applied?.ok == true
             await loadKeys()
             if connection != .disconnected { await pollHealth() }
         }
-        if ok { noteTunnelResult(iface, handshake: handshake, title: "Новая конфигурация для \(iface) из \(originalName)") }
+        if ok { noteTunnelResult(iface, handshake: handshake, title: "Новая конфигурация для \(iface) из \(originalName)", result: applied) }
     }
 
     /// Stores a config on the router without applying it to any tunnel.
@@ -2534,6 +2536,7 @@ public final class RouterService {
     func useKey(_ key: SavedKey, on iface: String) async {
         keyResult = nil
         var handshake = false
+        var applied: KeyApplyResult?
         let stamp = Self.stamp()
         let ok = await busy("\(iface) ← «\(key.title)»", "Переключаю \(iface) на «\(key.title)»… туннель перезапустится", celebrate: false) {
             guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
@@ -2541,12 +2544,13 @@ public final class RouterService {
             }
             try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
             let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
-            keyResult = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
-            handshake = out.contains("handshake=1") || keyResult?.ok == true
+            applied = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
+            keyResult = applied
+            handshake = out.contains("handshake=1") || applied?.ok == true
             await loadKeys()
             if connection != .disconnected { await pollHealth() }
         }
-        if ok { noteTunnelResult(iface, handshake: handshake, title: "\(iface) ← «\(key.title)»") }
+        if ok { noteTunnelResult(iface, handshake: handshake, title: "\(iface) ← «\(key.title)»", result: applied) }
     }
 
     func deleteKey(_ key: SavedKey) async {
@@ -2575,12 +2579,25 @@ public final class RouterService {
         if ok { noteTunnelResult(iface, handshake: handshake, title: "Перезапуск \(iface)") }
     }
 
-    private func noteTunnelResult(_ iface: String, handshake: Bool, title: String) {
+    private func noteTunnelResult(_ iface: String, handshake: Bool, title: String, result: KeyApplyResult? = nil) {
         if handshake {
-            note(.ok, title, "рукопожатие есть")
-            flashSuccess(title)
+            let logTitle = result.map { "Туннель \($0.iface) поднялся" } ?? title
+            let logDetail = result.map { "Сервер \($0.endpoint), адрес \($0.address) · \(title)" } ?? "рукопожатие есть"
+            note(.ok, logTitle, logDetail)
+            let alertMessage = result.map {
+                "Туннель \($0.iface) поднялся.\nСервер \($0.endpoint), адрес \($0.address)."
+            } ?? title
+            flashSuccess(alertMessage)
         } else {
-            note(.info, "туннель поднят, рукопожатия ещё нет", iface)
+            let logTitle = result.map { "Туннель \($0.iface) не получил рукопожатие" } ?? "Туннель поднят, рукопожатия ещё нет"
+            let logDetail = result.map {
+                "Сервер \($0.endpoint), адрес \($0.address). Конфигурация записана, но сервер не отвечает · \(title)"
+            } ?? iface
+            note(.info, logTitle, logDetail)
+            let alertMessage = result.map {
+                "Туннель \($0.iface) не получил рукопожатие.\nСервер \($0.endpoint), адрес \($0.address).\nКонфигурация записана, но сервер не отвечает. Туннель не будет использоваться для маршрутизации, пока нет рукопожатия."
+            } ?? "Туннель \(iface) поднят, но рукопожатия ещё нет."
+            flashSuccess(alertMessage)
             let generation = sessionID
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(4))

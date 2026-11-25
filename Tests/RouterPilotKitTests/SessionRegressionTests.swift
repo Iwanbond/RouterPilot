@@ -5263,6 +5263,73 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(Keychain.interfacePassword(host: host, interface: "wan2"))
         XCTAssertNil(RouterCache.load(host: host)["status"])
     }
+
+    @MainActor
+    func testTunnelApplyResultUsesInternalAlertAndActivityLog() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.commandRunner = { _, command, _ in
+            if command.contains(" apply-key ") {
+                return SSHResult(
+                    code: 0,
+                    out: "endpoint=153.76.144.41:6373\naddress=100.104.57.194/32\nhs_age=4\nhandshake=1\n",
+                    err: ""
+                )
+            }
+            if command.contains(" restart-tunnel ") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let cfg = AWGConfig.parse("PrivateKey=test\nPublicKey=test\nAddress=100.104.57.194/32\nJc=4\nEndpoint=153.76.144.41:6373\n")
+        await service.applyKey(cfg, to: "awg1", originalName: "awg1-us.conf")
+
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.commandDialog()?.kind, .success)
+        XCTAssertEqual(
+            service.lastSuccess,
+            "Туннель awg1 поднялся.\nСервер 153.76.144.41:6373, адрес 100.104.57.194/32."
+        )
+        let okEntry = service.activity.last { $0.kind == .ok }
+        XCTAssertEqual(okEntry?.title, "Туннель awg1 поднялся")
+        XCTAssertTrue(okEntry?.detail.contains("153.76.144.41:6373") == true)
+        XCTAssertTrue(okEntry?.detail.contains("100.104.57.194/32") == true)
+
+        // Switching via useKey when there is no handshake yet still notifies internally without failing.
+        service.commandRunner = { _, command, _ in
+            if command.contains(" apply-key ") {
+                return SSHResult(
+                    code: 0,
+                    out: "endpoint=78.17.26.32:6373\naddress=100.104.57.195/32\nhs_age=-1\nhandshake=0\n",
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let saved = SavedKey(file: "awg1-east.conf", endpoint: "78.17.26.32:6373", address: "100.104.57.195/32", activeOn: [], modified: nil)
+        await service.useKey(saved, on: "awg1")
+
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.commandDialog()?.kind, .success)
+        XCTAssertTrue(service.lastSuccess?.contains("Туннель awg1 не получил рукопожатие.") == true)
+        XCTAssertTrue(service.lastSuccess?.contains("78.17.26.32:6373") == true)
+        let infoEntry = service.activity.last { $0.kind == .info }
+        XCTAssertEqual(infoEntry?.title, "Туннель awg1 не получил рукопожатие")
+        XCTAssertTrue(infoEntry?.detail.contains("78.17.26.32:6373") == true)
+
+        // Restarting a tunnel must not reuse the previous apply's endpoint/address.
+        service.commandRunner = { _, command, _ in
+            if command.contains(" restart-tunnel ") {
+                return SSHResult(code: 0, out: "handshake=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.restartTunnel("awg0")
+        XCTAssertEqual(service.lastSuccess, "Перезапуск awg0")
+        XCTAssertEqual(service.activity.last?.title, "Перезапуск awg0")
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

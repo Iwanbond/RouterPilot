@@ -49,21 +49,6 @@ struct KeysView: View {
                     }
                 }
 
-                if let r = service.keyResult {
-                    Card(title: "Результат") {
-                        HStack(spacing: 8) {
-                            StatusDot(ok: r.ok)
-                            Text(r.ok ? "Туннель \(r.iface) поднялся" : "Туннель \(r.iface) не получил рукопожатие")
-                                .fontWeight(.medium)
-                        }
-                        Text("Сервер \(r.endpoint), адрес \(r.address).").font(.callout)
-                        if !r.ok {
-                            Text("Конфигурация записана, но сервер не отвечает. Туннель не будет использоваться для маршрутизации, пока нет рукопожатия.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
                 savedCard
 
                 if let readError {
