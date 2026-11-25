@@ -2265,6 +2265,49 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testLiveSessionHostKeyChangeTriggersUntrustedStateInsteadOfOffline() async {
+        let host = "live-hostkey-change-\(UUID().uuidString).invalid"
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILiveSessionOrigKey111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILiveSessionChangedKey22222"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+        }
+
+        _ = SSHSessionPool.recordPresentedHostKey(keyA, host: host)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
+
+        let service = RouterService()
+        service.selectRouter(host)
+        service.connection = .connected
+        service.hostKeyChanged = false
+        service.hostKeyDiffers = false
+
+        service.commandRunner = { h, _, _ in
+            _ = SSHSessionPool.recordPresentedHostKey(keyB, host: h)
+            return SSHResult(code: 255, out: "", err: "Host key verification failed")
+        }
+
+        await service.pollHealth()
+        XCTAssertTrue(service.hostKeyChanged, "Live health failure on host key change must set hostKeyChanged")
+        XCTAssertTrue(service.hostKeyDiffers, "Differing host key must set hostKeyDiffers")
+        XCTAssertFalse(service.canAutoConnect)
+        if case .failed(let why) = service.connection {
+            XCTAssertTrue(why.contains("Ключ другой"), "Expected differing host key message, got: \(why)")
+        } else {
+            XCTFail("Expected .failed state with host key warning")
+        }
+
+        // Also verify refresh() handles host key change even when starting connected.
+        service.connection = .connected
+        service.hostKeyChanged = false
+        service.hostKeyDiffers = false
+        await service.refresh()
+        XCTAssertTrue(service.hostKeyChanged)
+        XCTAssertTrue(service.hostKeyDiffers)
+    }
+
+    @MainActor
     func testForgetHostKeyWorkflow() async {
         let suiteName = "test-forget-workflow-\(UUID().uuidString)"
         guard let customDefaults = UserDefaults(suiteName: suiteName) else {

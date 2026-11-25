@@ -739,6 +739,17 @@ public final class RouterService {
         stopPolling()
     }
 
+    /// Switches a live session into untrusted-host-key state instead of reporting offline
+    /// when a reconnect handshake rejects a changed/unapproved host key.
+    private func handleUntrustedHostKeyIfNeeded(_ error: Error) -> Bool {
+        let isHostKeyError = error.localizedDescription.contains("Host key verification failed")
+            || (error as? SSHTransportError)?.kind == .hostKey
+        let differs = SSHSessionPool.hostKeyVerdict(host: host) == .differs
+        guard isHostKeyError || differs else { return false }
+        showUntrustedHostKey()
+        return true
+    }
+
     /// The user compared the fingerprint and trusts this exact key.
     /// When `expectedKey` is provided, rejects pinning if the presented key changed in the meantime.
     /// The saved administrator password is dropped; they type it again.
@@ -1937,6 +1948,7 @@ public final class RouterService {
             // Backgrounding and pull-to-refresh cancellation both stop this task.
             // A closed socket raised from that cancel is not a lost router.
             guard !(error is CancellationError), !Task.isCancelled else { return }
+            if handleUntrustedHostKeyIfNeeded(error) { return }
             pollFailures += 1
             if pollFailures >= 3 || status == nil {
                 let msg = friendly(error.localizedDescription)
@@ -1997,6 +2009,7 @@ public final class RouterService {
             deliverAlerts()
         } catch {
             guard !(error is CancellationError), !Task.isCancelled, generation == sessionID else { return }
+            if handleUntrustedHostKeyIfNeeded(error) { return }
             healthFailures += 1
             if healthFailures >= 2 || status == nil {
                 let msg = friendly(error.localizedDescription)
@@ -4079,6 +4092,26 @@ public final class RouterService {
     private func fail(_ title: String, _ error: Error) {
         guard !(error is CancellationError) else {
             commandStage = .idle
+            return
+        }
+        if handleUntrustedHostKeyIfNeeded(error) {
+            let msg = hostKeyDiffers
+                ? "Ключ другой. Это может быть не ваш роутер."
+                : "Ключ не подтверждён."
+            lastError = msg
+            commandStage = .error(description: msg)
+            let event = recordError(
+                category: .ssh,
+                functionName: title,
+                operationStage: "execution",
+                outcome: .confirmedFailure,
+                errorMessage: msg,
+                diagnosticContext: [
+                    "router": host,
+                    "connection": hostKeyDiffers ? "host_key_differs" : "host_key_untrusted"
+                ]
+            )
+            pendingActionFailure = ActionFailure(title: title, message: msg, event: event)
             return
         }
         let rawErr = error.localizedDescription
