@@ -116,9 +116,14 @@ public final class RouterService {
     public func selectRouter(_ targetHost: String) {
         let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Selecting a router to inspect/authenticate must never enable auto-connect;
+        // preserve explicit-disconnect state until an actual connect() runs.
+        let keepDisconnected = explicitlyDisconnected
         self.host = trimmed
+        if keepDisconnected {
+            defaults.set(true, forKey: "explicitlyDisconnected.\(trimmed)")
+        }
         hostKeyProbeRevision += 1
-        explicitlyDisconnected = false
     }
 
     /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
@@ -1007,6 +1012,9 @@ public final class RouterService {
         guard probeGeneration[h] == generation, !Task.isCancelled else { return }
         if force {
             SSHSessionPool.clearPresentedHostKey(host: h)
+        }
+        if explicitlyDisconnected, self.host != h {
+            defaults.set(true, forKey: "explicitlyDisconnected.\(h)")
         }
         self.host = h
         // An open session never presents its key again. Wait for pool eviction before

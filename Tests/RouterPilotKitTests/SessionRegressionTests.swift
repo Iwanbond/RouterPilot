@@ -2680,9 +2680,69 @@ final class SessionRegressionTests: XCTestCase {
         // 4. Discovery scan or cold start must not auto-connect
         XCTAssertFalse(service.canAutoConnect)
 
-        // 5. User manually selects router -> resets explicitlyDisconnected
+        // 5. Selecting a router before signing in keeps explicitlyDisconnected true so relaunch still requires login
         service.selectRouter(testHost)
-        XCTAssertFalse(service.explicitlyDisconnected)
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect)
+    }
+
+    @MainActor
+    func testForceQuitDuringLoginAfterDisconnectDoesNotAutoConnectOnRelaunch() async {
+        let testHost = "192.168.10.251"
+        let suiteName = "test.login.forcequit.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIForceQuitLoginRegressionKey00000001 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+        XCTAssertTrue(Keychain.savePassword("saved-secret", for: testHost))
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            if cmd.contains("pilot.sh") || cmd.contains("mkdir -p /etc/vpnsplit") {
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=router\n", err: "")
+        }
+
+        // 1. User was connected, then explicitly disconnected.
+        let service1 = RouterService(defaults: customDefaults)
+        service1.host = testHost
+        service1.rememberPassword = true
+        service1.commandRunner = runner
+        await service1.connect(with: "saved-secret")
+        XCTAssertEqual(service1.connection, .connected)
+        service1.disconnect()
+        XCTAssertTrue(service1.explicitlyDisconnected)
+
+        // 2. User opens router from list and passes SSH key probe, but does NOT tap "Войти".
+        service1.probeHostKeyRunner = { _ in sampleKey }
+        service1.selectRouter(testHost)
+        await service1.probeHostKey(for: testHost, force: true)
+        XCTAssertEqual(service1.hostStatus(for: testHost), .verified)
+        XCTAssertTrue(service1.explicitlyDisconnected)
+        XCTAssertFalse(service1.canAutoConnect)
+
+        // 3. User force-quits and relaunches: must NOT auto-connect into workspace without password/login.
+        let callsBeforeRelaunch = commandCalls
+        let relaunched = RouterService(defaults: customDefaults)
+        relaunched.rememberPassword = true
+        relaunched.commandRunner = runner
+        XCTAssertEqual(relaunched.host, testHost)
+        XCTAssertTrue(relaunched.explicitlyDisconnected)
+        XCTAssertFalse(relaunched.canAutoConnect)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsBeforeRelaunch)
     }
 
     @MainActor

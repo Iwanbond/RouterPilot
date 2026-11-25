@@ -126,7 +126,6 @@ struct RouterConnectSheet: View {
         .interactiveDismissDisabled(step == .connecting)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.hidden)
-        .presentationCornerRadius(28)
         .task(id: probeRunID) {
             await runHostKeyProbe()
         }
