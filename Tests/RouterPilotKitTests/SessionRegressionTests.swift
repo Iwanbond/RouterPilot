@@ -5096,6 +5096,77 @@ final class SessionRegressionTests: XCTestCase {
         Keychain.secItemUpdateOverride = previousUpdate
         XCTAssertEqual(Keychain.password(for: host), "old-secret")
     }
+
+    @MainActor
+    func testGuardedCancellationDuringSyncPendingDoesNotDropConnection() async {
+        let service = RouterService()
+        service.host = "guarded-cancel.invalid"
+        service.connection = .connected
+
+        let enteredSync = expectation(description: "syncPending safe-status started")
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-arm") {
+                return SSHResult(code: 0, out: "armed\n", err: "")
+            }
+            if cmd.contains("set-hostname") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                await MainActor.run { enteredSync.fulfill() }
+                try await Task.sleep(for: .seconds(10))
+                return SSHResult(code: 0, out: "armed=1\nremaining=85\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let task = Task { @MainActor in
+            await service.setHostname("NewRouter")
+        }
+        await fulfillment(of: [enteredSync], timeout: 3.0)
+        task.cancel()
+        await task.value
+
+        XCTAssertEqual(service.connection, .connected, "Cancelling during syncPending must not mark connection failed")
+        XCTAssertNil(service.pendingConfirm, "Cancelling during syncPending must not fabricate a fallback PendingChange")
+        if case .verifying = service.commandStage {
+            XCTFail("commandStage must not stay stuck in .verifying after cancellation")
+        }
+    }
+
+    @MainActor
+    func testReloadAfterRollbackRunsForcedLoadSplitAndRestoresDevices() async {
+        let service = RouterService()
+        service.host = "rollback-split.invalid"
+        service.connection = .connected
+        service.pendingConfirm = PendingChange(titles: ["Forget device"], deadline: Date().addingTimeInterval(60))
+        service.devices = []
+
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            await MainActor.run { commands.append(cmd) }
+            if cmd.contains("safe-rollback") {
+                return SSHResult(code: 0, out: "rolled_back=dhcp\n", err: "")
+            }
+            if cmd.contains("devices") {
+                return SSHResult(code: 0, out: "192.168.1.50|aa:bb:cc:dd:ee:01|RestoredPhone|0|0|1|||restored-phone.local||||||\n", err: "")
+            }
+            if cmd.contains("domains") {
+                return SSHResult(code: 0, out: "direct:example.org\n", err: "")
+            }
+            if cmd.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.revertPending()
+
+        XCTAssertTrue(commands.contains(where: { $0.contains("devices") }), "reloadAfterRollback must invoke loadSplit(force: true)")
+        XCTAssertTrue(commands.contains(where: { $0.contains("domains") }), "reloadAfterRollback must reload domain lists via loadSplit")
+        XCTAssertEqual(service.devices.map(\.ip), ["192.168.1.50"])
+        XCTAssertEqual(service.domains, ["example.org"])
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

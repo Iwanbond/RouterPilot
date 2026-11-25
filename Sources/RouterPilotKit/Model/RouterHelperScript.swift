@@ -4670,6 +4670,7 @@ safe-rollback)
 		rm -f "$_BYPASS_F"
 	fi
 	rm -rf "$R"
+	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
 	# Reload services in dependency order (network before firewall/dhcp).
 	for c in network firewall wireless dhcp system upnpd; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac

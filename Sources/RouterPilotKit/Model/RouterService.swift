@@ -3209,6 +3209,12 @@ public final class RouterService {
             }
             let synced = await syncPending(attempts: dropped ? 10 : 1)
             guard generation == sessionID else { return false }
+            if Task.isCancelled {
+                if case .verifying = commandStage {
+                    setCommandStage(.idle)
+                }
+                return false
+            }
             if !synced {
                 // Never show «Продолжить» until the session responds again after a reload.
                 ssh.dropMaster()
@@ -3412,7 +3418,8 @@ public final class RouterService {
         async let l: Void = loadLeases()
         async let d: Void = loadDNS(reportError: connection == .connected)
         async let i: Void = loadInterfaces()
-        _ = await (s, l, d, i)
+        async let sp: Void = loadSplit(force: true)
+        _ = await (s, l, d, i, sp)
     }
 
     // MARK: - Interface Passwords

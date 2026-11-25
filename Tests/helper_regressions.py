@@ -2924,9 +2924,20 @@ echo "cands=$cands"
         self.assertIn('radio=0|', res.stdout)
         self.assertIn('bss=0|', res.stdout)
 
+    def test_safe_rollback_clears_tuns_cache_and_iface_file(self):
+        cfg_file = self.root / 'config' / 'network'
+        cfg_file.write_text('config interface "wan"\n')
+        tuns_cache = self.root / 'pilot-tuns.cache'
+        tuns_cache.write_text('1700000000|fp1|awg0\n')
+        iface_file = self.root / 'pilot-ifaces'
+        iface_file.write_text('router=192.168.1.1\tport=wan\tproto=dhcp\n')
 
+        self.run_helper('safe-arm', '60', 'network', stdin='Rollback cache cleanup\n')
+        cfg_file.write_text('config interface "wan"\n\toption proto "static"\n')
+        self.run_helper('safe-rollback')
 
-
+        self.assertFalse(tuns_cache.exists(), '/tmp/pilot-tuns.cache must be removed on safe-rollback')
+        self.assertFalse(iface_file.exists(), '/tmp/pilot-ifaces must be removed on safe-rollback')
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
