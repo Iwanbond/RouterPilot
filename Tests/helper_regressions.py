@@ -2754,6 +2754,20 @@ done
                 timer_proc.kill()
                 timer_proc.wait(timeout=2)
 
+    def test_safe_rollback_reverts_uci_even_when_config_file_unchanged(self):
+        (self.root / 'config' / 'wireless').write_text('config wifi-device "radio0"\n')
+        (self.root / 'config' / 'network').write_text('config interface "lan"\n')
+        self.run_helper('safe-arm', '60', 'wireless', 'network', stdin='Staged UCI edit\n')
+
+        # Simulate SSH drop between `uci set` and `uci commit`: disk files match snapshots.
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        res = self.run_helper('safe-rollback')
+        self.assertEqual(res.stdout.strip(), 'rolled_back=')
+
+        uci_calls = self.logged_commands('uci')
+        self.assertIn(['-q', 'revert', 'wireless'], uci_calls)
+        self.assertIn(['-q', 'revert', 'network'], uci_calls)
+
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res_set = self.run_helper(

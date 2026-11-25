@@ -4563,8 +4563,8 @@ safe-rollback)
 	for f in "$R"/*.cfg; do
 		[ -f "$f" ] || continue
 		c=${f##*/}; c=${c%.cfg}
+		uci -q revert "$c"
 		if [ "$(md5sum < "$f")" != "$(md5sum < /etc/config/$c)" ]; then
-			uci -q revert $c
 			cp "$f" /etc/config/$c
 			changed="$changed $c"
 		fi
