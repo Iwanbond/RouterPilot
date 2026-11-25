@@ -246,11 +246,9 @@ private struct HostKeyVerificationCard: View {
         service.pinnedHostKeyFingerprint(for: host)
     }
 
-    private var presentedFingerprint: String? {
-        service.presentedHostKeyFingerprint(for: host)
-    }
-
     var body: some View {
+        let shownKey = service.presentedHostKey(for: host)
+        let presentedFingerprint = shownKey.flatMap { SSHSessionPool.dropbearFingerprint(openSSHPublicKey: $0) }
         Card(title: "Безопасность соединения (SSH Host Key)") {
             VStack(alignment: .leading, spacing: 12) {
                 switch status {
@@ -400,7 +398,7 @@ private struct HostKeyVerificationCard: View {
 
                         Button {
                             passwordField = ""
-                            service.trustPresentedHostKey(for: host)
+                            service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                         } label: {
                             Label("Зарегистрировать ключ и доверять", systemImage: "checkmark.shield.fill")
                                 .frame(maxWidth: .infinity)
@@ -416,7 +414,7 @@ private struct HostKeyVerificationCard: View {
 
                         Button {
                             passwordField = ""
-                            service.trustPresentedHostKey(for: host)
+                            service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                         } label: {
                             Label("Подтвердить ключ роутера", systemImage: "checkmark.shield.fill")
                                 .frame(maxWidth: .infinity)
@@ -440,7 +438,7 @@ private struct HostKeyVerificationCard: View {
 
                     Button {
                         passwordField = ""
-                        service.trustPresentedHostKey(for: host)
+                        service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                     } label: {
                         Label("Я доверяю новому ключу (обновить ключ)", systemImage: "checkmark.shield.fill")
                             .frame(maxWidth: .infinity)

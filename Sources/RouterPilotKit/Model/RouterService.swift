@@ -365,13 +365,14 @@ public final class RouterService {
     static let liveInterfaceLane = "iface"
     /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
     @ObservationIgnored private var autoConnectSnapshot: AutoConnectSnapshot?
+    @ObservationIgnored nonisolated(unsafe) private var presentedHostKeyObserver: NSObjectProtocol?
 
     private struct AutoConnectSnapshot {
         var host: String
         var remember: Bool
         var typedPassword: Bool
         var revision: Int
-        /// Presented SSH key. The handshake records this without bumping `hostKeyProbeRevision`.
+        /// Presented SSH key updated via `HostKeyPin.presentedKeyDidChangeNotification`.
         var presented: String
         var passwordRevision: Int
         var hostKeyRevision: Int
@@ -389,6 +390,21 @@ public final class RouterService {
         #if !targetEnvironment(simulator)
         Keychain.purgeLegacySimStorage()
         #endif
+        presentedHostKeyObserver = NotificationCenter.default.addObserver(
+            forName: HostKeyPin.presentedKeyDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.hostKeyProbeRevision &+= 1
+            }
+        }
+    }
+
+    deinit {
+        if let presentedHostKeyObserver {
+            NotificationCenter.default.removeObserver(presentedHostKeyObserver)
+        }
     }
 
     private func invalidateSession(cancelResume: Bool = true) {
@@ -724,13 +740,35 @@ public final class RouterService {
     }
 
     /// The user compared the fingerprint and trusts this exact key.
+    /// When `expectedKey` is provided, rejects pinning if the presented key changed in the meantime.
     /// The saved administrator password is dropped; they type it again.
-    public func trustPresentedHostKey(for targetHost: String? = nil) {
-        let h = targetHost ?? host
-        guard SSHSessionPool.pinPresentedHostKey(host: h) else {
+    @discardableResult
+    public func trustPresentedHostKey(expectedKey: String? = nil, for targetHost: String? = nil) -> Bool {
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return false }
+        let currentPresented = SSHSessionPool.presentedHostKey(host: h)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let expected = expectedKey?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !expected.isEmpty, currentPresented == expected else {
+                hostKeyProbeRevision &+= 1
+                lastError = "Ключ роутера изменился. Проверьте новый отпечаток."
+                note(.info, "Ключ роутера \(h) изменился", "новый ключ не подтверждён")
+                if h == host {
+                    showUntrustedHostKey()
+                }
+                return false
+            }
+        }
+        guard let keyToPin = currentPresented, !keyToPin.isEmpty else {
             lastError = "Не удалось сохранить ключ роутера. Связка ключей недоступна."
             note(.fail, "Ключ роутера \(h)", lastError ?? "")
-            return
+            return false
+        }
+        dropHostSessions(h)
+        guard SSHSessionPool.pinHostKey(keyToPin, host: h) else {
+            lastError = "Не удалось сохранить ключ роутера. Связка ключей недоступна."
+            note(.fail, "Ключ роутера \(h)", lastError ?? "")
+            return false
         }
         if let fp = hostKeyFingerprint(for: h),
            let cached = InterfaceCache.load(fingerprint: fp), !cached.isEmpty {
@@ -751,8 +789,9 @@ public final class RouterService {
         hostKeyDiffers = false
         invalidateAutoConnectSnapshot()
         connection = .disconnected
-        hostKeyProbeRevision += 1
+        hostKeyProbeRevision &+= 1
         note(.info, "Ключ роутера \(h) подтверждён", "введите пароль администратора")
+        return true
     }
 
     /// Forgets any pinned or presented host key and cached credentials for the router.

@@ -333,7 +333,14 @@ public actor SSHSessionPool {
     /// Pins the presented key and no other. Returns false when there is nothing to pin.
     @discardableResult
     public static func pinPresented(host: String) -> Bool {
-        let pinned = HostKeyPin.pinPresented(host: host)
+        guard let presented = presentedHostKey(host: host), !presented.isEmpty else { return false }
+        return pinHostKey(presented, host: host)
+    }
+
+    /// Pins a specific OpenSSH public key string and records the router fingerprint mapping.
+    @discardableResult
+    public static func pinHostKey(_ expectedKey: String, host: String) -> Bool {
+        let pinned = HostKeyPin.pin(key: expectedKey, for: host)
         if pinned, let fp = pinnedHostKeyFingerprint(host: host) {
             setLastKnownHost(host, forFingerprint: fp)
         }
@@ -820,6 +827,7 @@ public enum SSHHostKeyVerdict: Sendable, Equatable {
 }
 
 public enum HostKeyPin {
+    public static let presentedKeyDidChangeNotification = Notification.Name("RouterPilot.presentedHostKeyDidChange")
     public static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
     public static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
     public static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
@@ -858,7 +866,16 @@ public enum HostKeyPin {
     static func record(_ presented: String, host: String) -> SSHHostKeyVerdict {
         let trimmed = presented.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return verdict(host: host) }
-        UserDefaults.standard.set(trimmed, forKey: presentedKey(host))
+        let key = presentedKey(host)
+        let previous = UserDefaults.standard.string(forKey: key)
+        UserDefaults.standard.set(trimmed, forKey: key)
+        if previous != trimmed {
+            NotificationCenter.default.post(
+                name: presentedKeyDidChangeNotification,
+                object: nil,
+                userInfo: ["host": host]
+            )
+        }
         return verdict(host: host)
     }
 

@@ -2214,6 +2214,57 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testTrustPresentedHostKeyRejectsChangedKeyAndDropsSessions() async {
+        let suiteName = "test-trust-toctou-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "trust-toctou-\(UUID().uuidString).invalid"
+        defer { service.forgetHostKey(for: host) }
+
+        var dropped: [String] = []
+        service.dropHostSessions = { dropped.append($0) }
+        service.selectRouter(host)
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIToctouShownKeyA11111111"
+        let keyMITM = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIToctouMitmKeyB222222222"
+
+        let revBeforeRecord = service.hostKeyProbeRevision
+        // Simulate background SSH handshake recording a key directly via SSHSessionPool
+        _ = SSHSessionPool.recordPresentedHostKey(keyA, host: host)
+        await Task.yield()
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeRecord)
+
+        let shownKey = service.presentedHostKey(for: host)
+        XCTAssertEqual(shownKey, keyA)
+
+        // Attacker swaps the presented key in the background before user taps Trust
+        let revBeforeMitm = service.hostKeyProbeRevision
+        _ = SSHSessionPool.recordPresentedHostKey(keyMITM, host: host)
+        let revBeforeTrust = service.hostKeyProbeRevision
+        let acceptedStale = service.trustPresentedHostKey(expectedKey: shownKey, for: host)
+        XCTAssertFalse(acceptedStale)
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(service.presentedHostKey(for: host), keyMITM)
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeTrust)
+        await Task.yield()
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeMitm)
+        XCTAssertTrue(dropped.isEmpty)
+
+        // Trusting the actual currently displayed key succeeds and drops pooled sessions
+        let acceptedCurrent = service.trustPresentedHostKey(expectedKey: keyMITM, for: host)
+        XCTAssertTrue(acceptedCurrent)
+        XCTAssertEqual(service.pinnedHostKey(for: host), keyMITM)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(dropped, [host])
+    }
+
+    @MainActor
     func testForgetHostKeyWorkflow() async {
         let suiteName = "test-forget-workflow-\(UUID().uuidString)"
         guard let customDefaults = UserDefaults(suiteName: suiteName) else {
