@@ -165,9 +165,16 @@ public enum WidgetSnapshotStore {
     private static let defaultsKey = "widgetSnapshot.v1"
     private static let lock = NSLock()
     private static var inMemoryFallback: WidgetSnapshot?
+    nonisolated(unsafe) static var fileURLOverride: URL?
+    nonisolated(unsafe) static var defaultsOverride: UserDefaults?
+
+    private static var activeDefaults: UserDefaults? {
+        defaultsOverride ?? UserDefaults(suiteName: WidgetSnapshot.appGroupID)
+    }
 
     private static var fileURL: URL? {
-        FileManager.default
+        if let fileURLOverride { return fileURLOverride }
+        return FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: WidgetSnapshot.appGroupID)?
             .appendingPathComponent("widget-snapshot.json")
     }
@@ -184,7 +191,7 @@ public enum WidgetSnapshotStore {
         // Fall back to UserDefaults only when containerURL is completely unavailable
         // to avoid spurious cfprefsd detachment warnings on iOS.
         if fileURL == nil,
-           let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
+           let data = activeDefaults?.data(forKey: defaultsKey),
            let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
             return snap
         }
@@ -196,10 +203,22 @@ public enum WidgetSnapshotStore {
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         if let url = fileURL {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: [.atomic])
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            activeDefaults?.removeObject(forKey: defaultsKey)
+        } else {
+            activeDefaults?.set(data, forKey: defaultsKey)
         }
-        UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         reloadTimelines()
+    }
+
+    static func resetTestingState() {
+        lock.withLock { inMemoryFallback = nil }
+        fileURLOverride = nil
+        defaultsOverride = nil
+    }
+
+    static func resetInMemoryCacheForTesting() {
+        lock.withLock { inMemoryFallback = nil }
     }
 
     static func publish(

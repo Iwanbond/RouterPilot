@@ -2852,6 +2852,28 @@ echo "cands=$cands"
         self.assertIn('glob_restored=1\n', res.stdout)
         self.assertIn('cands=198.51.100.53\n', res.stdout)
 
+    def test_safe_arm_and_backups_enforce_0700_and_0600_permissions(self):
+        cfg_file = self.root / 'config' / 'wireless'
+        cfg_file.write_text('config wifi-device "radio0"\n')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'wireless.radio0': 'wifi-device',
+            'wireless.default_radio0': 'wifi-iface',
+        }))
+
+        self.run_helper('safe-arm', '60', 'wireless', stdin='Safe perms test\n')
+        safe_dir = self.root / 'pilot-safe'
+        self.assertEqual(safe_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((safe_dir / 'wireless.cfg').stat().st_mode & 0o777, 0o600)
+        self.assertEqual((safe_dir / 'titles').stat().st_mode & 0o777, 0o600)
+
+        self.run_helper('set-wifi', '0', stdin='ssid=Net\n')
+        backups_dir = self.root / 'backups'
+        self.assertEqual(backups_dir.stat().st_mode & 0o777, 0o700)
+        uci_backups = list(backups_dir.glob('wireless-*.uci'))
+        self.assertTrue(uci_backups)
+        for bak in uci_backups:
+            self.assertEqual(bak.stat().st_mode & 0o777, 0o600)
+
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res_set = self.run_helper(

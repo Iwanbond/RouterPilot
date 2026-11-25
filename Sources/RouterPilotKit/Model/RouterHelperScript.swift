@@ -156,6 +156,20 @@ get_migrated_from() {
 	fi
 }
 
+ensure_backup_dir() {
+	umask 077
+	mkdir -p /root/pilot-backups
+	chmod 700 /root/pilot-backups
+}
+
+save_backup_uci() {
+	_pkg=$1
+	ensure_backup_dir
+	_bak="/root/pilot-backups/${_pkg}-$(date +%Y%m%d-%H%M%S).uci"
+	uci export "$_pkg" > "$_bak"
+	chmod 600 "$_bak"
+}
+
 valid_ipv4() {
 	case "$1" in ""|*[!0-9.]*|*..*|.*|*.) return 1 ;; esac
 	case "$1" in *.*.*.*.*) return 1 ;; *.*.*.*) ;; *) return 1 ;; esac
@@ -3430,7 +3444,7 @@ set-domains)
 	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	ru1=${RU_DNS%% *}
 	gl1=${GLOBAL_DNS%% *}
-	mkdir -p /root/pilot-backups
+	ensure_backup_dir
 	DL=""; VL=""
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d ' \r\t')
@@ -3460,7 +3474,7 @@ set-domains)
 		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"
 	} > $F.tmp && mv $F.tmp $F
-	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null
+	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null && chmod 600 /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null || true
 	nft list set inet fw4 vpn4 >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1
 	# Drop cached answers so the new policy applies to the next lookup.
 	nft flush set inet fw4 direct4 2>/dev/null
@@ -3510,8 +3524,12 @@ set-dns)
 	[ -n "$GL" ] || GL=$(tunnel_dns)
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	[ -f /etc/vpnsplit/dns.conf ] && cp /etc/vpnsplit/dns.conf /root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)
+	ensure_backup_dir
+	if [ -f /etc/vpnsplit/dns.conf ]; then
+		_dns_bak="/root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)"
+		cp /etc/vpnsplit/dns.conf "$_dns_bak"
+		chmod 600 "$_dns_bak"
+	fi
 	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\n' "$RU" "$GL" > /etc/vpnsplit/dns.conf
 	if [ "$REDIRECT_SET" = 1 ]; then
 		if [ "$REDIRECT" = 1 ]; then
@@ -3584,8 +3602,7 @@ apply-key)
 		index($0,name "=")==1 {printf "%s=\047%s\047\n", name, host; found=1; next}
 		{print} END {if(!found) printf "%s=\047%s\047\n", name, host}
 	' "$ROUTES" > "$ROUTES_TMP" || { echo "endpoint assignment not found" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	uci export network > /root/pilot-backups/network-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci network
 	uci set "network.$IF=interface"
 	uci set "network.$IF.proto=amneziawg"
 	uci_set_safe "network.$IF.private_key" "$(kv PrivateKey)"
@@ -3982,8 +3999,7 @@ set-dhcp)
 	[ "$s" -ge 2 ] && [ "$s" -le 254 ] || { echo "start must be 2..254" >&2; exit 1; }
 	[ "$l" -ge 1 ] && [ $((s + l - 1)) -le 254 ] || { echo "pool goes past .254" >&2; exit 1; }
 	echo "$t" | grep -qE '^([0-9]+[mhd]|infinite)$' || { echo "bad lease time" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	uci export dhcp > /root/pilot-backups/dhcp-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci dhcp
 	uci set dhcp.lan.start="$s"
 	uci set dhcp.lan.limit="$l"
 	uci set dhcp.lan.leasetime="$t"
@@ -4459,8 +4475,7 @@ set-wifi)
 	if [ "$HAS_TX" = 1 ]; then
 		if [ -n "$W_TX" ]; then uci set wireless.radio$r.txpower="$W_TX"; else uci -q delete wireless.radio$r.txpower; fi
 	fi
-	mkdir -p /root/pilot-backups
-	uci export wireless > /root/pilot-backups/wireless-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci wireless
 	uci commit wireless
 	wifi reload >/dev/null 2>&1
 	echo ok
@@ -4522,10 +4537,15 @@ safe-arm)
 	for c in "$@"; do
 		case "$c" in network|wireless|dhcp|system|upnpd|firewall) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
-	mkdir -p $SAFE_DIR
+	umask 077
+	mkdir -p "$SAFE_DIR"
+	chmod 700 "$SAFE_DIR"
 	# The first snapshot wins: several changes in a row roll back to where they started.
 	for c in "$@"; do
-		[ -f $SAFE_DIR/$c.cfg ] || cp /etc/config/$c $SAFE_DIR/$c.cfg
+		if [ ! -f "$SAFE_DIR/$c.cfg" ]; then
+			cp "/etc/config/$c" "$SAFE_DIR/$c.cfg"
+			chmod 600 "$SAFE_DIR/$c.cfg"
+		fi
 		if [ "$c" = dhcp ]; then
 			_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
 			if [ ! -f "$SAFE_DIR/side.names" ] && [ ! -f "$SAFE_DIR/side.names.absent" ]; then
@@ -4544,6 +4564,7 @@ safe-arm)
 		fi
 	done
 	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
+	chmod 600 "$SAFE_DIR"/* 2>/dev/null || true
 	# Migrate an active legacy epoch-based timer before switching to monotonic uptime.
 	if [ -f "$SAFE_DIR/deadline" ] && [ ! -f "$SAFE_DIR/deadline_mono" ]; then
 		rm -f "$SAFE_DIR/deadline" "$SAFE_DIR/timer"

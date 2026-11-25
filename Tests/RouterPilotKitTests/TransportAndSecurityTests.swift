@@ -152,4 +152,54 @@ final class TransportAndSecurityTests: XCTestCase {
         XCTAssertFalse(report.exportableText.contains(routerSecret))
         XCTAssertFalse(report.exportableText.contains(pppoeSecret))
     }
+
+    func testWidgetSnapshotStoreAvoidsUserDefaultsDuplicateWhenFileAvailable() throws {
+        let suiteName = "widget-snapshot-test-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("Failed to allocate UserDefaults suite")
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-snap-\(UUID().uuidString)", isDirectory: true)
+        let fileURL = tempDir.appendingPathComponent("widget-snapshot.json")
+        defer {
+            WidgetSnapshotStore.resetTestingState()
+            defaults.removePersistentDomain(forName: suiteName)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        // Seed stale duplicate in UserDefaults and verify save(to file) removes it.
+        defaults.set(Data("stale-dup".utf8), forKey: "widgetSnapshot.v1")
+        WidgetSnapshotStore.defaultsOverride = defaults
+        WidgetSnapshotStore.fileURLOverride = fileURL
+
+        let snap = WidgetSnapshot(
+            updatedAt: Date(),
+            hostname: "router.invalid",
+            vpnHeadline: "туннель работает",
+            model: "AX6000",
+            firmware: "OpenWrt",
+            country: "Нидерланды",
+            onlineText: "3",
+            busyWiFi: nil,
+            fromCache: false,
+            todayTraffic: "1.2 ГБ"
+        )
+        WidgetSnapshotStore.save(snap)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        XCTAssertNil(defaults.data(forKey: "widgetSnapshot.v1"), "When App Group file is written, no UserDefaults duplicate must remain")
+
+        WidgetSnapshotStore.resetInMemoryCacheForTesting()
+        let loaded = WidgetSnapshotStore.load()
+        XCTAssertEqual(loaded.hostname, "router.invalid")
+        XCTAssertEqual(loaded.todayTraffic, "1.2 ГБ")
+
+        // When container fileURL is unavailable, UserDefaults fallback still works.
+        WidgetSnapshotStore.resetInMemoryCacheForTesting()
+        WidgetSnapshotStore.fileURLOverride = nil
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetSnapshot.appGroupID) == nil {
+            WidgetSnapshotStore.save(snap)
+            XCTAssertNotNil(defaults.data(forKey: "widgetSnapshot.v1"))
+        }
+    }
 }
