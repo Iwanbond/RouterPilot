@@ -2307,6 +2307,97 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(service.hostKeyDiffers)
     }
 
+    #if os(macOS)
+    @MainActor
+    func testSavePinnedHostKeyUsesDataProtectionKeychainOnMacOS() {
+        let host = "dp-hostkey-\(UUID().uuidString).invalid"
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDataProtectionPinnedKey123456"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.forgetHostKey(for: host)
+        }
+
+        final class Capture: @unchecked Sendable {
+            let lock = NSLock()
+            var addedProtected = false
+            var synchronizableFalse = false
+            var dataProtectionStored: Data?
+        }
+        let capture = Capture()
+
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemDeleteOverride = { _ in errSecItemNotFound }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            let dict = query as NSDictionary
+            let isDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+            capture.lock.lock()
+            let data = isDP ? capture.dataProtectionStored : nil
+            capture.lock.unlock()
+            guard let data else { return errSecItemNotFound }
+            if let result {
+                result.pointee = data as CFData
+            }
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attrs in
+            let dict = attrs as NSDictionary
+            let isDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+            let sync = dict[kSecAttrSynchronizable as String] as? Bool
+            if isDP {
+                capture.lock.lock()
+                capture.addedProtected = true
+                capture.synchronizableFalse = (sync == false)
+                capture.dataProtectionStored = dict[kSecValueData as String] as? Data
+                capture.lock.unlock()
+                return errSecSuccess
+            }
+            return errSecParam
+        }
+
+        XCTAssertTrue(Keychain.savePinnedHostKey(key, for: host))
+        capture.lock.lock()
+        let addedProtected = capture.addedProtected
+        let syncFalse = capture.synchronizableFalse
+        capture.lock.unlock()
+        XCTAssertTrue(addedProtected, "New host key pin on macOS must target the data-protection keychain first")
+        XCTAssertTrue(syncFalse, "Pinned host key must stay non-synchronizable (local device only)")
+    }
+    #endif
+
+    @MainActor
+    func testRemoveKnownHostDeletesRouterCacheAndInterfacePasswords() {
+        let hostA = "remove-host-a-\(UUID().uuidString).invalid"
+        let hostB = "remove-host-b-\(UUID().uuidString).invalid"
+        let service = RouterService()
+        defer {
+            RouterCache.remove(host: hostA)
+            RouterCache.remove(host: hostB)
+            Keychain.deleteAllInterfacePasswords(for: hostA)
+            Keychain.deleteAllInterfacePasswords(for: hostB)
+            SSHSessionPool.forgetHostKey(host: hostA)
+            SSHSessionPool.forgetHostKey(host: hostB)
+        }
+
+        var cacheA = RouterCache(helper: RouterHelperScript.version)
+        cacheA.store("status", "active=direct\n")
+        cacheA.save(host: hostA)
+        var cacheB = RouterCache(helper: RouterHelperScript.version)
+        cacheB.store("status", "active=awg0\n")
+        cacheB.save(host: hostB)
+
+        XCTAssertNotNil(RouterCache.load(host: hostA)["status"])
+        XCTAssertTrue(Keychain.saveInterfacePassword("SecretWanA", host: hostA, interface: "wan"))
+        XCTAssertTrue(Keychain.saveInterfacePassword("SecretWanB", host: hostB, interface: "wan"))
+
+        service.selectRouter(hostA)
+        service.removeKnownHost(hostA)
+
+        XCTAssertNil(RouterCache.load(host: hostA)["status"], "Deleting router must remove its RouterCache file")
+        XCTAssertNil(Keychain.interfacePassword(host: hostA, interface: "wan"), "Deleting router must remove its interface passwords")
+        XCTAssertEqual(RouterCache.load(host: hostB)["status"], "active=awg0\n", "Other router's cache must stay intact")
+        XCTAssertEqual(Keychain.interfacePassword(host: hostB, interface: "wan"), "SecretWanB", "Other router's interface password must stay intact")
+    }
+
     @MainActor
     func testForgetHostKeyWorkflow() async {
         let suiteName = "test-forget-workflow-\(UUID().uuidString)"

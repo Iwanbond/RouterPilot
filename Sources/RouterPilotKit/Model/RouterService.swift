@@ -142,8 +142,19 @@ public final class RouterService {
         SSHSessionPool.shared.drop(host: trimmed)
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
+        Keychain.deleteAllInterfacePasswords(for: trimmed)
+        RouterCache.remove(host: trimmed)
+        if h != trimmed {
+            Keychain.deleteAllInterfacePasswords(for: h)
+            RouterCache.remove(host: h)
+        }
         invalidateAutoConnectSnapshot()
         if host == trimmed || host == h {
+            secretWarmupTask?.cancel()
+            secretWarmupTask = nil
+            cache = RouterCache()
+            sessionSecrets.removeAll()
+            loadedKeychainPassword = nil
             if let next = knownHosts.first {
                 host = next
             } else {
