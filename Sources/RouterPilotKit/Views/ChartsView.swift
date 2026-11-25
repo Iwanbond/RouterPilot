@@ -89,6 +89,7 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
     }
 }
 
+
 /// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
     @Environment(RouterService.self) private var service
@@ -445,6 +446,7 @@ private struct SpeedCardShell<Content: View>: View {
     }
 }
 
+
 /// One speed filter card with dynamic folded height, continuous corner radius,
 /// and glass background applied outside the height constraint.
 private struct SpeedFilterCard: View, Equatable {
@@ -479,7 +481,7 @@ private struct SpeedFilterCardContent: View {
         let known = service.rates.filter(\.speedKnown)
         let lastKnown = service.isStatsDelayed() ? nil : known.last
         let ready = revision.missing == nil && known.count >= 2
-        SpeedCardShell(title: "Скорость", trailing: "сейчас: \(filter.nowText(lastKnown, mode: revision.seriesMode))") {
+        SpeedCardShell(title: "Скорость") {
             if ready {
                 chartBody(known: known, lastKnown: lastKnown)
             } else {
@@ -538,7 +540,7 @@ private struct SpeedFilterCardContent: View {
     }
 
     private func skeletonPlot(_ title: String, phase: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             ChartSkeleton(height: plotHeight, phase: phase)
         }
@@ -603,7 +605,7 @@ private struct SpeedFilterCardContent: View {
             return v
         }
         let yMax = max(0.05, peak * 1.15)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
                 ForEach(known) { p in
@@ -658,7 +660,7 @@ private struct SpeedFilterCardContent: View {
             return max(acc, rate < 0.0005 ? 0 : rate)
         }
         let yMax = max(0.05, peak * 1.15)
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Chart {
                 ForEach(known) { p in
@@ -692,7 +694,10 @@ private struct SpeedFilterCardContent: View {
     private func speedYAxis(max yMax: Double) -> some AxisContent {
         AxisMarks(position: .leading, values: [0, yMax]) { v in
             AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-            AxisValueLabel(horizontalSpacing: 4) {
+            AxisValueLabel(
+                anchor: v.index == 0 ? .bottomTrailing : .topTrailing,
+                horizontalSpacing: 4
+            ) {
                 if let d = v.as(Double.self) {
                     Text(Format.mbit(d)).font(.caption2).lineLimit(1)
                 }
@@ -860,7 +865,8 @@ struct LoadChart: View {
     var body: some View {
         let last = service.rates.last
         let ready = service.rates.count >= 2
-        Card(title: "Нагрузка", trailing: last.map { String(format: "CPU %.0f%%  ·  память %.0f%%", $0.cpuPercent, $0.memUsedPercent) }) {
+        Card(title: "Нагрузка") {
+            LoadChartLegend()
             ZStack {
                 if ready {
                     loadPlot
@@ -919,7 +925,12 @@ struct LoadChart: View {
                 .chartYAxis {
                     AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { v in
                         AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                        AxisValueLabel {
+                        let anchor: UnitPoint = switch v.index {
+                        case 0: .bottomTrailing
+                        case 4: .topTrailing
+                        default: .trailing
+                        }
+                        AxisValueLabel(anchor: anchor) {
                             if let d = v.as(Double.self) { Text("\(Int(d))%").font(.caption2) }
                         }
                     }
@@ -927,7 +938,7 @@ struct LoadChart: View {
                 .chartXAxis {
                     ChartTimeAxisConfig.axisMarks(for: rates)
                 }
-                .chartLegend(position: .top, alignment: .leading)
+                .chartLegend(.hidden)
                 .chartPlotStyle { $0.background(.clear) }
                 .frame(height: 140)
     }
@@ -959,6 +970,28 @@ struct LoadChart: View {
             } else {
                 Text(v).font(.callout.monospacedDigit()).contentTransition(.numericText())
             }
+        }
+    }
+}
+
+
+/// Separate legend row above the Load chart so series labels never overlap the 100% Y-axis tick.
+private struct LoadChartLegend: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            item(title: "Процессор", color: .purple)
+            item(title: "Память", color: .teal)
+            Spacer(minLength: 0)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+    }
+
+    private func item(title: String, color: Color) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(title)
         }
     }
 }
