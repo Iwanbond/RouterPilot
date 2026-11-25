@@ -1103,6 +1103,9 @@ tunnel_dns_candidates() {
 	# The router's own addresses on other interfaces (LAN etc.) never answer
 	# through the tunnel. Pinging them there would report a false failure.
 	_own=""
+	_tdc_noglob=0
+	case "$-" in *f*) _tdc_noglob=1 ;; esac
+	set -f
 	for _line in $(uci -q show network 2>/dev/null | grep '\.ipaddr='); do
 		case "$_line" in "network.${_if}.ipaddr="*) continue ;; esac
 		for _oip in $(echo "${_line#*=}" | tr -d "\"'"); do
@@ -1143,13 +1146,18 @@ tunnel_dns_candidates() {
 			_add_cand "$_ip"
 		done
 	fi
-	for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
-		[ -f "$_sc" ] || continue
-		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
-		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
-			_add_cand "$_ip"
+	if [ -d /etc/vpnsplit/secrets ]; then
+		[ "$_tdc_noglob" = 0 ] && set +f
+		for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
+			[ -f "$_sc" ] || continue
+			set -f
+			_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
+			for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+				_add_cand "$_ip"
+			done
 		done
-	done
+	fi
+	set -f
 
 	# 3) User DNS from /etc/vpnsplit/dns.conf (GLOBAL_DNS, then RU_DNS)
 	if [ -f /etc/vpnsplit/dns.conf ]; then
@@ -1160,6 +1168,7 @@ tunnel_dns_candidates() {
 		done
 	fi
 
+	[ "$_tdc_noglob" = 0 ] && set +f
 	printf '%s\n' "$_cands"
 	[ -n "$_cands" ] && return 0 || return 1
 }
@@ -1551,6 +1560,9 @@ wan_if_name() {
 		_i=$((_i + 1))
 	done
 	_saved_ifs=$IFS
+	_wan_noglob=0
+	case "$-" in *f*) _wan_noglob=1 ;; esac
+	set -f
 	IFS='
 '
 	for _line in $(uci -q show network 2>/dev/null); do
@@ -1564,6 +1576,7 @@ wan_if_name() {
 				case "$_name" in lan|loopback|wan6) continue ;; esac
 				case "$_proto" in dhcp|pppoe|static|ncm|qmi|mbim)
 					if valid_ifname "$_name"; then
+						[ "$_wan_noglob" = 0 ] && set +f
 						IFS=$_saved_ifs
 						echo "$_name"
 						return 0
@@ -1573,7 +1586,7 @@ wan_if_name() {
 				;;
 		esac
 	done
-	set +f
+	[ "$_wan_noglob" = 0 ] && set +f
 	IFS=$_saved_ifs
 	return 1
 }

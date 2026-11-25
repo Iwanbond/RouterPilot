@@ -2813,6 +2813,45 @@ done
         self.assertEqual(bypass.read_text(), 'BYPASS_IPS="192.0.2.50 "\n')
         self.assertIn('rule add from 192.0.2.50/32 table 200', (self.root / 'ip-rules').read_text())
 
+    def test_wan_if_name_and_tunnel_dns_do_not_expand_globs_in_uci(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'pppoe',
+            'network.wan.password': '*',
+            'network.wan.ipaddr': '192.0.2.50',
+            'network.wan.dns': '198.51.100.2',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'network.awg0.dns': '198.51.100.53',
+        }))
+        decoy_dir = self.root / 'glob_cwd'
+        decoy_dir.mkdir()
+        (decoy_dir / 'decoy_a').write_text('x')
+        (decoy_dir / 'network.wan.password=decoy').write_text('x')
+        (decoy_dir / '192.0.2.50').write_text('x')
+
+        helper_text = self.helper.read_text()
+        prelude = helper_text.split('\ncase "$CMD" in\n', 1)[0]
+        probe_script = f'''{prelude}
+cd "{decoy_dir}"
+set -f
+w=$(wan_if_name)
+wan_if_name >/dev/null
+tunnel_dns_candidates awg0 >/dev/null
+case "$-" in *f*) echo "noglob_preserved=1" ;; *) echo "noglob_preserved=0" ;; esac
+echo "wan=$w"
+set +f
+cands=$(tunnel_dns_candidates awg0)
+tunnel_dns_candidates awg0 >/dev/null
+case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
+echo "cands=$cands"
+'''
+        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        self.assertIn('wan=wan\n', res.stdout)
+        self.assertIn('noglob_preserved=1\n', res.stdout)
+        self.assertIn('glob_restored=1\n', res.stdout)
+        self.assertIn('cands=198.51.100.53\n', res.stdout)
+
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res_set = self.run_helper(
