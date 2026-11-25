@@ -563,11 +563,11 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     func testChartTimeAxisStrideSelectionAndLabelCountBoundaries() {
-        // 1. Short span: 1 min (60 s) < 90 s -> stride 15 s, mm:ss format, ~4 ticks
+        // 1. Short span: 1 min (60 s) -> stride 10 s, mm:ss format, 6 ticks
         let span1Min: TimeInterval = 60
         let config1Min = ChartTimeAxisConfig.configuration(for: span1Min)
         XCTAssertEqual(config1Min.component, .second)
-        XCTAssertEqual(config1Min.count, 15)
+        XCTAssertEqual(config1Min.count, 10)
         XCTAssertTrue(config1Min.showsSeconds, "Under 90 s must show seconds (mm:ss)")
         let ticks1Min = config1Min.tickCount(for: span1Min)
         XCTAssertTrue((3...6).contains(ticks1Min), "1 min span tick count \(ticks1Min) should be within 3..6")
@@ -611,7 +611,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         // Edge case: Empty / zero span
         let zeroConfig = ChartTimeAxisConfig.configuration(for: 0)
         XCTAssertEqual(zeroConfig.component, .second)
-        XCTAssertEqual(zeroConfig.count, 15)
+        XCTAssertEqual(zeroConfig.count, 10)
         XCTAssertTrue(zeroConfig.showsSeconds)
     }
 
@@ -620,7 +620,7 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         // Empty points array fallback
         let emptyConfig = ChartTimeAxisConfig.configuration(for: [])
-        XCTAssertEqual(emptyConfig.count, 15)
+        XCTAssertEqual(emptyConfig.count, 10)
         XCTAssertTrue(emptyConfig.showsSeconds)
 
         // 20 min point series
@@ -1269,14 +1269,14 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNotEqual(service.rates[1].segment, service.rates[2].segment)
     }
 
-    func testChartTimeAxisConfigLiveWindow80Seconds() {
-        XCTAssertEqual(ChartTimeAxisConfig.liveWindowSeconds, 80)
+    func testChartTimeAxisConfigLiveWindow60Seconds() {
+        XCTAssertEqual(ChartTimeAxisConfig.liveWindowSeconds, 60)
 
-        let config80 = ChartTimeAxisConfig.configuration(for: 80)
-        XCTAssertEqual(config80.component, .second)
-        XCTAssertEqual(config80.count, 20)
-        XCTAssertTrue(config80.showsSeconds)
-        XCTAssertEqual(config80.tickCount(for: 80), 4)
+        let config60 = ChartTimeAxisConfig.configuration(for: 60)
+        XCTAssertEqual(config60.component, .second)
+        XCTAssertEqual(config60.count, 10)
+        XCTAssertTrue(config60.showsSeconds)
+        XCTAssertEqual(config60.tickCount(for: 60), 6)
 
         let end = Date()
         let points = stride(from: -120, through: 0, by: 3).map { offset in
@@ -1289,7 +1289,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
         let windowed = ChartTimeAxisConfig.window(points)
         XCTAssertEqual(windowed.last?.time, end)
-        XCTAssertGreaterThanOrEqual(windowed.first!.time.timeIntervalSince(end.addingTimeInterval(-80)), -0.001)
+        XCTAssertGreaterThanOrEqual(windowed.first!.time.timeIntervalSince(end.addingTimeInterval(-60)), -0.001)
         XCTAssertLessThan(windowed.count, points.count)
     }
 

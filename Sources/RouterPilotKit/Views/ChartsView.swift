@@ -29,18 +29,18 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         return max(1, Int((span / stepSeconds).rounded()))
     }
 
-    /// Sliding time span rendered on live speed and load charts so HH:mm:ss ticks fit cleanly.
-    public static let liveWindowSeconds: TimeInterval = 80
+    /// Sliding time span rendered on live speed and load charts so 10s mm:ss ticks fit cleanly.
+    public static let liveWindowSeconds: TimeInterval = 60
 
     /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
     public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
         let s = max(0, span)
         if s < 180 {
-            // Short spans (< 3 min): stride by 15, 20, or 30 seconds with HH:mm:ss format.
+            // Short spans (< 3 min): stride by 10, 15, or 30 seconds with mm:ss format.
             if s <= 60 {
-                return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
+                return ChartTimeAxisConfig(component: .second, count: 10, showsSeconds: true)
             } else if s <= 90 {
-                return ChartTimeAxisConfig(component: .second, count: 20, showsSeconds: true)
+                return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
             } else {
                 return ChartTimeAxisConfig(component: .second, count: 30, showsSeconds: true)
             }
@@ -93,7 +93,7 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         AxisMarks(values: .stride(by: config.component, count: config.count)) { _ in
             AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
             AxisValueLabel(
-                format: config.showsSeconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute(),
+                format: config.showsSeconds ? .dateTime.minute().second() : .dateTime.hour().minute(),
                 centered: false,
                 collisionResolution: .greedy(minimumSpacing: 8)
             )
@@ -495,23 +495,28 @@ private struct SpeedFilterCardContent: View {
         let lastKnown = service.isStatsDelayed() ? nil : allKnown.last
         let ready = revision.missing == nil && allKnown.count >= 2
         SpeedCardShell(title: "Скорость") {
-            if ready {
-                chartBody(known: known, lastKnown: lastKnown)
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    speedSkeleton
-                        .overlay {
-                            if let missing = revision.missing {
-                                Text("нет счётчика интерфейса \(missing)")
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity)
+            ZStack(alignment: .topLeading) {
+                if ready {
+                    chartBody(known: known, lastKnown: lastKnown)
+                        .transition(.opacity)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        speedSkeleton
+                            .overlay {
+                                if let missing = revision.missing {
+                                    Text("нет счётчика интерфейса \(missing)")
+                                        .foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity)
+                                }
                             }
-                        }
-                    legendBlock(lastKnown: nil, placeholder: true)
+                        legendBlock(lastKnown: nil, placeholder: true)
+                    }
+                    .transition(.opacity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Собираю первые замеры…")
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Собираю первые замеры…")
             }
+            .animation(.easeInOut(duration: 0.25), value: ready)
         }
     }
 
@@ -822,14 +827,25 @@ private struct SkeletonLine: View {
     }
 }
 
-/// Opacity pulse. The frame stays put while the fill breathes.
+/// Smooth delayed fade-in + opacity pulse so fast transitions never flash a skeleton.
 private struct SkeletonPulse: ViewModifier {
+    @State private var revealed = false
+
     func body(content: Content) -> some View {
-        content.phaseAnimator([false, true]) { view, dim in
-            view.opacity(dim ? 0.4 : 1)
-        } animation: { _ in
-            .easeInOut(duration: 0.9)
-        }
+        content
+            .opacity(revealed ? 1 : 0)
+            .phaseAnimator([false, true]) { view, dim in
+                view.opacity(dim ? 0.45 : 1)
+            } animation: { _ in
+                .easeInOut(duration: 0.9)
+            }
+            .task {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    revealed = true
+                }
+            }
     }
 }
 
@@ -883,13 +899,16 @@ struct LoadChart: View {
             ZStack {
                 if ready {
                     loadPlot
+                        .transition(.opacity)
                 } else {
                     ChartSkeleton(height: 140, phase: 0.8)
+                        .transition(.opacity)
                         .accessibilityLabel("Собираю первые замеры…")
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 140)
+            .animation(.easeInOut(duration: 0.25), value: ready)
             let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready)
             let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready)
             let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—", placeholder: !ready)
