@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import shutil
 import tempfile
+import time
 import unittest
 import zoneinfo
 
@@ -2699,6 +2700,59 @@ class HelperTests(unittest.TestCase):
 
         self.run_helper('safe-rollback')
         self.assertEqual(cfg_file.read_text(), 'original wireless config\n')
+
+    def test_safe_arm_with_legacy_epoch_timer_does_not_rollback(self):
+        cfg_file = self.root / 'config' / 'wireless'
+        cfg_file.write_text('original wireless config\n')
+        safe_dir = self.root / 'pilot-safe'
+        safe_dir.mkdir()
+        (safe_dir / 'wireless.cfg').write_text('original wireless config\n')
+
+        now_res = subprocess.run(['date', '+%s'], capture_output=True, text=True, env=self.env, check=True)
+        epoch_deadline = int(now_res.stdout.strip()) + 60
+        (safe_dir / 'deadline').write_text(f'{epoch_deadline}\n')
+
+        res_legacy = self.run_helper('safe-status')
+        self.assertIn('armed=1\n', res_legacy.stdout)
+        self.assertIn('remaining=60\n', res_legacy.stdout)
+
+        cfg_file.write_text('updated wireless config\n')
+        legacy_timer_script = f'''
+echo $$ > "{safe_dir / 'timer'}"
+while [ "$(cat "{safe_dir / 'timer'}" 2>/dev/null)" = "$$" ]; do
+    d=$(cat "{safe_dir / 'deadline'}" 2>/dev/null)
+    if [ -n "$d" ] && [ "$(date +%s)" -ge "$d" ]; then
+        /bin/sh "{self.helper}" safe-rollback timer >/dev/null 2>&1
+        exit 0
+    fi
+    sleep 0.1
+done
+'''
+        timer_proc = subprocess.Popen(['/bin/sh', '-c', legacy_timer_script], env=self.env)
+        try:
+            deadline_wait = time.monotonic() + 3.0
+            while not (safe_dir / 'timer').exists() and time.monotonic() < deadline_wait:
+                time.sleep(0.05)
+            self.assertEqual((safe_dir / 'timer').read_text().strip(), str(timer_proc.pid))
+
+            (self.root / 'commands.jsonl').unlink(missing_ok=True)
+            res_arm = self.run_helper('safe-arm', '90', 'wireless', stdin='Migrated safe change\n')
+            self.assertIn('remaining=90\n', res_arm.stdout)
+
+            # The legacy epoch timer must exit cleanly without rolling back the new arm.
+            self.assertEqual(timer_proc.wait(timeout=3), 0)
+            self.assertFalse((safe_dir / 'deadline').exists())
+            self.assertEqual((safe_dir / 'deadline_mono').read_text().strip(), '1090')
+            self.assertEqual(cfg_file.read_text(), 'updated wireless config\n')
+            self.assertEqual(self.logged_commands('uci'), [])
+
+            res_status = self.run_helper('safe-status')
+            self.assertIn('armed=1\n', res_status.stdout)
+            self.assertIn('remaining=90\n', res_status.stdout)
+        finally:
+            if timer_proc.poll() is None:
+                timer_proc.kill()
+                timer_proc.wait(timeout=2)
 
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

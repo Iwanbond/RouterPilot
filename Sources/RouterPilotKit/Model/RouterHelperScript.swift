@@ -4514,7 +4514,11 @@ safe-arm)
 		[ -f $SAFE_DIR/$c.cfg ] || cp /etc/config/$c $SAFE_DIR/$c.cfg
 	done
 	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
-	echo $(( $(_mono_now) + s )) > $SAFE_DIR/deadline
+	# Migrate an active legacy epoch-based timer before switching to monotonic uptime.
+	if [ -f "$SAFE_DIR/deadline" ] && [ ! -f "$SAFE_DIR/deadline_mono" ]; then
+		rm -f "$SAFE_DIR/deadline" "$SAFE_DIR/timer"
+	fi
+	echo $(( $(_mono_now) + s )) > "$SAFE_DIR/deadline_mono"
 	pid=$(cat $SAFE_DIR/timer 2>/dev/null)
 	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
 		PILOT_CLIENT=router setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
@@ -4534,7 +4538,7 @@ safe-timer)
 	echo $$ > $SAFE_DIR/timer
 	# A timer left over from an earlier round sees someone else's pid and leaves.
 	while [ "$(cat $SAFE_DIR/timer 2>/dev/null)" = "$$" ]; do
-		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
+		d=$(cat $SAFE_DIR/deadline_mono 2>/dev/null)
 		if [ -n "$d" ] && [ "$(_mono_now)" -ge "$d" ]; then
 			sh "$0" safe-rollback timer >/dev/null 2>&1
 			exit 0
@@ -4603,9 +4607,18 @@ safe-status)
 		fi
 	}
 	if [ -d $SAFE_DIR ]; then
-		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
-		echo "armed=1"
-		echo "remaining=$(( ${d:-0} - $(_mono_now) ))"
+		if [ -f "$SAFE_DIR/deadline_mono" ]; then
+			d=$(cat "$SAFE_DIR/deadline_mono" 2>/dev/null)
+			echo "armed=1"
+			echo "remaining=$(( ${d:-0} - $(_mono_now) ))"
+		elif [ -f "$SAFE_DIR/deadline" ]; then
+			d=$(cat "$SAFE_DIR/deadline" 2>/dev/null)
+			echo "armed=1"
+			echo "remaining=$(( ${d:-0} - $(date +%s) ))"
+		else
+			echo "armed=1"
+			echo "remaining=0"
+		fi
 		sed 's/^/title=/' $SAFE_DIR/titles 2>/dev/null
 	else
 		echo "armed=0"
