@@ -1556,14 +1556,20 @@ public final class RouterService {
             previousStats = s
             return
         }
-        let prevDisplayTime = rates.last?.time ?? p.time
-        // When kernel monotonic uptime is available, advance the chart X-axis strictly by dt
-        // so neither backward nor forward router NTP jumps compress or stretch live curves.
+        // Anchor each continuous segment to the device's local clock (`receivedAt`), then advance
+        // within the segment by monotonic `uptime_s` deltas so router clock skew or NTP jumps
+        // never shift or distort live charts.
         let sampleTime: Date
-        if s.uptimeSeconds != nil && p.uptimeSeconds != nil && !rates.isEmpty {
-            sampleTime = prevDisplayTime.addingTimeInterval(dt)
+        if let lastPoint = rates.last, lastPoint.segment == chartSegment {
+            if s.uptimeSeconds != nil && p.uptimeSeconds != nil {
+                sampleTime = lastPoint.time.addingTimeInterval(dt)
+            } else {
+                sampleTime = receivedAt > lastPoint.time ? receivedAt : lastPoint.time.addingTimeInterval(dt)
+            }
+        } else if let lastPoint = rates.last {
+            sampleTime = max(receivedAt, lastPoint.time.addingTimeInterval(0.5))
         } else {
-            sampleTime = s.time > prevDisplayTime ? s.time : prevDisplayTime.addingTimeInterval(dt)
+            sampleTime = receivedAt
         }
         // A 32-bit rollover is a small step across 2^32. A counter that restarts
         // near 4 GiB must not be reconstructed into a multi-hundred-megabyte spike.

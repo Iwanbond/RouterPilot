@@ -1225,6 +1225,74 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(service.rates[1].time.timeIntervalSince(service.rates[0].time), 3.0, accuracy: 0.01)
     }
 
+    @MainActor
+    func testSampleStatsAnchorsChartTimeToDeviceClockNotSkewedRouterClock() async {
+        let suiteName = "RouterPilotTests-deviceclock-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1003\nuptime_s=103.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000\nif_wan_tx=2000\nstate=wan\n", err: "")
+            case 3:
+                return SSHResult(code: 0, out: "ts=1006\nuptime_s=106.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=3000\nif_wan_tx=3000\nstate=wan\n", err: "")
+            case 4:
+                // Long gap (>120 s) breaks segment; next valid pair must re-anchor to device clock.
+                return SSHResult(code: 0, out: "ts=1200\nuptime_s=300.0\ncpu_busy=130\ncpu_idle=1170\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=4000\nif_wan_tx=4000\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1203\nuptime_s=303.0\ncpu_busy=140\ncpu_idle=1260\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=5000\nif_wan_tx=5000\nstate=wan\n", err: "")
+            }
+        }
+
+        let before = Date()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        let after = Date()
+
+        XCTAssertEqual(service.rates.count, 3)
+        for point in service.rates {
+            XCTAssertGreaterThanOrEqual(point.time.timeIntervalSince1970, before.timeIntervalSince1970 - 1)
+            XCTAssertLessThanOrEqual(point.time.timeIntervalSince1970, after.timeIntervalSince1970 + 10)
+        }
+        XCTAssertEqual(service.rates[1].time.timeIntervalSince(service.rates[0].time), 3.0, accuracy: 0.01)
+        XCTAssertNotEqual(service.rates[1].segment, service.rates[2].segment)
+    }
+
+    func testChartTimeAxisConfigLiveWindow80Seconds() {
+        XCTAssertEqual(ChartTimeAxisConfig.liveWindowSeconds, 80)
+
+        let config80 = ChartTimeAxisConfig.configuration(for: 80)
+        XCTAssertEqual(config80.component, .second)
+        XCTAssertEqual(config80.count, 20)
+        XCTAssertTrue(config80.showsSeconds)
+        XCTAssertEqual(config80.tickCount(for: 80), 4)
+
+        let end = Date()
+        let points = stride(from: -120, through: 0, by: 3).map { offset in
+            RatePoint(
+                time: end.addingTimeInterval(TimeInterval(offset)),
+                segment: 0, speedKnown: true,
+                vpnDown: 1, vpnUp: 1, directDown: 0, directUp: 0,
+                cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10
+            )
+        }
+        let windowed = ChartTimeAxisConfig.window(points)
+        XCTAssertEqual(windowed.last?.time, end)
+        XCTAssertGreaterThanOrEqual(windowed.first!.time.timeIntervalSince(end.addingTimeInterval(-80)), -0.001)
+        XCTAssertLessThan(windowed.count, points.count)
+    }
+
     func testFormatMbitRoundingNearOneMbit() {
         XCTAssertEqual(Format.mbit(0.9999), "1.00 Мбит/с")
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")

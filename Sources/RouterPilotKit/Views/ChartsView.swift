@@ -29,13 +29,18 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         return max(1, Int((span / stepSeconds).rounded()))
     }
 
+    /// Sliding time span rendered on live speed and load charts so HH:mm:ss ticks fit cleanly.
+    public static let liveWindowSeconds: TimeInterval = 80
+
     /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
     public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
         let s = max(0, span)
         if s < 180 {
-            // Short spans (< 3 min): stride by 15 or 30 seconds with mm:ss format.
+            // Short spans (< 3 min): stride by 15, 20, or 30 seconds with HH:mm:ss format.
             if s <= 60 {
                 return ChartTimeAxisConfig(component: .second, count: 15, showsSeconds: true)
+            } else if s <= 90 {
+                return ChartTimeAxisConfig(component: .second, count: 20, showsSeconds: true)
             } else {
                 return ChartTimeAxisConfig(component: .second, count: 30, showsSeconds: true)
             }
@@ -69,6 +74,12 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         }
     }
 
+    static func window(_ points: [RatePoint], duration: TimeInterval = liveWindowSeconds) -> [RatePoint] {
+        guard duration > 0, let last = points.last else { return points }
+        let cutoff = last.time.addingTimeInterval(-duration)
+        return points.filter { $0.time >= cutoff }
+    }
+
     static func configuration(for points: [RatePoint]) -> ChartTimeAxisConfig {
         guard let first = points.first?.time, let last = points.last?.time else {
             return configuration(for: 0)
@@ -82,8 +93,9 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         AxisMarks(values: .stride(by: config.component, count: config.count)) { _ in
             AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
             AxisValueLabel(
-                format: config.showsSeconds ? .dateTime.minute().second() : .dateTime.hour().minute(),
-                centered: false
+                format: config.showsSeconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute(),
+                centered: false,
+                collisionResolution: .greedy(minimumSpacing: 8)
             )
         }
     }
@@ -478,9 +490,10 @@ private struct SpeedFilterCardContent: View {
     private var plotHeight: CGFloat { revision.compact ? 70 : 80 }
 
     var body: some View {
-        let known = service.rates.filter(\.speedKnown)
-        let lastKnown = service.isStatsDelayed() ? nil : known.last
-        let ready = revision.missing == nil && known.count >= 2
+        let allKnown = service.rates.filter(\.speedKnown)
+        let known = ChartTimeAxisConfig.window(allKnown)
+        let lastKnown = service.isStatsDelayed() ? nil : allKnown.last
+        let ready = revision.missing == nil && allKnown.count >= 2
         SpeedCardShell(title: "Скорость") {
             if ready {
                 chartBody(known: known, lastKnown: lastKnown)
@@ -896,7 +909,7 @@ struct LoadChart: View {
     }
 
     private var loadPlot: some View {
-        let rates = service.rates
+        let rates = ChartTimeAxisConfig.window(service.rates)
         let loadSeries = contiguousLoadPoints(rates)
         let segmentCounts = Dictionary(loadSeries.map { ($0.gapSegment, 1) }, uniquingKeysWith: +)
         return Chart {

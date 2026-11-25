@@ -159,7 +159,7 @@ flowchart TD
 1. **Connect**: Resets `explicitlyDisconnected`, restores disk cache if switching hosts, verifies host-key pin via `admitHostKeyBeforeSession()`, checks `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version` (uploading atomically via `pilot.sh.tmp.$$` only on mismatch), persists password if requested, and transitions to `.connected`.
 2. **Startup sync**: Runs `syncPending(attempts: 1)` and `refresh()` concurrently, reports client model (`reportSelfModel()`), then starts polling loops.
 3. **Polling cadences**:
-   - `stats` (`lane: "stats"`, 4 s timeout) every **3 s**: feeds live `rates` (up to 240 `RatePoint` samples, ~12 min) using monotonic `uptime_s` to split segments across NTP jumps, plus per-device `deviceRates`/`deviceRateHistory` (60 samples).
+   - `stats` (`lane: "stats"`, 4 s timeout) every **3 s**: feeds live `rates` (up to 240 `RatePoint` samples, ~12 min; `SpeedChart` and `LoadChart` display a sliding 80 s window via `ChartTimeAxisConfig.liveWindowSeconds`), anchoring each continuous segment to the device's local clock (`receivedAt`) and stepping by monotonic `uptime_s` across NTP jumps, plus per-device `deviceRates`/`deviceRateHistory` (60 samples).
    - `health` (`lane: "health"` → `"poll"`, 15 s timeout) every **10 s**: fast local read; 2 consecutive failures mark `.failed`.
    - `status` + `iface-list` (`lane: "poll"`, 25 s / 20 s timeout) every **60 s** (skipped while `isBusy`): 3 consecutive failures mark `.failed`.
    - `loadSplit()` every **60 s**.
