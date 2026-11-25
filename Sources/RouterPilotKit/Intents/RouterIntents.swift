@@ -83,6 +83,7 @@ public struct GetRouterStatusIntent: AppIntent {
 public struct RebootRouterIntent: AppIntent {
     public static let title: LocalizedStringResource = "Перезагрузить роутер"
     public static let description = IntentDescription("Перезагружает домашний роутер с обязательным подтверждением пользователя")
+    public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     public init() {}
 

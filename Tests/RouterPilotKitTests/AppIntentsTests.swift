@@ -59,5 +59,6 @@ final class AppIntentsTests: XCTestCase {
     func testRebootRouterIntentMetadata() {
         let title = RebootRouterIntent.title
         XCTAssertFalse(String(localized: title).isEmpty)
+        XCTAssertEqual(RebootRouterIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
     }
 }
