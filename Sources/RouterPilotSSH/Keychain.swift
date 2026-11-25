@@ -100,6 +100,10 @@ public enum Keychain {
         "routerInterfacePasswordAccounts.\(host)"
     }
 
+    public static func interfacePasswordAccounts(for host: String) -> [String] {
+        UserDefaults.standard.stringArray(forKey: interfaceAccountsKey(host)) ?? []
+    }
+
     private static func recordInterfacePasswordAccount(_ interface: String, host: String) {
         let key = interfaceAccountsKey(host)
         var list = UserDefaults.standard.stringArray(forKey: key) ?? []

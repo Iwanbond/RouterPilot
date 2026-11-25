@@ -33,9 +33,9 @@ public enum ErrorOutcome: String, Codable, Sendable, CaseIterable {
 /// Sanitizer ensuring all sensitive data (passwords, tokens, private keys) are stripped before storage or export.
 public enum ErrorSanitizer {
     private static let keyPatterns: [NSRegularExpression] = [
-        // Quoted values (allowing spaces/commas/semicolons inside quotes) or unquoted tokens:
-        // password='my secret pass', password="a b", password=secret, passphrase=..., pwd=...
-        try! NSRegularExpression(pattern: #"(?i)(password|passwd|passphrase|pass|pwd|psk|secret|token|key|private_key|preshared_key|privatekey|presharedkey|auth_token)\s*[:=]\s*(?:'([^']+)'|"([^"]+)"|([^'"\s,;]+))"#, options: []),
+        // Quoted values (allowing spaces/commas/semicolons/escaped quotes) or unquoted tokens,
+        // including JSON keys: "password":"secret", 'token': 'abc', password='my secret pass', passphrase=..., pwd=...
+        try! NSRegularExpression(pattern: #"(?i)(password|passwd|passphrase|pass|pwd|psk|secret|token|key|private_key|preshared_key|privatekey|presharedkey|auth_token)(["']?)\s*[:=]\s*(?:'((?:[^'\\]|\\.)+)'|"((?:[^"\\]|\\.)+)"|([^'"\s,;}\]]+))"#, options: []),
         // option password '...' or option password secret in OpenWrt uci
         try! NSRegularExpression(pattern: #"(?i)(?:option|list)\s+(password|key|private_key|preshared_key|secret|passphrase|awg_header_protection_key)\s+(?:'([^']+)'|"([^"]+)"|(\S+))"#, options: []),
         // WireGuard PrivateKey = ... or PresharedKey = ...
@@ -57,7 +57,7 @@ public enum ErrorSanitizer {
         // so a short knownSecret (e.g. "pass") cannot mangle keywords like "password" or "passphrase"
         // before their full values are redacted.
         let kvRange = NSRange(result.startIndex..<result.endIndex, in: result)
-        result = keyPatterns[0].stringByReplacingMatches(in: result, options: [], range: kvRange, withTemplate: "$1=(hidden)")
+        result = keyPatterns[0].stringByReplacingMatches(in: result, options: [], range: kvRange, withTemplate: "$1$2=(hidden)")
 
         let uciRange = NSRange(result.startIndex..<result.endIndex, in: result)
         result = keyPatterns[1].stringByReplacingMatches(in: result, options: [], range: uciRange, withTemplate: "option $1 '(hidden)'")

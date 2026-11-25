@@ -835,6 +835,10 @@ struct LANDevice: Identifiable, Hashable {
         connectedSeconds.map { seenAt.addingTimeInterval(-TimeInterval($0)) }
     }
 
+    static func malformedLineLogSummary(fieldCount: Int, lineLength: Int) -> String {
+        "Discarded malformed LANDevice line (fields=\(fieldCount), length=\(lineLength))"
+    }
+
     static func parse(_ text: String, at now: Date = Date()) -> [LANDevice] {
         var byID: [String: LANDevice] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
@@ -843,7 +847,7 @@ struct LANDevice: Identifiable, Hashable {
             if trimmed.isEmpty { continue }
             var f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 6, !f[0].isEmpty || !f[1].isEmpty else {
-                landeviceLogger.warning("Discarded malformed LANDevice line: \(String(line))")
+                landeviceLogger.warning("\(Self.malformedLineLogSummary(fieldCount: f.count, lineLength: line.count), privacy: .public)")
                 continue
             }
             let key = f[0].isEmpty ? "mac:\(f[1].lowercased())" : f[0]

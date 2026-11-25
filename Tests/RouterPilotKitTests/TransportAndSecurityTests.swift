@@ -68,6 +68,23 @@ final class TransportAndSecurityTests: XCTestCase {
         XCTAssertEqual(ordered, "failed with (hidden)")
     }
 
+    func testErrorSanitizerRedactsJSONKeyValuePairsAndLANDeviceLogIsSafe() {
+        let jsonSample = #"{"password":"json-secret-1","auth_token": "tok \"esc\" 99",'secret':'sq-val',"pass":98765,"router_key":"rk-42"}"#
+        let clean = ErrorSanitizer.sanitize(jsonSample)
+        XCTAssertFalse(clean.contains("json-secret-1"))
+        XCTAssertFalse(clean.contains("tok "))
+        XCTAssertFalse(clean.contains("sq-val"))
+        XCTAssertFalse(clean.contains("98765"))
+        XCTAssertFalse(clean.contains("rk-42"))
+
+        let malformed = "bad|line|password=RawSecret99"
+        XCTAssertTrue(LANDevice.parse(malformed).isEmpty)
+        let summary = LANDevice.malformedLineLogSummary(fieldCount: 3, lineLength: malformed.count)
+        XCTAssertTrue(summary.contains("fields=3"))
+        XCTAssertTrue(summary.contains("length=\(malformed.count)"))
+        XCTAssertFalse(summary.contains("RawSecret99"))
+    }
+
     func testRulesImporterRejectsSSRFAndUserinfoURLs() {
         let blocked = [
             "http://example.com/rules.txt",

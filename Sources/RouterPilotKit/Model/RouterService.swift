@@ -528,10 +528,14 @@ public final class RouterService {
         if connection == .connected {
             return
         }
-        guard canAutoConnect else { return }
+        guard canAutoConnect else {
+            _ = warmKnownSecretsIfAllowed()
+            return
+        }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         noteLoadedPassword(password)
         restoreCache()
+        _ = warmKnownSecretsIfAllowed()
         if SSHSessionPool.presentedHostKey(host: host) != nil,
            SSHSessionPool.hostKeyVerdict(host: host) != .matches {
             showUntrustedHostKey()
@@ -1237,6 +1241,8 @@ public final class RouterService {
         }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
         noteLoadedPassword(password)
+        await warmKnownSecretsIfAllowed()?.value
+        guard generation == sessionID else { return }
         guard let pw = password, !pw.isEmpty else {
             needsPassword = true
             password = nil
@@ -1939,14 +1945,13 @@ public final class RouterService {
                 parsed = status ?? parsed
                 parsed.interfaces = merged
                 status = parsed
-                if commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil {
-                    warmKnownSecrets()
-                }
+                _ = warmKnownSecretsIfAllowed()
                 remember("iface-list", ifaceOut)
                 if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
                     InterfaceCache.saveAsync(merged, forFingerprint: fp)
                 }
             } else if generation == sessionID, !Task.isCancelled {
+                _ = warmKnownSecretsIfAllowed()
                 let shown = status?.interfaces ?? []
                 if shown.contains(where: { !$0.isStale }) {
                     status?.interfaces = shown.map { var c = $0; c.isStale = true; return c }
@@ -3513,6 +3518,7 @@ public final class RouterService {
             isFullList: true
         )
         status?.interfaces = merged
+        _ = warmKnownSecretsIfAllowed()
         remember("iface-list", out)
         if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
             InterfaceCache.saveAsync(merged, forFingerprint: fp)
@@ -4034,18 +4040,29 @@ public final class RouterService {
         return list
     }
 
+    @discardableResult
+    private func warmKnownSecretsIfAllowed() -> Task<Void, Never>? {
+        guard commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil else { return nil }
+        return warmKnownSecrets()
+    }
+
     /// Loads saved router and interface passwords off the main thread into the in-memory redaction list
     /// so `@MainActor` callers of `allKnownSecrets()` redact them without touching `SecItemCopyMatching` on the UI thread.
-    func warmKnownSecrets() {
+    @discardableResult
+    func warmKnownSecrets() -> Task<Void, Never>? {
         let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetHost.isEmpty else { return }
+        guard !targetHost.isEmpty else { return nil }
         let needRouterPw = (password?.isEmpty ?? true)
             && (loadedKeychainPassword?.isEmpty ?? true)
             && (autoConnectSnapshot?.savedPassword?.isEmpty ?? true)
-        let ifaceNames = (status?.interfaces ?? []).map(\.name)
-        guard needRouterPw || !ifaceNames.isEmpty else { return }
+        var ifaceSet = Set((status?.interfaces ?? []).map(\.name))
+        for recorded in Keychain.interfacePasswordAccounts(for: targetHost) {
+            ifaceSet.insert(recorded)
+        }
+        let ifaceNames = Array(ifaceSet)
+        guard needRouterPw || !ifaceNames.isEmpty else { return nil }
         secretWarmupTask?.cancel()
-        secretWarmupTask = Task.detached(priority: .utility) { [weak self] in
+        let task = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
             let routerPw = needRouterPw ? Keychain.password(for: targetHost) : nil
             var ifacePws: [String] = []
@@ -4065,6 +4082,8 @@ public final class RouterService {
                 }
             }
         }
+        secretWarmupTask = task
+        return task
     }
 
     private func noteLoadedPassword(_ value: String?) {

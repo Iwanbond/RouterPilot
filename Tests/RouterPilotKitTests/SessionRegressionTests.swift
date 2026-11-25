@@ -5167,6 +5167,58 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.devices.map(\.ip), ["192.168.1.50"])
         XCTAssertEqual(service.domains, ["example.org"])
     }
+
+    @MainActor
+    func testConnectFailureBeforeRefreshStillWarmsAndRedactsKeychainSecrets() async {
+        let host = "pre-refresh-secret-\(UUID().uuidString).invalid"
+        let routerSecret = "RouterPreRefreshSecret_42"
+        let pppoeSecret = "InterfacePreRefreshSecret_84"
+        defer {
+            Keychain.delete(for: host)
+            Keychain.deleteAllInterfacePasswords(for: host)
+            SSHSessionPool.forgetHostKey(host: host)
+        }
+
+        XCTAssertTrue(Keychain.savePassword(routerSecret, for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword(pppoeSecret, host: host, interface: "pppoe0"))
+
+        let service = RouterService()
+        service.selectRouter(host)
+        service.rememberPassword = true
+        // Clear in-memory status so connect fails before refresh() ever learns interfaces from the router.
+        service.status = nil
+        service.commandRunner = { _, _, _ in
+            throw SSHError.failed("connect error leaking \(routerSecret) and \(pppoeSecret)")
+        }
+
+        await service.connect()
+
+        XCTAssertTrue(service.allKnownSecrets().contains(routerSecret))
+        XCTAssertTrue(service.allKnownSecrets().contains(pppoeSecret))
+
+        if case .failed(let msg) = service.connection {
+            XCTAssertFalse(msg.contains(routerSecret))
+            XCTAssertFalse(msg.contains(pppoeSecret))
+        } else {
+            XCTFail("Expected failed connection")
+        }
+
+        for entry in service.activity {
+            XCTAssertFalse(entry.title.contains(routerSecret))
+            XCTAssertFalse(entry.detail.contains(routerSecret))
+            XCTAssertFalse(entry.title.contains(pppoeSecret))
+            XCTAssertFalse(entry.detail.contains(pppoeSecret))
+        }
+        for event in service.errorJournal {
+            XCTAssertFalse(event.errorMessage.contains(routerSecret))
+            XCTAssertFalse(event.errorMessage.contains(pppoeSecret))
+        }
+        let report = service.generateDiagnosticReport()
+        XCTAssertFalse(report.connectionState.contains(routerSecret))
+        XCTAssertFalse(report.connectionState.contains(pppoeSecret))
+        XCTAssertFalse(report.exportableText.contains(routerSecret))
+        XCTAssertFalse(report.exportableText.contains(pppoeSecret))
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {
