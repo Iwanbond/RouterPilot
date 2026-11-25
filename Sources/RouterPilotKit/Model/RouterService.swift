@@ -150,11 +150,7 @@ public final class RouterService {
         }
         invalidateAutoConnectSnapshot()
         if host == trimmed || host == h {
-            secretWarmupTask?.cancel()
-            secretWarmupTask = nil
-            cache = RouterCache()
-            sessionSecrets.removeAll()
-            loadedKeychainPassword = nil
+            purgeHostCredentialsAndCache(for: trimmed)
             if let next = knownHosts.first {
                 host = next
             } else {
@@ -808,7 +804,7 @@ public final class RouterService {
             ).map { var c = $0; c.isStale = true; return c }
             status?.interfaces = merged
         }
-        Keychain.delete(for: h)
+        purgeHostCredentialsAndCache(for: h)
         password = nil
         loadedKeychainPassword = nil
         needsPassword = true
@@ -823,11 +819,11 @@ public final class RouterService {
 
     /// Forgets any pinned or presented host key and cached credentials for the router.
     public func forgetHostKey(for targetHost: String? = nil) {
-        let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { return }
         dropHostSessions(h)
         SSHSessionPool.forgetHostKey(host: h)
-        Keychain.delete(for: h)
+        purgeHostCredentialsAndCache(for: h)
         password = nil
         loadedKeychainPassword = nil
         needsPassword = true
@@ -835,6 +831,20 @@ public final class RouterService {
         hostKeyDiffers = false
         invalidateAutoConnectSnapshot()
         hostKeyProbeRevision += 1
+    }
+
+    private func purgeHostCredentialsAndCache(for trimmedHost: String) {
+        Keychain.delete(for: trimmedHost)
+        Keychain.deleteAllInterfacePasswords(for: trimmedHost)
+        RouterCache.remove(host: trimmedHost)
+        if trimmedHost == host.trimmingCharacters(in: .whitespacesAndNewlines) {
+            secretWarmupTask?.cancel()
+            secretWarmupTask = nil
+            cache = RouterCache()
+            cacheHost = ""
+            sessionSecrets.removeAll()
+            loadedKeychainPassword = nil
+        }
     }
 
     /// Whether the presented key may reopen a saved session.

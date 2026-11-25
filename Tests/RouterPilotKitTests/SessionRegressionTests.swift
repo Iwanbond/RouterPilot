@@ -5219,6 +5219,50 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(report.exportableText.contains(routerSecret))
         XCTAssertFalse(report.exportableText.contains(pppoeSecret))
     }
+
+    @MainActor
+    func testTrustAndForgetHostKeyPurgeInterfacePasswordsAndRouterCache() {
+        let host = "hostkey-purge-\(UUID().uuidString).invalid"
+        let key1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPurgeKeyMaterialOne00000000001"
+        let key2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPurgeKeyMaterialTwo00000000002"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+            Keychain.deleteAllInterfacePasswords(for: host)
+            RouterCache.remove(host: host)
+        }
+
+        let service = RouterService()
+        service.selectRouter(host)
+
+        // 1. Seed interfacePassword + RouterCache, then trustPresentedHostKey(key1) -> both must be purged.
+        XCTAssertTrue(Keychain.savePassword("admin-pass", for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword("pppoe-pass-1", host: host, interface: "wan"))
+        var cache1 = RouterCache(helper: RouterHelperScript.version)
+        cache1.store("status", "hostname=old-router\n")
+        cache1.save(host: host)
+        XCTAssertNotNil(RouterCache.load(host: host)["status"])
+
+        _ = SSHSessionPool.recordPresentedHostKey(key1, host: host)
+        XCTAssertTrue(service.trustPresentedHostKey(expectedKey: key1, for: host))
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertNil(Keychain.interfacePassword(host: host, interface: "wan"))
+        XCTAssertNil(RouterCache.load(host: host)["status"])
+
+        // 2. Re-seed interfacePassword + RouterCache (plus a new key), then forgetHostKey -> both must be purged.
+        XCTAssertTrue(Keychain.savePassword("admin-pass-2", for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword("pppoe-pass-2", host: host, interface: "wan2"))
+        var cache2 = RouterCache(helper: RouterHelperScript.version)
+        cache2.store("status", "hostname=new-router\n")
+        cache2.save(host: host)
+        XCTAssertNotNil(RouterCache.load(host: host)["status"])
+        _ = SSHSessionPool.recordPresentedHostKey(key2, host: host)
+
+        service.forgetHostKey(for: host)
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertNil(Keychain.interfacePassword(host: host, interface: "wan2"))
+        XCTAssertNil(RouterCache.load(host: host)["status"])
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {
