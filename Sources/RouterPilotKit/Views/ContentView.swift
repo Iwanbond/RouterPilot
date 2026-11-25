@@ -127,8 +127,8 @@ struct AutoConnectConnectingView: View {
             Spacer()
 
             VStack(spacing: 16) {
-                ProgressView()
-                    .controlSize(.large)
+                ThinkingOrb(state: .connecting, size: .px64)
+                    .accessibilityLabel("Подключение к роутеру")
 
                 VStack(spacing: 6) {
                     Text("Подключение к \(service.host)…")
@@ -244,7 +244,10 @@ private struct DesktopRoot: View {
     }
 
     private var showWorkspace: Bool {
-        service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
+        if service.isInitialStatusLoading && service.status == nil {
+            return false
+        }
+        return service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
     }
 
     private var isAutoConnecting: Bool {

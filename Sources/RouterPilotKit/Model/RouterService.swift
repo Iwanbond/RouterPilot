@@ -220,6 +220,8 @@ public final class RouterService {
     var isScanning = false
     var isBusy = false
     var busyText = ""
+    /// True after SSH auth succeeds while the first `refresh()` is still loading `status`.
+    var isInitialStatusLoading = false
     /// The editor shows this when the state file did not match the port.
     var interfaceLiveCorrection: InterfaceLiveCorrection?
     /// Live confirmation of one port edit. «Готово» only after the live port matches.
@@ -435,6 +437,7 @@ public final class RouterService {
         pendingActionFailure = nil
         answerApply(false)
         isBusy = false; busyText = ""
+        isInitialStatusLoading = false
         connection = .disconnected
     }
 
@@ -1318,6 +1321,7 @@ public final class RouterService {
             }
             hostKeyChanged = false
             hostKeyDiffers = false
+            isInitialStatusLoading = true
             connection = .connected
             localNetworkAccessGranted = true
             lastActiveAt = Date()
@@ -1335,8 +1339,10 @@ public final class RouterService {
             async let statusRefresh: Void = refresh()
             _ = await (pendingSync, statusRefresh)
             guard generation == sessionID else { return }
+            isInitialStatusLoading = false
             startPolling(skipInitialHealth: true)
         } catch {
+            if generation == sessionID { isInitialStatusLoading = false }
             guard !(error is CancellationError) else { return }
             let rawMsg = redactSecrets(error.localizedDescription)
             connection = .failed(rawMsg)

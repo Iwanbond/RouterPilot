@@ -5330,6 +5330,73 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.lastSuccess, "Перезапуск awg0")
         XCTAssertEqual(service.activity.last?.title, "Перезапуск awg0")
     }
+
+    func testRouterConnectFlowBlocksPasswordUntilVerifiedAndRoutesAllKeyVariants() {
+        // 1. Awaiting response stays on .checking and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .checking), .checking)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .checking, hostStatus: .awaitingResponse))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .awaitingResponse))
+
+        // 2. Variant 1: new or unapproved key routes to .newKey; password remains locked.
+        XCTAssertEqual(RouterConnectFlow.step(for: .needsRegistration, currentStep: .checking), .newKey)
+        XCTAssertEqual(RouterConnectFlow.step(for: .needsApproval, currentStep: .checking), .newKey)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .newKey, hostStatus: .needsRegistration))
+
+        // 3. Variant 2: saved & matching key routes automatically to .keyVerified (then .password).
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .checking), .keyVerified)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: false)), .keySaved(updated: false))
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: true)), .keySaved(updated: true))
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .password), .password)
+        XCTAssertTrue(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .verified))
+
+        // 4. Variant 3: mismatched key routes to .keyMismatch, even if user was on .password, and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .checking), .keyMismatch)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .password), .keyMismatch)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyMismatch, hostStatus: .differs))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .differs))
+
+        // 5. Unavailable host key routes to .keyUnavailable and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .checking), .keyUnavailable("timeout"))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyUnavailable("timeout"), hostStatus: .unavailable("timeout")))
+    }
+
+    func testThinkingOrbPureSwiftEngineProducesDotsForSolvingAndConnecting() {
+        let solving = orbFrame(state: .solving, size: .px64, t: 0.5)
+        XCTAssertFalse(solving.dots.isEmpty)
+
+        let connecting = orbFrame(state: .connecting, size: .px64, t: 0.5)
+        XCTAssertFalse(connecting.dots.isEmpty)
+        XCTAssertFalse(connecting.lines.isEmpty)
+    }
+
+    @MainActor
+    func testInitialStatusLoadingTracksFirstRefreshAndResetsAfterCompletion() async {
+        let heldStatus = HeldReply()
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.rememberPassword = false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return await heldStatus.wait()
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let connectTask = Task { await service.connect(with: "secret123") }
+        while !(await heldStatus.started) { await Task.yield() }
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertTrue(service.isInitialStatusLoading, "Workspace must wait for initial status refresh to avoid flashing empty state")
+
+        await heldStatus.finish(SSHResult(code: 0, out: "hostname=router\n", err: ""))
+        await connectTask.value
+
+        XCTAssertFalse(service.isInitialStatusLoading)
+        XCTAssertEqual(service.status?.hostname, "router")
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

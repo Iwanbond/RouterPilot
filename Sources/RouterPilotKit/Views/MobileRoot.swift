@@ -77,7 +77,10 @@ struct MobileRoot: View {
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
 
     private var showWorkspace: Bool {
-        service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
+        if service.isInitialStatusLoading && service.status == nil {
+            return false
+        }
+        return service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
     }
 
     private var isAutoConnecting: Bool {
@@ -145,17 +148,22 @@ struct MobileRoot: View {
                 }
                 .tabViewStyle(.sidebarAdaptable)
                 .tabBarMinimizeBehavior(.onScrollDown)
+                .transition(.opacity)
             } else if isAutoConnecting {
                 AutoConnectConnectingView()
                     .task { await service.start() }
+                    .transition(.opacity)
             } else if isAutoConnectFailed, case .failed(let why) = service.connection {
                 AutoConnectFailedView(message: why)
+                    .transition(.opacity)
             } else {
                 NavigationStack {
                     RouterSelectionView()
                 }
+                .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.28), value: showWorkspace)
         .commandStatusAlerts()
         .onChange(of: scenePhase) { _, phase in
             switch phase {

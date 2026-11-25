@@ -159,7 +159,7 @@ flowchart TD
 1. **Connect**: Resets `explicitlyDisconnected`, restores disk cache if switching hosts, verifies host-key pin via `admitHostKeyBeforeSession()`, checks `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version` (uploading atomically via `pilot.sh.tmp.$$` only on mismatch), persists password if requested, and transitions to `.connected`.
 2. **Startup sync**: Runs `syncPending(attempts: 1)` and `refresh()` concurrently, reports client model (`reportSelfModel()`), then starts polling loops.
 3. **Polling cadences**:
-   - `stats` (`lane: "stats"`, 4 s timeout) every **3 s**: feeds live `rates` (up to 240 `RatePoint` samples, ~12 min; `SpeedChart` and `LoadChart` display a sliding 80 s window via `ChartTimeAxisConfig.liveWindowSeconds`), anchoring each continuous segment to the device's local clock (`receivedAt`) and stepping by monotonic `uptime_s` across NTP jumps, plus per-device `deviceRates`/`deviceRateHistory` (60 samples).
+   - `stats` (`lane: "stats"`, 4 s timeout) every **3 s**: feeds live `rates` (up to 240 `RatePoint` samples, ~12 min; `SpeedChart` and `LoadChart` display a sliding 60 s window via `ChartTimeAxisConfig.liveWindowSeconds`), anchoring each continuous segment to the device's local clock (`receivedAt`) and stepping by monotonic `uptime_s` across NTP jumps, plus per-device `deviceRates`/`deviceRateHistory` (60 samples).
    - `health` (`lane: "health"` → `"poll"`, 15 s timeout) every **10 s**: fast local read; 2 consecutive failures mark `.failed`.
    - `status` + `iface-list` (`lane: "poll"`, 25 s / 20 s timeout) every **60 s** (skipped while `isBusy`): 3 consecutive failures mark `.failed`.
    - `loadSplit()` every **60 s**.
@@ -213,14 +213,14 @@ flowchart TD
 ### `Sources/RouterPilotKit/Discovery/` (1 file)
 - `RouterDiscovery.swift`: LAN TCP-22 discovery; parses `/sbin/route -n get default` on macOS (`parseDefaultGateway`), otherwise probes subnet gateways.
 
-### `Sources/RouterPilotKit/Views/` (41 files)
+### `Sources/RouterPilotKit/Views/` (42 files + `ThinkingOrbs/`)
 - **Navigation & roots**: `ContentView.swift` (macOS sidebar & `Page`), `MobileRoot.swift` (iOS tabs & `MobileRoute`), `InternetRootView.swift` (iOS Internet tab root), `MenuBarStatus.swift` (macOS menu bar extra).
-- **Overview & connection**: `StatusView.swift`, `DesktopOverview.swift`, `MobileOverview.swift`, `OverviewSpeedCard.swift`, `ConnectView.swift`, `RouterSelectionView.swift`.
+- **Overview & connection**: `StatusView.swift`, `DesktopOverview.swift`, `MobileOverview.swift`, `OverviewSpeedCard.swift`, `ConnectView.swift`, `RouterConnectSheet.swift` (iOS modal login & SSH host-key wizard), `RouterSelectionView.swift`.
 - **Network, routing & tunnels**: `InterfacesListView.swift`, `InterfaceEditView.swift`, `TunnelEditView.swift`, `ModeView.swift`, `KeysView.swift`, `ConfirmKeySheet.swift`, `RulesView.swift`, `RulesImportSheet.swift`, `DNSView.swift`, `LANView.swift`.
 - **Devices & traffic**: `DesktopDevices.swift`, `MobileDevices.swift`, `DeviceArt.swift`, `DeviceIconView.swift`, `DeviceLimitsEditor.swift`, `DeviceTrafficView.swift`, `ChartsView.swift`, `TrafficView.swift`, `SpeedFilter.swift`.
 - **Wi-Fi, system & diagnostics**: `WiFiView.swift`, `WiFiAirView.swift`, `SystemView.swift`, `DiagnosticsView.swift`, `JournalView.swift`, `DiagnosticReportSheet.swift`.
 - **Command & Safe Apply alerts**: `SafeApplyBanner.swift` (`ApplyRequest`, `CommandDialog`, `CommandAlertCoordinator`, `commandStatusAlerts`).
-- **Shared UI primitives**: `Components.swift`, `Fields.swift`, `Glass.swift`, `PlatformStyles.swift`, `RouterArt.swift`.
+- **Shared UI primitives**: `Components.swift`, `Fields.swift`, `Glass.swift`, `PlatformStyles.swift`, `RouterArt.swift`, `ThinkingOrbs/` (vendored pure-Swift MIT dotted 3D orb animations).
 
 ---
 

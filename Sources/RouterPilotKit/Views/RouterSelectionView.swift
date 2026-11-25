@@ -8,6 +8,13 @@ public struct RouterSelectionView: View {
     @Environment(\.screenRefresh) private var screenRefresh
     @State private var manualHost = "192.168.1.1"
     @State private var pendingRemoval: String?
+    #if os(iOS)
+    @State private var selectedRouter: SelectedRouter?
+
+    private struct SelectedRouter: Identifiable {
+        let id: String
+    }
+    #endif
 
     public init() {}
 
@@ -39,7 +46,7 @@ public struct RouterSelectionView: View {
                              ? "Ключ \(service.host) отличается от сохранённого. Сессия не восстановлена и новый ключ не принят. Откройте роутер и подтвердите ключ, только если это ваш роутер."
                              : "Ключ \(service.host) ещё не подтверждён. Это не сохранённое подключение.")
                             .font(.callout)
-                        NavigationLink(value: service.host) {
+                        routerAction(host: service.host) {
                             Text("Проверить ключ")
                                 .fontWeight(.semibold)
                         }
@@ -68,7 +75,7 @@ public struct RouterSelectionView: View {
 
                     ForEach(service.discovered) { r in
                         HStack(spacing: 8) {
-                            NavigationLink(value: r.host) {
+                            routerAction(host: r.host) {
                                 HStack(spacing: 12) {
                                     Image(systemName: r.isOpenWrt ? "wifi.router.fill" : "network")
                                         .font(.title2)
@@ -126,7 +133,7 @@ public struct RouterSelectionView: View {
                             let isOpenWrt = discoveredRouter?.isOpenWrt == true
                             let isOnline = service.discovered.contains(where: { $0.host == h })
                             HStack(spacing: 8) {
-                                NavigationLink(value: h) {
+                                routerAction(host: h) {
                                     HStack(spacing: 12) {
                                         Image(systemName: isOpenWrt ? "wifi.router.fill" : "network")
                                             .font(.title2)
@@ -200,7 +207,7 @@ public struct RouterSelectionView: View {
                         HStack(spacing: 12) {
                             TextField("192.168.1.1", text: $manualHost)
                                 .inputField(.address)
-                            NavigationLink(value: manualHost.trimmingCharacters(in: .whitespaces)) {
+                            routerAction(host: manualHost.trimmingCharacters(in: .whitespaces)) {
                                 Text("Выбрать")
                                     .fontWeight(.semibold)
                             }
@@ -234,10 +241,14 @@ public struct RouterSelectionView: View {
         .navigationTitle("Роутеры")
         #if os(iOS)
         .toolbarTitleDisplayMode(.large)
-        #endif
+        .sheet(item: $selectedRouter) { target in
+            RouterConnectSheet(host: target.id)
+        }
+        #else
         .navigationDestination(for: String.self) { host in
             ConnectView(initialHost: host)
         }
+        #endif
         .onAppear {
             if service.discovered.isEmpty && !service.isScanning {
                 Task { await service.scan() }
@@ -261,5 +272,18 @@ public struct RouterSelectionView: View {
         } message: {
             Text("Сохранённый пароль этого роутера будет удалён.")
         }
+    }
+
+    @ViewBuilder
+    private func routerAction<Label: View>(host: String, @ViewBuilder label: () -> Label) -> some View {
+        #if os(iOS)
+        Button {
+            selectedRouter = SelectedRouter(id: host)
+        } label: {
+            label()
+        }
+        #else
+        NavigationLink(value: host, label: label)
+        #endif
     }
 }
