@@ -3058,17 +3058,29 @@ public final class RouterService {
         }
     }
 
-    func rebootRouter() async {
-        let generation = sessionID
+    /// Sends `reboot` to the router and switches local session state to `.connecting`.
+    /// Returns `nil` when the command succeeded or a localized failure description.
+    public func sendRebootCommand() async -> String? {
+        guard connection == .connected || commandRunner != nil else {
+            let reason = "Нет подключения к роутеру."
+            lastError = reason
+            return reason
+        }
         let ok = await busy("Перезагрузка роутера", "Отправляю команду перезагрузки…") {
             _ = try await ssh.helper("reboot")
         }
-        guard ok else { return }
+        guard ok else {
+            return lastError ?? "Не удалось отправить команду перезагрузки."
+        }
         stopPolling()
         if commandRunner == nil { ssh.dropMaster() }
         status = nil
         settings = nil
         connection = .connecting
+        return nil
+    }
+
+    func waitForRouterAfterReboot(generation: UUID) async {
         busyText = "Роутер перезагружается, жду его возвращения…"
         isBusy = true
         defer { if generation == sessionID { isBusy = false; busyText = "" } }
@@ -3081,6 +3093,25 @@ public final class RouterService {
         }
         guard generation == sessionID else { return }
         await connect()
+    }
+
+    func rebootRouter() async {
+        let generation = sessionID
+        guard await sendRebootCommand() == nil else { return }
+        await waitForRouterAfterReboot(generation: generation)
+    }
+
+    /// App Intent entry point: awaits delivery of the `reboot` command before
+    /// reporting success, then monitors reconnect asynchronously.
+    public func triggerRebootFromIntent() async -> String? {
+        let generation = sessionID
+        if let failure = await sendRebootCommand() {
+            return failure
+        }
+        Task { @MainActor [weak self] in
+            await self?.waitForRouterAfterReboot(generation: generation)
+        }
+        return nil
     }
 
     // MARK: Ask before apply

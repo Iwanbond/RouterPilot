@@ -79,6 +79,17 @@ public struct GetRouterStatusIntent: AppIntent {
 
 // MARK: - Guarded Mutating App Intents
 
+enum RouterIntentError: Error, CustomLocalizedStringResourceConvertible, Equatable {
+    case rebootFailed(String)
+
+    var localizedStringResource: LocalizedStringResource {
+        switch self {
+        case .rebootFailed(let reason):
+            return LocalizedStringResource("Не удалось перезагрузить роутер: \(reason)")
+        }
+    }
+}
+
 /// Reboots the router. Explicitly requires user confirmation and cannot be triggered implicitly or silently.
 public struct RebootRouterIntent: AppIntent {
     public static let title: LocalizedStringResource = "Перезагрузить роутер"
@@ -86,6 +97,13 @@ public struct RebootRouterIntent: AppIntent {
     public static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
     public init() {}
+
+    static func performReboot(using serviceProvider: @MainActor @Sendable () -> RouterService = { .shared }) async throws {
+        let service = await MainActor.run { serviceProvider() }
+        if let failure = await service.triggerRebootFromIntent() {
+            throw RouterIntentError.rebootFailed(failure)
+        }
+    }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
         // Enforce explicit confirmation before executing destructive/disruptive work:
@@ -97,12 +115,7 @@ public struct RebootRouterIntent: AppIntent {
             try await requestConfirmation()
         }
 
-        _ = await MainActor.run {
-            Task {
-                await RouterService.shared.rebootRouter()
-            }
-        }
-
+        try await Self.performReboot()
         return .result(dialog: IntentDialog("Команда перезагрузки отправлена на роутер."))
     }
 }

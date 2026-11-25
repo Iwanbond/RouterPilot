@@ -61,4 +61,65 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertFalse(String(localized: title).isEmpty)
         XCTAssertEqual(RebootRouterIntent.authenticationPolicy, .requiresLocalDeviceAuthentication)
     }
+
+    @MainActor
+    func testRebootRouterIntentAwaitsExecutionAndFailsWhenDisconnectedOrCommandFails() async throws {
+        // 1. Disconnected service without runner must fail instead of returning a fake success.
+        let disconnected = RouterService()
+        do {
+            try await RebootRouterIntent.performReboot(using: { disconnected })
+            XCTFail("Expected reboot intent to throw when disconnected")
+        } catch let error as RouterIntentError {
+            guard case .rebootFailed(let reason) = error else {
+                return XCTFail("Unexpected error case: \(error)")
+            }
+            XCTAssertFalse(reason.isEmpty)
+        }
+
+        // 2. Helper failure must propagate as RouterIntentError.
+        let failing = RouterService()
+        failing.connection = .connected
+        failing.commandRunner = { _, _, _ in SSHResult(code: 1, out: "", err: "reboot failed") }
+        do {
+            try await RebootRouterIntent.performReboot(using: { failing })
+            XCTFail("Expected reboot intent to throw when reboot command fails")
+        } catch is RouterIntentError {
+            // expected
+        }
+
+        // 3. Successful execution must await completion of the `reboot` helper command before returning.
+        @MainActor
+        final class State {
+            var finished = false
+            var continuation: CheckedContinuation<SSHResult, Never>?
+            var commands: [String] = []
+        }
+        let state = State()
+        let service = RouterService()
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            await MainActor.run { state.commands.append(cmd) }
+            return await withCheckedContinuation { cont in
+                Task { @MainActor in state.continuation = cont }
+            }
+        }
+
+        let intentTask = Task {
+            try await RebootRouterIntent.performReboot(using: { service })
+            await MainActor.run { state.finished = true }
+        }
+
+        for _ in 0..<50 {
+            XCTAssertFalse(state.finished, "performReboot must wait for SSH command completion")
+            if state.continuation != nil { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+
+        XCTAssertNotNil(state.continuation)
+        state.continuation?.resume(returning: SSHResult(code: 0, out: "ok\n", err: ""))
+        try await intentTask.value
+
+        XCTAssertTrue(state.finished)
+        XCTAssertTrue(state.commands.contains { $0.contains("reboot") })
+    }
 }
