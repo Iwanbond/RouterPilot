@@ -348,7 +348,7 @@ private struct CheckingKeyStepView: View {
 
             Spacer()
 
-            ThinkingOrb(state: .solving, size: .px64, displaySize: 80)
+            ThinkingOrb(state: .solving, size: .px64, displaySize: 148)
                 .accessibilityLabel("Проверка SSH‑ключа")
 
             Spacer()
@@ -587,7 +587,7 @@ private struct ConnectingStepView: View {
 
             Spacer()
 
-            ThinkingOrb(state: .connecting, size: .px64, displaySize: 80)
+            ThinkingOrb(state: .connecting, size: .px64, displaySize: 148)
                 .accessibilityLabel("Подключение к роутеру…")
 
             Spacer()

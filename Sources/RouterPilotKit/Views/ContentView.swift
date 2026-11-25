@@ -127,7 +127,7 @@ struct AutoConnectConnectingView: View {
             Spacer()
 
             VStack(spacing: 16) {
-                ThinkingOrb(state: .connecting, size: .px64)
+                ThinkingOrb(state: .connecting, size: .px64, displaySize: 128)
                     .accessibilityLabel("Подключение к роутеру")
 
                 VStack(spacing: 6) {
