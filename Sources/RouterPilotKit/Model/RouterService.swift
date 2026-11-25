@@ -169,10 +169,11 @@ public final class RouterService {
     public var hostKeyProbeRevision: Int = 0
     var password: String? = nil
     /// Passphrases typed this session. An error can be redacted without reading the keychain.
-    private var sessionSecrets: [String] = []
+    @ObservationIgnored private var sessionSecrets: [String] = []
     /// Router password last copied out of the keychain for a connection.
     /// Error text on the main thread uses this copy and does not read the keychain again.
-    private var loadedKeychainPassword: String?
+    @ObservationIgnored private var loadedKeychainPassword: String?
+    @ObservationIgnored private var secretWarmupTask: Task<Void, Never>?
     var rememberPassword: Bool {
         didSet {
             defaults.set(rememberPassword, forKey: "rememberPassword")
@@ -1927,6 +1928,7 @@ public final class RouterService {
                 parsed = status ?? parsed
                 parsed.interfaces = merged
                 status = parsed
+                warmKnownSecrets()
                 remember("iface-list", ifaceOut)
                 if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
                     InterfaceCache.saveAsync(merged, forFingerprint: fp)
@@ -1951,7 +1953,7 @@ public final class RouterService {
             if handleUntrustedHostKeyIfNeeded(error) { return }
             pollFailures += 1
             if pollFailures >= 3 || status == nil {
-                let msg = friendly(error.localizedDescription)
+                let msg = redactSecrets(friendly(error.localizedDescription))
                 if connection == .connected {
                     note(.fail, "Потеряна связь с роутером", msg)
                 }
@@ -2012,7 +2014,7 @@ public final class RouterService {
             if handleUntrustedHostKeyIfNeeded(error) { return }
             healthFailures += 1
             if healthFailures >= 2 || status == nil {
-                let msg = friendly(error.localizedDescription)
+                let msg = redactSecrets(friendly(error.localizedDescription))
                 if connection == .connected {
                     note(.fail, "Не достучались до роутера", msg)
                 }
@@ -3958,6 +3960,10 @@ public final class RouterService {
         var list: [String] = sessionSecrets
         if let p = password, !p.isEmpty { list.append(p) }
         if let loaded = loadedKeychainPassword, !loaded.isEmpty { list.append(loaded) }
+        if let snap = autoConnectSnapshot, snap.host == host,
+           let saved = snap.savedPassword, !saved.isEmpty {
+            list.append(saved)
+        }
         if let radios = settings?.radios {
             for radio in radios where !radio.key.isEmpty { list.append(radio.key) }
         }
@@ -3968,12 +3974,41 @@ public final class RouterService {
         if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
         if let ifaces = status?.interfaces {
             for iface in ifaces {
-                if let pw = interfacePassword(interface: iface.name), !pw.isEmpty {
+                if let pw = Keychain.interfacePassword(host: host, interface: iface.name), !pw.isEmpty {
                     list.append(pw)
                 }
             }
         }
         return list
+    }
+
+    /// Loads saved router and interface passwords off the main thread into the in-memory redaction list
+    /// so `@MainActor` callers of `allKnownSecrets()` redact them without touching `SecItemCopyMatching` on the UI thread.
+    func warmKnownSecrets() {
+        let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetHost.isEmpty else { return }
+        let ifaceNames = (status?.interfaces ?? []).map(\.name)
+        secretWarmupTask?.cancel()
+        secretWarmupTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let routerPw = Keychain.password(for: targetHost)
+            var ifacePws: [String] = []
+            for name in ifaceNames where !Task.isCancelled {
+                if let pw = Keychain.interfacePassword(host: targetHost, interface: name), !pw.isEmpty {
+                    ifacePws.append(pw)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let loadedIfaceSecrets = ifacePws
+            let serviceRef = self
+            await MainActor.run {
+                guard let serviceRef, serviceRef.host.trimmingCharacters(in: .whitespacesAndNewlines) == targetHost else { return }
+                serviceRef.noteLoadedPassword(routerPw)
+                for pw in loadedIfaceSecrets {
+                    serviceRef.rememberSecret(pw)
+                }
+            }
+        }
     }
 
     private func noteLoadedPassword(_ value: String?) {
@@ -4144,7 +4179,7 @@ public final class RouterService {
             errorMessage: msg,
             diagnosticContext: [
                 "router": host,
-                "connection": connDesc,
+                "connection": redactSecrets(connDesc),
                 "rawError": redactSecrets(rawErr)
             ]
         )
@@ -4152,7 +4187,9 @@ public final class RouterService {
     }
 
     private func note(_ kind: ActivityEntry.Kind, _ title: String, _ detail: String) {
-        activity.append(ActivityEntry(time: Date(), kind: kind, title: title, detail: detail))
+        let cleanTitle = redactSecrets(title)
+        let cleanDetail = redactSecrets(detail)
+        activity.append(ActivityEntry(time: Date(), kind: kind, title: cleanTitle, detail: cleanDetail))
         if activity.count > 500 { activity.removeFirst(activity.count - 500) }
     }
 

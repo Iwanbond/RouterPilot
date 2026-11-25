@@ -89,4 +89,67 @@ final class TransportAndSecurityTests: XCTestCase {
         }
         XCTAssertTrue(RulesImporter.isAllowedRemoteURL(URL(string: "https://raw.githubusercontent.com/org/repo/main/list.txt")!))
     }
+
+    @MainActor
+    func testKnownSecretsRedactedFromActivityConnectionAndDiagnosticReport() async {
+        let host = "redact-live-\(UUID().uuidString).invalid"
+        let routerSecret = "RouterAdminSecret_9182"
+        let pppoeSecret = "PPPoELinkSecret_7364"
+        defer {
+            Keychain.delete(for: host)
+            Keychain.removeInterfacePassword(host: host, interface: "wan")
+        }
+
+        _ = Keychain.savePassword(routerSecret, for: host)
+        _ = Keychain.saveInterfacePassword(pppoeSecret, host: host, interface: "wan")
+
+        let service = RouterService()
+        service.selectRouter(host)
+        service.status = RouterStatus(
+            interfaces: [NetworkInterfaceInfo(name: "wan", device: "eth0", isUp: true, proto: "pppoe")]
+        )
+        service.warmKnownSecrets()
+        for _ in 0..<50 {
+            let current = service.allKnownSecrets()
+            if current.contains(routerSecret) && current.contains(pppoeSecret) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+
+        let secrets = service.allKnownSecrets()
+        XCTAssertTrue(secrets.contains(routerSecret))
+        XCTAssertTrue(secrets.contains(pppoeSecret))
+
+        service.connection = .connected
+        service.commandRunner = { _, _, _ in
+            SSHResult(
+                code: 255,
+                out: "",
+                err: "ssh failed for \(routerSecret) while configuring wan with \(pppoeSecret)"
+            )
+        }
+
+        // pollHealth() reaches healthFailures >= 2
+        await service.pollHealth()
+        await service.pollHealth()
+
+        if case .failed(let why) = service.connection {
+            XCTAssertFalse(why.contains(routerSecret), "connection failed text leaked router secret")
+            XCTAssertFalse(why.contains(pppoeSecret), "connection failed text leaked PPPoE secret")
+        } else {
+            XCTFail("Expected .failed connection")
+        }
+
+        for entry in service.activity {
+            XCTAssertFalse(entry.title.contains(routerSecret), "activity title leaked router secret")
+            XCTAssertFalse(entry.detail.contains(routerSecret), "activity detail leaked router secret")
+            XCTAssertFalse(entry.title.contains(pppoeSecret), "activity title leaked PPPoE secret")
+            XCTAssertFalse(entry.detail.contains(pppoeSecret), "activity detail leaked PPPoE secret")
+        }
+
+        let report = service.generateDiagnosticReport()
+        XCTAssertFalse(report.connectionState.contains(routerSecret))
+        XCTAssertFalse(report.connectionState.contains(pppoeSecret))
+        XCTAssertFalse(report.exportableText.contains(routerSecret))
+        XCTAssertFalse(report.exportableText.contains(pppoeSecret))
+    }
 }
