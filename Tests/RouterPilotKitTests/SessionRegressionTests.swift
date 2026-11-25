@@ -5358,6 +5358,11 @@ final class SessionRegressionTests: XCTestCase {
         // 5. Unavailable host key routes to .keyUnavailable and blocks password entry.
         XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .checking), .keyUnavailable("timeout"))
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyUnavailable("timeout"), hostStatus: .unavailable("timeout")))
+
+        // 6. Animation pacing stays comfortably visible (>= 1 s) so the user sees the orb & checkmarks.
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumCheckingDuration, .seconds(1))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.checkmarkHoldDuration, .seconds(1))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumConnectSettleDuration, .seconds(1))
     }
 
     func testThinkingOrbPureSwiftEngineProducesDotsForSolvingAndConnecting() {

@@ -255,21 +255,15 @@ public struct RouterSelectionView: View {
             }
         }
         .confirmationDialog(
-            "Удалить роутер \(pendingRemoval ?? "")?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
+            pendingRemoval.map { "Удалить роутер \($0)?" } ?? "",
+            item: $pendingRemoval,
             titleVisibility: .visible
-        ) {
+        ) { host in
             Button("Удалить", role: .destructive) {
-                if let host = pendingRemoval {
-                    withAnimation { service.removeKnownHost(host) }
-                }
-                pendingRemoval = nil
+                withAnimation { service.removeKnownHost(host) }
             }
-            Button("Отмена", role: .cancel) { pendingRemoval = nil }
-        } message: {
+            Button("Отмена", role: .cancel) {}
+        } message: { _ in
             Text("Сохранённый пароль этого роутера будет удалён.")
         }
     }

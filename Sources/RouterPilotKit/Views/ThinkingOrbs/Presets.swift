@@ -44,6 +44,8 @@ private func scaleRadii(_ opts: [String: Double], _ scale: Double) -> [String: D
 }
 
 private let cacheLock = NSLock()
+// Safety invariant: `cache` is read and mutated exclusively while `cacheLock` is held,
+// and stores immutable `Sendable` `ResolvedPreset` values.
 nonisolated(unsafe) private var cache: [String: ResolvedPreset] = [:]
 
 /// Resolve a (state, size) pair. Cached: the result is identical for the

@@ -829,13 +829,14 @@ private struct SkeletonLine: View {
 
 /// Smooth delayed fade-in + opacity pulse so fast transitions never flash a skeleton.
 private struct SkeletonPulse: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed = false
 
     func body(content: Content) -> some View {
         content
             .opacity(revealed ? 1 : 0)
             .phaseAnimator([false, true]) { view, dim in
-                view.opacity(dim ? 0.45 : 1)
+                view.opacity(dim && !reduceMotion ? 0.45 : 1)
             } animation: { _ in
                 .easeInOut(duration: 0.9)
             }

@@ -76,6 +76,17 @@ struct MobileRoot: View {
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
 
+    private enum RootPhase: Equatable {
+        case workspace, autoConnecting, autoConnectFailed, routerSelection
+    }
+
+    private var rootPhase: RootPhase {
+        if showWorkspace { return .workspace }
+        if isAutoConnecting { return .autoConnecting }
+        if isAutoConnectFailed { return .autoConnectFailed }
+        return .routerSelection
+    }
+
     private var showWorkspace: Bool {
         if service.isInitialStatusLoading && service.status == nil {
             return false
@@ -163,7 +174,7 @@ struct MobileRoot: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.28), value: showWorkspace)
+        .animation(.easeInOut(duration: 0.32), value: rootPhase)
         .commandStatusAlerts()
         .onChange(of: scenePhase) { _, phase in
             switch phase {
