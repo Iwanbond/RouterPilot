@@ -2874,6 +2874,31 @@ echo "cands=$cands"
         for bak in uci_backups:
             self.assertEqual(bak.stat().st_mode & 0o777, 0o600)
 
+    def test_safe_rollback_with_stale_timer_token_does_not_revert_new_round(self):
+        cfg_file = self.root / 'config' / 'network'
+        cfg_file.write_text('round1-original\n')
+        self.run_helper('safe-arm', '60', 'network', stdin='Round 1\n')
+        safe_dir = self.root / 'pilot-safe'
+        stale_token = (safe_dir / 'token').read_text().strip()
+        self.assertTrue(stale_token)
+        self.run_helper('safe-confirm')
+
+        cfg_file.write_text('round2-updated\n')
+        self.run_helper('safe-arm', '60', 'network', stdin='Round 2\n')
+        new_token = (safe_dir / 'token').read_text().strip()
+        # Even if round 2 was armed in the same second, keep distinct tokens or verify mismatch guard:
+        if new_token == stale_token:
+            (safe_dir / 'token').write_text(stale_token + '-round2\n')
+
+        res_stale = self.run_helper('safe-rollback', 'timer', stale_token)
+        self.assertIn('nothing pending', res_stale.stdout)
+        self.assertTrue(safe_dir.exists())
+        self.assertEqual(cfg_file.read_text(), 'round2-updated\n')
+
+        res_legacy_timer = self.run_helper('safe-rollback', 'timer')
+        self.assertIn('nothing pending', res_legacy_timer.stdout)
+        self.assertTrue(safe_dir.exists())
+
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res_set = self.run_helper(

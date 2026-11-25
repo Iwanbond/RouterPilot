@@ -4569,10 +4569,18 @@ safe-arm)
 	if [ -f "$SAFE_DIR/deadline" ] && [ ! -f "$SAFE_DIR/deadline_mono" ]; then
 		rm -f "$SAFE_DIR/deadline" "$SAFE_DIR/timer"
 	fi
+	if [ ! -f "$SAFE_DIR/token" ]; then
+		_tok=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "$$-$(_mono_now)-$(date +%s)")
+		printf '%s\n' "$_tok" > "$SAFE_DIR/token"
+		chmod 600 "$SAFE_DIR/token"
+	else
+		_tok=$(cat "$SAFE_DIR/token" 2>/dev/null)
+	fi
 	echo $(( $(_mono_now) + s )) > "$SAFE_DIR/deadline_mono"
+	chmod 600 "$SAFE_DIR/deadline_mono"
 	pid=$(cat $SAFE_DIR/timer 2>/dev/null)
 	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-		PILOT_CLIENT=router setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
+		PILOT_CLIENT=router setsid sh "$0" safe-timer "$_tok" </dev/null >/dev/null 2>&1 &
 	fi
 	echo "remaining=$s"
 	;;
@@ -4586,12 +4594,15 @@ safe-timer)
 			date +%s
 		fi
 	}
-	echo $$ > $SAFE_DIR/timer
-	# A timer left over from an earlier round sees someone else's pid and leaves.
-	while [ "$(cat $SAFE_DIR/timer 2>/dev/null)" = "$$" ]; do
-		d=$(cat $SAFE_DIR/deadline_mono 2>/dev/null)
+	_tok=$1
+	[ -n "$_tok" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" = "$_tok" ] || exit 0
+	echo $$ > "$SAFE_DIR/timer"
+	chmod 600 "$SAFE_DIR/timer" 2>/dev/null || true
+	# A timer left over from an earlier round sees someone else's pid or token and leaves.
+	while [ "$(cat "$SAFE_DIR/timer" 2>/dev/null)" = "$$" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" = "$_tok" ]; do
+		d=$(cat "$SAFE_DIR/deadline_mono" 2>/dev/null)
 		if [ -n "$d" ] && [ "$(_mono_now)" -ge "$d" ]; then
-			sh "$0" safe-rollback timer >/dev/null 2>&1
+			sh "$0" safe-rollback timer "$_tok" >/dev/null 2>&1
 			exit 0
 		fi
 		sleep 1
@@ -4608,6 +4619,10 @@ safe-confirm)
 	;;
 
 safe-rollback)
+	if [ "$1" = timer ] && [ -f "$SAFE_DIR/token" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" != "$2" ]; then
+		echo "nothing pending"
+		exit 0
+	fi
 	R="$SAFE_DIR.run.$$"
 	mv $SAFE_DIR "$R" 2>/dev/null || { echo "nothing pending"; exit 0; }
 	changed=""

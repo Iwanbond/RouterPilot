@@ -2958,8 +2958,9 @@ public final class RouterService {
         }
     }
 
-    func setDHCP(start: Int, limit: Int, lease: String) async {
-        _ = await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
+    @discardableResult
+    func setDHCP(start: Int, limit: Int, lease: String) async -> Bool {
+        await guarded(["dhcp"], "Раздача адресов: с .\(start), \(limit) шт., аренда \(lease)", "Меняю настройки DHCP…") {
             _ = try await ssh.helper("set-dhcp", String(start), String(limit), lease)
             await loadSettings(force: true)
         }

@@ -1101,7 +1101,13 @@ public struct InterfaceEditView: View {
             return (false, seed)
         }
         if ok, withDHCP {
-            await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
+            let dhcpOK = await service.setDHCP(start: dhcpStart, limit: dhcpLimit, lease: dhcpLease)
+            if !dhcpOK {
+                if !changedParams.isEmpty, service.connection == .connected, service.pendingConfirm != nil {
+                    await service.revertPending()
+                }
+                return (false, nil)
+            }
         }
         return (ok, nil)
     }
