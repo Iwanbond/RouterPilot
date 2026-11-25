@@ -3191,22 +3191,42 @@ public final class RouterService {
         let generation = sessionID
         let ssh = self.ssh
         for i in 0..<max(attempts, 1) {
-            guard generation == sessionID else { return false }
+            guard generation == sessionID, !Task.isCancelled else { return false }
             if let out = try? await ssh.helper("safe-status", timeout: 8, lane: "poll") {
-                let now = PendingChange.parse(out, existing: pendingConfirm)
-                if now == nil, let old = pendingConfirm {
-                    // Settled while we were away: rolled back on timeout, or
-                    // kept from another device. Show whatever is there now.
-                    stopInterfaceApplyWatch()
-                    setPending(nil)
-                    note(.info, "Роутер больше не ждёт подтверждения", old.titles.joined(separator: "; "))
-                    await reloadAfterRollback()
-                } else {
+                guard generation == sessionID, !Task.isCancelled else { return false }
+                switch PendingChange.parseStatus(out, existing: pendingConfirm) {
+                case .armed(let now):
                     setPending(now)
+                    return true
+                case .notArmed:
+                    if let old = pendingConfirm {
+                        // Settled while we were away: rolled back on timeout, or
+                        // kept from another device. Show whatever is there now.
+                        stopInterfaceApplyWatch()
+                        setPending(nil)
+                        note(.info, "Роутер больше не ждёт подтверждения", old.titles.joined(separator: "; "))
+                        await reloadAfterRollback()
+                    } else {
+                        setPending(nil)
+                    }
+                    return true
+                case .rollingBack(let rolling):
+                    // Timer expired on the router and safe-rollback may still be running:
+                    // keep pending visible as reverting instead of reloading stale data early.
+                    setPending(rolling)
+                    if i >= max(attempts, 1) - 1 {
+                        return true
+                    }
                 }
-                return true
             }
-            if i < attempts - 1 { try? await Task.sleep(for: .milliseconds(1500)) }
+            guard generation == sessionID, !Task.isCancelled else { return false }
+            if i < attempts - 1 {
+                do {
+                    try await Task.sleep(for: .milliseconds(1500))
+                } catch {
+                    return false
+                }
+            }
         }
         return false
     }

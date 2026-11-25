@@ -84,7 +84,13 @@ if name == 'uci':
         elif cur is not None: db[key]=[cur,val]
         else: db[key]=[val]
         dbfile.write_text(json.dumps(db))
-    elif args[0]=='delete': db.pop(args[1],None); dbfile.write_text(json.dumps(db))
+    elif args[0]=='delete':
+        key=store_key(args[1])
+        if '.' in key and key in db and '.' not in key.split('.',1)[1]:
+            for k in [k for k in list(db) if k==key or k.startswith(key+'.')]: db.pop(k,None)
+        else:
+            db.pop(key,None)
+        dbfile.write_text(json.dumps(db))
     elif args[0]=='export': print(json.dumps(db))
     elif args[0]=='show':
         prefix=(args[1]+'.') if len(args)>1 else ''
@@ -2767,6 +2773,45 @@ done
         uci_calls = self.logged_commands('uci')
         self.assertIn(['-q', 'revert', 'wireless'], uci_calls)
         self.assertIn(['-q', 'revert', 'network'], uci_calls)
+
+    def test_safe_rollback_restores_forget_device_side_files(self):
+        dhcp_cfg = self.root / 'config' / 'dhcp'
+        dhcp_cfg.write_text('config host\n\toption mac "aa:bb:cc:dd:ee:ff"\n')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'dhcp.host0': 'host',
+            'dhcp.host0.mac': 'aa:bb:cc:dd:ee:ff',
+            'dhcp.host0.name': 'phone',
+        }))
+        names_file = self.router / 'device-names'
+        names_file.write_text('aa:bb:cc:dd:ee:ff\tMyPhone\n')
+        mdns_file = self.root / 'pilot-mdns'
+        mdns_file.write_text('aa:bb:cc:dd:ee:ff\t192.0.2.50\tmyphone.local\n')
+        leases_file = self.root / 'dhcp.leases'
+        leases_file.write_text('1700000000 aa:bb:cc:dd:ee:ff 192.0.2.50 phone *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases_file)
+        bypass = self.bypass_file()
+        bypass.write_text('BYPASS_IPS="192.0.2.50 "\n')
+
+        self.run_helper('safe-arm', '60', 'dhcp', stdin='Forget phone\n')
+        # Simulate deletion of /etc/config/dhcp host entry + side-file cleanup.
+        dhcp_cfg.write_text('# host removed\n')
+        self.run_helper('forget-device', 'aa:bb:cc:dd:ee:ff', '192.0.2.50')
+
+        self.assertNotIn('MyPhone', names_file.read_text())
+        self.assertNotIn('myphone.local', mdns_file.read_text())
+        self.assertEqual(leases_file.read_text(), '')
+        self.assertEqual(bypass.read_text().strip(), 'BYPASS_IPS=""')
+
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        (self.root / 'ip-rules').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+
+        self.assertEqual(dhcp_cfg.read_text(), 'config host\n\toption mac "aa:bb:cc:dd:ee:ff"\n')
+        self.assertEqual(names_file.read_text(), 'aa:bb:cc:dd:ee:ff\tMyPhone\n')
+        self.assertEqual(mdns_file.read_text(), 'aa:bb:cc:dd:ee:ff\t192.0.2.50\tmyphone.local\n')
+        self.assertEqual(leases_file.read_text(), '1700000000 aa:bb:cc:dd:ee:ff 192.0.2.50 phone *\n')
+        self.assertEqual(bypass.read_text(), 'BYPASS_IPS="192.0.2.50 "\n')
+        self.assertIn('rule add from 192.0.2.50/32 table 200', (self.root / 'ip-rules').read_text())
 
     def test_domains_and_set_domains_roundtrip(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

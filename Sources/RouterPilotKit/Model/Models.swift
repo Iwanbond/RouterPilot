@@ -2114,8 +2114,15 @@ public struct PendingChange: Identifiable, Equatable, Sendable {
         self.deadline = deadline
     }
 
-    /// Parses `safe-status`; nil when nothing is waiting for confirmation.
-    public static func parse(_ s: String, now: Date = Date(), existing: PendingChange? = nil) -> PendingChange? {
+    public enum SafeApplyStatus: Equatable, Sendable {
+        case notArmed
+        case armed(PendingChange)
+        case rollingBack(PendingChange)
+    }
+
+    /// Parses `safe-status`, distinguishing between `armed=0`, active countdown (`remaining > 0`),
+    /// and in-progress rollback (`armed=1`, `remaining <= 0`).
+    public static func parseStatus(_ s: String, now: Date = Date(), existing: PendingChange? = nil) -> SafeApplyStatus {
         var armed = false
         var remaining = 0
         var titles: [String] = []
@@ -2129,14 +2136,26 @@ public struct PendingChange: Identifiable, Equatable, Sendable {
             default: break
             }
         }
-        guard armed, remaining > 0 else { return nil }
+        guard armed else { return .notArmed }
         let id: UUID
-        if let existing, existing.titles == titles {
+        if let existing, existing.titles == titles || titles.isEmpty {
             id = existing.id
         } else {
             id = UUID()
         }
-        return PendingChange(id: id, titles: titles, deadline: now.addingTimeInterval(TimeInterval(remaining)))
+        let effectiveTitles = titles.isEmpty ? (existing?.titles ?? []) : titles
+        if remaining > 0 {
+            return .armed(PendingChange(id: id, titles: effectiveTitles, deadline: now.addingTimeInterval(TimeInterval(remaining))))
+        }
+        return .rollingBack(PendingChange(id: id, titles: effectiveTitles, deadline: now))
+    }
+
+    /// Parses `safe-status`; nil when nothing is waiting for confirmation.
+    public static func parse(_ s: String, now: Date = Date(), existing: PendingChange? = nil) -> PendingChange? {
+        guard case .armed(let change) = parseStatus(s, now: now, existing: existing) else {
+            return nil
+        }
+        return change
     }
 }
 

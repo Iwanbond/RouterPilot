@@ -3386,6 +3386,74 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNotEqual(p3?.id, p1.id, "New change with different titles must get a new ID")
     }
 
+    @MainActor
+    func testSyncPendingStopsImmediatelyOnTaskCancellation() async {
+        let service = RouterService()
+        service.connection = .connected
+        let initialPending = PendingChange(titles: ["DHCP"], deadline: Date().addingTimeInterval(60))
+        service.pendingConfirm = initialPending
+
+        var safeStatusCalls = 0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-status") {
+                safeStatusCalls += 1
+                // Fail so syncPending would normally sleep and retry.
+                return SSHResult(code: 255, out: "", err: "Connection closed")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let task = Task { await service.syncPending(attempts: 5) }
+        while safeStatusCalls == 0 {
+            await Task.yield()
+        }
+        task.cancel()
+        let synced = await task.value
+
+        XCTAssertFalse(synced)
+        XCTAssertEqual(safeStatusCalls, 1, "Cancelled syncPending must stop without retrying after Task cancellation")
+        XCTAssertEqual(service.pendingConfirm?.id, initialPending.id)
+    }
+
+    @MainActor
+    func testSyncPendingTreatsArmedWithZeroRemainingAsRollingBack() async {
+        let service = RouterService()
+        service.connection = .connected
+        let existing = PendingChange(titles: ["DHCP"], deadline: Date().addingTimeInterval(5))
+        service.pendingConfirm = existing
+
+        var statusReloads = 0
+        var safeStatusReply = "armed=1\nremaining=0\ntitle=DHCP\n"
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: safeStatusReply, err: "")
+            }
+            if cmd.hasSuffix(" status") || cmd.contains(" devices") {
+                statusReloads += 1
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let syncedWhileRollingBack = await service.syncPending(attempts: 1)
+        XCTAssertTrue(syncedWhileRollingBack)
+        XCTAssertNotNil(service.pendingConfirm, "armed=1 with remaining<=0 must not clear pending while router is rolling back")
+        XCTAssertEqual(service.pendingConfirm?.id, existing.id)
+        XCTAssertEqual(statusReloads, 0, "must not reload config before safe-rollback finishes")
+
+        // Also check parseStatus directly vs parse
+        guard case .rollingBack(let rolling) = PendingChange.parseStatus("armed=1\nremaining=-1\ntitle=DHCP\n", existing: existing) else {
+            return XCTFail("Expected .rollingBack state")
+        }
+        XCTAssertEqual(rolling.id, existing.id)
+        XCTAssertNil(PendingChange.parse("armed=1\nremaining=0\ntitle=DHCP\n"))
+
+        // Once router finishes rollback (armed=0), pending clears cleanly.
+        safeStatusReply = "armed=0\n"
+        let syncedAfter = await service.syncPending(attempts: 1)
+        XCTAssertTrue(syncedAfter)
+        XCTAssertNil(service.pendingConfirm)
+    }
+
     // MARK: - Issue #8: Error Journal and Diagnostic Reports
 
     func testErrorJournalAndReportSanitizesAllSecrets() {

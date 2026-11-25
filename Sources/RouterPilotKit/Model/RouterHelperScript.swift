@@ -3284,9 +3284,10 @@ forget-device)
 		done
 		[ $dirty = 1 ] && uci commit dhcp
 		# dnsmasq keeps leases in memory and only reads the file on start.
-		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' /tmp/dhcp.leases 2>/dev/null; then
+		_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' "$_LEASES" 2>/dev/null; then
 			/etc/init.d/dnsmasq stop >/dev/null 2>&1
-			awk -v m="$mac" 'tolower($2)!=m' /tmp/dhcp.leases > /tmp/dhcp.leases.tmp && mv /tmp/dhcp.leases.tmp /tmp/dhcp.leases
+			awk -v m="$mac" 'tolower($2)!=m' "$_LEASES" > "${_LEASES}.tmp" && mv "${_LEASES}.tmp" "$_LEASES"
 			/etc/init.d/dnsmasq start >/dev/null 2>&1
 			removed="$removed lease"
 		elif [ $dirty = 1 ]; then
@@ -4512,6 +4513,22 @@ safe-arm)
 	# The first snapshot wins: several changes in a row roll back to where they started.
 	for c in "$@"; do
 		[ -f $SAFE_DIR/$c.cfg ] || cp /etc/config/$c $SAFE_DIR/$c.cfg
+		if [ "$c" = dhcp ]; then
+			_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+			if [ ! -f "$SAFE_DIR/side.names" ] && [ ! -f "$SAFE_DIR/side.names.absent" ]; then
+				[ -f "$NAMES" ] && cp "$NAMES" "$SAFE_DIR/side.names" || : > "$SAFE_DIR/side.names.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.mdns" ] && [ ! -f "$SAFE_DIR/side.mdns.absent" ]; then
+				[ -f "$MDNS_CACHE" ] && cp "$MDNS_CACHE" "$SAFE_DIR/side.mdns" || : > "$SAFE_DIR/side.mdns.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.leases" ] && [ ! -f "$SAFE_DIR/side.leases.absent" ]; then
+				[ -f "$_LEASES" ] && cp "$_LEASES" "$SAFE_DIR/side.leases" || : > "$SAFE_DIR/side.leases.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.bypass" ] && [ ! -f "$SAFE_DIR/side.bypass.absent" ]; then
+				_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
+				[ -f "$_BYPASS_F" ] && cp "$_BYPASS_F" "$SAFE_DIR/side.bypass" || : > "$SAFE_DIR/side.bypass.absent"
+			fi
+		fi
 	done
 	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
 	# Migrate an active legacy epoch-based timer before switching to monotonic uptime.
@@ -4569,6 +4586,40 @@ safe-rollback)
 			changed="$changed $c"
 		fi
 	done
+	if [ -f "$R/side.names" ]; then
+		cp "$R/side.names" "$NAMES"
+	elif [ -f "$R/side.names.absent" ]; then
+		rm -f "$NAMES"
+	fi
+	if [ -f "$R/side.mdns" ]; then
+		cp "$R/side.mdns" "$MDNS_CACHE"
+	elif [ -f "$R/side.mdns.absent" ]; then
+		rm -f "$MDNS_CACHE"
+	fi
+	_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+	if [ -f "$R/side.leases" ]; then
+		if [ ! -f "$_LEASES" ] || [ "$(md5sum < "$R/side.leases")" != "$(md5sum < "$_LEASES")" ]; then
+			/etc/init.d/dnsmasq stop >/dev/null 2>&1
+			cp "$R/side.leases" "$_LEASES"
+			/etc/init.d/dnsmasq start >/dev/null 2>&1
+		fi
+	elif [ -f "$R/side.leases.absent" ]; then
+		rm -f "$_LEASES"
+	fi
+	_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
+	if [ -f "$R/side.bypass" ]; then
+		if [ ! -f "$_BYPASS_F" ] || [ "$(md5sum < "$R/side.bypass")" != "$(md5sum < "$_BYPASS_F")" ]; then
+			_CUR_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_BYPASS_F" 2>/dev/null)
+			_RESTORE_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$R/side.bypass" 2>/dev/null)
+			cp "$R/side.bypass" "$_BYPASS_F"
+			for _bip in $_RESTORE_BY; do
+				case " $_CUR_BY " in *" $_bip "*) continue ;; esac
+				valid_ipv4 "$_bip" && ip rule add from "$_bip/32" table 200 >/dev/null 2>&1
+			done
+		fi
+	elif [ -f "$R/side.bypass.absent" ]; then
+		rm -f "$_BYPASS_F"
+	fi
 	rm -rf "$R"
 	# Reload services in dependency order (network before firewall/dhcp).
 	for c in network firewall wireless dhcp system upnpd; do
