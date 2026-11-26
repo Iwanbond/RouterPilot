@@ -554,7 +554,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         var checked = RouterStatus()
         checked.exitIP = "203.0.113.8"
         checked.probeAge = 40
-        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · проверка роутера, 40 с назад")
+        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · проверка Wi‑Fi роутера, 40 с назад")
         checked.probeAge = nil
         XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · время проверки неизвестно")
 

@@ -1122,12 +1122,12 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(service.linkNote)
         XCTAssertTrue(postedAlerts.isEmpty)
 
-        // Poll 2: 2nd bad probe -> linkNote appears and "У роутера нет интернета" alert is posted
+        // Poll 2: 2nd bad probe -> linkNote appears and "У Wi‑Fi роутера нет интернета" alert is posted
         await service.pollHealth()
         XCTAssertNotNil(service.linkNote)
         XCTAssertTrue(service.linkNote?.contains("провайдер есть, внешка молчит") == true)
         XCTAssertTrue(service.linkNote?.contains("молчит 195.208.4.1") == true)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
 
         // Poll 3: stale probe + known path (state=awg0). Do not announce recovery or a new outage.
@@ -1136,21 +1136,21 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.status?.reading.shown, .tunnel("awg0"))
         XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet", "Stored outage must stay while the probe is unknown")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 4 & 5: the outage is still the same incident, so it is not announced again
         await service.pollHealth()
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 6: a fresh probe that really sees the internet sends recovery
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .ok)
         XCTAssertNil(service.linkNote)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok")
-        XCTAssertEqual(postedAlerts.last, "Интернет роутера снова есть")
+        XCTAssertEqual(postedAlerts.last, "Интернет Wi‑Fi роутера снова есть")
         XCTAssertEqual(postedAlerts.count, 2)
     }
 
@@ -1178,7 +1178,7 @@ final class SessionRegressionTests: XCTestCase {
                 // Outage starts (1st bad probe): badInternet = 1, threshold not yet reached, no alert.
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=5\nprobe_mtime=2002\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             case 3:
-                // Outage confirmed (2nd bad probe): badInternet = 2, sends "У роутера нет интернета".
+                // Outage confirmed (2nd bad probe): badInternet = 2, sends "У Wi‑Fi роутера нет интернета".
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=7\nprobe_mtime=2003\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             case 4:
                 // Probe goes stale again: internetState unknown, streak preserved, no recovery sent.
@@ -1187,7 +1187,7 @@ final class SessionRegressionTests: XCTestCase {
                 // Outage continues (bad probe): no duplicate outage alert, no false recovery.
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=4\nprobe_mtime=2005\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             default:
-                // Real recovery: fresh probe with wan_state=ok. Sends single "Интернет роутера снова есть".
+                // Real recovery: fresh probe with wan_state=ok. Sends single "Интернет Wi‑Fi роутера снова есть".
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=3\nprobe_mtime=2006\nwan_state=ok\nprobe_ru=1\n", err: "")
             }
         }
@@ -1205,23 +1205,23 @@ final class SessionRegressionTests: XCTestCase {
         // Poll 3: 2nd bad probe -> outage alert posted
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 4: Probe becomes stale -> no new alert, no recovery alert
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .unknown)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 5: Outage resumes -> still only the 1 outage alert
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 6: Real verified recovery -> single recovery alert emitted
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .ok)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
-        XCTAssertEqual(postedAlerts.filter { $0 == "Интернет роутера снова есть" }.count, 1)
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета", "Интернет Wi‑Fi роутера снова есть"])
+        XCTAssertEqual(postedAlerts.filter { $0 == "Интернет Wi‑Fi роутера снова есть" }.count, 1)
     }
 
     @MainActor
@@ -1245,7 +1245,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета"])
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet")
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "ok")
 
@@ -1259,7 +1259,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета"], "Healthy Router B must not trigger false recovery from Router A")
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета"], "Healthy Router B must not trigger false recovery from Router A")
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet", "Router A state must remain internet")
 
         // If Router B also loses internet within 15 minutes, its alert must NOT be suppressed by Router A's timer
@@ -1272,7 +1272,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета", "У роутера нет интернета"])
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета", "У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "internet")
 
         // Address fallback when hostKey is nil
@@ -1315,7 +1315,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Интернет роутера снова есть"])
+        XCTAssertEqual(posted, ["Интернет Wi‑Fi роутера снова есть"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
     }
 
@@ -1391,7 +1391,7 @@ final class SessionRegressionTests: XCTestCase {
             pathUnknown: false
         )
         XCTAssertEqual(posted, ["Туннель не отвечает"])
-        XCTAssertFalse(posted.contains("У роутера нет интернета"))
+        XCTAssertFalse(posted.contains("У Wi‑Fi роутера нет интернета"))
 
         // 2. VPN recovers
         LocalAlerts.shared.consider(
@@ -1404,7 +1404,7 @@ final class SessionRegressionTests: XCTestCase {
             pathUnknown: false
         )
         XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
-        XCTAssertFalse(posted.contains("Интернет роутера снова есть"))
+        XCTAssertFalse(posted.contains("Интернет Wi‑Fi роутера снова есть"))
 
         // 3. Internet goes down independently
         LocalAlerts.shared.consider(
@@ -1416,7 +1416,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted.last, "У роутера нет интернета")
+        XCTAssertEqual(posted.last, "У Wi‑Fi роутера нет интернета")
 
         // 4. Internet recovers
         LocalAlerts.shared.consider(
@@ -1428,7 +1428,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted.last, "Интернет роутера снова есть")
+        XCTAssertEqual(posted.last, "Интернет Wi‑Fi роутера снова есть")
     }
 
     @MainActor
@@ -2012,11 +2012,11 @@ final class SessionRegressionTests: XCTestCase {
         let noRouteMsg = service.friendly("No route to host")
 
         #if os(macOS)
-        XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
-        XCTAssertEqual(noRouteMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
+        XCTAssertEqual(timeoutMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети.")
+        XCTAssertEqual(noRouteMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети.")
         #else
         if service.localNetworkAccessGranted {
-            XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и iPhone подключён к его сети.")
+            XCTAssertEqual(timeoutMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и iPhone подключён к его сети.")
         }
         #endif
 
@@ -2053,7 +2053,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.recordPresentedHostKey(newKey, for: host)
         service.trustPresentedHostKey(for: host)
-        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ Wi‑Fi роутера. Связка ключей недоступна.")
         XCTAssertEqual(service.pinnedHostKey(for: host), oldKey)
     }
 
@@ -2093,7 +2093,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.recordPresentedHostKey(newKey, for: host)
         service.trustPresentedHostKey(for: host)
-        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ Wi‑Fi роутера. Связка ключей недоступна.")
         XCTAssertEqual(Keychain.pinnedHostKey(for: host), oldKey)
     }
 
@@ -2510,9 +2510,9 @@ final class SessionRegressionTests: XCTestCase {
         let noRouteMsg = service.friendly("No route to host")
 
         #if os(macOS)
-        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и Mac подключён к его сети."
+        let expectedMsg = "Wi‑Fi Роутер \(host) недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети."
         #else
-        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и iPhone подключён к его сети."
+        let expectedMsg = "Wi‑Fi Роутер \(host) недоступен. Проверьте, что Wi‑Fi роутер включён и iPhone подключён к его сети."
         #endif
 
         XCTAssertEqual(timeoutMsg, expectedMsg)
@@ -4113,7 +4113,7 @@ final class SessionRegressionTests: XCTestCase {
 
         await service.sampleStats()
         await service.pollHealth()
-        XCTAssertEqual(service.linkNote?.contains("не достучался до роутера"), true)
+        XCTAssertEqual(service.linkNote?.contains("не достучался до Wi‑Fi роутера"), true)
     }
 
     func testExitCountryUsesEphemeralURLSessionConfiguration() {
@@ -4156,7 +4156,7 @@ final class SessionRegressionTests: XCTestCase {
     func testSampleStatsDoesNotOverwriteFailedConnectionState() async {
         let service = RouterService()
         service.host = "192.0.2.79"
-        service.connection = .failed("Роутер не отвечает")
+        service.connection = .failed("Wi‑Fi Роутер не отвечает")
 
         service.commandRunner = { _, cmd, _ in
             if cmd.contains("stats") {
@@ -4166,7 +4166,7 @@ final class SessionRegressionTests: XCTestCase {
         }
 
         await service.sampleStats()
-        XCTAssertEqual(service.connection, .failed("Роутер не отвечает"))
+        XCTAssertEqual(service.connection, .failed("Wi‑Fi Роутер не отвечает"))
         XCTAssertFalse(service.isStatsDelayed())
     }
 
@@ -5777,6 +5777,171 @@ final class SessionRegressionTests: XCTestCase {
             XCTAssertNil(service.password, "Attempt \(attempt) must clear typed password")
             XCTAssertFalse(service.connection == .connected, "Attempt \(attempt) must never admit workspace")
         }
+    }
+
+    func testRouterRootPhaseColdLaunchAndManualSheetIsolation() {
+        // 1. Cold launch with saved session enters autoConnecting until initial status finishes.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .disconnected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: false,
+                hostKeyChanged: false
+            ),
+            .autoConnecting
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: true,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .autoConnecting
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .workspace
+        )
+
+        // 2. First login inside sheet keeps routerSelection while connecting and during checkmark hold,
+        //    then transitions cleanly to workspace once sheet dismissal begins (isConnectingInSheet == false).
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connecting,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: false,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .workspace
+        )
+
+        // 3. Switching to a previously authorized saved router in sheet (canAutoConnect == true)
+        //    must NEVER trigger .autoConnecting underneath the sheet.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connecting,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: true,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+
+        // 4. Wrong password for a previously authorized router inside the sheet keeps .routerSelection
+        //    (never switches backdrop to .autoConnectFailed).
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .failed("Неверный пароль"),
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+
+        // 5. Opening the retry sheet from AutoConnectFailedView preserves the .autoConnectFailed backdrop
+        //    instead of snapping to .routerSelection or .autoConnecting.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .failed("Неверный пароль"),
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .autoConnectFailed,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .autoConnectFailed
+        )
+    }
+
+    func testRouterConnectFlowConnectedStepStaysLocked() {
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .connected), .connected)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .connected, hostStatus: .verified))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.connectedCheckmarkHoldDuration, .milliseconds(500))
     }
 }
 

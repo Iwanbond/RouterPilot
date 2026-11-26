@@ -84,7 +84,7 @@ final class ModelRegressionTests: XCTestCase {
             "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств"
         )
         let direct = RouterStatus.parse("state=wan\n")
-        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен Wi‑Fi роутер")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .applying), "применяю режим")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedTunnelIdle), "режим записан, туннель не активен")
         let dead = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=400\nawg0_probe=0\n")

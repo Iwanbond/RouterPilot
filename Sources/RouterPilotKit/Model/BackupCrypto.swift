@@ -11,13 +11,13 @@ public enum BackupCryptoError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .emptyPassword:
-            return "Пароль не может быть пустым"
+            return L("Пароль не может быть пустым")
         case .invalidMagic:
-            return "Неверный формат резервной копии: сигнатура RPBK01 не найдена"
+            return L("Неверный формат резервной копии: сигнатура RPBK01 не найдена")
         case .corruptedData:
-            return "Поврежденные данные резервной копии"
+            return L("Поврежденные данные резервной копии")
         case .invalidPasswordOrData:
-            return "Неверный пароль или поврежденная резервная копия"
+            return L("Неверный пароль или поврежденная резервная копия")
         }
     }
 }

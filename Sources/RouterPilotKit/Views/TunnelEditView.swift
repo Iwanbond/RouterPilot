@@ -108,20 +108,22 @@ public struct TunnelEditView: View {
                 }
                 .pagePadding()
             }
-            .navigationTitle("Настройки туннеля \(tunnel)")
+            .navigationTitle(L("Настройки туннеля \(tunnel)"))
             #if os(iOS)
             .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
+                    Button(L("Отмена")) {
                         dismiss()
                     }
+                    .tint(.red)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Применить") {
+                    Button(L("Применить")) {
                         Task { await apply() }
                     }
+                    .primaryActionButtonStyle()
                     .disabled(isSaving)
                 }
             }
@@ -159,16 +161,16 @@ public struct TunnelEditView: View {
     // MARK: - Sections
 
     private var connectionSection: some View {
-        Card(title: "Параметры соединения") {
+        Card(title: L("Параметры соединения")) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Адрес в туннеле")
+                    FieldLabel(L("Адрес в туннеле"))
                     TextField("10.0.0.2/32", text: $addressValue)
                         .inputField(.address)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Сервер туннеля (Endpoint)")
+                    FieldLabel(L("Сервер туннеля (Endpoint)"))
                     TextField("198.51.100.1:51820", text: $endpointValue)
                         .inputField(.address)
                 }
@@ -177,16 +179,16 @@ public struct TunnelEditView: View {
     }
 
     private var keysSection: some View {
-        Card(title: "Ключи туннеля") {
+        Card(title: L("Ключи туннеля")) {
             VStack(alignment: .leading, spacing: 12) {
                 // First: Публичный ключ роутера
                 publicKeyBlock
 
                 // Second: Приватный ключ роутера
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Приватный ключ роутера")
+                    FieldLabel(L("Приватный ключ Wi‑Fi роутера"))
                     SecretField(
-                        prompt: "Ключ формата Base64",
+                        prompt: L("Ключ формата Base64"),
                         text: $privateKeyValue,
                         kind: .password,
                         revealed: $privateKeyRevealed,
@@ -196,8 +198,8 @@ public struct TunnelEditView: View {
 
                 // Third: Публичный ключ сервера
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Публичный ключ сервера")
-                    TextField("например: hSDwCYkw...", text: $peerPublicKeyValue)
+                    FieldLabel(L("Публичный ключ сервера"))
+                    TextField(L("например: hSDwCYkw..."), text: $peerPublicKeyValue)
                         .inputField(.address)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -207,9 +209,9 @@ public struct TunnelEditView: View {
 
                 // Fourth: Симметричный ключ (PSK)
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel("Симметричный ключ (PSK)")
+                    FieldLabel(L("Симметричный ключ (PSK)"))
                     SecretField(
-                        prompt: "Симметричный ключ пира (опционально)",
+                        prompt: L("Симметричный ключ пира (опционально)"),
                         text: $presharedKeyValue,
                         kind: .password,
                         revealed: $presharedKeyRevealed,
@@ -222,7 +224,7 @@ public struct TunnelEditView: View {
 
     private var publicKeyBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FieldLabel("Публичный ключ роутера")
+            FieldLabel(L("Публичный ключ Wi‑Fi роутера"))
 
             HStack {
                 if let key = derivedPublicKey, !key.isEmpty {
@@ -239,14 +241,14 @@ public struct TunnelEditView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: copiedKey ? "checkmark" : "doc.on.doc")
-                            Text(copiedKey ? "Скопировано" : "Скопировать")
+                            Text(copiedKey ? L("Скопировано") : L("Скопировать"))
                                 .font(.caption)
                         }
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("Скопировать публичный ключ")
+                    .accessibilityLabel(L("Скопировать публичный ключ"))
                 } else {
-                    Text("Будет вычислен автоматически из приватного ключа")
+                    Text(L("Будет вычислен автоматически из приватного ключа"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -265,23 +267,23 @@ public struct TunnelEditView: View {
     }
 
     private var obfuscationSection: some View {
-        Card(title: "Обфускация AmneziaWG") {
+        Card(title: L("Обфускация AmneziaWG")) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Jc (мусорные пакеты)")
+                        FieldLabel(L("Jc (мусорные пакеты)"))
                         TextField("4", text: $jcValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Jmin (мин. байт)")
+                        FieldLabel(L("Jmin (мин. байт)"))
                         TextField("40", text: $jminValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Jmax (макс. байт)")
+                        FieldLabel(L("Jmax (макс. байт)"))
                         TextField("70", text: $jmaxValue)
                             .inputField(.address)
                     }
@@ -289,13 +291,13 @@ public struct TunnelEditView: View {
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("S1 (куки инициатора)")
+                        FieldLabel(L("S1 (куки инициатора)"))
                         TextField("15", text: $s1Value)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("S2 (куки ответчика)")
+                        FieldLabel(L("S2 (куки ответчика)"))
                         TextField("20", text: $s2Value)
                             .inputField(.address)
                     }
@@ -355,22 +357,22 @@ public struct TunnelEditView: View {
         let trimmedPeer = peerPublicKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmedAddr.isEmpty {
-            return "Укажите адрес в туннеле"
+            return L("Укажите адрес в туннеле")
         }
         if trimmedEp.isEmpty || !AWGConfig.validEndpoint(trimmedEp) {
-            return "Укажите корректный сервер туннеля (хост:порт)"
+            return L("Укажите корректный сервер туннеля (хост:порт)")
         }
         if trimmedPriv.isEmpty {
-            return "Укажите приватный ключ"
+            return L("Укажите приватный ключ")
         }
         if derivedPublicKey == nil {
-            return "Некорректный приватный ключ (ожидается 32 байта Base64)"
+            return L("Некорректный приватный ключ (ожидается 32 байта Base64)")
         }
         if trimmedPeer.isEmpty {
-            return "Укажите публичный ключ сервера"
+            return L("Укажите публичный ключ сервера")
         }
         if !AWGConfig.isValidBase64Key32(trimmedPeer) {
-            return "Некорректный публичный ключ сервера (ожидается 32 байта Base64)"
+            return L("Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
         }
         return nil
     }
@@ -423,7 +425,7 @@ public struct TunnelEditView: View {
         }
 
         isSaving = true
-        guard await service.askToApply(description: "Туннель \(tunnel) получит новую конфигурацию и перезапустится.") else {
+        guard await service.askToApply(description: L("Туннель \(tunnel) получит новую конфигурацию и перезапустится.")) else {
             isSaving = false
             return
         }
@@ -432,7 +434,7 @@ public struct TunnelEditView: View {
             dismiss()
         } else {
             isSaving = false
-            errorMessage = service.lastError ?? "Не удалось применить конфигурацию туннеля"
+            errorMessage = service.lastError ?? L("Не удалось применить конфигурацию туннеля")
         }
     }
 }

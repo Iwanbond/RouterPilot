@@ -9,6 +9,18 @@ public enum ErrorCategory: String, Codable, Sendable, CaseIterable {
     case ssh = "SSH / Подключение"
     case dns = "DNS / AdBlock"
     case general = "Общие"
+
+    public var localizedTitle: String {
+        switch self {
+        case .wifi: return "Wi-Fi"
+        case .interfaces: return L("Интерфейсы")
+        case .mode: return L("Режим маршрутизации")
+        case .system: return L("Система")
+        case .ssh: return L("SSH / Подключение")
+        case .dns: return L("DNS / AdBlock")
+        case .general: return L("Общие")
+        }
+    }
 }
 
 /// Outcome of a user action or router operation.
@@ -21,11 +33,11 @@ public enum ErrorOutcome: String, Codable, Sendable, CaseIterable {
 
     public var localizedDescription: String {
         switch self {
-        case .confirmedFailure: return "Подтверждённый сбой"
-        case .timeout: return "Таймаут"
-        case .partial: return "Частичный результат"
-        case .unknownOutcome: return "Неизвестный результат"
-        case .userCancelled: return "Отменено пользователем"
+        case .confirmedFailure: return L("Подтверждённый сбой")
+        case .timeout: return L("Таймаут")
+        case .partial: return L("Частичный результат")
+        case .unknownOutcome: return L("Неизвестный результат")
+        case .userCancelled: return L("Отменено пользователем")
         }
     }
 }

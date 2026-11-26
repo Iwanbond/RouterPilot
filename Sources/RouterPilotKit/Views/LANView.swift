@@ -44,22 +44,28 @@ private struct DHCPCard: View {
     @State private var limit = 150
     @State private var lease = "12h"
 
-    private static let leases: [(id: String, title: String)] = [
-        ("1h", "1 час"), ("6h", "6 часов"), ("12h", "12 часов"), ("24h", "сутки"), ("7d", "неделя"),
-    ]
+    private static var leases: [(id: String, title: String)] {
+        [
+            ("1h", L("1 час")),
+            ("6h", L("6 часов")),
+            ("12h", L("12 часов")),
+            ("24h", L("сутки")),
+            ("7d", L("неделя")),
+        ]
+    }
 
     var body: some View {
         let prefix = lanPrefix(settings)
-        Card(title: "Раздача адресов (DHCP)") {
-            InfoRow("Адрес роутера", settings.lanIP)
+        Card(title: L("Раздача адресов (DHCP)")) {
+            InfoRow(L("Адрес Wi‑Fi роутера"), settings.lanIP)
             Stepper(value: $start, in: 2...253) {
-                row("Первый адрес", "\(prefix).\(start)")
+                row(L("Первый адрес"), "\(prefix).\(start)")
             }
             Stepper(value: $limit, in: 1...max(1, 254 - start + 1)) {
-                row("Сколько адресов", "\(limit), до \(prefix).\(start + limit - 1)")
+                row(L("Сколько адресов"), L("\(limit), до \(prefix).\(start + limit - 1)"))
             }
             HStack {
-                Text("Срок аренды").foregroundStyle(.secondary)
+                Text(L("Срок аренды")).foregroundStyle(.secondary)
                 Spacer()
                 Picker("", selection: $lease) {
                     ForEach(leaseChoices, id: \.id) { l in Text(l.title).tag(l.id) }
@@ -68,18 +74,20 @@ private struct DHCPCard: View {
                 .frame(maxWidth: 160)
             }
             .font(.callout)
-            Text("Устройства получают адреса из этого диапазона. Закреплённые адреса лучше держать вне его, например ниже первого адреса. Изменения подхватываются при следующем продлении аренды.")
+            Text(L("Устройства получают адреса из этого диапазона. Закреплённые адреса лучше держать вне его, например ниже первого адреса. Изменения подхватываются при следующем продлении аренды."))
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("Отменить") { seed() }.disabled(!dirty)
-                Button("Применить") {
+                Button(L("Отменить")) { seed() }
+                    .cancelActionButtonStyle()
+                    .disabled(!dirty)
+                Button(L("Применить")) {
                     let s = start, l = limit, t = lease
-                    service.requestApply(description: "Раздача адресов: с .\(s), \(l) шт., аренда \(t). \(service.applyRollbackNote)") {
+                    service.requestApply(description: L("Раздача адресов: с .\(s), \(l) шт., аренда \(t). \(service.applyRollbackNote)")) {
                         await service.setDHCP(start: s, limit: l, lease: t)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionButtonStyle()
                 .disabled(!dirty || start + limit - 1 > 254 || service.isBusy)
             }
         }
@@ -134,21 +142,21 @@ private struct UPnPCard: View {
                 Toggle(isOn: Binding(
                     get: { settings.upnpEnabled },
                     set: { on in
-                        service.requestApply(description: (on ? "UPnP будет включён. " : "UPnP будет выключен. ") + service.applyRollbackNote) {
+                        service.requestApply(description: (on ? L("UPnP будет включён. ") : L("UPnP будет выключен. ")) + service.applyRollbackNote) {
                             await service.setUPnP(on)
                         }
                     }
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Автоматический проброс портов")
-                        Text("Игровые приставки, торренты и видеосвязь сами открывают себе порты. Удобно для PlayStation (тип NAT 2), но любая программа в сети сможет открыть порт наружу.")
+                        Text(L("Автоматический проброс портов"))
+                        Text(L("Игровые приставки, торренты и видеосвязь сами открывают себе порты. Удобно для PlayStation (тип NAT 2), но любая программа в сети сможет открыть порт наружу."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .toggleStyle(.switch)
                 .disabled(service.isBusy)
             } else {
-                Text("На роутере не установлен miniupnpd.").foregroundStyle(.secondary)
+                Text(L("На Wi‑Fi роутере не установлен miniupnpd.")).foregroundStyle(.secondary)
             }
         }
     }
@@ -165,17 +173,17 @@ private struct LeasesCard: View {
     @State private var confirmDelete: StaticLease?
 
     var body: some View {
-        Card(title: "Закреплённые адреса", trailing: "\(service.leases.count)") {
-            Text("Устройство с закреплённым адресом всегда получает один и тот же IP. Это нужно для правил «напрямую» и блокировки: они привязаны к адресу.")
+        Card(title: L("Закреплённые адреса"), trailing: "\(service.leases.count)") {
+            Text(L("Устройство с закреплённым адресом всегда получает один и тот же IP. Это нужно для правил «напрямую» и блокировки: они привязаны к адресу."))
                 .font(.callout).foregroundStyle(.secondary)
             if service.leases.isEmpty {
-                Text("Пока ничего не закреплено.").foregroundStyle(.secondary)
+                Text(L("Пока ничего не закреплено.")).foregroundStyle(.secondary)
             }
             ForEach(service.leases) { l in
                 HStack(spacing: 12) {
                     Image(systemName: "pin.fill").foregroundStyle(.secondary).frame(width: 16)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(l.name.isEmpty ? "Без имени" : l.name)
+                        Text(l.name.isEmpty ? L("Без имени") : l.name)
                         Text(l.mac).font(.caption.monospaced()).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
@@ -188,32 +196,32 @@ private struct LeasesCard: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
-                    .help("Снять закрепление")
+                    .help(L("Снять закрепление"))
                 }
                 .padding(.vertical, 2)
                 Divider()
             }
 
-            Text("Закрепить новое устройство").font(.callout.weight(.medium)).padding(.top, 4)
+            Text(L("Закрепить новое устройство")).font(.callout.weight(.medium)).padding(.top, 4)
             if compact {
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) { FieldLabel("Устройство"); devicePicker }
-                    VStack(alignment: .leading, spacing: 4) { FieldLabel("Имя (латиница)"); nameField }
-                    VStack(alignment: .leading, spacing: 4) { FieldLabel("Адрес"); ipField }
+                    VStack(alignment: .leading, spacing: 4) { FieldLabel(L("Устройство")); devicePicker }
+                    VStack(alignment: .leading, spacing: 4) { FieldLabel(L("Имя (латиница)")); nameField }
+                    VStack(alignment: .leading, spacing: 4) { FieldLabel(L("Адрес")); ipField }
                     HStack { Spacer(); addButton }
                 }
             } else {
                 HStack(alignment: .bottom, spacing: 10) {
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Устройство")
+                        FieldLabel(L("Устройство"))
                         devicePicker.frame(minWidth: 220)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Имя (латиница)")
+                        FieldLabel(L("Имя (латиница)"))
                         nameField.frame(width: 160)
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel("Адрес")
+                        FieldLabel(L("Адрес"))
                         ipField.frame(width: 130)
                     }
                     addButton
@@ -225,27 +233,27 @@ private struct LeasesCard: View {
         }
         .onChange(of: pickMAC) { _, mac in
             guard let d = candidates.first(where: { $0.mac.lowercased() == mac }) else { return }
-            name = d.displayName == "Без имени" ? "" : d.name.replacingOccurrences(of: "[^A-Za-z0-9-]", with: "-", options: .regularExpression)
+            name = d.name.isEmpty ? "" : d.name.replacingOccurrences(of: "[^A-Za-z0-9-]", with: "-", options: .regularExpression)
             ip = d.ip
         }
         .confirmationDialog(
-            confirmDelete.map { "Снять закрепление с «\($0.name)»?" } ?? "",
+            confirmDelete.map { L("Снять закрепление с «\($0.name)»?") } ?? "",
             isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
             titleVisibility: .visible
         ) {
-            Button("Снять", role: .destructive) {
+            Button(L("Снять"), role: .destructive) {
                 if let l = confirmDelete { Task { await service.deleteLease(l) } }
                 confirmDelete = nil
             }
-            Button("Отмена", role: .cancel) { confirmDelete = nil }
+            Button(L("Отмена"), role: .cancel) { confirmDelete = nil }
         } message: {
-            Text("Устройство получит адрес из общего диапазона при следующем подключении. Правила «напрямую» и блокировка для старого адреса могут перестать к нему относиться.")
+            Text(L("Устройство получит адрес из общего диапазона при следующем подключении. Правила «напрямую» и блокировка для старого адреса могут перестать к нему относиться."))
         }
     }
 
     private var devicePicker: some View {
         Picker("", selection: $pickMAC) {
-            Text("Выберите…").tag("")
+            Text(L("Выберите…")).tag("")
             ForEach(candidates) { d in
                 Text("\(d.displayName) — \(d.ip)").tag(d.mac.lowercased())
             }
@@ -262,15 +270,15 @@ private struct LeasesCard: View {
     }
 
     private var addButton: some View {
-        Button("Закрепить") {
+        Button(L("Закрепить")) {
             let n = name, i = ip, m = pickMAC
             Task {
-                guard await service.askToApply(description: "\(n): закрепить адрес \(i).") else { return }
+                guard await service.askToApply(description: L("\(n): закрепить адрес \(i).")) else { return }
                 await service.addLease(name: n, mac: m, ip: i)
                 pickMAC = ""; name = ""; ip = ""
             }
         }
-        .buttonStyle(.borderedProminent)
+        .primaryActionButtonStyle()
         .disabled(problem != nil || service.isBusy)
     }
 
@@ -281,13 +289,13 @@ private struct LeasesCard: View {
     }
 
     private var problem: String? {
-        if pickMAC.isEmpty { return "Выберите устройство." }
-        if name.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) == nil { return "Имя: латинские буквы, цифры и дефис." }
+        if pickMAC.isEmpty { return L("Выберите устройство.") }
+        if name.range(of: "^[A-Za-z0-9-]+$", options: .regularExpression) == nil { return L("Имя: латинские буквы, цифры и дефис.") }
         let prefix = lanPrefix(settings)
         guard ip.hasPrefix(prefix + "."), let last = Int(ip.dropFirst(prefix.count + 1)), (2...254).contains(last) else {
-            return "Адрес должен быть вида \(prefix).2 … \(prefix).254."
+            return L("Адрес должен быть вида \(prefix).2 … \(prefix).254.")
         }
-        if service.leases.contains(where: { $0.ip == ip }) { return "Этот адрес уже закреплён за другим устройством." }
+        if service.leases.contains(where: { $0.ip == ip }) { return L("Этот адрес уже закреплён за другим устройством.") }
         return nil
     }
 }

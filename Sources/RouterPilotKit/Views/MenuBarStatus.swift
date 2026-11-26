@@ -14,7 +14,7 @@ public struct MenuBarStatus: View {
 
     private var applicationsNote: String? {
         guard !Bundle.main.bundleURL.path.hasPrefix("/Applications/") else { return nil }
-        return "Автозапуск доступен, когда приложение лежит в /Applications."
+        return L("Автозапуск доступен, когда приложение лежит в /Applications.")
     }
 
     public var body: some View {
@@ -24,10 +24,10 @@ public struct MenuBarStatus: View {
                 Text(status.cardPathLine(modeApply: service.modeApply))
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Text("в сети \(service.onlineCountText)")
+                Text(L("в сети \(service.onlineCountText)"))
                     .font(.callout)
                 if service.statusFromCache {
-                    Text("из кэша, роутер ещё не подтвердил")
+                    Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -35,18 +35,18 @@ public struct MenuBarStatus: View {
                     Text(note).font(.caption).foregroundStyle(.orange)
                 }
             } else {
-                Text("Нет данных").foregroundStyle(.secondary)
+                Text(L("Нет данных")).foregroundStyle(.secondary)
             }
             if let note = loginNote ?? applicationsNote {
                 Text(note).font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("Открыть окно") {
+                Button(L("Открыть окно")) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 Spacer()
-                Button("Выйти") { NSApp.terminate(nil) }
+                Button(L("Выйти")) { NSApp.terminate(nil) }
             }
         }
         .padding(12)

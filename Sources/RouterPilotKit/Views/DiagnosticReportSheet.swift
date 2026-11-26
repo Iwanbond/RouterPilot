@@ -18,30 +18,30 @@ public struct DiagnosticReportSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     // 1. Environment & router summary
-                    Card(title: "Окружение и роутер") {
+                    Card(title: L("Окружение и Wi‑Fi роутер")) {
                         VStack(spacing: 8) {
-                            LabeledContent("Приложение", value: "\(report.appVersion) (\(report.appBuild))")
-                            LabeledContent("Операционная система", value: report.osVersion)
-                            LabeledContent("Адрес роутера", value: report.routerHost.isEmpty ? "Не указан" : report.routerHost)
-                            LabeledContent("Модель", value: report.routerModel)
-                            LabeledContent("Прошивка", value: report.routerFirmware)
-                            LabeledContent("Статус связи", value: report.connectionState)
+                            LabeledContent(L("Приложение"), value: "\(report.appVersion) (\(report.appBuild))")
+                            LabeledContent(L("Операционная система"), value: report.osVersion)
+                            LabeledContent(L("Адрес Wi‑Fi роутера"), value: report.routerHost.isEmpty ? L("Не указан") : report.routerHost)
+                            LabeledContent(L("Модель"), value: report.routerModel)
+                            LabeledContent(L("Прошивка"), value: report.routerFirmware)
+                            LabeledContent(L("Статус связи"), value: report.connectionState)
                         }
                     }
 
                     // 2. Target error (if triggered from an explicit failure)
                     if let target = report.targetError {
-                        Card(title: "Сбой операции") {
+                        Card(title: L("Сбой операции")) {
                             VStack(alignment: .leading, spacing: 8) {
-                                LabeledContent("Действие", value: target.functionName)
-                                LabeledContent("Категория", value: target.category.rawValue)
-                                LabeledContent("Результат", value: target.outcome.localizedDescription)
-                                LabeledContent("Время", value: target.iso8601Timestamp)
+                                LabeledContent(L("Действие"), value: target.functionName)
+                                LabeledContent(L("Категория"), value: target.category.localizedTitle)
+                                LabeledContent(L("Результат"), value: target.outcome.localizedDescription)
+                                LabeledContent(L("Время"), value: target.iso8601Timestamp)
 
                                 Divider()
 
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Сообщение об ошибке:")
+                                    Text(L("Сообщение об ошибке:"))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Text(target.errorMessage)
@@ -53,7 +53,7 @@ public struct DiagnosticReportSheet: View {
                                 if !target.diagnosticContext.isEmpty {
                                     Divider()
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text("Диагностический контекст:")
+                                        Text(L("Диагностический контекст:"))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         ForEach(target.diagnosticContext.keys.sorted(), id: \.self) { k in
@@ -68,9 +68,9 @@ public struct DiagnosticReportSheet: View {
                     }
 
                     // 3. Error history
-                    Card(title: "Недавние ошибки (\(report.recentErrors.count))") {
+                    Card(title: L("Недавние ошибки (\(report.recentErrors.count))")) {
                         if report.recentErrors.isEmpty {
-                            Text("Ошибок не зафиксировано")
+                            Text(L("Ошибок не зафиксировано"))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -78,7 +78,7 @@ public struct DiagnosticReportSheet: View {
                                 ForEach(report.recentErrors) { err in
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack {
-                                            Text(err.category.rawValue)
+                                            Text(err.category.localizedTitle)
                                                 .font(.caption.weight(.semibold))
                                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                                 .background(.orange.opacity(0.15), in: Capsule())
@@ -105,20 +105,20 @@ public struct DiagnosticReportSheet: View {
                     }
 
                     // 4. Report Text Preview
-                    Card(title: "Полный текст отчёта (все пароли и ключи замаскированы)") {
+                    Card(title: L("Полный текст отчёта (все пароли и ключи замаскированы)")) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Button {
                                     copyReport()
                                 } label: {
-                                    Label(copied ? "Скопировано" : "Копировать текст", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                    Label(copied ? L("Скопировано") : L("Копировать текст"), systemImage: copied ? "checkmark" : "doc.on.doc")
                                 }
                                 .buttonStyle(.bordered)
 
                                 Button {
                                     isExporting = true
                                 } label: {
-                                    Label("Экспортировать в файл", systemImage: "arrow.down.doc")
+                                    Label(L("Экспортировать в файл"), systemImage: "arrow.down.doc")
                                 }
                                 .buttonStyle(.bordered)
 
@@ -126,9 +126,9 @@ public struct DiagnosticReportSheet: View {
 
                                 ShareLink(
                                     item: report.exportableText,
-                                    preview: SharePreview("Диагностический отчёт RouterPilot", image: Image(systemName: "doc.text"))
+                                    preview: SharePreview(L("Диагностический отчёт RouterPilot"), image: Image(systemName: "doc.text"))
                                 ) {
-                                    Label("Поделиться", systemImage: "square.and.arrow.up")
+                                    Label(L("Поделиться"), systemImage: "square.and.arrow.up")
                                 }
                                 .buttonStyle(.borderedProminent)
                             }
@@ -145,22 +145,22 @@ public struct DiagnosticReportSheet: View {
                 }
                 .padding(20)
             }
-            .navigationTitle("Диагностический отчёт")
+            .navigationTitle(L("Диагностический отчёт"))
             #if os(macOS)
             .frame(minWidth: 540, minHeight: 480)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Закрыть") {
+                    Button(L("Закрыть")) {
                         dismiss()
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     ShareLink(
                         item: report.exportableText,
-                        preview: SharePreview("Диагностический отчёт RouterPilot", image: Image(systemName: "doc.text"))
+                        preview: SharePreview(L("Диагностический отчёт RouterPilot"), image: Image(systemName: "doc.text"))
                     ) {
-                        Label("Поделиться", systemImage: "square.and.arrow.up")
+                        Label(L("Поделиться"), systemImage: "square.and.arrow.up")
                     }
                 }
             }

@@ -13,13 +13,23 @@ enum ExitCountry {
         }
 
         var name: String {
-            Self.short[code] ?? Locale(identifier: "ru_RU").localizedString(forRegionCode: code) ?? code
+            let locale = RouterPilotLocalization.effectiveLocale
+            let lang = locale.language.languageCode?.identifier ?? "ru"
+            if lang == "ru" {
+                return Self.shortRU[code] ?? Locale(identifier: "ru_RU").localizedString(forRegionCode: code) ?? code
+            }
+            if let short = Self.shortEN[code] { return short }
+            return locale.localizedString(forRegionCode: code) ?? code
         }
 
         /// The usual short names where the full one does not fit a line.
-        private static let short = [
+        private static let shortRU = [
             "US": "США", "GB": "Великобритания", "AE": "ОАЭ", "CZ": "Чехия",
             "KR": "Южная Корея", "HK": "Гонконг", "MD": "Молдова",
+        ]
+
+        private static let shortEN = [
+            "US": "USA", "GB": "UK", "AE": "UAE", "KR": "South Korea", "HK": "Hong Kong",
         ]
     }
 

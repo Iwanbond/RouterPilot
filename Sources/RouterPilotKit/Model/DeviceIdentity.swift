@@ -52,29 +52,29 @@ enum DeviceKind: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .phone: return "Телефон"
-        case .tablet: return "Планшет"
-        case .laptop: return "Ноутбук"
-        case .desktop: return "Компьютер"
-        case .watch: return "Часы"
-        case .tv: return "Телевизор"
-        case .streamer: return "ТВ-приставка"
-        case .speaker: return "Колонка"
-        case .console: return "Игровая приставка"
-        case .printer: return "Принтер"
-        case .camera: return "Камера"
-        case .light: return "Свет"
-        case .plug: return "Розетка или выключатель"
-        case .sensor: return "Датчик"
-        case .hub: return "Хаб умного дома"
-        case .climate: return "Климат"
-        case .vacuum: return "Робот-пылесос"
-        case .lock: return "Замок"
-        case .router: return "Сетевое устройство"
-        case .storage: return "Хранилище"
-        case .smartHome: return "Умный дом"
-        case .computer: return "Компьютер"
-        case .unknown: return "Устройство"
+        case .phone: return L("Телефон")
+        case .tablet: return L("Планшет")
+        case .laptop: return L("Ноутбук")
+        case .desktop: return L("Компьютер")
+        case .watch: return L("Часы")
+        case .tv: return L("Телевизор")
+        case .streamer: return L("ТВ-приставка")
+        case .speaker: return L("Колонка")
+        case .console: return L("Игровая приставка")
+        case .printer: return L("Принтер")
+        case .camera: return L("Камера")
+        case .light: return L("Свет")
+        case .plug: return L("Розетка или выключатель")
+        case .sensor: return L("Датчик")
+        case .hub: return L("Хаб умного дома")
+        case .climate: return L("Климат")
+        case .vacuum: return L("Робот-пылесос")
+        case .lock: return L("Замок")
+        case .router: return L("Сетевое устройство")
+        case .storage: return L("Хранилище")
+        case .smartHome: return L("Умный дом")
+        case .computer: return L("Компьютер")
+        case .unknown: return L("Устройство")
         }
     }
 
@@ -451,7 +451,10 @@ enum AppleModels {
 
     static func lookup(_ raw: String) -> Model? {
         let code = boards[raw] ?? raw
-        if let n = names[code] { return Model(code: code, name: n, kind: kind(code, name: n), symbol: symbol(code, name: n)) }
+        if let n = names[code] {
+            let localized = localizedGenerationNames[n] ?? n
+            return Model(code: code, name: localized, kind: kind(code, name: n), symbol: symbol(code, name: n))
+        }
         guard let family = family(code) else { return nil }
         var name = family
         #if os(macOS)
@@ -548,4 +551,14 @@ enum AppleModels {
         "AppleTV14,1": "Apple TV 4K (3-го поколения)", "AudioAccessory1,1": "HomePod",
         "AudioAccessory5,1": "HomePod mini", "AudioAccessory6,1": "HomePod (2-го поколения)",
     ]
+
+    private static var localizedGenerationNames: [String: String] {
+        [
+            "iPhone SE (2-го поколения)": L("iPhone SE (2-го поколения)"),
+            "iPhone SE (3-го поколения)": L("iPhone SE (3-го поколения)"),
+            "Apple TV 4K (2-го поколения)": L("Apple TV 4K (2-го поколения)"),
+            "Apple TV 4K (3-го поколения)": L("Apple TV 4K (3-го поколения)"),
+            "HomePod (2-го поколения)": L("HomePod (2-го поколения)"),
+        ]
+    }
 }

@@ -25,15 +25,15 @@ private struct PathCheckCard: View {
     @State private var running = false
 
     var body: some View {
-        Card(title: "Как открывается сайт") {
-            Text("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого роутера.")
+        Card(title: L("Как открывается сайт")) {
+            Text(L("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
-                TextField("например, youtube.com", text: $host)
+                TextField(L("например, youtube.com"), text: $host)
                     .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
-                Button("Проверить") { Task { await run() } }
+                Button(L("Проверить")) { Task { await run() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(cleanHost.isEmpty || running || service.connection != .connected)
                 if running { ProgressView().controlSize(.small) }
@@ -41,7 +41,7 @@ private struct PathCheckCard: View {
             if let r = result {
                 Divider()
                 if !r.resolved {
-                    Label("Имя «\(r.host)» не нашлось в DNS. Проверьте написание.", systemImage: "questionmark.circle")
+                    Label(L("Имя «\(r.host)» не нашлось в DNS. Проверьте написание."), systemImage: "questionmark.circle")
                         .foregroundStyle(.orange)
                 } else {
                     let direct = r.hits.allSatisfy(\.direct)
@@ -51,7 +51,7 @@ private struct PathCheckCard: View {
                             .font(.title2)
                             .foregroundStyle(direct ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? "\(r.host) идёт напрямую через провайдера" : (mixed ? "\(r.host): часть адресов напрямую, часть через туннель" : "\(r.host) идёт через туннель"))
+                            Text(direct ? L("\(r.host) идёт напрямую через провайдера") : (mixed ? L("\(r.host): часть адресов напрямую, часть через туннель") : L("\(r.host) идёт через туннель")))
                                 .fontWeight(.medium)
                             if !direct {
                                 Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
@@ -64,7 +64,7 @@ private struct PathCheckCard: View {
                             Text(h.title).font(.callout).foregroundStyle(.secondary)
                         }
                     }
-                    Text("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта.")
+                    Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -72,9 +72,9 @@ private struct PathCheckCard: View {
     }
 
     #if os(iOS)
-    private let rulesPlace = "Туннели → Маршруты"
+    private var rulesPlace: String { L("Туннели → Маршруты") }
     #else
-    private let rulesPlace = "Сайты и правила"
+    private var rulesPlace: String { L("Сайты и правила") }
     #endif
 
     private var cleanHost: String {
@@ -87,13 +87,13 @@ private struct PathCheckCard: View {
 
     private func tunnelNote(_ active: String) -> String {
         if let tunnel = service.status?.tunnels.first(where: { $0.id == active }) {
-            return "Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id))."
+            return L("Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id)).")
         }
         switch active {
-        case "wan": return "Сейчас туннели молчат: такой трафик идёт напрямую через zapret."
-        case "direct": return "Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую."
-        case "": return "Сейчас путь неизвестен."
-        default: return "Сейчас работает туннель \(active)."
+        case "wan": return L("Сейчас туннели молчат: такой трафик идёт напрямую через zapret.")
+        case "direct": return L("Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую.")
+        case "": return L("Сейчас путь неизвестен.")
+        default: return L("Сейчас работает туннель \(active).")
         }
     }
 
@@ -116,13 +116,13 @@ private struct NetToolsCard: View {
     @State private var running = false
 
     var body: some View {
-        Card(title: "Проверка связи с роутера") {
+        Card(title: L("Проверка связи с Wi‑Fi роутера")) {
             if compact {
                 VStack(alignment: .leading, spacing: 8) {
                     toolPicker
                     if tool != "lookup" {
                         HStack {
-                            Text("Через").foregroundStyle(.secondary)
+                            Text(L("Через")).foregroundStyle(.secondary)
                             Spacer()
                             viaPicker.labelsHidden()
                         }
@@ -139,11 +139,11 @@ private struct NetToolsCard: View {
                 }
             }
             HStack {
-                TextField(tool == "lookup" ? "например, google.com" : "например, 1.1.1.1", text: $host)
+                TextField(tool == "lookup" ? L("например, google.com") : L("например, 1.1.1.1"), text: $host)
                     .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
-                Button("Запустить") { Task { await run() } }
+                Button(L("Запустить")) { Task { await run() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || running || service.connection != .connected)
                 if running, !compact {
@@ -183,37 +183,37 @@ private struct NetToolsCard: View {
     private var toolPicker: some View {
         Picker("", selection: $tool) {
             Text("Ping").tag("ping")
-            Text("Трассировка").tag("trace")
-            Text("DNS-запрос").tag("lookup")
+            Text(L("Трассировка")).tag("trace")
+            Text(L("DNS-запрос")).tag("lookup")
         }
         .pickerStyle(.segmented).labelsHidden()
     }
 
     private var viaPicker: some View {
-        Picker("Через", selection: $via) {
-            Text("Как обычно").tag("")
+        Picker(L("Через"), selection: $via) {
+            Text(L("Как обычно")).tag("")
             let tunnels = service.status?.tunnels ?? []
             if tunnels.isEmpty {
-                Text(service.status?.tunnelsMissingTitle ?? "туннели не найдены").tag("")
+                Text(service.status?.tunnelsMissingTitle ?? L("туннели не найдены")).tag("")
             } else {
                 ForEach(tunnels) { tunnel in
                     Text("\(tunnel.role) (\(tunnel.id))").tag(tunnel.id)
                 }
             }
-            Text("Напрямую").tag("wan")
+            Text(L("Напрямую")).tag("wan")
         }
     }
 
     private var runningNote: some View {
-        Text(tool == "trace" ? "трассировка может идти до 40 с…" : "жду ответа…")
+        Text(tool == "trace" ? L("трассировка может идти до 40 с…") : L("жду ответа…"))
             .font(.caption).foregroundStyle(.secondary)
     }
 
     private var hint: String {
         switch tool {
-        case "ping": return "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима."
-        case "trace": return "Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь."
-        default: return "Какие адреса роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы)."
+        case "ping": return L("Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима.")
+        case "trace": return L("Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь.")
+        default: return L("Какие адреса Wi‑Fi роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы).")
         }
     }
 
@@ -231,15 +231,15 @@ private struct DiagnosticReportCard: View {
     @State private var showReportSheet = false
 
     var body: some View {
-        Card(title: "Диагностический отчёт") {
-            Text("Сформировать подробный отчёт о состоянии роутера, сети и последних ошибках для отправки разработчикам или поддержки. Все пароли и ключи маскируются автоматически.")
+        Card(title: L("Диагностический отчёт")) {
+            Text(L("Сформировать подробный отчёт о состоянии Wi‑Fi роутера, сети и последних ошибках для отправки разработчикам или поддержки. Все пароли и ключи маскируются автоматически."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button {
                     activeReport = service.generateDiagnosticReport()
                     showReportSheet = true
                 } label: {
-                    Label("Создать отчёт", systemImage: "doc.text.magnifyingglass")
+                    Label(L("Создать отчёт"), systemImage: "doc.text.magnifyingglass")
                 }
                 .buttonStyle(.borderedProminent)
             }

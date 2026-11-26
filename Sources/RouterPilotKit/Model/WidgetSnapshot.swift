@@ -77,11 +77,11 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         } else if let legacyPath = try c.decodeIfPresent(String.self, forKey: .vpnPath), !legacyPath.isEmpty {
             self.vpnHeadline = legacyPath
         } else {
-            self.vpnHeadline = "Нет данных"
+            self.vpnHeadline = L("Нет данных")
         }
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.firmware = try c.decodeIfPresent(String.self, forKey: .firmware) ?? ""
-        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? "страна неизвестна"
+        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? L("страна неизвестна")
         self.onlineText = try c.decodeIfPresent(String.self, forKey: .onlineText) ?? "—"
         self.busyWiFi = try c.decodeIfPresent(String.self, forKey: .busyWiFi)
         self.fromCache = try c.decodeIfPresent(Bool.self, forKey: .fromCache) ?? false
@@ -106,10 +106,10 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         WidgetSnapshot(
             updatedAt: .distantPast,
             hostname: "",
-            vpnHeadline: "Нет данных",
+            vpnHeadline: L("Нет данных"),
             model: "",
             firmware: "",
-            country: "страна неизвестна",
+            country: L("страна неизвестна"),
             onlineText: "—",
             busyWiFi: nil,
             fromCache: false,
@@ -121,14 +121,14 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         WidgetSnapshot(
             updatedAt: Date(),
             hostname: "home-router",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: L("туннель работает"),
             model: "Router AX6000",
             firmware: "OpenWrt 24.10",
-            country: "Нидерланды",
+            country: L("Нидерланды"),
             onlineText: "12",
-            busyWiFi: "Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с",
+            busyWiFi: L("Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с"),
             fromCache: false,
-            todayTraffic: "3.4 ГБ"
+            todayTraffic: L("3.4 ГБ")
         )
     }
 

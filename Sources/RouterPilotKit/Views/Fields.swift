@@ -170,7 +170,7 @@ struct SecretField: View {
             Image(systemName: revealed ? "eye.slash" : "eye")
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(revealed ? "Скрыть пароль" : "Показать пароль")
+        .accessibilityLabel(revealed ? L("Скрыть пароль") : L("Показать пароль"))
         .accessibilityIdentifier(id.map { $0 + ".reveal" } ?? "")
     }
 }

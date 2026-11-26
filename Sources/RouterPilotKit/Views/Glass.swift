@@ -14,9 +14,9 @@ public enum GlassLevel: Int, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .clear: return "Прозрачный"
-        case .light: return "Лёгкое стекло"
-        case .solid: return "Непрозрачный"
+        case .clear: return L("Прозрачный")
+        case .light: return L("Лёгкое стекло")
+        case .solid: return L("Непрозрачный")
         }
     }
 

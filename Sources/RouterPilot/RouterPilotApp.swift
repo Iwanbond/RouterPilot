@@ -25,8 +25,8 @@ struct RouterPilotApp: App {
         .defaultSize(width: 1100, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
-            CommandMenu("Вид") {
-                Picker("Прозрачность", selection: $glassRaw) {
+            CommandMenu(L("Вид")) {
+                Picker(L("Прозрачность"), selection: $glassRaw) {
                     ForEach(GlassLevel.allCases) { l in
                         Text(l.title).tag(l.rawValue)
                     }
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let path = Bundle.main.bundleURL.path
         guard path.hasPrefix("/Applications/") else {
-            LoginItem.note = "Автозапуск доступен, когда приложение лежит в /Applications."
+            LoginItem.note = L("Автозапуск доступен, когда приложение лежит в /Applications.")
             return
         }
         do {
@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try SMAppService.mainApp.register()
             }
         } catch {
-            LoginItem.note = "Автозапуск не включился. Положите приложение в /Applications."
+            LoginItem.note = L("Автозапуск не включился. Положите приложение в /Applications.")
         }
     }
 

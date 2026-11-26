@@ -25,21 +25,21 @@ struct DeviceTrafficView: View {
     @ViewBuilder
     private var rateHeader: some View {
         if !device.online {
-            Text("Устройство не в сети — подсчёт трафика остановлен")
+            Text(L("Устройство не в сети — подсчёт трафика остановлен"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else if let rate {
             if rate.isUnsupported {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text("Приём: —").foregroundStyle(.secondary)
+                        Text(L("Приём: —")).foregroundStyle(.secondary)
                         Text("·").foregroundStyle(.tertiary)
-                        Text("Отдача: —").foregroundStyle(.secondary)
+                        Text(L("Отдача: —")).foregroundStyle(.secondary)
                     }
                     .font(.subheadline)
                     Text(device.isWired
-                         ? "Для проводных устройств аппаратный подсчёт трафика не поддерживается"
-                         : "Роутер пока не передал счётчики трафика")
+                         ? L("Для проводных устройств аппаратный подсчёт трафика не поддерживается")
+                         : L("Wi‑Fi Роутер пока не передал счётчики трафика"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -54,7 +54,7 @@ struct DeviceTrafficView: View {
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .contentTransition(.numericText())
                                 .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
-                            Text("приём")
+                            Text(L("приём"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -66,24 +66,24 @@ struct DeviceTrafficView: View {
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
                                 .contentTransition(.numericText())
                                 .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
-                            Text("отдача")
+                            Text(L("отдача"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
                     if rate.isZeroTraffic {
-                        Text("Трафик сейчас не передаётся (0 Б/с)")
+                        Text(L("Трафик сейчас не передаётся (0 Б/с)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if rate.isStale {
-                        Text("Данные обновляются…")
+                        Text(L("Данные обновляются…"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
         } else {
-            Text("Ожидание данных трафика…")
+            Text(L("Ожидание данных трафика…"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -96,16 +96,16 @@ struct DeviceTrafficView: View {
                 let isolated = segmentCounts[pt.segment] == 1
                 if let rx = pt.rxRate {
                     LineMark(
-                        x: .value("Время", pt.timestamp),
-                        y: .value("Приём", rx),
-                        series: .value("Направление", "rx-\(pt.segment)")
+                        x: .value(L("Время"), pt.timestamp),
+                        y: .value(L("Приём"), rx),
+                        series: .value(L("Направление"), "rx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.green)
                     .interpolationMethod(.monotone)
                     if isolated {
                         PointMark(
-                            x: .value("Время", pt.timestamp),
-                            y: .value("Приём", rx)
+                            x: .value(L("Время"), pt.timestamp),
+                            y: .value(L("Приём"), rx)
                         )
                         .symbolSize(18)
                         .foregroundStyle(Color.green)
@@ -113,16 +113,16 @@ struct DeviceTrafficView: View {
                 }
                 if let tx = pt.txRate {
                     LineMark(
-                        x: .value("Время", pt.timestamp),
-                        y: .value("Отдача", tx),
-                        series: .value("Направление", "tx-\(pt.segment)")
+                        x: .value(L("Время"), pt.timestamp),
+                        y: .value(L("Отдача"), tx),
+                        series: .value(L("Направление"), "tx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.blue)
                     .interpolationMethod(.monotone)
                     if isolated {
                         PointMark(
-                            x: .value("Время", pt.timestamp),
-                            y: .value("Отдача", tx)
+                            x: .value(L("Время"), pt.timestamp),
+                            y: .value(L("Отдача"), tx)
                         )
                         .symbolSize(18)
                         .foregroundStyle(Color.blue)

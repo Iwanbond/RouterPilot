@@ -92,7 +92,7 @@ struct PagePlaceholder: View {
 
     var body: some View {
         ContentUnavailableView(
-            service.connection == .connected ? "Загружаю…" : "Нет данных",
+            service.connection == .connected ? L("Загружаю…") : L("Нет данных"),
             systemImage: icon,
             description: Text(service.connection == .connected ? "" : PagePlaceholder.connectHint)
         )
@@ -100,9 +100,9 @@ struct PagePlaceholder: View {
     }
 
     #if os(iOS)
-    static let connectHint = "Подключитесь к роутеру: кнопка состояния вверху справа."
+    static var connectHint: String { L("Подключитесь к Wi‑Fi роутеру: кнопка состояния вверху справа.") }
     #else
-    static let connectHint = "Подключитесь к роутеру в разделе «Подключение»."
+    static var connectHint: String { L("Подключитесь к Wi‑Fi роутеру в разделе «Подключение».") }
     #endif
 }
 

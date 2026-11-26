@@ -116,7 +116,7 @@ struct SSHClient {
 
     func run(_ command: String, stdin: Data? = nil, connectTimeout: Int = 6, retry: Bool = true, timeout: Int = 90, lane: String = "main") async throws -> SSHResult {
         guard Self.isCommandAllowed(command, lane: lane) else {
-            throw SSHError.failed("Команда недоступна на канале \(lane)")
+            throw SSHError.failed(L("Команда недоступна на канале \(lane)"))
         }
         try Task.checkCancellation()
         try await validateSession?()
@@ -189,7 +189,7 @@ struct SSHClient {
 
     func helper(_ args: [String], stdin: Data? = nil, timeout: Int = 90, lane: String = "main", retry: Bool = true) async throws -> String {
         guard let subcommand = args.first, Self.isHelperSubcommandAllowed(subcommand, lane: lane) else {
-            throw SSHError.failed("Команда \(args.first ?? "") недоступна на канале \(lane)")
+            throw SSHError.failed(L("Команда \(args.first ?? "") недоступна на канале \(lane)"))
         }
         // Mutating helpers (including 2-arg `iface-state` rewrites) must not run twice.
         let isMutating = Self.mutatingHelperSubcommands.contains(subcommand) || (subcommand == "iface-state" && args.count > 1)
@@ -198,9 +198,9 @@ struct SSHClient {
         guard r.ok else {
             let msg = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
             if let kind = r.transportKind, !r.authFailed, !r.hostKeyChanged {
-                throw SSHError.transport(kind, msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
+                throw SSHError.transport(kind, msg.isEmpty ? L("Команда завершилась с кодом \(r.code)") : msg)
             }
-            throw SSHError.failed(msg.isEmpty ? "Команда завершилась с кодом \(r.code)" : msg)
+            throw SSHError.failed(msg.isEmpty ? L("Команда завершилась с кодом \(r.code)") : msg)
         }
         return r.out
     }

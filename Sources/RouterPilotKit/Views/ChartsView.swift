@@ -494,7 +494,7 @@ private struct SpeedFilterCardContent: View {
         let known = ChartTimeAxisConfig.window(allKnown)
         let lastKnown = service.isStatsDelayed() ? nil : allKnown.last
         let ready = revision.missing == nil && allKnown.count >= 2
-        SpeedCardShell(title: "Скорость") {
+        SpeedCardShell(title: L("Скорость")) {
             ZStack(alignment: .topLeading) {
                 if ready {
                     chartBody(known: known, lastKnown: lastKnown)
@@ -504,7 +504,7 @@ private struct SpeedFilterCardContent: View {
                         speedSkeleton
                             .overlay {
                                 if let missing = revision.missing {
-                                    Text("нет счётчика интерфейса \(missing)")
+                                    Text(L("нет счётчика интерфейса \(missing)"))
                                         .foregroundStyle(.secondary)
                                         .frame(maxWidth: .infinity)
                                 }
@@ -513,7 +513,7 @@ private struct SpeedFilterCardContent: View {
                     }
                     .transition(.opacity)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Собираю первые замеры…")
+                    .accessibilityLabel(L("Собираю первые замеры…"))
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: ready)
@@ -531,10 +531,10 @@ private struct SpeedFilterCardContent: View {
             case .direct:
                 downloadRow(filter.receptionTitle(for: mode), known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true, foldTunnelIntoDirect: fold)
             case .upload:
-                uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
+                uploadRow(L("Отдача"), known: known, segmentCounts: segmentCounts)
             case .all:
-                downloadRow("Приём", known: known, segmentCounts: segmentCounts, showTunnel: mode.showsTunnelSeries, showDirect: mode.showsDirectSeries, foldTunnelIntoDirect: fold)
-                uploadRow("Отдача", known: known, segmentCounts: segmentCounts)
+                downloadRow(L("Приём"), known: known, segmentCounts: segmentCounts, showTunnel: mode.showsTunnelSeries, showDirect: mode.showsDirectSeries, foldTunnelIntoDirect: fold)
+                uploadRow(L("Отдача"), known: known, segmentCounts: segmentCounts)
             }
             legendBlock(lastKnown: lastKnown)
         }
@@ -545,14 +545,14 @@ private struct SpeedFilterCardContent: View {
         VStack(alignment: .leading, spacing: 8) {
             switch filter {
             case .vpn:
-                skeletonPlot("Приём", phase: 0.4)
+                skeletonPlot(L("Приём"), phase: 0.4)
             case .direct:
                 skeletonPlot(filter.receptionTitle(for: revision.seriesMode), phase: 1.1)
             case .upload:
-                skeletonPlot("Отдача", phase: 2.0)
+                skeletonPlot(L("Отдача"), phase: 2.0)
             case .all:
-                skeletonPlot("Приём", phase: 0.4)
-                skeletonPlot("Отдача", phase: 2.2)
+                skeletonPlot(L("Приём"), phase: 0.4)
+                skeletonPlot(L("Отдача"), phase: 2.2)
             }
         }
     }
@@ -570,12 +570,12 @@ private struct SpeedFilterCardContent: View {
             if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
             return point.vpnDown
         }
-        let vpn = legend("Туннель", .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—")
+        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—")
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
         let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
         let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
-        let upload = legend("Отдача", .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—")
-        let note = Text("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка).")
+        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—")
+        let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)."))
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -631,14 +631,14 @@ private struct SpeedFilterCardContent: View {
                     if showTunnel {
                         let y = p.vpnDown < 0.0005 ? 0 : p.vpnDown
                         LineMark(
-                            x: .value("Время", p.time),
-                            y: .value("Мбит/с", y),
-                            series: .value("Путь", "vpn-\(p.segment)")
+                            x: .value(L("Время"), p.time),
+                            y: .value(L("Мбит/с"), y),
+                            series: .value(L("Путь"), "vpn-\(p.segment)")
                         )
                         .foregroundStyle(Color.green)
                         .interpolationMethod(.linear)
                         if isolated {
-                            PointMark(x: .value("Время", p.time), y: .value("Мбит/с", y))
+                            PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                                 .symbolSize(24)
                                 .foregroundStyle(Color.green)
                         }
@@ -647,18 +647,18 @@ private struct SpeedFilterCardContent: View {
                         let direct = p.displayedDirectDown(for: foldTunnelIntoDirect ? .noTunnel : .split)
                         let y = direct < 0.0005 ? 0 : direct
                         LineMark(
-                            x: .value("Время", p.time),
-                            y: .value("Мбит/с", y),
-                            series: .value("Путь", "direct-\(p.segment)")
+                            x: .value(L("Время"), p.time),
+                            y: .value(L("Мбит/с"), y),
+                            series: .value(L("Путь"), "direct-\(p.segment)")
                         )
                         .foregroundStyle(Color.orange)
                         .interpolationMethod(.linear)
-                        .accessibilityLabel(foldTunnelIntoDirect ? "Приём" : "Напрямую")
+                        .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
                         if isolated {
-                            PointMark(x: .value("Время", p.time), y: .value("Мбит/с", y))
+                            PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                                 .symbolSize(24)
                                 .foregroundStyle(Color.orange)
-                                .accessibilityLabel(foldTunnelIntoDirect ? "Приём" : "Напрямую")
+                                .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
                         }
                     }
                 }
@@ -685,14 +685,14 @@ private struct SpeedFilterCardContent: View {
                     let rate = p.displayedUpload(for: mode)
                     let y = rate < 0.0005 ? 0 : rate
                     LineMark(
-                        x: .value("Время", p.time),
-                        y: .value("Мбит/с", y),
-                        series: .value("Путь", "upload-\(p.segment)")
+                        x: .value(L("Время"), p.time),
+                        y: .value(L("Мбит/с"), y),
+                        series: .value(L("Путь"), "upload-\(p.segment)")
                     )
                     .foregroundStyle(Color.blue)
                     .interpolationMethod(.linear)
                     if segmentCounts[p.segment] == 1 {
-                        PointMark(x: .value("Время", p.time), y: .value("Мбит/с", y))
+                        PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                             .symbolSize(24)
                             .foregroundStyle(Color.blue)
                     }
@@ -860,7 +860,7 @@ private struct ChartDelayBadge: View {
                 let delayed = service.isStatsDelayed(at: context.date)
                 Group {
                     if delayed {
-                        Label("Задержка данных", systemImage: "clock.badge.exclamationmark")
+                        Label(L("Задержка данных"), systemImage: "clock.badge.exclamationmark")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 7)
@@ -895,7 +895,7 @@ struct LoadChart: View {
     var body: some View {
         let last = service.rates.last
         let ready = service.rates.count >= 2
-        Card(title: "Нагрузка") {
+        Card(title: L("Нагрузка")) {
             LoadChartLegend()
             ZStack {
                 if ready {
@@ -904,16 +904,16 @@ struct LoadChart: View {
                 } else {
                     ChartSkeleton(height: 140, phase: 0.8)
                         .transition(.opacity)
-                        .accessibilityLabel("Собираю первые замеры…")
+                        .accessibilityLabel(L("Собираю первые замеры…"))
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 140)
             .animation(.easeInOut(duration: 0.25), value: ready)
-            let load = stat("Load avg", last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready)
-            let temp = stat("Температура", last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready)
-            let conns = stat("Соединений", last.map { "\($0.conns)" } ?? "—", placeholder: !ready)
-            let clients = stat("В сети", service.onlineCountText, placeholder: !ready)
+            let load = stat(L("Load avg"), last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready)
+            let temp = stat(L("Температура"), last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready)
+            let conns = stat(L("Соединений"), last.map { "\($0.conns)" } ?? "—", placeholder: !ready)
+            let clients = stat(L("В сети"), service.onlineCountText, placeholder: !ready)
             HStack(alignment: .bottom, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { load; temp; conns; clients; Spacer(minLength: 0) }
@@ -937,23 +937,23 @@ struct LoadChart: View {
                         let p = entry.point
                         let seg = entry.gapSegment
                         let isolated = segmentCounts[seg] == 1
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent), series: .value("Что", "Процессор \(seg)"))
-                            .foregroundStyle(by: .value("Что", "Процессор"))
+                        LineMark(x: .value(L("Время"), p.time), y: .value("%", p.cpuPercent), series: .value(L("Что"), L("Процессор \(seg)")))
+                            .foregroundStyle(by: .value(L("Что"), L("Процессор")))
                             .interpolationMethod(.monotone)
-                        LineMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent), series: .value("Что", "Память \(seg)"))
-                            .foregroundStyle(by: .value("Что", "Память"))
+                        LineMark(x: .value(L("Время"), p.time), y: .value("%", p.memUsedPercent), series: .value(L("Что"), L("Память \(seg)")))
+                            .foregroundStyle(by: .value(L("Что"), L("Память")))
                             .interpolationMethod(.monotone)
                         if isolated {
-                            PointMark(x: .value("Время", p.time), y: .value("%", p.cpuPercent))
+                            PointMark(x: .value(L("Время"), p.time), y: .value("%", p.cpuPercent))
                                 .symbolSize(24)
-                                .foregroundStyle(by: .value("Что", "Процессор"))
-                            PointMark(x: .value("Время", p.time), y: .value("%", p.memUsedPercent))
+                                .foregroundStyle(by: .value(L("Что"), L("Процессор")))
+                            PointMark(x: .value(L("Время"), p.time), y: .value("%", p.memUsedPercent))
                                 .symbolSize(24)
-                                .foregroundStyle(by: .value("Что", "Память"))
+                                .foregroundStyle(by: .value(L("Что"), L("Память")))
                         }
                     }
                 }
-                .chartForegroundStyleScale(["Процессор": Color.purple, "Память": Color.teal])
+                .chartForegroundStyleScale([L("Процессор"): Color.purple, L("Память"): Color.teal])
                 .chartYScale(domain: 0...100)
                 .chartYAxis {
                     AxisMarks(position: .leading, values: [0, 25, 50, 75, 100]) { v in
@@ -1012,8 +1012,8 @@ struct LoadChart: View {
 private struct LoadChartLegend: View {
     var body: some View {
         HStack(spacing: 14) {
-            item(title: "Процессор", color: .purple)
-            item(title: "Память", color: .teal)
+            item(title: L("Процессор"), color: .purple)
+            item(title: L("Память"), color: .teal)
             Spacer(minLength: 0)
         }
         .font(.caption)
@@ -1074,9 +1074,9 @@ struct UsageChart: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Picker("", selection: rangeBinding) {
-                    Text("7 дней").tag(0)
-                    Text("30 дней").tag(1)
-                    Text("По месяцам").tag(2)
+                    Text(L("7 дней")).tag(0)
+                    Text(L("30 дней")).tag(1)
+                    Text(L("По месяцам")).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -1085,7 +1085,7 @@ struct UsageChart: View {
                 Button {
                     Task { await service.loadUsage() }
                 } label: {
-                    Label("Обновить", systemImage: "arrow.clockwise")
+                    Label(L("Обновить"), systemImage: "arrow.clockwise")
                 }
                 .labelStyle(AdaptiveLabelStyle())
                 .disabled(service.connection != .connected)
@@ -1303,7 +1303,7 @@ private struct UsagePeriodCard: View, Equatable {
 
     var body: some View {
         let selection = period
-        Card(title: "Потребление", trailing: service.usageLoadedAt.map { "данные vnstat, обновлено " + $0.formatted(date: .omitted, time: .shortened) }) {
+        Card(title: L("Потребление"), trailing: service.usageLoadedAt.map { L("данные vnstat, обновлено \($0.formatted(date: .omitted, time: .shortened))") }) {
             if let u = service.usage {
                 let items = u.series(
                     provider: accountedProvider(u),
@@ -1331,7 +1331,7 @@ private struct UsagePeriodCard: View, Equatable {
                         syncScrollPosition(items)
                     }
                 if rows.isEmpty {
-                    Text("Учёт только начался — данные появятся в течение часа.").foregroundStyle(.secondary)
+                    Text(L("Учёт только начался — данные появятся в течение часа.")).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
                     usageBars(rows, items: items, pick: pick, index: index, scrolls: scrolls)
@@ -1339,7 +1339,7 @@ private struct UsagePeriodCard: View, Equatable {
             } else {
                 placeholderTotals
                 ChartSkeleton(height: 180, phase: 1.4)
-                    .accessibilityLabel("Загружаю статистику…")
+                    .accessibilityLabel(L("Загружаю статистику…"))
             }
         }
     }
@@ -1392,15 +1392,15 @@ private struct UsagePeriodCard: View, Equatable {
         let chart = Chart(rows, id: \.id) { r in
             let isSelected = pick.map { Calendar.current.isDate(r.date, equalTo: $0.date, toGranularity: unit) } ?? false
             BarMark(
-                x: .value("Период", r.date, unit: unit),
-                y: .value("Байт", r.bytes)
+                x: .value(L("Период"), r.date, unit: unit),
+                y: .value(L("Байт"), r.bytes)
             )
-            .position(by: .value("Путь", r.kind))
-            .foregroundStyle(by: .value("Путь", r.kind))
+            .position(by: .value(L("Путь"), r.kind))
+            .foregroundStyle(by: .value(L("Путь"), r.kind))
             .opacity(pick == nil || isSelected ? 1 : 0.35)
         }
         .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
-        .chartForegroundStyleScale(["Туннель": Color.green.opacity(0.8), "Напрямую": Color.orange.opacity(0.75), "Трафик": Color.orange.opacity(0.75)])
+        .chartForegroundStyleScale([L("Туннель"): Color.green.opacity(0.8), L("Напрямую"): Color.orange.opacity(0.75), L("Трафик"): Color.orange.opacity(0.75)])
         .chartXAxis {
             AxisMarks(values: .stride(by: unit, count: 1)) { _ in
                 AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
@@ -1532,12 +1532,12 @@ private struct UsagePeriodCard: View, Equatable {
     private var placeholderTotals: some View {
         HStack(alignment: .top, spacing: 12) {
             if revision.seriesMode.showsTunnelSeries {
-                skeletonColumn("Через туннель", .green)
+                skeletonColumn(L("Через туннель"), .green)
             }
             if revision.seriesMode.showsDirectSeries {
                 skeletonColumn(UsageReport.UsageBarColumn.Kind.direct.label(for: revision.seriesMode), .orange)
             }
-            skeletonColumn("Всего", .secondary)
+            skeletonColumn(L("Всего"), .secondary)
             Spacer(minLength: 0)
         }
     }
@@ -1578,12 +1578,12 @@ private struct UsagePeriodCard: View, Equatable {
         let mode = revision.seriesMode
         return HStack(alignment: .top, spacing: 12) {
             if mode.showsTunnelSeries {
-                total("Через туннель", shown: shown.tunnel, held: period.tunnel, .green)
+                total(L("Через туннель"), shown: shown.tunnel, held: period.tunnel, .green)
             }
             if mode.showsDirectSeries {
                 total(UsageReport.UsageBarColumn.Kind.direct.label(for: mode), shown: shown.direct, held: period.direct, .orange)
             }
-            total("Всего", shown: shown.total, held: period.total, .secondary)
+            total(L("Всего"), shown: shown.total, held: period.total, .secondary)
             Spacer(minLength: 0)
         }
     }

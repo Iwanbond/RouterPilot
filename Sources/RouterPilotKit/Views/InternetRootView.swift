@@ -17,17 +17,17 @@ struct InternetRootView: View {
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
 
-            Section("Сейчас") {
+            Section(L("Сейчас")) {
                 currentPath
                 if service.status?.tunnelCardMode == .visible {
                     modeMenu
                 } else {
                     NavigationLink(value: MobileRoute.page(.mode)) {
                         HStack {
-                            Text("Режим работы")
+                            Text(L("Режим работы"))
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text(service.status?.tunnelCardMode == .unknown ? "Путь неизвестен" : "Сейчас: через провайдера")
+                            Text(service.status?.tunnelCardMode == .unknown ? L("Путь неизвестен") : L("Сейчас: через провайдера"))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -35,48 +35,48 @@ struct InternetRootView: View {
                 }
             }
 
-            Section("Настройки") {
+            Section(L("Настройки")) {
                 HomeLink(
                     route: .page(.interfaces),
                     id: "internet.interfaces",
-                    title: "Интерфейсы",
+                    title: L("Интерфейсы"),
                     icon: Page.interfaces.icon,
-                    detail: "WAN, LAN, туннели и порты"
+                    detail: L("WAN, LAN, туннели и порты")
                 )
                 HomeLink(
                     route: .page(.mode),
                     id: "internet.mode",
-                    title: "Режим работы",
+                    title: L("Режим работы"),
                     icon: Page.mode.icon,
-                    detail: "Режим пути и раздельное туннелирование"
+                    detail: L("Режим пути и раздельное туннелирование")
                 )
                 HomeLink(
                     route: .page(.tunnels),
                     id: "internet.tunnels",
-                    title: "Туннели",
+                    title: L("Туннели"),
                     icon: Page.tunnels.icon,
                     detail: tunnelsSummary
                 )
                 HomeLink(
                     route: .page(.rules),
                     id: "internet.rules",
-                    title: "Маршруты",
+                    title: L("Маршруты"),
                     icon: Page.rules.icon,
-                    detail: "Какие сайты идут напрямую, а какие через туннель"
+                    detail: L("Какие сайты идут напрямую, а какие через туннель")
                 )
                 HomeLink(
                     route: .page(.dns),
                     id: "internet.dns",
-                    title: "DNS и реклама",
+                    title: L("DNS и реклама"),
                     icon: Page.dns.icon,
-                    detail: "Серверы имён и блокировка рекламы"
+                    detail: L("Серверы имён и блокировка рекламы")
                 )
                 HomeLink(
                     route: .page(.lan),
                     id: "internet.dhcp",
                     title: "DHCP",
                     icon: Page.lan.icon,
-                    detail: "Сервер и статические привязки"
+                    detail: L("Сервер и статические привязки")
                 )
             }
         }
@@ -92,15 +92,15 @@ struct InternetRootView: View {
             if let found = await ExitCountry.lookup(ip) { country = found }
         }
         .confirmationDialog(
-            confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",
+            confirmMode.map { L("Включить режим «\($0.title)»?") } ?? "",
             isPresented: Binding(get: { confirmMode != nil }, set: { if !$0 { confirmMode = nil } }),
             titleVisibility: .visible
         ) {
-            Button("Включить") {
+            Button(L("Включить")) {
                 if let m = confirmMode { Task { await service.setMode(m) } }
                 confirmMode = nil
             }
-            Button("Отмена", role: .cancel) { confirmMode = nil }
+            Button(L("Отмена"), role: .cancel) { confirmMode = nil }
         } message: {
             Text(confirmMode?.switchWarning(service.status) ?? "")
         }
@@ -121,16 +121,16 @@ struct InternetRootView: View {
                         Text(s.externalAddressLine(countryName: country?.name, flag: country?.flag))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if s.tunnelCardMode == .unknown {
-                        Text("Состояние туннеля неизвестно").font(.headline)
-                        Text("Интернет: \(s.internetState.title)")
+                        Text(L("Состояние туннеля неизвестно")).font(.headline)
+                        Text(L("Интернет: \(s.internetState.title)"))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        Text("Интернет: \(s.internetState.title)").font(.headline)
-                        Text("Сейчас: через провайдера")
+                        Text(L("Интернет: \(s.internetState.title)")).font(.headline)
+                        Text(L("Сейчас: через провайдера"))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if service.statusFromCache {
-                        Text("из кэша, роутер ещё не подтвердил")
+                        Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
                             .font(.footnote).foregroundStyle(.orange)
                     }
                     if let note = service.linkNote {
@@ -142,7 +142,7 @@ struct InternetRootView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("internet.currentPath")
         } else {
-            Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
+            Text(service.connection == .connected ? L("Загружаю…") : L("Нет связи с Wi‑Fi роутером"))
                 .foregroundStyle(.secondary)
         }
     }
@@ -156,7 +156,7 @@ struct InternetRootView: View {
                 let checking = (m == .wan && zapretInstalled == nil)
                 Button {
                     if m == .auto {
-                        service.requestApply(description: "Режим: \(PathMode.auto.title).") { await service.setMode(.auto) }
+                        service.requestApply(description: L("Режим: \(PathMode.auto.title).")) { await service.setMode(.auto) }
                     } else {
                         confirmMode = m
                     }
@@ -164,7 +164,7 @@ struct InternetRootView: View {
                     if m == current {
                         Label(m.title, systemImage: "checkmark")
                     } else if checking {
-                        Text("\(m.title) (проверяется…)")
+                        Text(L("\(m.title) (проверяется…)"))
                     } else {
                         Text(m.title)
                     }
@@ -173,7 +173,7 @@ struct InternetRootView: View {
             }
         } label: {
             HStack {
-                Text("Режим")
+                Text(L("Режим"))
                     .foregroundStyle(.primary)
                 Spacer()
                 Text(current?.title ?? "—")
@@ -187,17 +187,17 @@ struct InternetRootView: View {
     }
 
     private var tunnelsSummary: String {
-        guard let s = service.status, !s.tunnels.isEmpty else { return "Конфигурации туннелей" }
+        guard let s = service.status, !s.tunnels.isEmpty else { return L("Конфигурации туннелей") }
         return s.tunnels.map { t in
             let state: String
             if !t.present {
-                state = "не поднят"
+                state = L("не поднят")
             } else if s.tunnelAlive(t.id) {
-                state = "живой"
+                state = L("живой")
             } else if s.tunnelProbePending(t.id) {
-                state = "проверяется"
+                state = L("проверяется")
             } else {
-                state = "не отвечает"
+                state = L("не отвечает")
             }
             return "\(t.id): \(state)"
         }.joined(separator: " · ")

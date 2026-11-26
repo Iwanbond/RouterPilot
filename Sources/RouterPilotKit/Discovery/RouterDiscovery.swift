@@ -126,7 +126,7 @@ enum RouterDiscovery {
             for host in candidates {
                 group.addTask {
                     guard await portOpen(host) else { return nil }
-                    return DiscoveredRouter(host: host, label: "SSH открыт (порт 22)", isOpenWrt: false, sshOpen: true)
+                    return DiscoveredRouter(host: host, label: L("SSH открыт (порт 22)"), isOpenWrt: false, sshOpen: true)
                 }
             }
             var out: [DiscoveredRouter] = []

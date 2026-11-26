@@ -14,7 +14,7 @@ struct ConfirmKeySheet: View {
     let cancel: () -> Void
 
     init(
-        headerTitle: String = "Конфигурация",
+        headerTitle: String = L("Конфигурация"),
         title: String,
         rows: [(String, String)],
         isPrimary: Bool = false,
@@ -94,7 +94,7 @@ struct ConfirmKeySheet: View {
                     )
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Закрыть")
+            .accessibilityLabel(L("Закрыть"))
 
             Spacer()
 
@@ -147,7 +147,7 @@ struct ConfirmKeySheet: View {
     }
 
     private func isMonospace(_ label: String) -> Bool {
-        label == "Сервер" || label == "Адрес" || label == "Адрес в туннеле" || label == "Параметры AWG"
+        label == L("Сервер") || label == L("Адрес") || label == L("Адрес в туннеле") || label == L("Параметры AWG")
     }
 
     // MARK: - Warning Block
@@ -156,10 +156,10 @@ struct ConfirmKeySheet: View {
         if let warning { return warning }
         if let tunnelName, !tunnelName.isEmpty {
             let cap = tunnelName.prefix(1).uppercased() + tunnelName.dropFirst()
-            return "\(cap) перезапустится, интернет пропадёт на несколько секунд."
+            return L("\(cap) перезапустится, интернет пропадёт на несколько секунд.")
         }
         if isPrimary {
-            return "Основной туннель перезапустится, интернет пропадёт на несколько секунд."
+            return L("Основной туннель перезапустится, интернет пропадёт на несколько секунд.")
         }
         return nil
     }
@@ -187,13 +187,33 @@ struct ConfirmKeySheet: View {
 
     private var bottomActions: some View {
         HStack(spacing: 12) {
-            Button("Отмена", action: cancel)
+            #if os(iOS)
+            Button(action: cancel) {
+                Text(L("Отмена"))
+                    .frame(maxWidth: .infinity)
+            }
+            .font(.headline)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .tint(.red)
+            .keyboardShortcut(.cancelAction)
+
+            Button(action: confirm) {
+                Text(action)
+                    .frame(maxWidth: .infinity)
+            }
+            .primaryActionButtonStyle(controlSize: .large)
+            .keyboardShortcut(.defaultAction)
+            #else
+            Button(L("Отмена"), action: cancel)
                 .buttonStyle(SheetPillButtonStyle(isProminent: false))
                 .keyboardShortcut(.cancelAction)
 
             Button(action, action: confirm)
                 .buttonStyle(SheetPillButtonStyle(isProminent: true))
                 .keyboardShortcut(.defaultAction)
+            #endif
         }
     }
 }

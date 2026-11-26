@@ -155,7 +155,7 @@ final class CommandDialogFlowTests: XCTestCase {
             ask: ApplyRequest(title: "Применить изменения?", message: "x")
         )
         XCTAssertEqual(dialog?.kind, .routerWillRevert)
-        XCTAssertEqual(dialog?.title, "Нет связи с роутером")
+        XCTAssertEqual(dialog?.title, "Нет связи с Wi‑Fi роутером")
     }
 
     func testProgressIsNotOverriddenByAQuestion() {

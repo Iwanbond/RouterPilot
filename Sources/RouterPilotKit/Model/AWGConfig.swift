@@ -60,15 +60,15 @@ public struct AWGConfig {
     var keysSummary: String {
         if hasPrivateKey && hasPublicKey {
             if hasPresharedKey {
-                return "приватный, публичный и preshared есть"
+                return L("приватный, публичный и preshared есть")
             }
-            return "приватный и публичный есть"
+            return L("приватный и публичный есть")
         } else if hasPrivateKey {
-            return "только приватный"
+            return L("только приватный")
         } else if hasPublicKey {
-            return "только публичный"
+            return L("только публичный")
         } else {
-            return "нет ключей"
+            return L("нет ключей")
         }
     }
 
@@ -76,12 +76,12 @@ public struct AWGConfig {
 
     var problems: [String] {
         var p = parseProblems
-        if !hasPrivateKey { p.append("нет PrivateKey") }
-        if !hasPublicKey { p.append("нет PublicKey пира") }
-        if address.isEmpty { p.append("нет Address") }
-        if endpoint.isEmpty { p.append("нет Endpoint") }
-        if jc.isEmpty { p.append("нет параметров AmneziaWG (Jc)") }
-        if !endpoint.isEmpty, !Self.validEndpoint(endpoint) { p.append("Endpoint: нужен IPv4 или DNS-сервер и порт 1–65535") }
+        if !hasPrivateKey { p.append(L("нет PrivateKey")) }
+        if !hasPublicKey { p.append(L("нет PublicKey пира")) }
+        if address.isEmpty { p.append(L("нет Address")) }
+        if endpoint.isEmpty { p.append(L("нет Endpoint")) }
+        if jc.isEmpty { p.append(L("нет параметров AmneziaWG (Jc)")) }
+        if !endpoint.isEmpty, !Self.validEndpoint(endpoint) { p.append(L("Endpoint: нужен IPv4 или DNS-сервер и порт 1–65535")) }
         return p
     }
 
@@ -95,25 +95,25 @@ public struct AWGConfig {
             let t = unixLine.trimmingCharacters(in: whitespace)
             if t.hasPrefix("#") || t.hasPrefix(";") {
                 if t.contains("$(") || t.contains("`") {
-                    errors.append("обнаружена попытка внедрения команд оболочки в комментарии")
+                    errors.append(L("обнаружена попытка внедрения команд оболочки в комментарии"))
                 }
                 continue
             }
             if t.contains("$(") || t.contains("`") {
-                errors.append("обнаружена попытка внедрения команд оболочки")
+                errors.append(L("обнаружена попытка внедрения команд оболочки"))
                 continue
             }
             guard let eq = t.firstIndex(of: "=") else { continue }
             let key = t[..<eq].trimmingCharacters(in: whitespace)
             let normalizedKey = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
             if forbiddenCommandDirectives.contains(normalizedKey) {
-                errors.append("запрещённая директива выполнения команд: \(key)")
+                errors.append(L("запрещённая директива выполнения команд: \(String(key))"))
                 continue
             }
             guard fields.contains(key) else { continue }
             let val = t[t.index(after: eq)...].trimmingCharacters(in: whitespace)
             guard val.utf8.allSatisfy({ (32...126).contains($0) }) else {
-                errors.append("недопустимые символы в \(key)"); continue
+                errors.append(L("недопустимые символы в \(String(key))")); continue
             }
             let valid: Bool
             if keyFields.contains(key) {
@@ -130,9 +130,9 @@ public struct AWGConfig {
                 valid = true
             }
             guard valid else {
-                errors.append("недопустимый формат \(key)"); continue
+                errors.append(L("недопустимый формат \(String(key))")); continue
             }
-            if kv[key] != nil { errors.append("повторное поле \(key)") }
+            if kv[key] != nil { errors.append(L("повторное поле \(String(key))")) }
             kv[key] = val
         }
         let summary = awgParamKeys.compactMap { key -> String? in

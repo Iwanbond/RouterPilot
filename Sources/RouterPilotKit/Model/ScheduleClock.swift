@@ -106,21 +106,24 @@ enum ScheduleClock {
         let routerBit = phone.days == router.days
             ? routerRange
             : "\(routerDays) \(routerRange)"
-        return "на телефоне \(phoneBit) · на роутере \(routerBit)"
+        return L("на телефоне \(phoneBit) · на Wi‑Fi роутере \(routerBit)")
     }
 
     static func rangeText(_ w: DeviceLimits.Window) -> String {
         "\(DeviceLimits.Window.hhmm(w.start))–\(DeviceLimits.Window.hhmm(w.end))"
     }
 
-    static let weekdayShort = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+    static var weekdayShort: [String] {
+        [L("Пн"), L("Вт"), L("Ср"), L("Чт"), L("Пт"), L("Сб"), L("Вс")]
+    }
 
     // MARK: - helpers
 
     private static func dayPart(_ days: Set<Int>) -> String {
         let sorted = days.sorted()
-        if sorted.isEmpty { return "дни" }
-        return sorted.map { weekdayShort[$0 - 1] }.joined(separator: " ")
+        if sorted.isEmpty { return L("дни") }
+        let names = weekdayShort
+        return sorted.map { names[$0 - 1] }.joined(separator: " ")
     }
 
     private static func calendar(_ tz: TimeZone) -> Calendar {

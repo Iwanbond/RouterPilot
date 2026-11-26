@@ -21,14 +21,14 @@ struct ModeView: View {
         .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
         .confirmationDialog(
-            confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",
+            confirmMode.map { L("Включить режим «\($0.title)»?") } ?? "",
             item: $confirmMode,
             titleVisibility: .visible
         ) { mode in
-            Button("Включить") {
+            Button(L("Включить")) {
                 Task { await service.setMode(mode) }
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: { mode in
             Text(mode.switchWarning(service.status))
         }
@@ -42,19 +42,19 @@ struct ModeView: View {
         let card = service.status?.tunnelCardMode ?? .unknown
         let showNoTunnelsFallback = card != .visible && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
 
-        return Card(title: "Куда пускать трафик") {
+        return Card(title: L("Куда пускать трафик")) {
             if showNoTunnelsFallback {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(card == .unknown ? "Состояние туннеля неизвестно" : "Туннели остановлены")
+                        Text(card == .unknown ? L("Состояние туннеля неизвестно") : L("Туннели остановлены"))
                             .font(.subheadline.weight(.semibold))
                     }
-                    Text("Настроенный режим: \(s.mode.title)")
+                    Text(L("Настроенный режим: \(s.mode.title)"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("Фактический путь: \(service.status?.actualPathSummary ?? "Путь сейчас неизвестен")")
+                    Text(L("Фактический путь: \(service.status?.actualPathSummary ?? L("Путь сейчас неизвестен"))"))
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.primary)
                 }
@@ -64,13 +64,13 @@ struct ModeView: View {
             } else if s.mode.isManual {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут.")
+                    Text(L("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут."))
                         .font(.callout)
                 }
                 .padding(.top, 4)
             }
 
-            Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути.")
+            Text(L("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути."))
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(modes) { m in
@@ -84,7 +84,7 @@ struct ModeView: View {
         let zapretChecking = (m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil)
         return Button {
             if m == .auto {
-                service.requestApply(description: "Режим: \(PathMode.auto.title).") { await service.setMode(.auto) }
+                service.requestApply(description: L("Режим: \(PathMode.auto.title).")) { await service.setMode(.auto) }
             } else {
                 confirmMode = m
             }
@@ -115,30 +115,30 @@ struct ModeView: View {
         let card = service.status?.tunnelCardMode ?? .unknown
         Text(m.title).fontWeight(selected ? .semibold : .regular)
         if card == .unknown && selected && (m == .full || m.isTunnel || m == .auto) {
-            Text("состояние туннеля неизвестно")
+            Text(L("состояние туннеля неизвестно"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else if card == .hidden && selected && (m == .full || m.isTunnel) {
-            Text("не активен: туннели остановлены")
+            Text(L("не активен: туннели остановлены"))
                 .font(.caption)
                 .foregroundStyle(.orange)
         } else if card == .hidden && selected && m == .auto {
-            Text("туннели остановлены")
+            Text(L("туннели остановлены"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         if m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil {
-            Text("проверяется…")
+            Text(L("проверяется…"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
         if m == .auto && card == .visible {
-            Text("раздельно")
+            Text(L("раздельно"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
         if let hint = m.tunnelHint(service.status) {
-            Text(hint).font(.caption).foregroundStyle(hint.contains("не отвечает") ? .red : .secondary)
+            Text(hint).font(.caption).foregroundStyle(m.isTunnelHintDead(service.status) ? .red : .secondary)
         }
     }
 }
@@ -176,19 +176,19 @@ struct LegacyModeBanner: View {
     var body: some View {
         if let migratedFrom = activeMigratedFrom,
            !isDismissed(for: migratedFrom) {
-            let label = migratedFrom == "awg0" ? "основной туннель" : "запасной туннель"
+            let label = migratedFrom == "awg0" ? L("основной туннель") : L("запасной туннель")
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "info.circle.fill")
                         .font(.title3)
                         .foregroundStyle(.blue)
-                    Text("Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели».")
+                    Text(L("Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."))
                         .font(.callout)
                     Spacer()
                 }
                 HStack {
                     Spacer()
-                    Button("Понятно") {
+                    Button(L("Понятно")) {
                         dismissMigration(for: migratedFrom)
                         service.status?.migratedFrom = nil
                         service.settings?.migratedFrom = nil
@@ -205,35 +205,44 @@ struct LegacyModeBanner: View {
 }
 
 extension PathMode {
-    /// Live state of the tunnel this mode pins, if it pins one.
-    func tunnelHint(_ status: RouterStatus?) -> String? {
+    private func pinnedTunnel(_ status: RouterStatus?) -> TunnelStatus? {
         guard let st = status, isTunnel else { return nil }
         let targetID: String = {
             if self == .awg0 { return st.tunnels.first?.id ?? rawValue }
             if self == .awg1 { return st.tunnels.count > 1 ? st.tunnels[1].id : rawValue }
             return rawValue
         }()
-        guard let t = st.tunnels.first(where: { $0.id == targetID }) else { return nil }
-        return t.alive ? "сейчас живой" : "сейчас не отвечает"
+        return st.tunnels.first(where: { $0.id == targetID })
+    }
+
+    func isTunnelHintDead(_ status: RouterStatus?) -> Bool {
+        guard let t = pinnedTunnel(status) else { return false }
+        return !t.alive
+    }
+
+    /// Live state of the tunnel this mode pins, if it pins one.
+    func tunnelHint(_ status: RouterStatus?) -> String? {
+        guard let t = pinnedTunnel(status) else { return nil }
+        return t.alive ? L("сейчас живой") : L("сейчас не отвечает")
     }
 
     /// What the confirmation before switching to this mode warns about.
     func switchWarning(_ status: RouterStatus?) -> String {
-        let dead = tunnelHint(status)?.contains("не отвечает") == true
+        let dead = isTunnelHintDead(status)
         switch self {
         case .wan:
-            return "Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму."
+            return L("Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму.")
         case .direct:
-            return "Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим."
+            return L("Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим.")
         case .full:
-            return "Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути."
+            return L("Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути.")
         default:
             if isTunnel {
-                let tunnelName = (self == .awg0 ? "Основной туннель" : "Туннель \(rawValue)")
+                let tunnelName = (self == .awg0 ? L("Основной туннель") : L("Туннель \(rawValue)"))
                 if dead {
-                    return "\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим."
+                    return L("\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим.")
                 }
-                return "Путь будет закреплён вручную на туннель \(rawValue). Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь."
+                return L("Путь будет закреплён вручную на туннель \(rawValue). Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь.")
             }
             return ""
         }

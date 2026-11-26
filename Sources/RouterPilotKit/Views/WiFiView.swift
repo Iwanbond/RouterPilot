@@ -15,7 +15,7 @@ struct WiFiView: View {
                             }
                         }
                     }
-                    Card(title: "Подсказки") { WiFiHints() }
+                    Card(title: L("Подсказки")) { WiFiHints() }
                 }
                 .pagePadding()
             } else {
@@ -29,11 +29,11 @@ struct WiFiView: View {
 
 struct WiFiHints: View {
     var body: some View {
-        Bullet("2,4 ГГц бьёт дальше и сквозь стены, 5 ГГц быстрее, но слабее за препятствиями. Одинаковое название у обеих сетей позволит устройствам самим выбирать диапазон.")
-        Bullet("Если соседские сети мешают, смените канал. На 2,4 ГГц меньше всего пересекаются каналы 1, 6 и 11.")
-        Bullet("Широкий канал быстрее, но чувствительнее к помехам. На 2,4 ГГц надёжнее 20 МГц.")
-        Bullet("Каналы с обнаружением радаров (DFS) не показываются: на них сеть может пропадать на минуту.")
-        Bullet("Скрытая сеть не видна в списке, подключаться к ней придётся вручную по названию.")
+        Bullet(L("2,4 ГГц бьёт дальше и сквозь стены, 5 ГГц быстрее, но слабее за препятствиями. Одинаковое название у обеих сетей позволит устройствам самим выбирать диапазон."))
+        Bullet(L("Если соседские сети мешают, смените канал. На 2,4 ГГц меньше всего пересекаются каналы 1, 6 и 11."))
+        Bullet(L("Широкий канал быстрее, но чувствительнее к помехам. На 2,4 ГГц надёжнее 20 МГц."))
+        Bullet(L("Каналы с обнаружением радаров (DFS) не показываются: на них сеть может пропадать на минуту."))
+        Bullet(L("Скрытая сеть не видна в списке, подключаться к ней придётся вручную по названию."))
     }
 }
 
@@ -51,22 +51,22 @@ struct WiFiCard: View {
     }
 
     var body: some View {
-        Card(title: "Wi‑Fi \(radio.bandTitle)", trailing: radio.on ? "\(radio.clients) устр." : "выключена") {
-            Toggle("Сеть включена", isOn: $draft.on)
+        Card(title: "Wi‑Fi \(radio.bandTitle)", trailing: radio.on ? L("\(radio.clients) устр.") : L("выключена")) {
+            Toggle(L("Сеть включена"), isOn: $draft.on)
                 .toggleStyle(.switch)
             VStack(alignment: .leading, spacing: 4) {
-                FieldLabel("Название сети")
-                TextField("Название", text: $draft.ssid).inputField(.ssid)
+                FieldLabel(L("Название сети"))
+                TextField(L("Название"), text: $draft.ssid).inputField(.ssid)
                     .accessibilityIdentifier("wifi.ssid")
             }
             VStack(alignment: .leading, spacing: 4) {
-                FieldLabel("Пароль")
-                SecretField(prompt: "Не меньше 8 символов", text: $draft.key, kind: .newPassword, revealed: $showKey, id: "wifi.key")
+                FieldLabel(L("Пароль"))
+                SecretField(prompt: L("Не меньше 8 символов"), text: $draft.key, kind: .newPassword, revealed: $showKey, id: "wifi.key")
                 if let p = problem {
                     Text(p).font(.caption).foregroundStyle(.red)
                 }
             }
-            Toggle("Скрытая сеть (не видна в списке)", isOn: $draft.hidden)
+            Toggle(L("Скрытая сеть (не видна в списке)"), isOn: $draft.hidden)
                 #if os(iOS)
                 .toggleStyle(.switch)
                 #else
@@ -76,27 +76,27 @@ struct WiFiCard: View {
             Divider()
             if compact {
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) { FieldLabel("Защита"); encryptionPicker }
-                    VStack(alignment: .leading, spacing: 2) { FieldLabel("Канал"); channelPicker }
-                    VStack(alignment: .leading, spacing: 2) { FieldLabel("Ширина канала"); widthPicker }
-                    VStack(alignment: .leading, spacing: 2) { FieldLabel("Мощность"); powerPicker }
+                    VStack(alignment: .leading, spacing: 2) { FieldLabel(L("Защита")); encryptionPicker }
+                    VStack(alignment: .leading, spacing: 2) { FieldLabel(L("Канал")); channelPicker }
+                    VStack(alignment: .leading, spacing: 2) { FieldLabel(L("Ширина канала")); widthPicker }
+                    VStack(alignment: .leading, spacing: 2) { FieldLabel(L("Мощность")); powerPicker }
                 }
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
                     GridRow {
-                        Text("Защита").foregroundStyle(.secondary)
+                        Text(L("Защита")).foregroundStyle(.secondary)
                         encryptionPicker
                     }
                     GridRow {
-                        Text("Канал").foregroundStyle(.secondary)
+                        Text(L("Канал")).foregroundStyle(.secondary)
                         channelPicker
                     }
                     GridRow {
-                        Text("Ширина канала").foregroundStyle(.secondary)
+                        Text(L("Ширина канала")).foregroundStyle(.secondary)
                         widthPicker
                     }
                     GridRow {
-                        Text("Мощность").foregroundStyle(.secondary)
+                        Text(L("Мощность")).foregroundStyle(.secondary)
                         powerPicker
                     }
                 }
@@ -105,21 +105,22 @@ struct WiFiCard: View {
 
             HStack {
                 if !radio.on {
-                    Text("Сеть выключена").font(.caption).foregroundStyle(.secondary)
+                    Text(L("Сеть выключена")).font(.caption).foregroundStyle(.secondary)
                 } else if radio.channel == "auto" {
-                    Text("Канал выбирается сам").font(.caption).foregroundStyle(.secondary)
+                    Text(L("Канал выбирается сам")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if draft != radio {
-                    Button("Отменить") { draft = radio }
+                    Button(L("Отменить")) { draft = radio }
+                        .cancelActionButtonStyle()
                 }
-                Button("Применить") {
+                Button(L("Применить")) {
                     let r = draft
-                    service.requestApply(description: "Wi‑Fi \(r.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)") {
+                    service.requestApply(description: L("Wi‑Fi \(r.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)")) {
                         await service.saveWiFi(r)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionButtonStyle()
                 .disabled(draft == radio || problem != nil || service.isBusy)
             }
             if draft != radio {
@@ -139,7 +140,7 @@ struct WiFiCard: View {
 
     private var channelPicker: some View {
         Picker("", selection: $draft.channel) {
-            Text("Автоматически").tag("auto")
+            Text(L("Автоматически")).tag("auto")
             ForEach(radio.channelChoices, id: \.self) { c in Text(c).tag(c) }
         }
         .labelsHidden()
@@ -170,20 +171,21 @@ struct WiFiCard: View {
     private var powerChoices: [(id: String, title: String)] {
         var list = WiFiRadio.powers
         if !list.contains(where: { $0.id == radio.txpower }) {
-            list.append((radio.txpower, "\(radio.txpower) дБм"))
+            list.append((radio.txpower, L("\(radio.txpower) дБм")))
         }
         return list
     }
 
     private var changeNote: String {
-        var parts = ["После применения Wi‑Fi перезапустится, устройства переподключатся сами"]
+        let base: String
         if draft.key != radio.key || draft.ssid != radio.ssid {
-            parts[0] += ", если не менялись название и пароль. Иначе на каждом устройстве сеть надо выбрать заново."
+            base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами, если не менялись название и пароль. Иначе на каждом устройстве сеть надо выбрать заново.")
         } else {
-            parts[0] += "."
+            base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами.")
         }
+        var parts = [base]
         if draft.encryption == "sae", radio.encryption != "sae" {
-            parts.append("Только WPA3: старые телефоны, телевизоры и умные устройства могут перестать подключаться.")
+            parts.append(L("Только WPA3: старые телефоны, телевизоры и умные устройства могут перестать подключаться."))
         }
         return parts.joined(separator: " ")
     }
@@ -195,19 +197,19 @@ struct WiFiCard: View {
 
 public enum WiFiValidator {
     public static func problem(ssid: String, key: String) -> String? {
-        if ssid.trimmingCharacters(in: .whitespaces).isEmpty { return "Название не может быть пустым." }
-        if ssid.utf8.count > 32 { return "Название сети не может превышать 32 байта (в UTF-8)." }
-        if ssid.contains(where: { $0.isNewline || ($0.isASCII && ($0.asciiValue! < 0x20 || $0.asciiValue! == 0x7F)) }) { return "Название сети не может содержать управляющие символы и переводы строк." }
+        if ssid.trimmingCharacters(in: .whitespaces).isEmpty { return L("Название не может быть пустым.") }
+        if ssid.utf8.count > 32 { return L("Название сети не может превышать 32 байта (в UTF-8).") }
+        if ssid.contains(where: { $0.isNewline || ($0.isASCII && ($0.asciiValue! < 0x20 || $0.asciiValue! == 0x7F)) }) { return L("Название сети не может содержать управляющие символы и переводы строк.") }
         let isPrintableASCII = key.allSatisfy { $0.isASCII && $0.asciiValue! >= 0x20 && $0.asciiValue! <= 0x7E }
         let is64Hex = key.count == 64 && key.allSatisfy { $0.isHexDigit }
         if !isPrintableASCII {
-            return "Пароль Wi‑Fi может содержать только печатные символы ASCII."
+            return L("Пароль Wi‑Fi может содержать только печатные символы ASCII.")
         }
         if key.count < 8 {
-            return "Пароль короче 8 символов."
+            return L("Пароль короче 8 символов.")
         }
         if key.count > 63 && !is64Hex {
-            return "Пароль длиннее 63 символов (допускается ровно 64 только в виде 16-ричного ключа)."
+            return L("Пароль длиннее 63 символов (допускается ровно 64 только в виде 16-ричного ключа).")
         }
         return nil
     }

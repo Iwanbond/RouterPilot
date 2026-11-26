@@ -8,8 +8,8 @@ public enum TargetList: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .direct: return "Список: Через провайдера"
-        case .vpn: return "Список: Через туннель"
+        case .direct: return L("Список: Через провайдера")
+        case .vpn: return L("Список: Через туннель")
         }
     }
 }
@@ -22,8 +22,8 @@ public enum ImportMode: String, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .merge: return "Дополнить список (Merge)"
-        case .replace: return "Заменить целиком (Replace)"
+        case .merge: return L("Дополнить список (Merge)")
+        case .replace: return L("Заменить целиком (Replace)")
         }
     }
 }
@@ -61,13 +61,13 @@ public enum RulesImportError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidProtocol:
-            return "Разрешён только протокол HTTPS"
+            return L("Разрешён только протокол HTTPS")
         case .fileTooLarge:
-            return "Файл превышает лимит 1 МБ"
+            return L("Файл превышает лимит 1 МБ")
         case .tooManyLines:
-            return "Превышен лимит 50 000 строк"
+            return L("Превышен лимит 50 000 строк")
         case .downloadFailed(let reason):
-            return "Ошибка загрузки: \(reason)"
+            return L("Ошибка загрузки: \(reason)")
         }
     }
 }
@@ -321,10 +321,10 @@ public struct RulesImporter {
 
         let (bytes, response) = try await activeSession.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
-            throw RulesImportError.downloadFailed("Некорректный ответ сервера")
+            throw RulesImportError.downloadFailed(L("Некорректный ответ сервера"))
         }
         guard (200...299).contains(http.statusCode) else {
-            throw RulesImportError.downloadFailed("Код ответа HTTP \(http.statusCode)")
+            throw RulesImportError.downloadFailed(L("Код ответа HTTP \(http.statusCode)"))
         }
 
         if http.expectedContentLength > Int64(maxByteSize) {
@@ -340,7 +340,7 @@ public struct RulesImporter {
         }
 
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .ascii) else {
-            throw RulesImportError.downloadFailed("Не удалось декодировать текстовый файл")
+            throw RulesImportError.downloadFailed(L("Не удалось декодировать текстовый файл"))
         }
         return text
     }
@@ -362,8 +362,8 @@ public struct RulesImportSheet: View {
 
         public var title: String {
             switch self {
-            case .url: return "По ссылке (HTTPS)"
-            case .text: return "Вставить текст"
+            case .url: return L("По ссылке (HTTPS)")
+            case .text: return L("Вставить текст")
             }
         }
     }
@@ -451,24 +451,24 @@ public struct RulesImportSheet: View {
                         onApply(resultingRules, target)
                         dismiss()
                     } label: {
-                        Text("Применить")
+                        Text(L("Применить"))
                             .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .primaryActionButtonStyle(controlSize: .large)
                     .disabled(!hasParsed || (diff.addedCount == 0 && diff.removedCount == 0))
                 }
                 .padding(20)
             }
-            .navigationTitle("Импорт правил")
+            .navigationTitle(L("Импорт правил"))
             #if os(iOS)
             .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") {
+                    Button(L("Отмена")) {
                         dismiss()
                     }
+                    .tint(.red)
                 }
             }
             .onChange(of: importMode) { _, _ in
@@ -484,8 +484,8 @@ public struct RulesImportSheet: View {
     }
 
     private var targetSection: some View {
-        Card(title: "Целевой список") {
-            Picker("Целевой список", selection: $target) {
+        Card(title: L("Целевой список")) {
+            Picker(L("Целевой список"), selection: $target) {
                 ForEach(TargetList.allCases) { t in
                     Text(t.title).tag(t)
                 }
@@ -495,9 +495,9 @@ public struct RulesImportSheet: View {
     }
 
     private var inputMethodSection: some View {
-        Card(title: "Способ импорта") {
+        Card(title: L("Способ импорта")) {
             VStack(alignment: .leading, spacing: 12) {
-                Picker("Способ импорта", selection: $inputMethod) {
+                Picker(L("Способ импорта"), selection: $inputMethod) {
                     ForEach(InputMethod.allCases) { m in
                         Text(m.title).tag(m)
                     }
@@ -507,7 +507,7 @@ public struct RulesImportSheet: View {
                 switch inputMethod {
                 case .url:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Адрес файла списка (строго HTTPS, до 1 МБ):")
+                        Text(L("Адрес файла списка (строго HTTPS, до 1 МБ):"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
@@ -526,7 +526,7 @@ public struct RulesImportSheet: View {
                                 if isLoading {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Text("Загрузить")
+                                    Text(L("Загрузить"))
                                 }
                             }
                             .buttonStyle(.borderedProminent)
@@ -535,7 +535,7 @@ public struct RulesImportSheet: View {
                     }
                 case .text:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Вставьте правила (по одному домену или IP-адресу на строку):")
+                        Text(L("Вставьте правила (по одному домену или IP-адресу на строку):"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextEditor(text: $pastedText)
@@ -547,7 +547,7 @@ public struct RulesImportSheet: View {
 
                         HStack {
                             Spacer()
-                            Button("Обработать") {
+                            Button(L("Обработать")) {
                                 parsePasted()
                             }
                             .buttonStyle(.borderedProminent)
@@ -560,29 +560,29 @@ public struct RulesImportSheet: View {
     }
 
     private var diffSection: some View {
-        Card(title: "Предварительный расчёт (Diff)") {
+        Card(title: L("Предварительный расчёт (Diff)")) {
             VStack(alignment: .leading, spacing: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        badge(text: "+\(diff.addedCount) добавится", color: .green, icon: "plus")
-                        badge(text: "-\(diff.removedCount) удалится", color: .red, icon: "minus")
-                        badge(text: "=\(diff.unchangedCount) без изменений", color: .secondary, icon: "equal")
-                        badge(text: "⚠️ \(diff.rejectedCount) отброшено", color: diff.rejectedCount > 0 ? .orange : .secondary, icon: nil)
+                        badge(text: L("+\(diff.addedCount) добавится"), color: .green, icon: "plus")
+                        badge(text: L("-\(diff.removedCount) удалится"), color: .red, icon: "minus")
+                        badge(text: L("=\(diff.unchangedCount) без изменений"), color: .secondary, icon: "equal")
+                        badge(text: L("⚠️ \(diff.rejectedCount) отброшено"), color: diff.rejectedCount > 0 ? .orange : .secondary, icon: nil)
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            badge(text: "+\(diff.addedCount) добавится", color: .green, icon: "plus")
-                            badge(text: "-\(diff.removedCount) удалится", color: .red, icon: "minus")
+                            badge(text: L("+\(diff.addedCount) добавится"), color: .green, icon: "plus")
+                            badge(text: L("-\(diff.removedCount) удалится"), color: .red, icon: "minus")
                         }
                         HStack(spacing: 8) {
-                            badge(text: "=\(diff.unchangedCount) без изменений", color: .secondary, icon: "equal")
-                            badge(text: "⚠️ \(diff.rejectedCount) отброшено", color: diff.rejectedCount > 0 ? .orange : .secondary, icon: nil)
+                            badge(text: L("=\(diff.unchangedCount) без изменений"), color: .secondary, icon: "equal")
+                            badge(text: L("⚠️ \(diff.rejectedCount) отброшено"), color: diff.rejectedCount > 0 ? .orange : .secondary, icon: nil)
                         }
                     }
                 }
 
                 if !hasParsed {
-                    Text("Загрузите список по ссылке или вставьте текст для расчета изменений.")
+                    Text(L("Загрузите список по ссылке или вставьте текст для расчета изменений."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -606,9 +606,9 @@ public struct RulesImportSheet: View {
     }
 
     private var modeSection: some View {
-        Card(title: "Режим применения") {
+        Card(title: L("Режим применения")) {
             VStack(alignment: .leading, spacing: 6) {
-                Picker("Режим применения", selection: $importMode) {
+                Picker(L("Режим применения"), selection: $importMode) {
                     ForEach(ImportMode.allCases) { m in
                         Text(m.title).tag(m)
                     }
@@ -616,8 +616,8 @@ public struct RulesImportSheet: View {
                 .pickerStyle(.segmented)
 
                 Text(importMode == .merge
-                     ? "Текущие правила сохранятся, новые домены и адреса будут добавлены в конец списка."
-                     : "Текущие правила будут полностью заменены валидными записями из импортированного списка.")
+                     ? L("Текущие правила сохранятся, новые домены и адреса будут добавлены в конец списка.")
+                     : L("Текущие правила будут полностью заменены валидными записями из импортированного списка."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -627,10 +627,10 @@ public struct RulesImportSheet: View {
     @ViewBuilder
     private var previewSection: some View {
         if hasParsed {
-            Card(title: "Предпросмотр записей") {
+            Card(title: L("Предпросмотр записей")) {
                 VStack(alignment: .leading, spacing: 12) {
                     if !diff.added.isEmpty {
-                        DisclosureGroup("Добавляемые правила (+\(diff.addedCount))") {
+                        DisclosureGroup(L("Добавляемые правила (+\(diff.addedCount))")) {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 4) {
                                     ForEach(diff.added, id: \.self) { rule in
@@ -647,7 +647,7 @@ public struct RulesImportSheet: View {
                     }
 
                     if !diff.removed.isEmpty {
-                        DisclosureGroup("Удаляемые правила (-\(diff.removedCount))") {
+                        DisclosureGroup(L("Удаляемые правила (-\(diff.removedCount))")) {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 4) {
                                     ForEach(diff.removed, id: \.self) { rule in
@@ -664,7 +664,7 @@ public struct RulesImportSheet: View {
                     }
 
                     if !diff.rejected.isEmpty {
-                        DisclosureGroup("Отброшенные строки (⚠️ \(diff.rejectedCount))") {
+                        DisclosureGroup(L("Отброшенные строки (⚠️ \(diff.rejectedCount))")) {
                             ScrollView {
                                 LazyVStack(alignment: .leading, spacing: 4) {
                                     ForEach(Array(diff.rejected.enumerated()), id: \.element) { _, line in
@@ -681,7 +681,7 @@ public struct RulesImportSheet: View {
                     }
 
                     if diff.added.isEmpty && diff.removed.isEmpty && diff.rejected.isEmpty {
-                        Text("Изменений нет: список полностью совпадает с текущим.")
+                        Text(L("Изменений нет: список полностью совпадает с текущим."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

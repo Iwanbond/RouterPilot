@@ -11,9 +11,9 @@ struct JournalView: View {
         VStack(spacing: 0) {
             HStack {
                 Picker("", selection: $tab) {
-                    Text("Ошибки").tag(0)
-                    Text("Команды на роутере").tag(1)
-                    Text("Команды приложения").tag(2)
+                    Text(L("Ошибки")).tag(0)
+                    Text(L("Команды на Wi‑Fi роутере")).tag(1)
+                    Text(L("Команды приложения")).tag(2)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -25,7 +25,7 @@ struct JournalView: View {
                     selectedReport = service.generateDiagnosticReport()
                     showReportSheet = true
                 } label: {
-                    Label("Создать отчёт", systemImage: "doc.text.magnifyingglass")
+                    Label(L("Создать отчёт"), systemImage: "doc.text.magnifyingglass")
                 }
                 .labelStyle(AdaptiveLabelStyle())
                 .buttonStyle(.borderedProminent)
@@ -34,7 +34,7 @@ struct JournalView: View {
                     Button {
                         service.clearErrorJournal()
                     } label: {
-                        Label("Очистить", systemImage: "trash")
+                        Label(L("Очистить"), systemImage: "trash")
                     }
                     .labelStyle(AdaptiveLabelStyle())
                     .disabled(service.errorJournal.isEmpty)
@@ -44,7 +44,7 @@ struct JournalView: View {
                             await service.clearJournal()
                         }
                     } label: {
-                        Label("Очистить", systemImage: "trash")
+                        Label(L("Очистить"), systemImage: "trash")
                     }
                     .labelStyle(AdaptiveLabelStyle())
                     .disabled(service.connection != .connected || service.isBusy || service.journal.isEmpty)
@@ -52,7 +52,7 @@ struct JournalView: View {
                     Button {
                         service.activity.removeAll()
                     } label: {
-                        Label("Очистить", systemImage: "trash")
+                        Label(L("Очистить"), systemImage: "trash")
                     }
                     .labelStyle(AdaptiveLabelStyle())
                     .disabled(service.activity.isEmpty)
@@ -88,13 +88,13 @@ struct JournalView: View {
 
     private var errorJournalView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Журнал зафиксированных ошибок операций. Все пароли, токены и приватные ключи автоматически замаскированы.")
+            Text(L("Журнал зафиксированных ошибок операций. Все пароли, токены и приватные ключи автоматически замаскированы."))
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
 
             if service.errorJournal.isEmpty {
                 ScrollView {
-                    ContentUnavailableView("Ошибок не зафиксировано", systemImage: "checkmark.shield", description: Text("Все операции роутера завершились успешно"))
+                    ContentUnavailableView(L("Ошибок не зафиксировано"), systemImage: "checkmark.shield", description: Text(L("Все операции Wi‑Fi роутера завершились успешно")))
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 }
@@ -105,7 +105,7 @@ struct JournalView: View {
                         ForEach(service.errorJournal) { err in
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text(err.category.rawValue)
+                                    Text(err.category.localizedTitle)
                                         .font(.caption.weight(.semibold))
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(Color.orange.opacity(0.15), in: Capsule())
@@ -140,7 +140,7 @@ struct JournalView: View {
                                         selectedReport = service.generateDiagnosticReport(for: err)
                                         showReportSheet = true
                                     } label: {
-                                        Label("Создать отчёт по ошибке", systemImage: "doc.text")
+                                        Label(L("Создать отчёт по ошибке"), systemImage: "doc.text")
                                             .font(.caption)
                                     }
                                     .buttonStyle(.bordered)
@@ -170,7 +170,7 @@ struct JournalView: View {
 
     private var cmdlogJournal: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Журнал выполненных команд на роутере (/tmp/pilot-cmdlog). Секретные параметры замаскированы.")
+            Text(L("Журнал выполненных команд на Wi‑Fi роутере (/tmp/pilot-cmdlog). Секретные параметры замаскированы."))
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in
@@ -194,7 +194,7 @@ struct JournalView: View {
         }
         .overlay {
             if service.journal.isEmpty, loaded {
-                ContentUnavailableView("Журнал пуст", systemImage: "list.bullet.rectangle")
+                ContentUnavailableView(L("Журнал пуст"), systemImage: "list.bullet.rectangle")
             }
         }
     }
@@ -214,7 +214,7 @@ struct JournalView: View {
 
     private var activityLog: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Что приложение отправляло на роутер и чем это закончилось. Если кнопка «не сработала» — здесь видно, дошла ли команда и что ответил роутер.")
+            Text(L("Что приложение отправляло на Wi‑Fi роутер и чем это закончилось. Если кнопка «не сработала» — здесь видно, дошла ли команда и что ответил Wi‑Fi роутер."))
                 .font(.callout).foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
             ScrollViewReader { proxy in
@@ -249,7 +249,7 @@ struct JournalView: View {
         }
         .overlay {
             if service.activity.isEmpty {
-                ContentUnavailableView("Пока ничего не отправлялось", systemImage: "paperplane")
+                ContentUnavailableView(L("Пока ничего не отправлялось"), systemImage: "paperplane")
             }
         }
     }

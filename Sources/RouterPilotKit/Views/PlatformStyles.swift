@@ -31,3 +31,35 @@ extension ToggleStyle where Self == CheckmarkToggleStyle {
     static var checkbox: CheckmarkToggleStyle { CheckmarkToggleStyle() }
 }
 #endif
+
+extension View {
+    /// Liquid Glass prominent capsule style matching the login sheet's "Войти" button on iOS,
+    /// and `.borderedProminent` on macOS.
+    @ViewBuilder
+    func primaryActionButtonStyle(controlSize: ControlSize = .regular) -> some View {
+        #if os(iOS)
+        self
+            .font(controlSize == .large ? .headline : .subheadline.weight(.semibold))
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(controlSize)
+        #else
+        self
+            .buttonStyle(.borderedProminent)
+            .controlSize(controlSize)
+        #endif
+    }
+
+    /// Red cancel action style so "Отменить" / "Отмена" buttons are consistently red instead of accent blue.
+    @ViewBuilder
+    func cancelActionButtonStyle() -> some View {
+        #if os(iOS)
+        self
+            .font(.subheadline.weight(.semibold))
+            .tint(.red)
+        #else
+        self
+            .tint(.red)
+        #endif
+    }
+}
