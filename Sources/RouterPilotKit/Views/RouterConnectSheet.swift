@@ -16,20 +16,40 @@ public enum RouterConnectStep: Hashable, Sendable {
 
 /// Pure transition rules for `RouterConnectSheet` so step routing is unit-testable on all platforms.
 enum RouterConnectFlow {
+    static var isRunningTests: Bool {
+        NSClassFromString("XCTest") != nil || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     static let minimumCheckingDuration: Duration = .milliseconds(1350)
     static let checkmarkHoldDuration: Duration = .milliseconds(1250)
-    static let minimumConnectSettleDuration: Duration = .milliseconds(1150)
+    static let postPasswordAnimationDuration: Duration = .milliseconds(2500)
+    static let minimumConnectSettleDuration: Duration = .milliseconds(2500)
 
     static func step(for hostStatus: HostKeyState, currentStep: RouterConnectStep) -> RouterConnectStep {
         switch hostStatus {
         case .awaitingResponse:
-            return .checking
+            switch currentStep {
+            case .password, .connecting:
+                return currentStep
+            default:
+                return .checking
+            }
         case .needsRegistration, .needsApproval:
-            return .newKey
+            switch currentStep {
+            case .connecting:
+                return currentStep
+            default:
+                return .newKey
+            }
         case .differs:
             return .keyMismatch
         case .unavailable(let message):
-            return .keyUnavailable(message)
+            switch currentStep {
+            case .connecting:
+                return currentStep
+            default:
+                return .keyUnavailable(message)
+            }
         case .verified:
             switch currentStep {
             case .password, .connecting, .keySaved, .keyVerified:
@@ -60,10 +80,32 @@ struct RouterConnectSheet: View {
     @State private var showPassword = false
     @State private var probeRunID = 0
     @State private var connectTask: Task<Void, Never>?
+    @State private var isFirstConnectionSession: Bool?
+    @State private var didConfigureRememberPassword = false
+    @FocusState private var isPasswordFocused: Bool
 
     private var hostStatus: HostKeyState {
         _ = service.hostKeyProbeRevision
         return service.hostStatus(for: host)
+    }
+
+    private var isFirstConnection: Bool {
+        isFirstConnectionSession ?? service.isFirstConnection(for: host)
+    }
+
+    private var sheetTitle: String {
+        if isFirstConnection {
+            return host.isEmpty ? "Wi‑Fi роутер" : "Wi‑Fi роутер: \(host)"
+        }
+        return service.connectSheetTitle(for: host)
+    }
+
+    private var sheetSubtitle: String? {
+        guard !isFirstConnection else { return nil }
+        guard let remembered = service.routerName(for: host),
+              !remembered.isEmpty,
+              remembered != host else { return nil }
+        return host
     }
 
     private var shownKey: String? {
@@ -102,13 +144,14 @@ struct RouterConnectSheet: View {
         @Bindable var service = service
         VStack(spacing: 0) {
             SheetHeaderView(
-                host: host,
+                title: sheetTitle,
+                subtitle: sheetSubtitle,
                 canClose: step != .connecting,
                 onClose: cancelAndClose
             )
             .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
 
             ZStack {
                 stepContent(rememberPassword: $service.rememberPassword)
@@ -137,18 +180,47 @@ struct RouterConnectSheet: View {
                 step = RouterConnectFlow.step(for: hostStatus, currentStep: step)
                 return
             }
-            prefillSavedPasswordIfAllowed()
-            step = .password
+            enterPasswordStep()
+        }
+        .task(id: step) {
+            guard step == .password else {
+                isPasswordFocused = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 50 : 280))
+            guard !Task.isCancelled, step == .password else { return }
+            isPasswordFocused = true
         }
         .onChange(of: hostStatus) { _, newStatus in
             handleOutOfBandHostStatusChange(newStatus)
         }
+        .onAppear {
+            if isFirstConnectionSession == nil {
+                isFirstConnectionSession = service.isFirstConnection(for: host)
+            }
+            if !didConfigureRememberPassword {
+                didConfigureRememberPassword = true
+                let isFirst = isFirstConnectionSession ?? service.isFirstConnection(for: host)
+                if isFirst {
+                    service.rememberPassword = false
+                } else {
+                    service.rememberPassword = service.defaults.object(forKey: "rememberPassword.\(host)") as? Bool
+                        ?? service.defaults.object(forKey: "rememberPassword") as? Bool
+                        ?? true
+                }
+            }
+        }
         .onDisappear {
+            service.isConnectingInSheet = false
             connectTask?.cancel()
             connectTask = nil
+            isPasswordFocused = false
             if service.connection != .connected || service.host != host {
                 passwordField = ""
                 service.cancelHostKeyProbe(for: host)
+                if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
+                    service.forgetUntrustedHostKey(for: host)
+                }
             }
         }
     }
@@ -187,6 +259,7 @@ struct RouterConnectSheet: View {
                 passwordField: $passwordField,
                 showPassword: $showPassword,
                 rememberPassword: rememberPassword,
+                isPasswordFocused: $isPasswordFocused,
                 canConnect: ConnectView.canConnect(
                     hostStatus: hostStatus,
                     password: passwordField,
@@ -239,10 +312,11 @@ struct RouterConnectSheet: View {
     }
 
     private func handleOutOfBandHostStatusChange(_ newStatus: HostKeyState) {
-        guard step != .checking else { return }
+        guard step != .checking && step != .connecting else { return }
         let next = RouterConnectFlow.step(for: newStatus, currentStep: step)
         if !RouterConnectFlow.allowsPasswordEntry(step: next, hostStatus: newStatus) {
             passwordField = ""
+            isPasswordFocused = false
         }
         if next != step {
             step = next
@@ -257,50 +331,70 @@ struct RouterConnectSheet: View {
         step = .keySaved(updated: updated)
     }
 
-    private func prefillSavedPasswordIfAllowed() {
-        guard hostStatus == .verified, service.rememberPassword else {
-            passwordField = ""
-            return
-        }
-        if passwordField.isEmpty {
-            passwordField = Keychain.password(for: host) ?? ""
-        }
+    private func enterPasswordStep() {
+        passwordField = ""
+        step = .password
     }
 
     private func submitLogin() {
         guard RouterConnectFlow.allowsPasswordEntry(step: step, hostStatus: hostStatus),
               !passwordField.isEmpty else { return }
         let entered = passwordField
+        isPasswordFocused = false
         step = .connecting
+        service.isConnectingInSheet = true
         connectTask?.cancel()
         connectTask = Task { @MainActor in
             let clock = ContinuousClock()
             let started = clock.now
             service.host = host
-            await service.connect(with: entered)
+
+            let fixedDuration = RouterConnectFlow.isRunningTests ? Duration.zero : RouterConnectFlow.postPasswordAnimationDuration
+
+            async let connectAction: Void = service.connect(with: entered)
+            async let timerAction: Void = {
+                if fixedDuration > .zero {
+                    try? await Task.sleep(for: fixedDuration)
+                }
+            }()
+
+            _ = await (connectAction, timerAction)
             guard !Task.isCancelled else { return }
 
             if service.connection == .connected {
-                let elapsed = clock.now - started
-                if elapsed < RouterConnectFlow.minimumConnectSettleDuration {
-                    try? await Task.sleep(for: RouterConnectFlow.minimumConnectSettleDuration - elapsed)
-                }
-                guard !Task.isCancelled else { return }
+                service.isConnectingInSheet = false
                 dismiss()
-            } else if service.hostKeyChanged || hostStatus != .verified {
+            } else if service.hostKeyChanged || hostStatus == .differs {
+                service.isConnectingInSheet = false
                 passwordField = ""
                 step = RouterConnectFlow.step(for: hostStatus, currentStep: .checking)
             } else {
+                service.isConnectingInSheet = false
+                // If the password was wrong or connection failed:
+                // Always spin the connecting animation for at least 3 seconds,
+                // then return to the password step with error.
+                let elapsed = clock.now - started
+                let wrongPasswordSpinDuration: Duration = RouterConnectFlow.isRunningTests ? .zero : .seconds(3)
+                if elapsed < wrongPasswordSpinDuration {
+                    try? await Task.sleep(for: wrongPasswordSpinDuration - elapsed)
+                }
+                guard !Task.isCancelled else { return }
+                passwordField = ""
                 step = .password
             }
         }
     }
 
     private func cancelAndClose() {
+        service.isConnectingInSheet = false
         connectTask?.cancel()
         connectTask = nil
+        isPasswordFocused = false
         passwordField = ""
         service.cancelHostKeyProbe(for: host)
+        if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
+            service.forgetUntrustedHostKey(for: host)
+        }
         dismiss()
     }
 }
@@ -308,16 +402,27 @@ struct RouterConnectSheet: View {
 // MARK: - Dedicated Step Subviews (isolated invalidation boundaries)
 
 private struct SheetHeaderView: View {
-    let host: String
+    let title: String
+    let subtitle: String?
     let canClose: Bool
     let onClose: () -> Void
 
     var body: some View {
         ZStack {
-            Text(host)
-                .font(.title2.weight(.bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.headline.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 44)
 
             HStack {
                 Spacer()
@@ -326,6 +431,8 @@ private struct SheetHeaderView: View {
                         .font(.title2)
                         .symbolRenderingMode(.hierarchical)
                         .foregroundStyle(.secondary)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!canClose)
@@ -340,9 +447,9 @@ private struct CheckingKeyStepView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             Text("Проверка SSH‑ключа")
-                .font(.subheadline)
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
 
             Spacer()
@@ -355,7 +462,7 @@ private struct CheckingKeyStepView: View {
             SheetCancelButton(action: onCancel)
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 24)
+        .padding(.bottom, 20)
     }
 }
 
@@ -368,16 +475,16 @@ private struct NewKeyStepView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     Image(systemName: "key.viewfinder")
                         .font(.system(size: 36))
                         .foregroundStyle(.orange)
                     Text(needsApproval ? "Подтвердите ключ роутера" : "Обнаружен новый ключ")
-                        .font(.headline)
+                        .font(.title3.weight(.semibold))
                     Text(needsApproval
                          ? "Ключ совпадает с сохранённым. Подтвердите доверие, чтобы продолжить вход."
-                         : "При первом подключении сохраните ключ роутера в Keychain для защиты от подмены.")
-                        .font(.footnote)
+                         : "При первом подключении сохраните ключ роутера в связке ключей для защиты от подмены.")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
@@ -386,25 +493,23 @@ private struct NewKeyStepView: View {
 
                 DropbearDisclosure()
 
-                VStack(spacing: 10) {
-                    Button(action: onTrust) {
-                        Text("Доверять и сохранить")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("connect.trustHostKey")
+                VStack(spacing: 8) {
+                    Button("Доверять и сохранить", action: onTrust)
+                        .font(.headline)
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .accessibilityIdentifier("connect.trustHostKey")
 
                     SheetCancelButton(action: onCancel)
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, 24)
+            .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -417,15 +522,15 @@ private struct MismatchKeyStepView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 36))
                         .foregroundStyle(.red)
                     Text("Ключ неверный или устарел")
-                        .font(.headline)
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.red)
                     Text("Сохранённый ключ отличается от ключа роутера. Это бывает после перепрошивки или сброса, либо при подмене сети.")
-                        .font(.footnote)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
@@ -437,26 +542,24 @@ private struct MismatchKeyStepView: View {
 
                 DropbearDisclosure()
 
-                VStack(spacing: 10) {
-                    Button(action: onUpdate) {
-                        Text("Обновить ключ")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("connect.trustHostKey")
+                VStack(spacing: 8) {
+                    Button("Обновить ключ", action: onUpdate)
+                        .font(.headline)
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .tint(.red)
+                        .accessibilityIdentifier("connect.trustHostKey")
 
                     SheetCancelButton(action: onCancel)
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, 24)
+            .padding(.bottom, 20)
         }
         .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
@@ -473,7 +576,7 @@ private struct CheckmarkStepView: View {
             Spacer()
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 24)
+        .padding(.bottom, 20)
     }
 }
 
@@ -491,31 +594,28 @@ private struct UnavailableKeyStepView: View {
                     .font(.system(size: 38))
                     .foregroundStyle(.orange)
                 Text("Не удалось проверить ключ")
-                    .font(.headline)
+                    .font(.title3.weight(.semibold))
                 Text(message)
-                    .font(.footnote)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
 
             Spacer()
 
-            VStack(spacing: 10) {
-                Button(action: onRetry) {
-                    Text("Проверить снова")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .accessibilityIdentifier("connect.retryHostKey")
+            VStack(spacing: 8) {
+                Button("Проверить снова", action: onRetry)
+                    .font(.headline)
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("connect.retryHostKey")
 
                 SheetCancelButton(action: onCancel)
             }
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 24)
+        .padding(.bottom, 20)
     }
 }
 
@@ -523,65 +623,73 @@ private struct PasswordStepView: View {
     @Binding var passwordField: String
     @Binding var showPassword: Bool
     @Binding var rememberPassword: Bool
+    var isPasswordFocused: FocusState<Bool>.Binding
     let canConnect: Bool
     let failureMessage: String?
     let onSubmit: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Введите пароль:")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Введите пароль:")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
 
-            Spacer(minLength: 8)
+                    SecretField(
+                        prompt: "Пароль администратора",
+                        text: $passwordField,
+                        revealed: $showPassword,
+                        submitLabel: .go,
+                        id: "connect.password"
+                    )
+                    .focused(isPasswordFocused)
+                    .onSubmit(onSubmit)
+                    .onChange(of: passwordField) { oldValue, newValue in
+                        if oldValue.isEmpty && newValue.count >= 4 && !showPassword {
+                            onSubmit()
+                        }
+                    }
 
-            VStack(alignment: .leading, spacing: 12) {
-                SecretField(
-                    prompt: "пароль администратора",
-                    text: $passwordField,
-                    revealed: $showPassword,
-                    id: "connect.password"
-                )
-                .onSubmit(onSubmit)
+                    Toggle("Запомнить пароль", isOn: $rememberPassword)
+                        .font(.subheadline)
+                        .padding(.top, 2)
 
-                Toggle("Запомнить пароль", isOn: $rememberPassword)
-                    .font(.subheadline)
-
-                if let failureMessage {
-                    Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    if let failureMessage {
+                        Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
                 }
-            }
 
-            Spacer(minLength: 8)
+                VStack(spacing: 8) {
+                    Button("Войти", action: onSubmit)
+                        .font(.headline)
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
+                        .disabled(!canConnect)
+                        .accessibilityIdentifier("connect.submit")
 
-            VStack(spacing: 10) {
-                Button(action: onSubmit) {
-                    Text("Войти")
-                        .fontWeight(.semibold)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                    SheetCancelButton(action: onCancel)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(!canConnect)
-                .accessibilityIdentifier("connect.submit")
-
-                SheetCancelButton(action: onCancel)
+                .padding(.top, 4)
             }
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 20)
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 24)
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
     }
 }
 
 private struct ConnectingStepView: View {
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: 20) {
             Text("Подключение к роутеру…")
-                .font(.subheadline)
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
 
             Spacer()
@@ -592,7 +700,7 @@ private struct ConnectingStepView: View {
             Spacer()
         }
         .padding(.horizontal, 24)
-        .padding(.bottom, 24)
+        .padding(.bottom, 20)
     }
 }
 
@@ -600,11 +708,18 @@ private struct SheetCancelButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button("Отменить", role: .cancel, action: action)
-            .font(.subheadline.weight(.medium))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .accessibilityIdentifier("connectSheet.cancel")
+        Button(action: action) {
+            Text("Отменить")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.red)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.cancelAction)
+        .accessibilityIdentifier("connectSheet.cancel")
     }
 }
 
@@ -655,41 +770,69 @@ private struct DropbearDisclosure: View {
     }
 }
 
+private struct CheckmarkStrokeShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let start = CGPoint(x: rect.minX + rect.width * 0.28, y: rect.minY + rect.height * 0.52)
+        let mid = CGPoint(x: rect.minX + rect.width * 0.44, y: rect.minY + rect.height * 0.67)
+        let end = CGPoint(x: rect.minX + rect.width * 0.74, y: rect.minY + rect.height * 0.35)
+        path.move(to: start)
+        path.addLine(to: mid)
+        path.addLine(to: end)
+        return path
+    }
+}
+
 private struct AnimatedCheckmarkBadge: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var ringProgress: CGFloat = 0
-    @State private var badgeAppeared = false
+    @State private var checkProgress: CGFloat = 0
+    @State private var popped = false
 
     var body: some View {
         ZStack {
             Circle()
-                .fill(Color.green.opacity(0.12))
-                .frame(width: 88, height: 88)
-                .scaleEffect(badgeAppeared ? 1 : 0.72)
+                .fill(Color.green.opacity(popped ? 0.14 : 0.08))
+                .frame(width: 84, height: 84)
 
             Circle()
                 .trim(from: 0, to: ringProgress)
-                .stroke(Color.green.opacity(0.45), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .frame(width: 88, height: 88)
+                .stroke(
+                    Color.green,
+                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                )
+                .frame(width: 84, height: 84)
                 .rotationEffect(.degrees(-90))
 
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(.green)
-                .scaleEffect(badgeAppeared ? 1 : 0.45)
+            CheckmarkStrokeShape()
+                .trim(from: 0, to: checkProgress)
+                .stroke(
+                    Color.green,
+                    style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round)
+                )
+                .frame(width: 84, height: 84)
         }
-        .opacity(badgeAppeared ? 1 : 0)
-        .onAppear {
+        .scaleEffect(popped ? 1.0 : 0.94)
+        .sensoryFeedback(.success, trigger: popped)
+        .task {
             if reduceMotion {
                 ringProgress = 1
-                badgeAppeared = true
+                checkProgress = 1
+                popped = true
                 return
             }
-            withAnimation(.spring(response: 0.48, dampingFraction: 0.68)) {
-                badgeAppeared = true
-            }
-            withAnimation(.easeOut(duration: 0.52).delay(0.08)) {
+            withAnimation(.easeOut(duration: 0.42)) {
                 ringProgress = 1
+            }
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.30)) {
+                checkProgress = 1
+            }
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.60)) {
+                popped = true
             }
         }
     }

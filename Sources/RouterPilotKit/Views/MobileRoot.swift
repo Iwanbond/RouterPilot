@@ -88,18 +88,23 @@ struct MobileRoot: View {
     }
 
     private var showWorkspace: Bool {
-        if service.isInitialStatusLoading && service.status == nil {
+        if service.isConnectingInSheet {
             return false
         }
-        return service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
+        if service.isInitialStatusLoading {
+            return false
+        }
+        return service.connection == .connected
     }
 
     private var isAutoConnecting: Bool {
-        service.canAutoConnect && (service.connection == .connecting || !service.didStart)
+        service.canAutoConnect && (service.connection == .connecting || !service.didStart || service.isInitialStatusLoading)
     }
 
     private var isAutoConnectFailed: Bool {
-        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged, service.status == nil {
+        if (service.canAutoConnect || service.hasAuthorizedConnection(for: service.host)),
+           case .failed = service.connection,
+           !service.hostKeyChanged {
             return true
         }
         return false
@@ -182,6 +187,14 @@ struct MobileRoot: View {
             case .active: Task { await service.didBecomeActive() }
             default: break
             }
+        }
+        .onChange(of: showWorkspace) { _, _ in
+            tab = .overview
+            paths.removeAll()
+        }
+        .onAppear {
+            tab = .overview
+            paths.removeAll()
         }
     }
 

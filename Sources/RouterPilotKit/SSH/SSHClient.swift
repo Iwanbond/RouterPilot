@@ -10,7 +10,19 @@ struct SSHResult {
     var commandMayHaveStarted: Bool = false
 
     var ok: Bool { code == 0 }
-    var authFailed: Bool { code == 255 && err.contains("Permission denied") }
+    var authFailed: Bool {
+        if transportKind == .auth { return true }
+        if code == 255 {
+            let lower = err.lowercased()
+            if lower.contains("permission denied")
+                || lower.contains("authentication failed")
+                || lower.contains("auth failed")
+                || lower.contains("not authorized") {
+                return true
+            }
+        }
+        return false
+    }
     var hostKeyChanged: Bool { code == 255 && err.contains("Host key verification failed") }
     var isTransientTransport: Bool {
         guard let transportKind else { return false }

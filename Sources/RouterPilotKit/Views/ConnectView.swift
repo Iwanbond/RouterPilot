@@ -159,6 +159,9 @@ public struct ConnectView: View {
             // right after a successful connect() transition.
             if service.connection != .connected || service.host != currentHost {
                 service.cancelHostKeyProbe(for: currentHost)
+                if service.connection != .connected && !service.hasAuthorizedConnection(for: currentHost) {
+                    service.forgetUntrustedHostKey(for: currentHost)
+                }
             }
         }
         .onChange(of: service.host) { _, newHost in

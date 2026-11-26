@@ -135,7 +135,9 @@ struct AutoConnectConnectingView: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.primary)
 
-                    Text("Восстановление сохранённого подключения")
+                    Text(service.hasAuthorizedConnection(for: service.host)
+                        ? "Восстановление сохранённого подключения"
+                        : "Подключение к роутеру…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -147,10 +149,14 @@ struct AutoConnectConnectingView: View {
             .glassCard()
             #endif
 
-            Button("Отмена") {
+            Button(role: .cancel) {
                 service.disconnect()
+            } label: {
+                Text("Отмена")
+                    .foregroundStyle(.red)
             }
             .buttonStyle(.bordered)
+            .tint(.red)
             .controlSize(.regular)
             .accessibilityIdentifier("autoConnect.cancel")
 
@@ -158,12 +164,24 @@ struct AutoConnectConnectingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
+        .task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            if service.connection != .connected {
+                if service.connection == .connecting {
+                    service.connection = .failed("Превышено время ожидания подключения")
+                }
+            }
+        }
     }
 }
 
 struct AutoConnectFailedView: View {
     @Environment(RouterService.self) private var service
     let message: String
+    #if os(iOS)
+    @State private var showConnectSheet = false
+    #endif
 
     var body: some View {
         VStack(spacing: 24) {
@@ -193,17 +211,45 @@ struct AutoConnectFailedView: View {
                     Button("Выбрать роутер") {
                         service.disconnect()
                     }
+                    #if os(iOS)
+                    .font(.headline)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    #else
                     .buttonStyle(.bordered)
                     .controlSize(.regular)
+                    #endif
                     .accessibilityIdentifier("autoConnect.selectRouter")
 
                     Button("Повторить") {
-                        Task {
-                            await service.connect()
+                        #if os(iOS)
+                        if service.needsPassword || service.password == nil || message.lowercased().contains("пароль") {
+                            showConnectSheet = true
+                        } else {
+                            Task {
+                                await service.connect()
+                            }
                         }
+                        #else
+                        if service.needsPassword || service.password == nil || message.lowercased().contains("пароль") {
+                            service.disconnect()
+                        } else {
+                            Task {
+                                await service.connect()
+                            }
+                        }
+                        #endif
                     }
+                    #if os(iOS)
+                    .font(.headline)
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    #else
                     .buttonStyle(.borderedProminent)
                     .controlSize(.regular)
+                    #endif
                     .accessibilityIdentifier("autoConnect.retry")
                 }
                 .padding(.top, 8)
@@ -219,6 +265,11 @@ struct AutoConnectFailedView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
+        #if os(iOS)
+        .sheet(isPresented: $showConnectSheet) {
+            RouterConnectSheet(host: service.host)
+        }
+        #endif
     }
 }
 
@@ -244,18 +295,23 @@ private struct DesktopRoot: View {
     }
 
     private var showWorkspace: Bool {
-        if service.isInitialStatusLoading && service.status == nil {
+        if service.isConnectingInSheet {
             return false
         }
-        return service.connection == .connected || (service.status != nil && !service.explicitlyDisconnected && !service.needsPassword && !service.hostKeyChanged)
+        if service.isInitialStatusLoading {
+            return false
+        }
+        return service.connection == .connected
     }
 
     private var isAutoConnecting: Bool {
-        service.canAutoConnect && (service.connection == .connecting || !service.didStart)
+        service.canAutoConnect && (service.connection == .connecting || !service.didStart || service.isInitialStatusLoading)
     }
 
     private var isAutoConnectFailed: Bool {
-        if service.canAutoConnect, case .failed = service.connection, !service.hostKeyChanged, service.status == nil {
+        if (service.canAutoConnect || service.hasAuthorizedConnection(for: service.host)),
+           case .failed = service.connection,
+           !service.hostKeyChanged {
             return true
         }
         return false

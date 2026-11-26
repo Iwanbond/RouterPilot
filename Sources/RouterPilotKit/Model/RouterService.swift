@@ -136,6 +136,140 @@ public final class RouterService {
         SSHSessionPool.hostKeyFingerprint(host: targetHost ?? host)
     }
 
+    /// True when the user has completed at least one successful authenticated root session with this router.
+    public func hasAuthorizedConnection(for targetHost: String? = nil) -> Bool {
+        let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return defaults.bool(forKey: "authorizedHost.\(trimmed)")
+    }
+
+    /// Last known router name remembered for `targetHost` after a connection.
+    /// True if the SSH host key has not been saved/pinned yet for this router address.
+    public func isFirstConnection(for targetHost: String? = nil) -> Bool {
+        let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if !hasAuthorizedConnection(for: trimmed) {
+            return true
+        }
+        return SSHSessionPool.pinnedHostKey(host: trimmed) == nil
+    }
+
+    public static func isGenericRouterName(_ name: String, host: String? = nil) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if let host, trimmed.caseInsensitiveCompare(host.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        if lower == "openwrt"
+            || lower == "openwrt.lan"
+            || lower.hasPrefix("openwrt ")
+            || lower.hasPrefix("openwrt-")
+            || lower.hasPrefix("openwrt_")
+            || lower == "lede"
+            || lower == "immortalwrt"
+            || lower == "immortalwrt.lan"
+            || lower.hasPrefix("immortalwrt ")
+            || lower.hasPrefix("immortalwrt-")
+            || lower == "wi-fi роутер"
+            || lower == "wi‑fi роутер"
+            || lower == "wifi router"
+            || lower == "wi-fi router"
+            || lower == "роутер"
+            || lower == "router" {
+            return true
+        }
+        if trimmed.range(of: "^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", options: .regularExpression) != nil {
+            return true
+        }
+        return false
+    }
+
+    public func routerName(for targetHost: String? = nil) -> String? {
+        let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let stored = defaults.string(forKey: "routerName.\(trimmed)")?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !stored.isEmpty {
+            if Self.isGenericRouterName(stored, host: trimmed) {
+                defaults.removeObject(forKey: "routerName.\(trimmed)")
+            } else {
+                return stored
+            }
+        }
+        if trimmed == host {
+            if let model = settings?.model.trimmingCharacters(in: .whitespacesAndNewlines),
+               !model.isEmpty, !Self.isGenericRouterName(model, host: trimmed) {
+                rememberRouterName(model, for: trimmed)
+                return model
+            }
+            if let live = status?.hostname.trimmingCharacters(in: .whitespacesAndNewlines),
+               !live.isEmpty, !Self.isGenericRouterName(live, host: trimmed) {
+                rememberRouterName(live, for: trimmed)
+                return live
+            }
+        }
+        if !isFirstConnection(for: trimmed) {
+            let diskCache = RouterCache.load(host: trimmed)
+            let capsText = diskCache["caps"] ?? ""
+            let settingsText = diskCache["settings"] ?? ""
+            if !capsText.isEmpty || !settingsText.isEmpty {
+                let parsed = RouterSettings.parse(settingsText + "\n" + capsText)
+                let model = parsed.model.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !model.isEmpty, !Self.isGenericRouterName(model, host: trimmed) {
+                    rememberRouterName(model, for: trimmed)
+                    return model
+                }
+                let hostname = parsed.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !hostname.isEmpty, !Self.isGenericRouterName(hostname, host: trimmed) {
+                    rememberRouterName(hostname, for: trimmed)
+                    return hostname
+                }
+            }
+            if let statusText = diskCache["status"] {
+                let parsed = RouterStatus.parse(statusText, existingInterfaces: [])
+                let hostname = parsed.hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !hostname.isEmpty, !Self.isGenericRouterName(hostname, host: trimmed) {
+                    rememberRouterName(hostname, for: trimmed)
+                    return hostname
+                }
+            }
+        }
+        if let disc = discovered.first(where: { $0.host == trimmed }) {
+            let label = disc.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty, !Self.isGenericRouterName(label, host: trimmed) {
+                return label
+            }
+        }
+        return nil
+    }
+
+    /// Title shown in the iOS connect sheet header: remembered router name once known on repeat connections,
+    /// otherwise `Wi‑Fi роутер: <address>` for first-time connections before host key is saved.
+    public func connectSheetTitle(for targetHost: String) -> String {
+        let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Wi‑Fi роутер" }
+        if !isFirstConnection(for: trimmed) {
+            if let name = routerName(for: trimmed), !name.isEmpty {
+                let lower = name.lowercased()
+                if lower.hasPrefix("wi-fi роутер:") || lower.hasPrefix("wi‑fi роутер:") {
+                    return name
+                }
+                return "Wi‑Fi роутер: \(name)"
+            }
+        }
+        return "Wi‑Fi роутер: \(trimmed)"
+    }
+
+    private func rememberRouterName(_ candidate: String?, for targetHost: String) {
+        let trimmedHost = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedHost.isEmpty, !trimmedName.isEmpty, trimmedName != trimmedHost else { return }
+        guard !Self.isGenericRouterName(trimmedName, host: trimmedHost) else { return }
+        if defaults.string(forKey: "routerName.\(trimmedHost)") != trimmedName {
+            defaults.set(trimmedName, forKey: "routerName.\(trimmedHost)")
+        }
+    }
+
     public func removeKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -144,12 +278,18 @@ public final class RouterService {
         }
         knownHosts.removeAll { $0 == trimmed || $0 == h }
         discovered.removeAll { $0.host == trimmed || $0.host == h }
+        defaults.removeObject(forKey: "routerName.\(trimmed)")
+        defaults.removeObject(forKey: "rememberPassword.\(trimmed)")
+        defaults.removeObject(forKey: "authorizedHost.\(trimmed)")
         SSHSessionPool.shared.drop(host: trimmed)
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
         Keychain.deleteAllInterfacePasswords(for: trimmed)
         RouterCache.remove(host: trimmed)
         if h != trimmed {
+            defaults.removeObject(forKey: "routerName.\(h)")
+            defaults.removeObject(forKey: "rememberPassword.\(h)")
+            defaults.removeObject(forKey: "authorizedHost.\(h)")
             Keychain.deleteAllInterfacePasswords(for: h)
             RouterCache.remove(host: h)
         }
@@ -167,6 +307,7 @@ public final class RouterService {
     public func isProbingHostKey(for targetHost: String? = nil) -> Bool {
         probingHosts.contains((targetHost ?? host).trimmingCharacters(in: .whitespaces))
     }
+    public var isConnectingInSheet: Bool = false
     var connection: ConnectionState = .disconnected
     var isConnectionFailed: Bool {
         if case .failed = connection { return true }
@@ -466,6 +607,7 @@ public final class RouterService {
 
     public var canAutoConnect: Bool {
         if explicitlyDisconnected || hostKeyChanged || hostKeyDiffers { return false }
+        guard hasAuthorizedConnection(for: host) else { return false }
         let snap = loadAutoConnectSnapshot()
         // A presented key that is not the pin must not reopen a saved session.
         if snap.verdict == .differs { return false }
@@ -572,10 +714,20 @@ public final class RouterService {
            let list = InterfaceCache.load(fingerprint: fp), !list.isEmpty {
             cachedInterfaces = list.map { var c = $0; c.isStale = true; return c }
         }
+        if let caps = cache["caps"], !caps.isEmpty {
+            let parsedSettings = RouterSettings.parse((cache["settings"] ?? "") + "\n" + caps)
+            let model = parsedSettings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !model.isEmpty, !Self.isGenericRouterName(model, host: host) {
+                rememberRouterName(model, for: host)
+            }
+        }
         if let t = cache["status"] {
             status = RouterStatus.parse(t, existingInterfaces: cachedInterfaces)
             lastRefresh = cache.times["status"]
             statusFromCache = true
+            if let h = status?.hostname, !Self.isGenericRouterName(h, host: host) {
+                rememberRouterName(h, for: host)
+            }
         } else if !cachedInterfaces.isEmpty {
             if status == nil {
                 var s = RouterStatus()
@@ -841,6 +993,16 @@ public final class RouterService {
         hostKeyProbeRevision += 1
     }
 
+    /// Erases pinned SSH host key and credentials ONLY if the router was never successfully authorized.
+    /// If the router was previously authorized (user completed successful root login in the past),
+    /// the pinned host key is preserved across later failed password attempts or sheet dismissals.
+    public func forgetUntrustedHostKey(for targetHost: String? = nil) {
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return }
+        guard !hasAuthorizedConnection(for: h) else { return }
+        forgetHostKey(for: h)
+    }
+
     private func purgeHostCredentialsAndCache(for trimmedHost: String) {
         Keychain.delete(for: trimmedHost)
         Keychain.deleteAllInterfacePasswords(for: trimmedHost)
@@ -928,6 +1090,9 @@ public final class RouterService {
             // Fast path: when this host already has a user-approved pin, let the main SSH
             // handshake verify it via HostKeyPinning (which rejects mismatches before auth)
             // instead of burning a separate Dropbear handshake + dropAndWait on every connect.
+            if SSHSessionPool.isHostKeyApproved(host: host), SSHSessionPool.pinnedHostKey(host: host) != nil {
+                return true
+            }
             switch Self.hostKeyGate(for: host) {
             case .matchesApprovedPin:
                 return true
@@ -1247,7 +1412,15 @@ public final class RouterService {
         lastError = nil
         needsPassword = false
         pollFailures = 0
-        guard await admitHostKeyBeforeSession() else { return }
+        guard await admitHostKeyBeforeSession() else {
+            status = nil
+            settings = nil
+            password = nil
+            if case .connecting = connection {
+                connection = .failed("Не удалось проверить ключ роутера")
+            }
+            return
+        }
         let keyTrusted = SSHSessionPool.hostKeyVerdict(host: host) == .matches
         if keyTrusted {
             hostKeyChanged = false
@@ -1288,12 +1461,17 @@ public final class RouterService {
                 if r.authFailed {
                     needsPassword = true
                     Keychain.delete(for: host)
+                    defaults.removeObject(forKey: "rememberPassword.\(host)")
                     invalidateAutoConnectSnapshot()
                     password = nil
                     loadedKeychainPassword = nil
-                    connection = .failed("Роутер требует пароль.")
-                    note(.info, "Роутер \(host) требует пароль", "введите его на странице «Подключение»")
+                    status = nil
+                    settings = nil
+                    connection = .failed("Неверный пароль")
+                    lastError = "Неверный пароль"
+                    note(.fail, "Подключение к \(host)", "Неверный пароль")
                     stopPolling()
+                    Task { await SSHSessionPool.shared.dropAndWait(host: host) }
                     return true
                 }
                 return false
@@ -1316,6 +1494,7 @@ public final class RouterService {
                 throw SSHError.failed(friendly(r.err))
             }
             if rememberPassword {
+                defaults.set(true, forKey: "rememberPassword.\(host)")
                 let saved = Keychain.savePassword(pw, for: host)
                 invalidateAutoConnectSnapshot()
                 if !saved {
@@ -1323,10 +1502,12 @@ public final class RouterService {
                     note(.fail, "Связка ключей", "Пароль не сохранён, связка ключей недоступна")
                 }
             } else {
+                defaults.set(false, forKey: "rememberPassword.\(host)")
                 Keychain.delete(for: host)
                 invalidateAutoConnectSnapshot()
                 loadedKeychainPassword = nil
             }
+            defaults.set(true, forKey: "authorizedHost.\(host)")
             hostKeyChanged = false
             hostKeyDiffers = false
             isInitialStatusLoading = true
@@ -1343,9 +1524,18 @@ public final class RouterService {
             }
             // Warm up live stats immediately in parallel with Safe Apply check and initial status.
             startStats()
+            let settleClock = ContinuousClock()
+            let settleStarted = settleClock.now
             async let pendingSync: Bool = syncPending(attempts: 1)
             async let statusRefresh: Void = refresh()
-            _ = await (pendingSync, statusRefresh)
+            async let settingsRefresh: Void = loadSettings(force: true)
+            _ = await (pendingSync, statusRefresh, settingsRefresh)
+            guard generation == sessionID else { return }
+            let settleElapsed = settleClock.now - settleStarted
+            let settleTarget = RouterConnectFlow.isRunningTests ? .zero : RouterConnectFlow.minimumConnectSettleDuration
+            if settleElapsed < settleTarget {
+                try? await Task.sleep(for: settleTarget - settleElapsed)
+            }
             guard generation == sessionID else { return }
             isInitialStatusLoading = false
             startPolling(skipInitialHealth: true)
@@ -1353,9 +1543,27 @@ public final class RouterService {
             if generation == sessionID { isInitialStatusLoading = false }
             guard !(error is CancellationError) else { return }
             let rawMsg = redactSecrets(error.localizedDescription)
-            connection = .failed(rawMsg)
-            lastError = rawMsg
-            note(.fail, "Подключение к \(host)", rawMsg)
+            let lower = rawMsg.lowercased()
+            let isAuth = lower.contains("permission denied")
+                || lower.contains("authentication failed")
+                || lower.contains("auth failed")
+                || lower.contains("неверный пароль")
+            if isAuth {
+                needsPassword = true
+                Keychain.delete(for: host)
+                defaults.removeObject(forKey: "rememberPassword.\(host)")
+                invalidateAutoConnectSnapshot()
+                password = nil
+                status = nil
+                settings = nil
+                connection = .failed("Неверный пароль")
+                lastError = "Неверный пароль"
+                note(.fail, "Подключение к \(host)", "Неверный пароль")
+            } else {
+                connection = .failed(rawMsg)
+                lastError = rawMsg
+                note(.fail, "Подключение к \(host)", rawMsg)
+            }
             _ = recordError(
                 category: .ssh,
                 functionName: "connect",
@@ -1913,7 +2121,7 @@ public final class RouterService {
                 if refreshEpoch >= interfaceEpoch { return }
             }
         }
-        guard generation == sessionID, connection != .disconnected else { return }
+        guard generation == sessionID, connection == .connected else { return }
         let epoch = interfaceEpoch
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1938,7 +2146,7 @@ public final class RouterService {
     }
 
     private func performRefresh(generation: UUID) async {
-        guard connection != .disconnected else { return }
+        guard connection == .connected else { return }
         let ssh = self.ssh
         do {
             // Run full status and interface list concurrently over the multiplexed poll lane
@@ -1946,7 +2154,7 @@ public final class RouterService {
             async let statusTask = ssh.helper("status", timeout: 25, lane: "status")
             async let ifaceResult: (String, [NetworkInterfaceInfo])? = fetchInterfacesSnapshot(ssh: ssh)
             let out = try await statusTask
-            guard generation == sessionID, connection != .disconnected else { return }
+            guard generation == sessionID, connection == .connected else { return }
             let currentIfaces = status?.interfaces ?? []
             let fallbackCached = currentIfaces.isEmpty ? (currentHostKeyFingerprint.flatMap { InterfaceCache.load(fingerprint: $0) } ?? []) : []
             let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
@@ -1956,6 +2164,7 @@ public final class RouterService {
             lastRefresh = Date()
             statusFromCache = false
             remember("status", out)
+            rememberRouterName(parsed.hostname, for: host)
             if let mode = pendingMode {
                 modeApply = parsed.modeApply(for: mode)
                 if modeApply == .none || modeApply == .recordedTunnelIdle || modeApply == .noTunnels { pendingMode = nil }
@@ -2812,6 +3021,13 @@ public final class RouterService {
             }
             guard !Task.isCancelled else { return }
             settings = RouterSettings.parse(text + "\n" + capsText)
+            let candidateModel = settings?.model.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let candidateHost = settings?.hostname.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !candidateModel.isEmpty, !Self.isGenericRouterName(candidateModel, host: host) {
+                rememberRouterName(candidateModel, for: host)
+            } else if !candidateHost.isEmpty, !Self.isGenericRouterName(candidateHost, host: host) {
+                rememberRouterName(candidateHost, for: host)
+            }
             if let inst = settings?.zapretInstalled {
                 status?.zapretInstalled = inst
             }
@@ -2972,6 +3188,7 @@ public final class RouterService {
         }
         _ = await guarded(["system"], "Имя роутера: \(name)", "Меняю имя роутера…") {
             _ = try await ssh.helper("set-hostname", name)
+            rememberRouterName(name, for: host)
             await loadSettings(force: true)
             await refresh()
         }

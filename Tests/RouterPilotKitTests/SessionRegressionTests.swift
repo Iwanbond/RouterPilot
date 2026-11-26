@@ -779,6 +779,7 @@ final class SessionRegressionTests: XCTestCase {
         let host = "audit-reconnect-failed-\(UUID().uuidString).invalid"
         defer {
             UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+            service.defaults.removeObject(forKey: "authorizedHost.\(host)")
             Keychain.delete(for: host)
         }
         var connectCalls = 0
@@ -799,6 +800,7 @@ final class SessionRegressionTests: XCTestCase {
         service.password = "secret"
         service.rememberPassword = true
         _ = Keychain.save("secret", for: host)
+        service.defaults.set(true, forKey: "authorizedHost.\(host)")
 
         // Connection state is .failed after previous failures
         service.connection = .failed("Предыдущий сбой связи")
@@ -4365,6 +4367,7 @@ final class SessionRegressionTests: XCTestCase {
         SSHSessionPool.recordPresentedHostKey(pinned, host: host)
         XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
         XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        customDefaults.set(true, forKey: "authorizedHost.\(host)")
 
         let service = RouterService(defaults: customDefaults)
         service.host = host
@@ -4408,6 +4411,7 @@ final class SessionRegressionTests: XCTestCase {
         SSHSessionPool.recordPresentedHostKey(pinned, host: host)
         XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
         XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        customDefaults.set(true, forKey: "authorizedHost.\(host)")
 
         let service = RouterService(defaults: customDefaults)
         service.host = host
@@ -5397,32 +5401,40 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .checking, hostStatus: .awaitingResponse))
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .awaitingResponse))
 
-        // 2. Variant 1: new or unapproved key routes to .newKey; password remains locked.
+        // 2. Out-of-band updates while already on password or connecting preserve current step.
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .password), .password)
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .connecting), .connecting)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .connecting), .connecting)
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .connecting), .connecting)
+
+        // 3. Variant 1: new or unapproved key routes to .newKey; password remains locked.
         XCTAssertEqual(RouterConnectFlow.step(for: .needsRegistration, currentStep: .checking), .newKey)
         XCTAssertEqual(RouterConnectFlow.step(for: .needsApproval, currentStep: .checking), .newKey)
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .newKey, hostStatus: .needsRegistration))
 
-        // 3. Variant 2: saved & matching key routes automatically to .keyVerified (then .password).
+        // 4. Variant 2: saved & matching key routes automatically to .keyVerified (then .password).
         XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .checking), .keyVerified)
         XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: false)), .keySaved(updated: false))
         XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: true)), .keySaved(updated: true))
         XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .password), .password)
         XCTAssertTrue(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .verified))
 
-        // 4. Variant 3: mismatched key routes to .keyMismatch, even if user was on .password, and blocks password entry.
+        // 5. Variant 3: mismatched key routes to .keyMismatch, even if user was on .password, and blocks password entry.
         XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .checking), .keyMismatch)
         XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .password), .keyMismatch)
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyMismatch, hostStatus: .differs))
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .differs))
 
-        // 5. Unavailable host key routes to .keyUnavailable and blocks password entry.
+        // 6. Unavailable host key routes to .keyUnavailable and blocks password entry.
         XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .checking), .keyUnavailable("timeout"))
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyUnavailable("timeout"), hostStatus: .unavailable("timeout")))
 
-        // 6. Animation pacing stays comfortably visible (>= 1 s) so the user sees the orb & checkmarks.
+        // 7. Animation pacing stays comfortably visible (>= 1 s) so the user sees the orb & checkmarks.
         XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumCheckingDuration, .seconds(1))
         XCTAssertGreaterThanOrEqual(RouterConnectFlow.checkmarkHoldDuration, .seconds(1))
         XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumConnectSettleDuration, .seconds(1))
+        XCTAssertEqual(RouterConnectFlow.minimumConnectSettleDuration, .milliseconds(2500))
+        XCTAssertEqual(RouterConnectFlow.postPasswordAnimationDuration, .milliseconds(2500))
     }
 
     func testThinkingOrbPureSwiftEngineProducesDotsForSolvingAndConnecting() {
@@ -5461,6 +5473,310 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertFalse(service.isInitialStatusLoading)
         XCTAssertEqual(service.status?.hostname, "router")
+    }
+
+    @MainActor
+    func testRouterNameIsRememberedAfterConnectionForConnectSheetHeader() async {
+        let testHost = "192.168.10.252"
+        let suiteName = "test.routername.remember.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.rememberPassword = false
+        service.selectRouter(testHost)
+
+        // Before the first connection completes, no router name is known yet and key is not pinned.
+        XCTAssertTrue(service.isFirstConnection(for: testHost))
+        XCTAssertNil(service.routerName(for: testHost))
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+
+        // First connection receives hostname from router status and user pins/trusts the key.
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return SSHResult(code: 0, out: "hostname=HomeKeenetic\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.connect(with: "secret123")
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        XCTAssertFalse(service.isFirstConnection(for: testHost))
+        XCTAssertEqual(service.routerName(for: testHost), "HomeKeenetic")
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: HomeKeenetic")
+
+        // Relaunching remembers the router name for subsequent logins.
+        let relaunched = RouterService(defaults: customDefaults)
+        XCTAssertFalse(relaunched.isFirstConnection(for: testHost))
+        XCTAssertEqual(relaunched.routerName(for: testHost), "HomeKeenetic")
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: HomeKeenetic")
+
+        // Removing the router clears the remembered name as well.
+        relaunched.removeKnownHost(testHost)
+        XCTAssertTrue(relaunched.isFirstConnection(for: testHost))
+        XCTAssertNil(relaunched.routerName(for: testHost))
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+    }
+
+    @MainActor
+    func testRouterNamePrefersHardwareModelOverGenericOpenWrtFirmware() async {
+        let testHost = "192.168.10.254"
+        let suiteName = "test.generic.openwrt.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.rememberPassword = false
+        service.selectRouter(testHost)
+
+        // 1. Generic firmware hostname "OpenWrt" is rejected as a router name.
+        XCTAssertTrue(RouterService.isGenericRouterName("OpenWrt", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName("openwrt.lan", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName("ImmortalWrt", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName(testHost, host: testHost))
+        XCTAssertFalse(RouterService.isGenericRouterName("Keenetic Extra KN-1711", host: testHost))
+        XCTAssertFalse(RouterService.isGenericRouterName("HomeKeenetic", host: testHost))
+
+        // 2. If an older build previously saved "OpenWrt" into defaults, routerName purges it.
+        customDefaults.set("OpenWrt", forKey: "routerName.\(testHost)")
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+        customDefaults.set(true, forKey: "authorizedHost.\(testHost)")
+
+        XCTAssertFalse(service.isFirstConnection(for: testHost))
+        XCTAssertNil(service.routerName(for: testHost))
+        XCTAssertNil(customDefaults.string(forKey: "routerName.\(testHost)"))
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+
+        // 3. Status with hostname=OpenWrt does not set routerName.
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return SSHResult(code: 0, out: "hostname=OpenWrt\n", err: "")
+            }
+            if cmd.hasSuffix(" settings") {
+                return SSHResult(code: 0, out: "hostname=OpenWrt\n", err: "")
+            }
+            if cmd.hasSuffix(" caps") {
+                return SSHResult(code: 0, out: "model=Keenetic Extra (KN-1711)\nfirmware=OpenWrt 23.05.2\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.connect(with: "secret123")
+        await service.loadSettings(force: true)
+
+        // Model is learned and preferred over "OpenWrt".
+        XCTAssertEqual(service.routerName(for: testHost), "Keenetic Extra (KN-1711)")
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: Keenetic Extra (KN-1711)")
+
+        // 4. On app relaunch, cached model is loaded immediately before SSH connects.
+        let relaunched = RouterService(defaults: customDefaults)
+        XCTAssertFalse(relaunched.isFirstConnection(for: testHost))
+        XCTAssertEqual(relaunched.routerName(for: testHost), "Keenetic Extra (KN-1711)")
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: Keenetic Extra (KN-1711)")
+    }
+
+    @MainActor
+    func testInvalidPasswordFailsConnectionAndClearsStatusAndKeychain() async {
+        let testHost = "192.168.10.253"
+        let suiteName = "test.invalidpw.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        _ = Keychain.savePassword("saved-wrong-password", for: testHost)
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        // Seed a cached status on disk to ensure failed connect clears it and refuses workspace
+        var cache = RouterCache(helper: RouterHelperScript.version)
+        cache.store("status", "hostname=CachedRouter\n")
+        cache.save(host: testHost)
+
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+
+        await service.connect(with: "badPassword123")
+
+        XCTAssertEqual(service.connection, .failed("Неверный пароль"))
+        XCTAssertNil(service.status, "Failed connection must clear status to prevent workspace admission")
+        XCTAssertNil(service.password, "Failed password must be cleared")
+        XCTAssertTrue(service.needsPassword)
+        XCTAssertNil(Keychain.password(for: testHost), "Rejected password must be deleted from Keychain")
+    }
+
+    @MainActor
+    func testFirstConnectionUntrustedHostKeyIsErasedOnExitWithoutAuth() {
+        let testHost = "192.168.1.99"
+        let suiteName = "test.firstconn.erase.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+
+        // User trusts presented host key during first connection
+        let dummyKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstConnUntrustedKey00000000000"
+        SSHSessionPool.recordPresentedHostKey(dummyKey, host: testHost)
+        XCTAssertTrue(service.trustPresentedHostKey(expectedKey: dummyKey, for: testHost))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: testHost), dummyKey)
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+
+        // Exiting without successful root authorization must erase the key
+        service.forgetUntrustedHostKey(for: testHost)
+
+        XCTAssertNil(SSHSessionPool.pinnedHostKey(host: testHost), "Untrusted host key must be erased if root authorization never succeeded")
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertTrue(service.isFirstConnection(for: testHost))
+    }
+
+    @MainActor
+    func testAuthorizedHostRetainsHostKeyOnSubsequentPasswordFailure() async {
+        let testHost = "192.168.1.88"
+        let suiteName = "test.authhost.retain.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+
+        let dummyKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAuthorizedHostKey000000000000"
+        _ = Keychain.savePinnedHostKey(dummyKey, for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        // 1. Initial successful connection: marks host as authorized
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=HomeRouter\n", err: "")
+        }
+        await service.connect(with: "validPassword123")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+
+        // 2. Disconnect and simulate entering wrong password later
+        service.disconnect()
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+        await service.connect(with: "wrongPassword")
+        XCTAssertEqual(service.connection, .failed("Неверный пароль"))
+
+        // Exiting sheet/dialog must NOT erase the host key because it was previously authorized
+        service.forgetUntrustedHostKey(for: testHost)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: testHost), dummyKey, "Previously authorized router must retain host key across bad password attempts")
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+    }
+
+    @MainActor
+    func testAutoConnectRequiresPriorAuthorizedConnection() {
+        let testHost = "192.168.1.77"
+        let suiteName = "test.autoconnect.auth.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoConnectAuthGateKey0000000000"
+        SSHSessionPool.recordPresentedHostKey(pinned, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+        XCTAssertTrue(Keychain.savePassword("saved-pass", for: testHost))
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.password = nil
+
+        // Without prior authorization, canAutoConnect MUST be false
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false for an unauthenticated router")
+
+        // Once authorized, canAutoConnect evaluates to true
+        customDefaults.set(true, forKey: "authorizedHost.\(testHost)")
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertTrue(service.canAutoConnect)
+    }
+
+    @MainActor
+    func testWrongPasswordRepeatedAttemptsNeverAdmitWorkspace() async {
+        let testHost = "192.168.1.66"
+        let suiteName = "test.repeated.wrongpw.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRepeatedAttemptKey0000", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+
+        for attempt in 1...5 {
+            await service.connect(with: "wrongPassword\(attempt)")
+            XCTAssertEqual(service.connection, .failed("Неверный пароль"), "Attempt \(attempt) must fail")
+            XCTAssertNil(service.status, "Attempt \(attempt) must not produce status")
+            XCTAssertNil(service.settings, "Attempt \(attempt) must not produce settings")
+            XCTAssertNil(service.password, "Attempt \(attempt) must clear typed password")
+            XCTAssertFalse(service.connection == .connected, "Attempt \(attempt) must never admit workspace")
+        }
     }
 }
 
