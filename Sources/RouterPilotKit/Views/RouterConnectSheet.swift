@@ -205,6 +205,7 @@ struct RouterConnectSheet: View {
             }
         }
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.3), value: isSuccessFloodStep)
+        .hdrDynamicRange()
         .interactiveDismissDisabled(step == .connecting || step == .connected)
         .presentationDetents(sheetDetents)
         .presentationDragIndicator(.hidden)
@@ -567,7 +568,7 @@ private struct AnimatedOrbView: View {
     }
 
     var body: some View {
-        ThinkingOrb(state: state, size: .px64, displaySize: 204)
+        ThinkingOrb(state: state, size: .px64, displaySize: 204, hdr: true)
             .accessibilityLabel(label)
             .scaleEffect(currentScale)
             .opacity(currentOpacity)
@@ -952,11 +953,11 @@ private struct AnimatedCheckmarkBadge: View {
     @State private var popped = false
 
     private var badgeFill: Color {
-        colorScheme == .dark ? .black : .white
+        colorScheme == .dark ? .black : Color.white.hdrBoost(0.25)
     }
 
     private var checkStroke: Color {
-        colorScheme == .dark ? .white : .black
+        colorScheme == .dark ? Color.white.hdrBoost(0.45) : .black
     }
 
     var body: some View {

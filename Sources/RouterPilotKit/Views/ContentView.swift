@@ -155,7 +155,7 @@ struct AutoConnectConnectingView: View {
             Spacer()
 
             VStack(spacing: 16) {
-                ThinkingOrb(state: .connecting, size: .px64, displaySize: 128)
+                ThinkingOrb(state: .connecting, size: .px64, displaySize: 128, hdr: true)
                     .accessibilityLabel(L("Подключение к Wi‑Fi роутеру"))
 
                 VStack(spacing: 6) {
@@ -598,7 +598,7 @@ struct StatusDot: View {
     var neutral = false
     var body: some View {
         Circle()
-            .fill(neutral ? Color.gray : (ok ? Color.green : Color.red))
+            .fill(neutral ? Color.gray : (ok ? Color.green.hdrBoost(0.45) : Color.red.hdrBoost(0.45)))
             .frame(width: 8, height: 8)
     }
 }

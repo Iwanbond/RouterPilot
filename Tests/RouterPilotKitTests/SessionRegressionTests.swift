@@ -5943,6 +5943,13 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .connected, hostStatus: .verified))
         XCTAssertGreaterThanOrEqual(RouterConnectFlow.connectedCheckmarkHoldDuration, .milliseconds(500))
     }
+
+    func testHDRDisplaySupportFollowsPotentialEDRHeadroom() {
+        XCTAssertFalse(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 0.0))
+        XCTAssertFalse(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 1.0))
+        XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 2.0))
+        XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 8.0))
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

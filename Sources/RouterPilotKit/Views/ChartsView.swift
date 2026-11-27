@@ -635,12 +635,12 @@ private struct SpeedFilterCardContent: View {
                             y: .value(L("Мбит/с"), y),
                             series: .value(L("Путь"), "vpn-\(p.segment)")
                         )
-                        .foregroundStyle(Color.green)
+                        .foregroundStyle(Color.green.hdrBoost(0.35))
                         .interpolationMethod(.linear)
                         if isolated {
                             PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                                 .symbolSize(24)
-                                .foregroundStyle(Color.green)
+                                .foregroundStyle(Color.green.hdrBoost(0.35))
                         }
                     }
                     if showDirect {
@@ -651,13 +651,13 @@ private struct SpeedFilterCardContent: View {
                             y: .value(L("Мбит/с"), y),
                             series: .value(L("Путь"), "direct-\(p.segment)")
                         )
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(Color.orange.hdrBoost(0.35))
                         .interpolationMethod(.linear)
                         .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
                         if isolated {
                             PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                                 .symbolSize(24)
-                                .foregroundStyle(Color.orange)
+                                .foregroundStyle(Color.orange.hdrBoost(0.35))
                                 .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
                         }
                     }
@@ -689,12 +689,12 @@ private struct SpeedFilterCardContent: View {
                         y: .value(L("Мбит/с"), y),
                         series: .value(L("Путь"), "upload-\(p.segment)")
                     )
-                    .foregroundStyle(Color.blue)
+                    .foregroundStyle(Color.blue.hdrBoost(0.35))
                     .interpolationMethod(.linear)
                     if segmentCounts[p.segment] == 1 {
                         PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                             .symbolSize(24)
-                            .foregroundStyle(Color.blue)
+                            .foregroundStyle(Color.blue.hdrBoost(0.35))
                     }
                 }
             }

@@ -20,6 +20,7 @@ public struct ThinkingOrb: View {
     private let speed: Double
     private let paused: Bool
     private let displaySize: Double?
+    private let hdr: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -37,7 +38,8 @@ public struct ThinkingOrb: View {
         theme: OrbTheme = .auto,
         speed: Double = 1,
         paused: Bool = false,
-        displaySize: Double? = nil
+        displaySize: Double? = nil,
+        hdr: Bool = false
     ) {
         self.state = state
         self.size = size
@@ -45,6 +47,7 @@ public struct ThinkingOrb: View {
         self.speed = speed
         self.paused = paused
         self.displaySize = displaySize
+        self.hdr = hdr
     }
 
     private var isDark: Bool {
@@ -87,7 +90,8 @@ public struct ThinkingOrb: View {
 
     @ViewBuilder
     private func canvas(preset: ResolvedPreset, t: Double) -> some View {
-        Canvas(rendersAsynchronously: false) { context, _ in
+        let useHDR = hdr && isDark && HDRDisplaySupport.isSupported
+        Canvas(colorMode: useHDR ? .extendedLinear : .nonLinear, rendersAsynchronously: false) { context, _ in
             var context = context
             let zoom = (displaySize ?? size.value) / size.value
             if zoom != 1 { context.scaleBy(x: zoom, y: zoom) }
@@ -106,7 +110,8 @@ public struct ThinkingOrb: View {
             // dots are already z-sorted into draw order by the engine
             for d in frame.dots {
                 let rect = CGRect(x: d.x - d.r, y: d.y - d.r, width: d.r * 2, height: d.r * 2)
-                context.fill(Path(ellipseIn: rect), with: .color(ink(d.white, d.a)))
+                let color = ink(d.white, d.a).hdrBoost(0.55 * d.a, enabled: useHDR)
+                context.fill(Path(ellipseIn: rect), with: .color(color))
             }
         }
     }

@@ -248,6 +248,7 @@ struct MobileRoot: View {
             reduceMotion ? .easeInOut(duration: 0.25) : .spring(duration: 0.52, bounce: 0.06),
             value: rootPhase
         )
+        .hdrDynamicRange()
         .sheet(item: $connectSheetTarget, onDismiss: {
             service.isConnectingInSheet = false
         }) { target in
