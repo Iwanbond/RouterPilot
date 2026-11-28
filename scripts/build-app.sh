@@ -53,12 +53,13 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>CFBundleLocalizations</key><array><string>ru</string></array>
 	<key>CFBundleExecutable</key><string>RouterPilot</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundleIconName</key><string>AppIcon</string>
+	<key>NSLocalNetworkUsageDescription</key><string>RouterPilot подключается к роутеру в вашей локальной сети по SSH.</string>
 </dict>
 </plist>
 EOF
@@ -75,7 +76,7 @@ if xcodebuild -project Mac/RouterPilotWidget.xcodeproj -scheme RouterPilotWidget
 	-destination 'platform=macOS' build >"$WIDGET_LOG" 2>&1; then
 	mkdir -p "$APP/Contents/PlugIns"
 	cp -R "$WIDGET_DD/Build/Products/Release/RouterPilotWidget.appex" "$APP/Contents/PlugIns/"
-	codesign --force --sign - --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
+	codesign --force --sign - --options runtime --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
 		"$APP/Contents/PlugIns/RouterPilotWidget.appex" >/dev/null 2>&1 || true
 else
 	grep -E "error:" "$WIDGET_LOG" | cut -c1-300 | head -20 >&2 || true
@@ -85,8 +86,8 @@ rm -f "$WIDGET_LOG"
 
 # App Group so the Mac app shares the widget snapshot with the extension.
 if [ -f Resources/RouterPilot.entitlements ]; then
-	codesign --force --sign - --entitlements Resources/RouterPilot.entitlements "$APP"
+	codesign --force --sign - --options runtime --entitlements Resources/RouterPilot.entitlements "$APP"
 else
-	codesign --force --sign - "$APP"
+	codesign --force --sign - --options runtime "$APP"
 fi
 echo "built: $APP"

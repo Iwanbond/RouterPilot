@@ -8,19 +8,29 @@ public struct RouterSelectionView: View {
     @Environment(\.screenRefresh) private var screenRefresh
     @State private var manualHost = "192.168.1.1"
     @State private var pendingRemoval: String?
+    private let onSelectRouter: ((String) -> Void)?
+    #if os(iOS)
+    @State private var selectedRouter: SelectedRouter?
 
-    public init() {}
+    private struct SelectedRouter: Identifiable {
+        let id: String
+    }
+    #endif
+
+    public init(onSelectRouter: ((String) -> Void)? = nil) {
+        self.onSelectRouter = onSelectRouter
+    }
 
     private func trustCaption(_ host: String) -> String? {
         switch service.hostKeyState(for: host) {
         case .differs:
-            return "ключ изменился, подключение не сохранено"
+            return L("ключ изменился, подключение не сохранено")
         case .needsRegistration, .needsApproval:
-            return "ключ не подтверждён"
+            return L("ключ не подтверждён")
         case .verified, .awaitingResponse:
             return nil
         case .unavailable:
-            return "ключ не проверен"
+            return L("ключ не проверен")
         }
     }
 
@@ -28,32 +38,32 @@ public struct RouterSelectionView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 #if os(macOS)
-                Text("Роутеры")
+                Text(L("Wi‑Fi Роутеры"))
                     .font(.title2.weight(.bold))
                     .padding(.bottom, 2)
                 #endif
 
                 if service.hostKeyChanged, !service.host.isEmpty {
-                    Card(title: "Ключ роутера") {
+                    Card(title: L("Ключ Wi‑Fi роутера")) {
                         Text(service.hostKeyDiffers
-                             ? "Ключ \(service.host) отличается от сохранённого. Сессия не восстановлена и новый ключ не принят. Откройте роутер и подтвердите ключ, только если это ваш роутер."
-                             : "Ключ \(service.host) ещё не подтверждён. Это не сохранённое подключение.")
+                             ? L("Ключ \(service.host) отличается от сохранённого. Сессия не восстановлена и новый ключ не принят. Откройте Wi‑Fi роутер и подтвердите ключ, только если это ваш Wi‑Fi роутер.")
+                             : L("Ключ \(service.host) ещё не подтверждён. Это не сохранённое подключение."))
                             .font(.callout)
-                        NavigationLink(value: service.host) {
-                            Text("Проверить ключ")
+                        routerAction(host: service.host) {
+                            Text(L("Проверить ключ"))
                                 .fontWeight(.semibold)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .primaryActionButtonStyle()
                         .accessibilityIdentifier("routerSelection.reviewHostKey")
                     }
                 }
 
-                Card(title: "Найденные роутеры") {
+                Card(title: L("Найденные Wi‑Fi роутеры")) {
                     HStack {
                         Button {
                             Task { await service.scan() }
                         } label: {
-                            Label(service.isScanning ? "Ищу роутеры…" : "Поиск роутеров", systemImage: service.isScanning ? "antenna.radiowaves.left.and.right" : "magnifyingglass")
+                            Label(service.isScanning ? L("Ищу Wi‑Fi роутеры…") : L("Поиск Wi‑Fi роутеров"), systemImage: service.isScanning ? "antenna.radiowaves.left.and.right" : "magnifyingglass")
                         }
                         .disabled(service.isScanning)
                         if service.isScanning {
@@ -68,7 +78,7 @@ public struct RouterSelectionView: View {
 
                     ForEach(service.discovered) { r in
                         HStack(spacing: 8) {
-                            NavigationLink(value: r.host) {
+                            routerAction(host: r.host) {
                                 HStack(spacing: 12) {
                                     Image(systemName: r.isOpenWrt ? "wifi.router.fill" : "network")
                                         .font(.title2)
@@ -112,7 +122,7 @@ public struct RouterSelectionView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.borderless)
-                            .help("Удалить из списка")
+                            .help(L("Удалить из списка"))
                             .accessibilityIdentifier("routerSelection.removeDiscoveredHost.\(r.host)")
                         }
                         Divider()
@@ -120,13 +130,13 @@ public struct RouterSelectionView: View {
                 }
 
                 if !service.knownHosts.isEmpty {
-                    Card(title: "Ранее использованные роутеры") {
+                    Card(title: L("Ранее использованные Wi‑Fi роутеры")) {
                         ForEach(service.knownHosts, id: \.self) { h in
                             let discoveredRouter = service.discovered.first(where: { $0.host == h })
                             let isOpenWrt = discoveredRouter?.isOpenWrt == true
                             let isOnline = service.discovered.contains(where: { $0.host == h })
                             HStack(spacing: 8) {
-                                NavigationLink(value: h) {
+                                routerAction(host: h) {
                                     HStack(spacing: 12) {
                                         Image(systemName: isOpenWrt ? "wifi.router.fill" : "network")
                                             .font(.title2)
@@ -145,7 +155,7 @@ public struct RouterSelectionView: View {
                                                         .background(Color.green.opacity(0.15), in: Capsule())
                                                         .foregroundStyle(.green)
                                                 } else if isOnline {
-                                                    Text("В сети")
+                                                    Text(L("В сети"))
                                                         .font(.caption2.weight(.bold))
                                                         .padding(.horizontal, 6)
                                                         .padding(.vertical, 2)
@@ -184,7 +194,7 @@ public struct RouterSelectionView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.borderless)
-                                .help("Удалить из истории")
+                                .help(L("Удалить из истории"))
                                 .accessibilityIdentifier("routerSelection.removeKnownHost.\(h)")
                             }
                             Divider()
@@ -192,25 +202,25 @@ public struct RouterSelectionView: View {
                     }
                 }
 
-                Card(title: "Подключиться по адресу") {
+                Card(title: L("Подключиться по адресу")) {
                     VStack(alignment: .leading, spacing: 12) {
-                        Text("Если адрес роутера отличается от стандартного:")
+                        Text(L("Если адрес Wi‑Fi роутера отличается от стандартного:"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 12) {
                             TextField("192.168.1.1", text: $manualHost)
                                 .inputField(.address)
-                            NavigationLink(value: manualHost.trimmingCharacters(in: .whitespaces)) {
-                                Text("Выбрать")
+                            routerAction(host: manualHost.trimmingCharacters(in: .whitespaces)) {
+                                Text(L("Выбрать"))
                                     .fontWeight(.semibold)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .primaryActionButtonStyle()
                             .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                     }
                 }
 
-                Card(title: "Если роутер не находится") {
+                Card(title: L("Если Wi‑Fi роутер не находится")) {
                     Text(ConnectView.notFoundHint)
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -231,35 +241,50 @@ public struct RouterSelectionView: View {
         }
         .scrollContentBackground(.hidden)
         .pageBackground()
-        .navigationTitle("Роутеры")
+        .navigationTitle(L("Wi‑Fi Роутеры"))
         #if os(iOS)
         .toolbarTitleDisplayMode(.large)
-        #endif
+        .sheet(item: $selectedRouter) { target in
+            RouterConnectSheet(host: target.id)
+        }
+        #else
         .navigationDestination(for: String.self) { host in
             ConnectView(initialHost: host)
         }
+        #endif
         .onAppear {
             if service.discovered.isEmpty && !service.isScanning {
                 Task { await service.scan() }
             }
         }
         .confirmationDialog(
-            "Удалить роутер \(pendingRemoval ?? "")?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
+            pendingRemoval.map { L("Удалить Wi‑Fi роутер \($0)?") } ?? "",
+            item: $pendingRemoval,
             titleVisibility: .visible
-        ) {
-            Button("Удалить", role: .destructive) {
-                if let host = pendingRemoval {
-                    withAnimation { service.removeKnownHost(host) }
-                }
-                pendingRemoval = nil
+        ) { host in
+            Button(L("Удалить"), role: .destructive) {
+                withAnimation { service.removeKnownHost(host) }
             }
-            Button("Отмена", role: .cancel) { pendingRemoval = nil }
-        } message: {
-            Text("Сохранённый пароль этого роутера будет удалён.")
+            Button(L("Отмена"), role: .cancel) {}
+        } message: { _ in
+            Text(L("Сохранённый пароль этого Wi‑Fi роутера будет удалён."))
         }
+    }
+
+    @ViewBuilder
+    private func routerAction<Label: View>(host: String, @ViewBuilder label: () -> Label) -> some View {
+        #if os(iOS)
+        Button {
+            if let onSelectRouter {
+                onSelectRouter(host)
+            } else {
+                selectedRouter = SelectedRouter(id: host)
+            }
+        } label: {
+            label()
+        }
+        #else
+        NavigationLink(value: host, label: label)
+        #endif
     }
 }

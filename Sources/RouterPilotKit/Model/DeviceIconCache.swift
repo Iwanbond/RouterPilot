@@ -1,8 +1,11 @@
+import CryptoKit
 import Foundation
 #if os(macOS)
 import AppKit
+private typealias PlatformIconImage = NSImage
 #elseif os(iOS)
 import UIKit
+private typealias PlatformIconImage = UIImage
 #endif
 import SwiftUI
 
@@ -11,44 +14,76 @@ import SwiftUI
 /// `URLSession`. The transfer stops past `IconImageBytes.maxCount` and never
 /// follows a redirect.
 enum DeviceIconCache {
-    private static let memoryCache: NSCache<NSString, NSData> = {
-        let cache = NSCache<NSString, NSData>()
+    #if os(macOS) || os(iOS)
+    private static let decodedCache: NSCache<NSString, PlatformIconImage> = {
+        let cache = NSCache<NSString, PlatformIconImage>()
         cache.countLimit = 200
         return cache
     }()
+    #endif
+
+    private static let lock = NSLock()
+    private static var inFlight: Set<String> = []
+    private static var negativeCache: [String: Date] = [:]
+    private static let negativeCacheTTL: TimeInterval = 3600 // 1 hour TTL for unreachable hosts
+
+    public static func resetTestingState() {
+        lock.withLock {
+            inFlight.removeAll()
+            negativeCache.removeAll()
+        }
+        #if os(macOS) || os(iOS)
+        decodedCache.removeAllObjects()
+        #endif
+    }
 
     private static var dir: URL? {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("RouterPilot/DeviceIcons", isDirectory: true)
     }
 
-    private static func fileURL(for remote: String) -> URL? {
+    static func fileURL(for remote: String) -> URL? {
         guard let dir else { return nil }
-        let digest = remote.utf8.reduce(into: UInt64(5381)) { h, b in h = ((h &<< 5) &+ h) &+ UInt64(b) }
-        return dir.appendingPathComponent(String(digest, radix: 16) + ".img")
+        let digest = SHA256.hash(data: Data(remote.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return dir.appendingPathComponent(hex + ".img")
     }
 
     @MainActor
     static func cachedImage(for remote: String) -> Image? {
-        guard let nsData = memoryCache.object(forKey: remote as NSString) else { return nil }
-        return image(nsData as Data)
+        #if os(iOS)
+        return decodedCache.object(forKey: remote as NSString).map { Image(uiImage: $0) }
+        #elseif os(macOS)
+        return decodedCache.object(forKey: remote as NSString).map { Image(nsImage: $0) }
+        #else
+        return nil
+        #endif
     }
 
-    /// Warms `memoryCache` from disk off the main thread and returns the decoded image on `@MainActor`.
+    /// Warms `decodedCache` from disk and decodes PNG/JPEG off the main thread.
     static func loadCachedImage(for remote: String) async -> Image? {
         if let hit = await MainActor.run(body: { cachedImage(for: remote) }) {
             return hit
         }
         guard let url = fileURL(for: remote) else { return nil }
-        let data: Data? = await Task.detached(priority: .utility) {
+        #if os(macOS) || os(iOS)
+        let decoded: PlatformIconImage? = await Task.detached(priority: .utility) {
             guard FileManager.default.fileExists(atPath: url.path),
                   let raw = try? Data(contentsOf: url),
-                  IconImageBytes.isPNGOrJPEG(raw) else { return nil }
-            memoryCache.setObject(raw as NSData, forKey: remote as NSString)
-            return raw
+                  IconImageBytes.isPNGOrJPEG(raw),
+                  let img = PlatformIconImage(data: raw) else { return nil }
+            decodedCache.setObject(img, forKey: remote as NSString)
+            return img
         }.value
-        guard let data else { return nil }
-        return await MainActor.run { image(data) }
+        guard let decoded else { return nil }
+        #if os(iOS)
+        return Image(uiImage: decoded)
+        #else
+        return Image(nsImage: decoded)
+        #endif
+        #else
+        return nil
+        #endif
     }
 
     static func prefetch(_ remote: String, deviceIP: String) {
@@ -56,24 +91,37 @@ enum DeviceIconCache {
               let remoteURL = URL(string: canonical),
               let dest = fileURL(for: canonical) else { return }
         if FileManager.default.fileExists(atPath: dest.path) { return }
+
+        let shouldFetch = lock.withLock { () -> Bool in
+            if let failedAt = negativeCache[canonical], Date().timeIntervalSince(failedAt) < negativeCacheTTL {
+                return false
+            }
+            if inFlight.contains(canonical) {
+                return false
+            }
+            inFlight.insert(canonical)
+            return true
+        }
+        guard shouldFetch else { return }
+
         Task.detached(priority: .utility) {
+            defer {
+                lock.withLock { _ = inFlight.remove(canonical) }
+            }
             guard let data = await IconTransfer.fetch(remoteURL),
-                  IconImageBytes.isPNGOrJPEG(data) else { return }
+                  IconImageBytes.isPNGOrJPEG(data) else {
+                lock.withLock { negativeCache[canonical] = Date() }
+                return
+            }
             let dir = dest.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: dest, options: .atomic)
-            memoryCache.setObject(data as NSData, forKey: canonical as NSString)
+            #if os(macOS) || os(iOS)
+            if let img = PlatformIconImage(data: data) {
+                decodedCache.setObject(img, forKey: canonical as NSString)
+            }
+            #endif
         }
-    }
-
-    private static func image(_ data: Data) -> Image? {
-        #if os(iOS)
-        return UIImage(data: data).map { Image(uiImage: $0) }
-        #elseif os(macOS)
-        return NSImage(data: data).map { Image(nsImage: $0) }
-        #else
-        return nil
-        #endif
     }
 }
 
@@ -99,7 +147,7 @@ enum IconTransfer {
                 box.start(dataTask, continuation: continuation)
             }
         } onCancel: {
-            dataTask.cancel()
+            box.cancel(dataTask)
         }
     }
 }
@@ -109,12 +157,29 @@ private final class TransferBox: NSObject, URLSessionDataDelegate, @unchecked Se
     private var continuation: CheckedContinuation<Data?, Never>?
     private var received = Data()
     private var failed = false
+    private var completed = false
+    private var cancelledBeforeStart = false
 
     func start(_ task: URLSessionDataTask, continuation: CheckedContinuation<Data?, Never>) {
         lock.lock()
+        if completed || cancelledBeforeStart {
+            lock.unlock()
+            continuation.resume(returning: nil)
+            return
+        }
         self.continuation = continuation
         lock.unlock()
         task.resume()
+    }
+
+    func cancel(_ task: URLSessionDataTask) {
+        lock.lock()
+        failed = true
+        if continuation == nil {
+            cancelledBeforeStart = true
+        }
+        lock.unlock()
+        task.cancel()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
@@ -160,6 +225,7 @@ private final class TransferBox: NSObject, URLSessionDataDelegate, @unchecked Se
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.lock()
+        completed = true
         let okData = (error == nil && !failed) ? received : nil
         let cont = continuation
         continuation = nil

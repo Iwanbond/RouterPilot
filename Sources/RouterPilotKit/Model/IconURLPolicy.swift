@@ -1,8 +1,13 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// Whether a device-supplied icon URL may be fetched.
-/// The host must be the device's own literal address. Redirects are refused
-/// by the fetch itself (`followsRedirects` is false).
+/// The host must be the device's own literal address (excluding loopback and metadata IPs).
+/// Redirects are refused by the fetch itself (`followsRedirects` is false).
 enum IconURLPolicy {
     static let followsRedirects = false
 
@@ -11,11 +16,12 @@ enum IconURLPolicy {
         if raw.contains(where: { $0 == "@" || $0 == "#" || $0 == "\\" || $0 == " " || $0 == "\n" || $0 == "\r" || $0 == "\t" }) {
             return nil
         }
+        guard URL(string: raw) != nil else { return nil }
         let rest = raw.dropFirst("http://".count)
         if rest.hasPrefix("[") {
             guard let end = rest.firstIndex(of: "]") else { return nil }
             let inner = String(rest[rest.index(after: rest.startIndex)..<end])
-            guard inner.lowercased() == deviceIP.lowercased(), isV6(inner) else { return nil }
+            guard inner.lowercased() == deviceIP.lowercased(), isV6(inner), !isBlockedV6(inner) else { return nil }
             guard pathOK(String(rest[rest.index(after: end)...])) else { return nil }
             return raw
         }
@@ -32,7 +38,7 @@ enum IconURLPolicy {
             host = hostport
             guard pathOK(path) else { return nil }
         }
-        guard host == deviceIP, isV4(host) else { return nil }
+        guard host == deviceIP, isV4(host), !isBlockedV4(host) else { return nil }
         return raw
     }
 
@@ -47,11 +53,29 @@ enum IconURLPolicy {
         }
     }
 
+    private static func isBlockedV4(_ s: String) -> Bool {
+        let octets = s.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4 else { return true }
+        // Reject loopback (127.0.0.0/8), unspecified (0.0.0.0/8), and cloud metadata (169.254.169.254).
+        if octets[0] == 127 || octets[0] == 0 { return true }
+        if octets[0] == 169 && octets[1] == 254 && octets[2] == 169 && octets[3] == 254 { return true }
+        return false
+    }
+
     private static func isV6(_ s: String) -> Bool {
         if s.contains("%") || s.contains(".") || !s.contains(":") { return false }
-        let hex = "0123456789abcdefABCDEF"
-        guard s.allSatisfy({ hex.contains($0) || $0 == ":" }) else { return false }
-        return s.split(separator: ":", omittingEmptySubsequences: false).count <= 8
+        var addr = in6_addr()
+        return s.withCString { inet_pton(AF_INET6, $0, &addr) } == 1
+    }
+
+    private static func isBlockedV6(_ s: String) -> Bool {
+        var addr = in6_addr()
+        guard s.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return true }
+        let bytes = withUnsafeBytes(of: &addr) { Array($0) }
+        // Reject unspecified (::) and loopback (::1).
+        let isAllZero = bytes.allSatisfy { $0 == 0 }
+        let isLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
+        return isAllZero || isLoopback
     }
 
     private static func pathOK(_ tail: String) -> Bool {

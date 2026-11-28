@@ -334,6 +334,235 @@ final class SessionRegressionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCancelledChangeStillRollsBackAndDoesNotDropTheLink() async {
+        let service = RouterService()
+        service.host = "rollback-cancel.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                probe.started = true
+                try await Task.sleep(for: .seconds(5))
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack, "a cancelled change that was already armed must still roll back")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.isBusy)
+        if case .executing = service.commandStage {
+            XCTFail("the progress dialog must not stay on executing after cancel")
+        }
+    }
+
+    /// set-wifi has already returned. The three-second settle and the settings
+    /// reload used to swallow cancellation, so an armed change was left in place.
+    @MainActor
+    func testCancelledWiFiApplyDuringSettleStillRollsBack() async throws {
+        let service = RouterService()
+        service.host = "rollback-settle.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                probe.started = true
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        // Let set-wifi return and the settle pause begin. Cancelling inside
+        // set-wifi itself is a different path and already rolls back.
+        try await Task.sleep(for: .milliseconds(100))
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack, "cancel during the settle pause must still roll back an armed change")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertFalse(service.isBusy)
+        if case .error = service.commandStage {
+            XCTFail("cancel during the settle pause must not surface as an error")
+        }
+    }
+
+    /// Cancellation during the settings reload must not publish the pre-rollback
+    /// values. The reload used to run to the end on its own task.
+    @MainActor
+    func testCancelledWiFiApplyDuringSettingsReloadDoesNotPublish() async {
+        let service = RouterService()
+        service.host = "rollback-settings.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var rolledBack = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("set-wifi") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("settings") {
+                probe.started = true
+                try await Task.sleep(for: .seconds(5))
+                return SSHResult(code: 0, out: "hostname=after-apply\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=wireless\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: "passphrase-correct-horse", encryption: "psk2", clients: 0
+        )
+        let change = Task { await service.saveWiFi(radio) }
+        let deadline = Date().addingTimeInterval(6)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        change.cancel()
+        _ = await change.value
+        XCTAssertTrue(rolledBack)
+        XCTAssertNil(service.settings)
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.connection, .connected)
+        if case .error = service.commandStage {
+            XCTFail("cancel during the settings reload must not surface as an error")
+        }
+    }
+
+    /// Pull-to-refresh joined the settings read that Apply later cancelled.
+    /// The refresh starts that read again and does not report a lost link.
+    @MainActor
+    func testSettingsRefreshRestartsWhenTheSharedLoadIsCancelled() async {
+        let service = RouterService()
+        service.host = "settings-refresh.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        var settingsCalls = 0
+        service.commandRunner = { _, command, _ in
+            if command.contains("settings") {
+                settingsCalls += 1
+                if settingsCalls == 1 {
+                    probe.started = true
+                    try await Task.sleep(for: .seconds(30))
+                }
+                return SSHResult(code: 0, out: "hostname=from-refresh\n", err: "")
+            }
+            if command.contains("caps") {
+                return SSHResult(code: 0, out: "caps_key=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let apply = Task { await service.loadSettings(force: true) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        let refresh = Task { await service.loadSettings() }
+        for _ in 0..<30 { await Task.yield() }
+        apply.cancel()
+        _ = await apply.value
+        _ = await refresh.value
+        XCTAssertEqual(service.settings?.hostname, "from-refresh")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertGreaterThanOrEqual(settingsCalls, 2)
+    }
+
+    /// The shared read failed on its own. The waiter used to treat "nothing
+    /// published" as cancellation and send the request again.
+    @MainActor
+    func testSettingsRefreshDoesNotRestartWhenTheSharedLoadFails() async {
+        let service = RouterService()
+        service.host = "settings-error.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        let gate = HeldReply()
+        var settingsCalls = 0
+        service.commandRunner = { _, command, _ in
+            if command.contains("settings") {
+                settingsCalls += 1
+                if settingsCalls == 1 {
+                    probe.started = true
+                    _ = await gate.wait()
+                }
+                return SSHResult(code: 1, out: "", err: "router refused settings")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let first = Task { await service.loadSettings(force: true) }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        let refresh = Task { await service.loadSettings() }
+        let joined = Date().addingTimeInterval(1)
+        while Date() < joined { await Task.yield() }
+        await gate.finish(SSHResult(code: 0, out: "", err: ""))
+        _ = await first.value
+        _ = await refresh.value
+        XCTAssertEqual(settingsCalls, 1, "a failed shared read must not be sent again")
+        XCTAssertEqual(service.lastError, "router refused settings")
+        XCTAssertNil(service.settings?.hostname)
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertFalse(service.isBusy)
+    }
+
+    func testCancelledExecRetiresTheSessionWithoutATransportFailure() {
+        let cancelled = SSHSessionPool.execOutcome(CancellationError())
+        XCTAssertTrue(cancelled.retireConnection)
+        XCTAssertTrue(cancelled.cancellation)
+        let closed = SSHSessionPool.execOutcome(SSHTransportError.closed)
+        XCTAssertTrue(closed.retireConnection)
+        XCTAssertFalse(closed.cancellation)
+        let auth = SSHSessionPool.execOutcome(SSHTransportError.auth)
+        XCTAssertFalse(auth.retireConnection)
+        XCTAssertFalse(auth.cancellation)
+        let cancel = SSHSessionPool.execOutcome(CancellationError())
+        XCTAssertFalse(
+            SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: true, othersInFlight: true),
+            "cancelling one exec must not close a lane another command is using"
+        )
+        XCTAssertTrue(SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: true, othersInFlight: false))
+        XCTAssertTrue(SSHSessionPool.shouldCloseConnection(outcome: cancel, channelActive: false, othersInFlight: true))
+    }
+
     func testSSHSessionPoolErrorMapping() {
         let closedErr = SSHSessionPool.map(ChannelError.ioOnClosedChannel)
         XCTAssertEqual(closedErr.kind, .closed)
@@ -550,6 +779,7 @@ final class SessionRegressionTests: XCTestCase {
         let host = "audit-reconnect-failed-\(UUID().uuidString).invalid"
         defer {
             UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(host)")
+            service.defaults.removeObject(forKey: "authorizedHost.\(host)")
             Keychain.delete(for: host)
         }
         var connectCalls = 0
@@ -570,6 +800,7 @@ final class SessionRegressionTests: XCTestCase {
         service.password = "secret"
         service.rememberPassword = true
         _ = Keychain.save("secret", for: host)
+        service.defaults.set(true, forKey: "authorizedHost.\(host)")
 
         // Connection state is .failed after previous failures
         service.connection = .failed("Предыдущий сбой связи")
@@ -891,12 +1122,12 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(service.linkNote)
         XCTAssertTrue(postedAlerts.isEmpty)
 
-        // Poll 2: 2nd bad probe -> linkNote appears and "У роутера нет интернета" alert is posted
+        // Poll 2: 2nd bad probe -> linkNote appears and "У Wi‑Fi роутера нет интернета" alert is posted
         await service.pollHealth()
         XCTAssertNotNil(service.linkNote)
         XCTAssertTrue(service.linkNote?.contains("провайдер есть, внешка молчит") == true)
         XCTAssertTrue(service.linkNote?.contains("молчит 195.208.4.1") == true)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
 
         // Poll 3: stale probe + known path (state=awg0). Do not announce recovery or a new outage.
@@ -905,21 +1136,21 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.status?.reading.shown, .tunnel("awg0"))
         XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet", "Stored outage must stay while the probe is unknown")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 4 & 5: the outage is still the same incident, so it is not announced again
         await service.pollHealth()
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet")
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 6: a fresh probe that really sees the internet sends recovery
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .ok)
         XCTAssertNil(service.linkNote)
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "ok")
-        XCTAssertEqual(postedAlerts.last, "Интернет роутера снова есть")
+        XCTAssertEqual(postedAlerts.last, "Интернет Wi‑Fi роутера снова есть")
         XCTAssertEqual(postedAlerts.count, 2)
     }
 
@@ -947,7 +1178,7 @@ final class SessionRegressionTests: XCTestCase {
                 // Outage starts (1st bad probe): badInternet = 1, threshold not yet reached, no alert.
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=5\nprobe_mtime=2002\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             case 3:
-                // Outage confirmed (2nd bad probe): badInternet = 2, sends "У роутера нет интернета".
+                // Outage confirmed (2nd bad probe): badInternet = 2, sends "У Wi‑Fi роутера нет интернета".
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=7\nprobe_mtime=2003\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             case 4:
                 // Probe goes stale again: internetState unknown, streak preserved, no recovery sent.
@@ -956,7 +1187,7 @@ final class SessionRegressionTests: XCTestCase {
                 // Outage continues (bad probe): no duplicate outage alert, no false recovery.
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=4\nprobe_mtime=2005\nwan_state=no_isp\nprobe_ru=0\n", err: "")
             default:
-                // Real recovery: fresh probe with wan_state=ok. Sends single "Интернет роутера снова есть".
+                // Real recovery: fresh probe with wan_state=ok. Sends single "Интернет Wi‑Fi роутера снова есть".
                 return SSHResult(code: 0, out: "hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\nprobe_age=3\nprobe_mtime=2006\nwan_state=ok\nprobe_ru=1\n", err: "")
             }
         }
@@ -974,23 +1205,23 @@ final class SessionRegressionTests: XCTestCase {
         // Poll 3: 2nd bad probe -> outage alert posted
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 4: Probe becomes stale -> no new alert, no recovery alert
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .unknown)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 5: Outage resumes -> still only the 1 outage alert
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .noISP)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета"])
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
 
         // Poll 6: Real verified recovery -> single recovery alert emitted
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .ok)
-        XCTAssertEqual(postedAlerts, ["У роутера нет интернета", "Интернет роутера снова есть"])
-        XCTAssertEqual(postedAlerts.filter { $0 == "Интернет роутера снова есть" }.count, 1)
+        XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета", "Интернет Wi‑Fi роутера снова есть"])
+        XCTAssertEqual(postedAlerts.filter { $0 == "Интернет Wi‑Fi роутера снова есть" }.count, 1)
     }
 
     @MainActor
@@ -1014,7 +1245,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета"])
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet")
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "ok")
 
@@ -1028,7 +1259,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета"], "Healthy Router B must not trigger false recovery from Router A")
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета"], "Healthy Router B must not trigger false recovery from Router A")
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyA), "internet", "Router A state must remain internet")
 
         // If Router B also loses internet within 15 minutes, its alert must NOT be suppressed by Router A's timer
@@ -1041,7 +1272,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["У роутера нет интернета", "У роутера нет интернета"])
+        XCTAssertEqual(posted, ["У Wi‑Fi роутера нет интернета", "У Wi‑Fi роутера нет интернета"])
         XCTAssertEqual(LocalAlerts.currentKind(for: "192.168.1.1", hostKey: keyB), "internet")
 
         // Address fallback when hostKey is nil
@@ -1084,7 +1315,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Интернет роутера снова есть"])
+        XCTAssertEqual(posted, ["Интернет Wi‑Fi роутера снова есть"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
     }
 
@@ -1160,7 +1391,7 @@ final class SessionRegressionTests: XCTestCase {
             pathUnknown: false
         )
         XCTAssertEqual(posted, ["Туннель не отвечает"])
-        XCTAssertFalse(posted.contains("У роутера нет интернета"))
+        XCTAssertFalse(posted.contains("У Wi‑Fi роутера нет интернета"))
 
         // 2. VPN recovers
         LocalAlerts.shared.consider(
@@ -1173,7 +1404,7 @@ final class SessionRegressionTests: XCTestCase {
             pathUnknown: false
         )
         XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
-        XCTAssertFalse(posted.contains("Интернет роутера снова есть"))
+        XCTAssertFalse(posted.contains("Интернет Wi‑Fi роутера снова есть"))
 
         // 3. Internet goes down independently
         LocalAlerts.shared.consider(
@@ -1185,7 +1416,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted.last, "У роутера нет интернета")
+        XCTAssertEqual(posted.last, "У Wi‑Fi роутера нет интернета")
 
         // 4. Internet recovers
         LocalAlerts.shared.consider(
@@ -1197,7 +1428,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted.last, "Интернет роутера снова есть")
+        XCTAssertEqual(posted.last, "Интернет Wi‑Fi роутера снова есть")
     }
 
     @MainActor
@@ -1781,11 +2012,11 @@ final class SessionRegressionTests: XCTestCase {
         let noRouteMsg = service.friendly("No route to host")
 
         #if os(macOS)
-        XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
-        XCTAssertEqual(noRouteMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и Mac подключён к его сети.")
+        XCTAssertEqual(timeoutMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети.")
+        XCTAssertEqual(noRouteMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети.")
         #else
         if service.localNetworkAccessGranted {
-            XCTAssertEqual(timeoutMsg, "Роутер 192.168.1.1 недоступен. Проверьте, что роутер включён и iPhone подключён к его сети.")
+            XCTAssertEqual(timeoutMsg, "Wi‑Fi Роутер 192.168.1.1 недоступен. Проверьте, что Wi‑Fi роутер включён и iPhone подключён к его сети.")
         }
         #endif
 
@@ -1822,7 +2053,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.recordPresentedHostKey(newKey, for: host)
         service.trustPresentedHostKey(for: host)
-        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ Wi‑Fi роутера. Связка ключей недоступна.")
         XCTAssertEqual(service.pinnedHostKey(for: host), oldKey)
     }
 
@@ -1862,7 +2093,7 @@ final class SessionRegressionTests: XCTestCase {
         let service = RouterService()
         service.recordPresentedHostKey(newKey, for: host)
         service.trustPresentedHostKey(for: host)
-        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ роутера. Связка ключей недоступна.")
+        XCTAssertEqual(service.lastError, "Не удалось сохранить ключ Wi‑Fi роутера. Связка ключей недоступна.")
         XCTAssertEqual(Keychain.pinnedHostKey(for: host), oldKey)
     }
 
@@ -1985,6 +2216,191 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testTrustPresentedHostKeyRejectsChangedKeyAndDropsSessions() async {
+        let suiteName = "test-trust-toctou-\(UUID().uuidString)"
+        guard let customDefaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to create isolated UserDefaults")
+            return
+        }
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: customDefaults)
+        let host = "trust-toctou-\(UUID().uuidString).invalid"
+        defer { service.forgetHostKey(for: host) }
+
+        var dropped: [String] = []
+        service.dropHostSessions = { dropped.append($0) }
+        service.selectRouter(host)
+
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIToctouShownKeyA11111111"
+        let keyMITM = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIToctouMitmKeyB222222222"
+
+        let revBeforeRecord = service.hostKeyProbeRevision
+        // Simulate background SSH handshake recording a key directly via SSHSessionPool
+        _ = SSHSessionPool.recordPresentedHostKey(keyA, host: host)
+        await Task.yield()
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeRecord)
+
+        let shownKey = service.presentedHostKey(for: host)
+        XCTAssertEqual(shownKey, keyA)
+
+        // Attacker swaps the presented key in the background before user taps Trust
+        let revBeforeMitm = service.hostKeyProbeRevision
+        _ = SSHSessionPool.recordPresentedHostKey(keyMITM, host: host)
+        let revBeforeTrust = service.hostKeyProbeRevision
+        let acceptedStale = service.trustPresentedHostKey(expectedKey: shownKey, for: host)
+        XCTAssertFalse(acceptedStale)
+        XCTAssertNil(service.pinnedHostKey(for: host))
+        XCTAssertFalse(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(service.presentedHostKey(for: host), keyMITM)
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeTrust)
+        await Task.yield()
+        XCTAssertGreaterThan(service.hostKeyProbeRevision, revBeforeMitm)
+        XCTAssertTrue(dropped.isEmpty)
+
+        // Trusting the actual currently displayed key succeeds and drops pooled sessions
+        let acceptedCurrent = service.trustPresentedHostKey(expectedKey: keyMITM, for: host)
+        XCTAssertTrue(acceptedCurrent)
+        XCTAssertEqual(service.pinnedHostKey(for: host), keyMITM)
+        XCTAssertTrue(SSHSessionPool.isHostKeyApproved(host: host))
+        XCTAssertEqual(dropped, [host])
+    }
+
+    @MainActor
+    func testLiveSessionHostKeyChangeTriggersUntrustedStateInsteadOfOffline() async {
+        let host = "live-hostkey-change-\(UUID().uuidString).invalid"
+        let keyA = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILiveSessionOrigKey111111111"
+        let keyB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILiveSessionChangedKey22222"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+        }
+
+        _ = SSHSessionPool.recordPresentedHostKey(keyA, host: host)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
+
+        let service = RouterService()
+        service.selectRouter(host)
+        service.connection = .connected
+        service.hostKeyChanged = false
+        service.hostKeyDiffers = false
+
+        service.commandRunner = { h, _, _ in
+            _ = SSHSessionPool.recordPresentedHostKey(keyB, host: h)
+            return SSHResult(code: 255, out: "", err: "Host key verification failed")
+        }
+
+        await service.pollHealth()
+        XCTAssertTrue(service.hostKeyChanged, "Live health failure on host key change must set hostKeyChanged")
+        XCTAssertTrue(service.hostKeyDiffers, "Differing host key must set hostKeyDiffers")
+        XCTAssertFalse(service.canAutoConnect)
+        if case .failed(let why) = service.connection {
+            XCTAssertTrue(why.contains("Ключ другой"), "Expected differing host key message, got: \(why)")
+        } else {
+            XCTFail("Expected .failed state with host key warning")
+        }
+
+        // Also verify refresh() handles host key change even when starting connected.
+        service.connection = .connected
+        service.hostKeyChanged = false
+        service.hostKeyDiffers = false
+        await service.refresh()
+        XCTAssertTrue(service.hostKeyChanged)
+        XCTAssertTrue(service.hostKeyDiffers)
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testSavePinnedHostKeyUsesDataProtectionKeychainOnMacOS() {
+        let host = "dp-hostkey-\(UUID().uuidString).invalid"
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDataProtectionPinnedKey123456"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.forgetHostKey(for: host)
+        }
+
+        final class Capture: @unchecked Sendable {
+            let lock = NSLock()
+            var addedProtected = false
+            var synchronizableFalse = false
+            var dataProtectionStored: Data?
+        }
+        let capture = Capture()
+
+        Keychain.secItemUpdateOverride = { _, _ in errSecItemNotFound }
+        Keychain.secItemDeleteOverride = { _ in errSecItemNotFound }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            let dict = query as NSDictionary
+            let isDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+            capture.lock.lock()
+            let data = isDP ? capture.dataProtectionStored : nil
+            capture.lock.unlock()
+            guard let data else { return errSecItemNotFound }
+            if let result {
+                result.pointee = data as CFData
+            }
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attrs in
+            let dict = attrs as NSDictionary
+            let isDP = (dict[kSecUseDataProtectionKeychain as String] as? Bool) == true
+            let sync = dict[kSecAttrSynchronizable as String] as? Bool
+            if isDP {
+                capture.lock.lock()
+                capture.addedProtected = true
+                capture.synchronizableFalse = (sync == false)
+                capture.dataProtectionStored = dict[kSecValueData as String] as? Data
+                capture.lock.unlock()
+                return errSecSuccess
+            }
+            return errSecParam
+        }
+
+        XCTAssertTrue(Keychain.savePinnedHostKey(key, for: host))
+        capture.lock.lock()
+        let addedProtected = capture.addedProtected
+        let syncFalse = capture.synchronizableFalse
+        capture.lock.unlock()
+        XCTAssertTrue(addedProtected, "New host key pin on macOS must target the data-protection keychain first")
+        XCTAssertTrue(syncFalse, "Pinned host key must stay non-synchronizable (local device only)")
+    }
+    #endif
+
+    @MainActor
+    func testRemoveKnownHostDeletesRouterCacheAndInterfacePasswords() {
+        let hostA = "remove-host-a-\(UUID().uuidString).invalid"
+        let hostB = "remove-host-b-\(UUID().uuidString).invalid"
+        let service = RouterService()
+        defer {
+            RouterCache.remove(host: hostA)
+            RouterCache.remove(host: hostB)
+            Keychain.deleteAllInterfacePasswords(for: hostA)
+            Keychain.deleteAllInterfacePasswords(for: hostB)
+            SSHSessionPool.forgetHostKey(host: hostA)
+            SSHSessionPool.forgetHostKey(host: hostB)
+        }
+
+        var cacheA = RouterCache(helper: RouterHelperScript.version)
+        cacheA.store("status", "active=direct\n")
+        cacheA.save(host: hostA)
+        var cacheB = RouterCache(helper: RouterHelperScript.version)
+        cacheB.store("status", "active=awg0\n")
+        cacheB.save(host: hostB)
+
+        XCTAssertNotNil(RouterCache.load(host: hostA)["status"])
+        XCTAssertTrue(Keychain.saveInterfacePassword("SecretWanA", host: hostA, interface: "wan"))
+        XCTAssertTrue(Keychain.saveInterfacePassword("SecretWanB", host: hostB, interface: "wan"))
+
+        service.selectRouter(hostA)
+        service.removeKnownHost(hostA)
+
+        XCTAssertNil(RouterCache.load(host: hostA)["status"], "Deleting router must remove its RouterCache file")
+        XCTAssertNil(Keychain.interfacePassword(host: hostA, interface: "wan"), "Deleting router must remove its interface passwords")
+        XCTAssertEqual(RouterCache.load(host: hostB)["status"], "active=awg0\n", "Other router's cache must stay intact")
+        XCTAssertEqual(Keychain.interfacePassword(host: hostB, interface: "wan"), "SecretWanB", "Other router's interface password must stay intact")
+    }
+
+    @MainActor
     func testForgetHostKeyWorkflow() async {
         let suiteName = "test-forget-workflow-\(UUID().uuidString)"
         guard let customDefaults = UserDefaults(suiteName: suiteName) else {
@@ -2094,9 +2510,9 @@ final class SessionRegressionTests: XCTestCase {
         let noRouteMsg = service.friendly("No route to host")
 
         #if os(macOS)
-        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и Mac подключён к его сети."
+        let expectedMsg = "Wi‑Fi Роутер \(host) недоступен. Проверьте, что Wi‑Fi роутер включён и Mac подключён к его сети."
         #else
-        let expectedMsg = "Роутер \(host) недоступен. Проверьте, что роутер включён и iPhone подключён к его сети."
+        let expectedMsg = "Wi‑Fi Роутер \(host) недоступен. Проверьте, что Wi‑Fi роутер включён и iPhone подключён к его сети."
         #endif
 
         XCTAssertEqual(timeoutMsg, expectedMsg)
@@ -2266,9 +2682,69 @@ final class SessionRegressionTests: XCTestCase {
         // 4. Discovery scan or cold start must not auto-connect
         XCTAssertFalse(service.canAutoConnect)
 
-        // 5. User manually selects router -> resets explicitlyDisconnected
+        // 5. Selecting a router before signing in keeps explicitlyDisconnected true so relaunch still requires login
         service.selectRouter(testHost)
-        XCTAssertFalse(service.explicitlyDisconnected)
+        XCTAssertTrue(service.explicitlyDisconnected)
+        XCTAssertFalse(service.canAutoConnect)
+    }
+
+    @MainActor
+    func testForceQuitDuringLoginAfterDisconnectDoesNotAutoConnectOnRelaunch() async {
+        let testHost = "192.168.10.251"
+        let suiteName = "test.login.forcequit.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIForceQuitLoginRegressionKey00000001 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+        XCTAssertTrue(Keychain.savePassword("saved-secret", for: testHost))
+
+        var commandCalls = 0
+        let runner: (String, String, Data?) async throws -> SSHResult = { _, cmd, _ in
+            commandCalls += 1
+            if cmd.contains("pilot.sh") || cmd.contains("mkdir -p /etc/vpnsplit") {
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=router\n", err: "")
+        }
+
+        // 1. User was connected, then explicitly disconnected.
+        let service1 = RouterService(defaults: customDefaults)
+        service1.host = testHost
+        service1.rememberPassword = true
+        service1.commandRunner = runner
+        await service1.connect(with: "saved-secret")
+        XCTAssertEqual(service1.connection, .connected)
+        service1.disconnect()
+        XCTAssertTrue(service1.explicitlyDisconnected)
+
+        // 2. User opens router from list and passes SSH key probe, but does NOT tap "Войти".
+        service1.probeHostKeyRunner = { _ in sampleKey }
+        service1.selectRouter(testHost)
+        await service1.probeHostKey(for: testHost, force: true)
+        XCTAssertEqual(service1.hostStatus(for: testHost), .verified)
+        XCTAssertTrue(service1.explicitlyDisconnected)
+        XCTAssertFalse(service1.canAutoConnect)
+
+        // 3. User force-quits and relaunches: must NOT auto-connect into workspace without password/login.
+        let callsBeforeRelaunch = commandCalls
+        let relaunched = RouterService(defaults: customDefaults)
+        relaunched.rememberPassword = true
+        relaunched.commandRunner = runner
+        XCTAssertEqual(relaunched.host, testHost)
+        XCTAssertTrue(relaunched.explicitlyDisconnected)
+        XCTAssertFalse(relaunched.canAutoConnect)
+        await relaunched.start()
+        XCTAssertEqual(relaunched.connection, .disconnected)
+        XCTAssertEqual(commandCalls, callsBeforeRelaunch)
     }
 
     @MainActor
@@ -3106,6 +3582,74 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNotEqual(p3?.id, p1.id, "New change with different titles must get a new ID")
     }
 
+    @MainActor
+    func testSyncPendingStopsImmediatelyOnTaskCancellation() async {
+        let service = RouterService()
+        service.connection = .connected
+        let initialPending = PendingChange(titles: ["DHCP"], deadline: Date().addingTimeInterval(60))
+        service.pendingConfirm = initialPending
+
+        var safeStatusCalls = 0
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-status") {
+                safeStatusCalls += 1
+                // Fail so syncPending would normally sleep and retry.
+                return SSHResult(code: 255, out: "", err: "Connection closed")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let task = Task { await service.syncPending(attempts: 5) }
+        while safeStatusCalls == 0 {
+            await Task.yield()
+        }
+        task.cancel()
+        let synced = await task.value
+
+        XCTAssertFalse(synced)
+        XCTAssertEqual(safeStatusCalls, 1, "Cancelled syncPending must stop without retrying after Task cancellation")
+        XCTAssertEqual(service.pendingConfirm?.id, initialPending.id)
+    }
+
+    @MainActor
+    func testSyncPendingTreatsArmedWithZeroRemainingAsRollingBack() async {
+        let service = RouterService()
+        service.connection = .connected
+        let existing = PendingChange(titles: ["DHCP"], deadline: Date().addingTimeInterval(5))
+        service.pendingConfirm = existing
+
+        var statusReloads = 0
+        var safeStatusReply = "armed=1\nremaining=0\ntitle=DHCP\n"
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-status") {
+                return SSHResult(code: 0, out: safeStatusReply, err: "")
+            }
+            if cmd.hasSuffix(" status") || cmd.contains(" devices") {
+                statusReloads += 1
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let syncedWhileRollingBack = await service.syncPending(attempts: 1)
+        XCTAssertTrue(syncedWhileRollingBack)
+        XCTAssertNotNil(service.pendingConfirm, "armed=1 with remaining<=0 must not clear pending while router is rolling back")
+        XCTAssertEqual(service.pendingConfirm?.id, existing.id)
+        XCTAssertEqual(statusReloads, 0, "must not reload config before safe-rollback finishes")
+
+        // Also check parseStatus directly vs parse
+        guard case .rollingBack(let rolling) = PendingChange.parseStatus("armed=1\nremaining=-1\ntitle=DHCP\n", existing: existing) else {
+            return XCTFail("Expected .rollingBack state")
+        }
+        XCTAssertEqual(rolling.id, existing.id)
+        XCTAssertNil(PendingChange.parse("armed=1\nremaining=0\ntitle=DHCP\n"))
+
+        // Once router finishes rollback (armed=0), pending clears cleanly.
+        safeStatusReply = "armed=0\n"
+        let syncedAfter = await service.syncPending(attempts: 1)
+        XCTAssertTrue(syncedAfter)
+        XCTAssertNil(service.pendingConfirm)
+    }
+
     // MARK: - Issue #8: Error Journal and Diagnostic Reports
 
     func testErrorJournalAndReportSanitizesAllSecrets() {
@@ -3543,6 +4087,79 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testHelperFreshnessCheckReinstallsDamagedScriptWithMatchingVersionAndSkipsHealthyScript() async {
+        let testHost = "192.0.2.79"
+        let defaultsSuite = "helper-md5-check-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: defaultsSuite)!
+        defer {
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            customDefaults.removePersistentDomain(forName: defaultsSuite)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHelperMD5CheckSampleHostKey00000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+
+        var installedExecutable = true
+        var installedVersion = RouterHelperScript.version
+        var installedMD5 = RouterHelperScript.md5
+        var checkCommands: [String] = []
+        var uploadCount = 0
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.commandRunner = { _, cmd, stdin in
+            if cmd.contains("helper-current") {
+                checkCommands.append(cmd)
+                let matches = installedExecutable
+                    && installedVersion == RouterHelperScript.version
+                    && installedMD5 == RouterHelperScript.md5
+                return SSHResult(code: 0, out: matches ? "helper-current\n" : "", err: "")
+            }
+            if cmd.contains("cat >") {
+                uploadCount += 1
+                installedExecutable = true
+                installedVersion = RouterHelperScript.version
+                installedMD5 = RouterHelperScript.md5
+                XCTAssertEqual(stdin, Data(RouterHelperScript.text.utf8))
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok=1\n", err: "")
+        }
+
+        // 1. Healthy script: skipped with one check call and no upload.
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 0)
+        XCTAssertEqual(checkCommands.count, 1)
+        XCTAssertTrue(checkCommands[0].contains(RouterHelperScript.version))
+        XCTAssertTrue(checkCommands[0].contains(RouterHelperScript.md5))
+        XCTAssertTrue(checkCommands[0].contains("md5sum"))
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("помощник pilot.sh актуален") })
+
+        // 2. Damaged script with matching .ver: MD5 mismatch forces reinstall.
+        service.disconnect()
+        installedMD5 = "00000000000000000000000000000000"
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 1)
+        XCTAssertEqual(checkCommands.count, 2)
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("помощник pilot.sh обновлён") })
+
+        // 3. Wrong version: reinstalls.
+        service.disconnect()
+        installedVersion = "stale-ver"
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 2)
+    }
+
+    @MainActor
     func testSampleStatsDoesNotResetHealthFailureCounter() async {
         let service = RouterService()
         service.host = "192.0.2.78"
@@ -3569,7 +4186,7 @@ final class SessionRegressionTests: XCTestCase {
 
         await service.sampleStats()
         await service.pollHealth()
-        XCTAssertEqual(service.linkNote?.contains("не достучался до роутера"), true)
+        XCTAssertEqual(service.linkNote?.contains("не достучался до Wi‑Fi роутера"), true)
     }
 
     func testExitCountryUsesEphemeralURLSessionConfiguration() {
@@ -3612,7 +4229,7 @@ final class SessionRegressionTests: XCTestCase {
     func testSampleStatsDoesNotOverwriteFailedConnectionState() async {
         let service = RouterService()
         service.host = "192.0.2.79"
-        service.connection = .failed("Роутер не отвечает")
+        service.connection = .failed("Wi‑Fi Роутер не отвечает")
 
         service.commandRunner = { _, cmd, _ in
             if cmd.contains("stats") {
@@ -3622,7 +4239,7 @@ final class SessionRegressionTests: XCTestCase {
         }
 
         await service.sampleStats()
-        XCTAssertEqual(service.connection, .failed("Роутер не отвечает"))
+        XCTAssertEqual(service.connection, .failed("Wi‑Fi Роутер не отвечает"))
         XCTAssertFalse(service.isStatsDelayed())
     }
 
@@ -3775,9 +4392,10 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(SSHClient.shouldRetry(command: setPassword, result: beforeExec, retry: false))
         let status = SSHClient.helperCommand + " status"
         XCTAssertTrue(SSHClient.shouldRetry(command: status, result: beforeExec, retry: true))
-        for verb in ["set-mode", "set-wifi", "apply-key", "safe-arm"] {
-            let command = SSHClient.helperCommand + " " + verb
+        for verb in ["set-mode", "set-wifi", "apply-key", "safe-arm", "iface-up", "iface-down", "iface-delete"] {
+            let command = SSHClient.helperCommand + " " + verb + " wan"
             XCTAssertFalse(SSHClient.shouldRetry(command: command, result: started, retry: true), verb)
+            XCTAssertFalse(SSHClient.shouldRetry(command: command, result: remote255, retry: true), verb)
         }
 
         var retries: [Bool] = []
@@ -3789,6 +4407,10 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(retries, [false])
         _ = try? await client.helper(["status"])
         XCTAssertEqual(retries, [false, true])
+        for verb in ["iface-up", "iface-down", "iface-delete"] {
+            _ = try? await client.helper([verb, "wan"])
+        }
+        XCTAssertEqual(Array(retries.suffix(3)), [false, false, false], "iface-up/down/delete must not run a second time after exit 255")
 
         let attempt = SSHExecAttempt()
         XCTAssertTrue(attempt.openTimeoutShouldAbort)
@@ -3818,6 +4440,7 @@ final class SessionRegressionTests: XCTestCase {
         SSHSessionPool.recordPresentedHostKey(pinned, host: host)
         XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
         XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        customDefaults.set(true, forKey: "authorizedHost.\(host)")
 
         let service = RouterService(defaults: customDefaults)
         service.host = host
@@ -3840,6 +4463,57 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.recordPresentedHostKey(other), .differs)
         XCTAssertFalse(service.canAutoConnect)
         XCTAssertEqual(SSHSessionPool.hostKeyVerdict(host: host), .differs)
+    }
+
+    @MainActor
+    func testCanAutoConnectCacheFollowsPasswordDeletionAndHandshakeKey() {
+        let host = "autoconnect-stale.invalid"
+        let suiteName = "RouterPilotTests-autoconnect-stale-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+            Keychain.deletePinnedHostKey(for: host)
+            Keychain.setHostKeyApproved(false, for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+            UserDefaults.standard.removeObject(forKey: "routerHostKeyRevision.\(host)")
+        }
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStaleCachePinnedHostKey00000000000000 root@openwrt"
+        let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStaleCacheHandshakeHostKey0000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(pinned, host: host)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: host))
+        XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        customDefaults.set(true, forKey: "authorizedHost.\(host)")
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = host
+        service.rememberPassword = true
+        service.password = nil
+
+        var reads = 0
+        let previous = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            reads += 1
+            return previous?(query, result) ?? errSecItemNotFound
+        }
+        XCTAssertTrue(service.canAutoConnect)
+        let firstRead = reads
+        XCTAssertGreaterThan(firstRead, 0)
+        _ = service.canAutoConnect
+        XCTAssertEqual(reads, firstRead, "an unchanged credential must not re-read the keychain")
+
+        Keychain.delete(for: host)
+        XCTAssertFalse(service.canAutoConnect, "deleting the saved password must clear a cached allow")
+        XCTAssertGreaterThan(reads, firstRead)
+
+        XCTAssertTrue(Keychain.savePassword("secret-pass", for: host))
+        XCTAssertTrue(service.canAutoConnect)
+
+        let revision = service.hostKeyProbeRevision
+        XCTAssertEqual(SSHSessionPool.recordPresentedHostKey(other, host: host), .differs)
+        XCTAssertEqual(service.hostKeyProbeRevision, revision, "the handshake records the key outside RouterService")
+        XCTAssertFalse(service.canAutoConnect, "a key recorded by the SSH handshake must not keep a stale allow")
     }
 
     @MainActor
@@ -3912,4 +4586,1482 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(row?.name, "wan")
         XCTAssertEqual(row?.proto, "dhcp")
     }
+
+    @MainActor
+    func testCancellingHealthAndRefreshStopsTheInFlightRead() async {
+        let service = RouterService()
+        service.host = "poll-cancel.invalid"
+        service.connection = .connected
+        let probe = CancelProbe()
+        service.commandRunner = { _, command, _ in
+            let isHealth = command.contains("health")
+            let isStatus = command.contains(" status") || command.hasSuffix("status")
+            guard isHealth || isStatus else {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            probe.started = true
+            do {
+                try await Task.sleep(for: .seconds(3))
+            } catch {
+                probe.cancelled = true
+                throw error
+            }
+            if Task.isCancelled {
+                probe.cancelled = true
+                throw CancellationError()
+            }
+            return SSHResult(code: 0, out: "state=wan\n", err: "")
+        }
+
+        let health = Task { await service.pollHealth() }
+        let healthDeadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < healthDeadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        health.cancel()
+        let healthCancel = Date().addingTimeInterval(2)
+        while !probe.cancelled, Date() < healthCancel { await Task.yield() }
+        XCTAssertTrue(probe.cancelled, "cancelling pollHealth must cancel the helper read")
+        _ = await health.value
+        XCTAssertEqual(service.connection, .connected)
+
+        probe.started = false
+        probe.cancelled = false
+        let refresh = Task { await service.refresh() }
+        let refreshDeadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < refreshDeadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        refresh.cancel()
+        let refreshCancel = Date().addingTimeInterval(2)
+        while !probe.cancelled, Date() < refreshCancel { await Task.yield() }
+        XCTAssertTrue(probe.cancelled, "cancelling refresh must cancel the status read")
+        _ = await refresh.value
+        XCTAssertEqual(service.connection, .connected)
+    }
+
+    @MainActor
+    func testCancelledRefreshIsNotALostConnection() async {
+        let service = RouterService()
+        service.host = "refresh-cancel.invalid"
+        service.connection = .connected
+        service.status = nil
+        let probe = CancelProbe()
+        service.commandRunner = { _, command, _ in
+            let isStatus = command.contains(" status") || command.hasSuffix("status")
+            guard isStatus, !command.contains("safe-status") else {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            probe.started = true
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                // The transport turns a cancelled exec into a closed socket.
+                throw SSHError.transport(.closed, "Connection closed")
+            }
+            return SSHResult(code: 0, out: "hostname=still-up\n", err: "")
+        }
+
+        let refresh = Task { await service.refresh() }
+        let deadline = Date().addingTimeInterval(2)
+        while !probe.started, Date() < deadline { await Task.yield() }
+        XCTAssertTrue(probe.started)
+        refresh.cancel()
+        _ = await refresh.value
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertNil(service.lastError)
+        XCTAssertFalse(service.activity.contains {
+            $0.title.contains("Потеряна связь") || $0.detail.contains("Нет связи")
+        })
+    }
+
+    @MainActor
+    func testWiFiAndInterfacePassphrasesStayOutOfErrors() async {
+        let service = RouterService()
+        service.host = "secret-redact.invalid"
+        service.connection = .connected
+        let typed = "passphrase-correct-horse"
+        let loaded = "loaded-wifi-passphrase"
+        var settings = RouterSettings()
+        settings.radios = [WiFiRadio(
+            id: 1, on: true, band: "5g", channel: "36", ssid: "net",
+            key: loaded, encryption: "psk2", clients: 0
+        )]
+        service.settings = settings
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-wifi") {
+                return SSHResult(code: 1, out: "", err: "rejected \(typed)")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let radio = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "home",
+            key: typed, encryption: "psk2", clients: 0
+        )
+        await service.saveWiFi(radio)
+        XCTAssertFalse(service.lastError?.contains(typed) ?? false)
+        XCTAssertTrue(service.lastError?.contains("(hidden)") ?? false)
+        XCTAssertFalse(service.activity.contains { $0.detail.contains(typed) || $0.title.contains(typed) })
+        XCTAssertFalse(service.errorJournal.contains { event in
+            event.errorMessage.contains(typed)
+                || event.diagnosticContext.values.contains { $0.contains(typed) }
+        })
+
+        let event = service.recordError(
+            category: .wifi,
+            functionName: "settings",
+            operationStage: "read",
+            outcome: .confirmedFailure,
+            errorMessage: "radio kept \(loaded)"
+        )
+        XCTAssertFalse(event.errorMessage.contains(loaded))
+        let report = service.generateDiagnosticReport(for: event)
+        XCTAssertFalse(report.exportableText.contains(loaded))
+        XCTAssertFalse(report.exportableText.contains(typed))
+    }
+
+    @MainActor
+    func testLoadedKeychainPasswordIsRedactedWithoutAnotherKeychainRead() async {
+        let host = "loaded-secret.invalid"
+        let secret = "ab"
+        let suiteName = "RouterPilotTests-loaded-secret-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let previousAdd = Keychain.secItemAddOverride
+        let previousCopy = Keychain.secItemCopyMatchingOverride
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.secItemAddOverride = previousAdd
+            Keychain.secItemCopyMatchingOverride = previousCopy
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+            UserDefaults.standard.removeObject(forKey: "rememberPassword")
+        }
+        MockKeychainStorage.shared.install()
+        var adds = 0
+        let installedAdd = Keychain.secItemAddOverride
+        Keychain.secItemAddOverride = { attributes in
+            adds += 1
+            return installedAdd?(attributes) ?? errSecParam
+        }
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        XCTAssertGreaterThan(adds, 0, "the password must be stored through the test keychain")
+
+        let service = RouterService(defaults: defaults)
+        service.host = host
+        service.rememberPassword = true
+        service.password = nil
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 1, out: "", err: "router said \(secret) about")
+        }
+        await service.connect()
+
+        XCTAssertEqual(service.lastError, "router said (hidden) about")
+        XCTAssertFalse(service.activity.contains { $0.detail.contains("said ab") || $0.title.contains("said ab") })
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("about") })
+        XCTAssertFalse(service.errorJournal.contains { $0.errorMessage.contains("said ab") })
+
+        // The session field is gone. Redaction must use the copy taken at connect.
+        service.password = nil
+        var reads = 0
+        let previous = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            reads += 1
+            return previous?(query, result) ?? errSecItemNotFound
+        }
+        let event = service.recordError(
+            category: .ssh,
+            functionName: "connect",
+            operationStage: "ssh_connect",
+            outcome: .confirmedFailure,
+            errorMessage: "again \(secret) about"
+        )
+        XCTAssertEqual(reads, 0)
+        XCTAssertEqual(event.errorMessage, "again (hidden) about")
+        XCTAssertTrue(event.errorMessage.contains("about"))
+    }
+
+    @MainActor
+    func testLoadedKeychainPasswordIsClearedWhenTheSessionEnds() async {
+        let host = "forget-secret.invalid"
+        let secret = "ab"
+        let suiteName = "RouterPilotTests-forget-secret-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        let service = RouterService(defaults: defaults)
+        service.host = host
+        service.rememberPassword = true
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 1, out: "", err: "ignored")
+        }
+        func stillStored(_ label: String) -> Bool {
+            let event = service.recordError(
+                category: .ssh,
+                functionName: label,
+                operationStage: "check",
+                outcome: .confirmedFailure,
+                errorMessage: "token \(secret) about"
+            )
+            return !event.errorMessage.contains("token \(secret)")
+        }
+
+        await service.connect()
+        service.password = nil
+        XCTAssertTrue(stillStored("loaded"))
+
+        service.disconnect()
+        XCTAssertFalse(stillStored("disconnect"))
+
+        await service.connect()
+        service.password = nil
+        service.rememberPassword = false
+        XCTAssertFalse(stillStored("forget-password"))
+
+        service.rememberPassword = true
+        XCTAssertTrue(Keychain.savePassword(secret, for: host))
+        await service.connect()
+        service.forgetHostKey()
+        XCTAssertFalse(stillStored("forget-key"))
+    }
+
+    @MainActor
+    func testKeychainUpdateFailureDoesNotDeleteTheStoredPassword() {
+        let host = "keychain-keep.invalid"
+        defer {
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        XCTAssertTrue(Keychain.savePassword("stored-secret", for: host))
+
+        var deletes = 0
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousUpdate = Keychain.secItemUpdateOverride
+        Keychain.secItemDeleteOverride = { query in
+            deletes += 1
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemUpdateOverride = { _, _ in
+            errSecInteractionNotAllowed
+        }
+        XCTAssertFalse(Keychain.savePassword("replacement-secret", for: host))
+        XCTAssertEqual(deletes, 0)
+        Keychain.secItemUpdateOverride = previousUpdate
+        Keychain.secItemDeleteOverride = previousDelete
+        XCTAssertEqual(Keychain.password(for: host), "stored-secret")
+    }
+
+    @MainActor
+    func testKeychainReplacesAnItemThatAddStillSeesAsDuplicate() {
+        let host = "keychain-replace.invalid"
+        let suiteName = "RouterPilotTests-keychain-replace-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+
+        var adds = 0
+        var deletes = 0
+        var updatedAccessibility = false
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousUpdate = Keychain.secItemUpdateOverride
+        Keychain.secItemUpdateOverride = { _, update in
+            let dict = update as NSDictionary
+            let accessible = dict[kSecAttrAccessible as String] as? String
+            updatedAccessibility = accessible == (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+            return errSecItemNotFound
+        }
+        Keychain.secItemAddOverride = { attributes in
+            adds += 1
+            if adds == 1 { return errSecDuplicateItem }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { query in
+            deletes += 1
+            return previousDelete?(query) ?? errSecSuccess
+        }
+
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(updatedAccessibility)
+        XCTAssertEqual(deletes, 1, "only the local record this query can read is removed")
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemUpdateOverride = previousUpdate
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+    }
+
+    /// Add reports a duplicate the default query cannot read. That record may
+    /// be the iCloud copy. It must stay, and the save must fail closed.
+    @MainActor
+    func testKeychainDoesNotDeleteADuplicateTheDefaultQueryCannotRead() {
+        let host = "keychain-hidden.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var deletes = 0
+        var widened = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { widened = true }
+            return errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { query in
+            deletes += 1
+            if Self.queryWidensPastLocalItem(query) { widened = true }
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { _ in errSecDuplicateItem }
+        XCTAssertFalse(Keychain.savePassword("replaced-secret", for: host))
+        XCTAssertEqual(deletes, 0)
+        XCTAssertFalse(widened)
+    }
+
+    /// The local data-protection item is updated where it sits. Nothing is deleted,
+    /// so a failed follow-up write cannot leave the keychain empty.
+    @MainActor
+    func testKeychainUpdatesLocalDataProtectionItemWithoutDeleting() {
+        let host = "keychain-local-dp.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var localUpdates = 0
+        var deletes = 0
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                localUpdates += 1
+                return errSecSuccess
+            }
+            return errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { _ in
+            deletes += 1
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { _ in errSecDuplicateItem }
+        #if os(macOS)
+        XCTAssertTrue(Keychain.savePassword("local-secret", for: host))
+        XCTAssertEqual(localUpdates, 1)
+        #else
+        XCTAssertFalse(Keychain.savePassword("local-secret", for: host))
+        XCTAssertEqual(localUpdates, 0)
+        #endif
+        XCTAssertEqual(deletes, 0)
+    }
+
+    /// The data-protection update and the following read must use the same
+    /// query. A plain read still sees the previous value and must not win.
+    @MainActor
+    func testKeychainGetReadsTheDataProtectionItemSaveUpdated() {
+        #if os(macOS)
+        let host = "keychain-read-dp.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        var updated = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                updated = true
+                return errSecSuccess
+            }
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            let value = (updated && Self.isLocalDataProtectionQuery(query)) ? "new-secret" : "old-secret"
+            result?.pointee = Data(value.utf8) as CFData
+            return errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { _ in errSecSuccess }
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(updated)
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+        #endif
+    }
+
+    /// The local record was removed and the new write failed. The previous
+    /// password has to be put back into that same keychain. On macOS a
+    /// data-protection add that returns -34018 must not be the only restore
+    /// path: an unsigned build and swift test have no entitlement for it.
+    @MainActor
+    func testKeychainRestoresLocalPasswordWhenReplacementAddFails() {
+        let host = "keychain-restore.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousCopy = Keychain.secItemCopyMatchingOverride
+        var removedLocal = false
+        var removedProtected = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            #endif
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            #endif
+            return previousCopy?(query, result) ?? errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(query) {
+                removedProtected = true
+                return errSecMissingEntitlement
+            }
+            #endif
+            removedLocal = true
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            if Self.queryWidensPastLocalItem(attributes) { return errSecParam }
+            #if os(macOS)
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecMissingEntitlement }
+            #endif
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8) {
+                return removedLocal ? errSecAuthFailed : errSecDuplicateItem
+            }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        XCTAssertFalse(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(removedLocal, "the blocking local item is removed only after the first add collides")
+        XCTAssertFalse(removedProtected)
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemCopyMatchingOverride = previousCopy
+        Keychain.secItemUpdateOverride = nil
+        XCTAssertEqual(Keychain.password(for: host), "old-secret")
+    }
+
+    /// swift test and an unsigned Mac build cannot write the data-protection
+    /// keychain. The new password still has to land in the legacy item.
+    @MainActor
+    func testKeychainMissingEntitlementWritesTheLegacyPassword() {
+        #if os(macOS)
+        let host = "keychain-34018.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        let previousAdd = Keychain.secItemAddOverride
+        let previousDelete = Keychain.secItemDeleteOverride
+        let previousCopy = Keychain.secItemCopyMatchingOverride
+        var removedLocal = false
+        var removedProtected = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            return errSecItemNotFound
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) { return errSecMissingEntitlement }
+            return previousCopy?(query, result) ?? errSecItemNotFound
+        }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(query) {
+                removedProtected = true
+                return errSecMissingEntitlement
+            }
+            removedLocal = true
+            return previousDelete?(query) ?? errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            if Self.queryWidensPastLocalItem(attributes) { return errSecParam }
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecMissingEntitlement }
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8), !removedLocal { return errSecDuplicateItem }
+            return previousAdd?(attributes) ?? errSecSuccess
+        }
+        XCTAssertTrue(Keychain.savePassword("new-secret", for: host))
+        XCTAssertTrue(removedLocal)
+        XCTAssertFalse(removedProtected)
+        Keychain.secItemAddOverride = previousAdd
+        Keychain.secItemDeleteOverride = previousDelete
+        Keychain.secItemCopyMatchingOverride = previousCopy
+        Keychain.secItemUpdateOverride = nil
+        XCTAssertEqual(Keychain.password(for: host), "new-secret")
+        #endif
+    }
+
+    /// get() reads the data-protection item first. The backup for a legacy
+    /// replace has to be the legacy bytes, or the old data-protection
+    /// password is written over the item that was deleted.
+    @MainActor
+    func testKeychainBackupComesFromTheItemBeingDeleted() {
+        #if os(macOS)
+        let host = "keychain-backup.\(UUID().uuidString).invalid"
+        defer {
+            Keychain.resetTestingOverrides()
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        let protected = Data("protected-secret".utf8)
+        let legacySecret = Data("legacy-secret".utf8)
+        var legacy: Data? = legacySecret
+        var deletedProtected = false
+        var widened = false
+        Keychain.secItemUpdateOverride = { query, _ in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) { return errSecAuthFailed }
+            return errSecDuplicateItem
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) {
+                result?.pointee = protected as CFData
+                return errSecSuccess
+            }
+            guard let legacy else { return errSecItemNotFound }
+            result?.pointee = legacy as CFData
+            return errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { query in
+            if Self.queryWidensPastLocalItem(query) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(query) {
+                deletedProtected = true
+                return errSecSuccess
+            }
+            legacy = nil
+            return errSecSuccess
+        }
+        Keychain.secItemAddOverride = { attributes in
+            if Self.queryWidensPastLocalItem(attributes) {
+                widened = true
+                return errSecParam
+            }
+            if Self.isLocalDataProtectionQuery(attributes) { return errSecDuplicateItem }
+            if legacy != nil { return errSecDuplicateItem }
+            let data = (attributes as NSDictionary)[kSecValueData as String] as? Data
+            if data == Data("new-secret".utf8) { return errSecAuthFailed }
+            legacy = data
+            return errSecSuccess
+        }
+        XCTAssertFalse(Keychain.savePassword("new-secret", for: host))
+        XCTAssertFalse(widened)
+        XCTAssertFalse(deletedProtected)
+        XCTAssertEqual(legacy, legacySecret)
+        XCTAssertEqual(Keychain.password(for: host), "protected-secret")
+        #endif
+    }
+
+    private static func queryWidensPastLocalItem(_ query: CFDictionary) -> Bool {
+        let dict = query as NSDictionary
+        guard let value = dict[kSecAttrSynchronizable as String] else { return false }
+        if let text = value as? String {
+            return text == (kSecAttrSynchronizableAny as String)
+        }
+        return false
+    }
+
+    private static func isLocalDataProtectionQuery(_ query: CFDictionary) -> Bool {
+        let dict = query as NSDictionary
+        if queryWidensPastLocalItem(query) { return false }
+        let flag = dict[kSecUseDataProtectionKeychain as String]
+        if let on = flag as? Bool { return on }
+        if let number = flag as? NSNumber { return number.boolValue }
+        return false
+    }
+
+    @MainActor
+    func testConnectKeepsTheOldPasswordAndSaysSoWhenSaveFails() async {
+        let host = "keychain-unsaved.invalid"
+        let suiteName = "RouterPilotTests-keychain-unsaved-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let previousUpdate = Keychain.secItemUpdateOverride
+        defer {
+            defaults.removePersistentDomain(forName: suiteName)
+            Keychain.secItemUpdateOverride = previousUpdate
+            Keychain.delete(for: host)
+            UserDefaults.standard.removeObject(forKey: "routerPasswordRevision.\(host)")
+        }
+        MockKeychainStorage.shared.install()
+        XCTAssertTrue(Keychain.savePassword("old-secret", for: host))
+        let service = RouterService(defaults: defaults)
+        service.host = host
+        service.rememberPassword = true
+        service.commandRunner = { _, command, _ in
+            if command.contains("helper-current") || command.contains("pilot.sh") || command.contains("mkdir") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=router\n", err: "")
+        }
+        Keychain.secItemUpdateOverride = { _, _ in errSecInteractionNotAllowed }
+        await service.connect(with: "typed-secret")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(service.lastError, "Пароль не сохранён, связка ключей недоступна")
+        Keychain.secItemUpdateOverride = previousUpdate
+        XCTAssertEqual(Keychain.password(for: host), "old-secret")
+    }
+
+    @MainActor
+    func testGuardedCancellationDuringSyncPendingDoesNotDropConnection() async {
+        let service = RouterService()
+        service.host = "guarded-cancel.invalid"
+        service.connection = .connected
+
+        let enteredSync = expectation(description: "syncPending safe-status started")
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("safe-arm") {
+                return SSHResult(code: 0, out: "armed\n", err: "")
+            }
+            if cmd.contains("set-hostname") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if cmd.contains("safe-status") {
+                await MainActor.run { enteredSync.fulfill() }
+                try await Task.sleep(for: .seconds(10))
+                return SSHResult(code: 0, out: "armed=1\nremaining=85\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let task = Task { @MainActor in
+            await service.setHostname("NewRouter")
+        }
+        await fulfillment(of: [enteredSync], timeout: 3.0)
+        task.cancel()
+        await task.value
+
+        XCTAssertEqual(service.connection, .connected, "Cancelling during syncPending must not mark connection failed")
+        XCTAssertNil(service.pendingConfirm, "Cancelling during syncPending must not fabricate a fallback PendingChange")
+        if case .verifying = service.commandStage {
+            XCTFail("commandStage must not stay stuck in .verifying after cancellation")
+        }
+    }
+
+    @MainActor
+    func testReloadAfterRollbackRunsForcedLoadSplitAndRestoresDevices() async {
+        let service = RouterService()
+        service.host = "rollback-split.invalid"
+        service.connection = .connected
+        service.pendingConfirm = PendingChange(titles: ["Forget device"], deadline: Date().addingTimeInterval(60))
+        service.devices = []
+
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            await MainActor.run { commands.append(cmd) }
+            if cmd.contains("safe-rollback") {
+                return SSHResult(code: 0, out: "rolled_back=dhcp\n", err: "")
+            }
+            if cmd.contains("devices") {
+                return SSHResult(code: 0, out: "192.168.1.50|aa:bb:cc:dd:ee:01|RestoredPhone|0|0|1|||restored-phone.local||||||\n", err: "")
+            }
+            if cmd.contains("domains") {
+                return SSHResult(code: 0, out: "direct:example.org\n", err: "")
+            }
+            if cmd.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.revertPending()
+
+        XCTAssertTrue(commands.contains(where: { $0.contains("devices") }), "reloadAfterRollback must invoke loadSplit(force: true)")
+        XCTAssertTrue(commands.contains(where: { $0.contains("domains") }), "reloadAfterRollback must reload domain lists via loadSplit")
+        XCTAssertEqual(service.devices.map(\.ip), ["192.168.1.50"])
+        XCTAssertEqual(service.domains, ["example.org"])
+    }
+
+    @MainActor
+    func testConnectFailureBeforeRefreshStillWarmsAndRedactsKeychainSecrets() async {
+        let host = "pre-refresh-secret-\(UUID().uuidString).invalid"
+        let routerSecret = "RouterPreRefreshSecret_42"
+        let pppoeSecret = "InterfacePreRefreshSecret_84"
+        defer {
+            Keychain.delete(for: host)
+            Keychain.deleteAllInterfacePasswords(for: host)
+            SSHSessionPool.forgetHostKey(host: host)
+        }
+
+        XCTAssertTrue(Keychain.savePassword(routerSecret, for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword(pppoeSecret, host: host, interface: "pppoe0"))
+
+        let service = RouterService()
+        service.selectRouter(host)
+        service.rememberPassword = true
+        // Clear in-memory status so connect fails before refresh() ever learns interfaces from the router.
+        service.status = nil
+        service.commandRunner = { _, _, _ in
+            throw SSHError.failed("connect error leaking \(routerSecret) and \(pppoeSecret)")
+        }
+
+        await service.connect()
+
+        XCTAssertTrue(service.allKnownSecrets().contains(routerSecret))
+        XCTAssertTrue(service.allKnownSecrets().contains(pppoeSecret))
+
+        if case .failed(let msg) = service.connection {
+            XCTAssertFalse(msg.contains(routerSecret))
+            XCTAssertFalse(msg.contains(pppoeSecret))
+        } else {
+            XCTFail("Expected failed connection")
+        }
+
+        for entry in service.activity {
+            XCTAssertFalse(entry.title.contains(routerSecret))
+            XCTAssertFalse(entry.detail.contains(routerSecret))
+            XCTAssertFalse(entry.title.contains(pppoeSecret))
+            XCTAssertFalse(entry.detail.contains(pppoeSecret))
+        }
+        for event in service.errorJournal {
+            XCTAssertFalse(event.errorMessage.contains(routerSecret))
+            XCTAssertFalse(event.errorMessage.contains(pppoeSecret))
+        }
+        let report = service.generateDiagnosticReport()
+        XCTAssertFalse(report.connectionState.contains(routerSecret))
+        XCTAssertFalse(report.connectionState.contains(pppoeSecret))
+        XCTAssertFalse(report.exportableText.contains(routerSecret))
+        XCTAssertFalse(report.exportableText.contains(pppoeSecret))
+    }
+
+    @MainActor
+    func testTrustAndForgetHostKeyPurgeInterfacePasswordsAndRouterCache() {
+        let host = "hostkey-purge-\(UUID().uuidString).invalid"
+        let key1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPurgeKeyMaterialOne00000000001"
+        let key2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPurgeKeyMaterialTwo00000000002"
+        defer {
+            SSHSessionPool.forgetHostKey(host: host)
+            Keychain.delete(for: host)
+            Keychain.deleteAllInterfacePasswords(for: host)
+            RouterCache.remove(host: host)
+        }
+
+        let service = RouterService()
+        service.selectRouter(host)
+
+        // 1. Seed interfacePassword + RouterCache, then trustPresentedHostKey(key1) -> both must be purged.
+        XCTAssertTrue(Keychain.savePassword("admin-pass", for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword("pppoe-pass-1", host: host, interface: "wan"))
+        var cache1 = RouterCache(helper: RouterHelperScript.version)
+        cache1.store("status", "hostname=old-router\n")
+        cache1.save(host: host)
+        XCTAssertNotNil(RouterCache.load(host: host)["status"])
+
+        _ = SSHSessionPool.recordPresentedHostKey(key1, host: host)
+        XCTAssertTrue(service.trustPresentedHostKey(expectedKey: key1, for: host))
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertNil(Keychain.interfacePassword(host: host, interface: "wan"))
+        XCTAssertNil(RouterCache.load(host: host)["status"])
+
+        // 2. Re-seed interfacePassword + RouterCache (plus a new key), then forgetHostKey -> both must be purged.
+        XCTAssertTrue(Keychain.savePassword("admin-pass-2", for: host))
+        XCTAssertTrue(Keychain.saveInterfacePassword("pppoe-pass-2", host: host, interface: "wan2"))
+        var cache2 = RouterCache(helper: RouterHelperScript.version)
+        cache2.store("status", "hostname=new-router\n")
+        cache2.save(host: host)
+        XCTAssertNotNil(RouterCache.load(host: host)["status"])
+        _ = SSHSessionPool.recordPresentedHostKey(key2, host: host)
+
+        service.forgetHostKey(for: host)
+        XCTAssertNil(Keychain.password(for: host))
+        XCTAssertNil(Keychain.interfacePassword(host: host, interface: "wan2"))
+        XCTAssertNil(RouterCache.load(host: host)["status"])
+    }
+
+    @MainActor
+    func testTunnelApplyResultUsesInternalAlertAndActivityLog() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.commandRunner = { _, command, _ in
+            if command.contains(" apply-key ") {
+                return SSHResult(
+                    code: 0,
+                    out: "endpoint=153.76.144.41:6373\naddress=100.104.57.194/32\nhs_age=4\nhandshake=1\n",
+                    err: ""
+                )
+            }
+            if command.contains(" restart-tunnel ") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let cfg = AWGConfig.parse("PrivateKey=test\nPublicKey=test\nAddress=100.104.57.194/32\nJc=4\nEndpoint=153.76.144.41:6373\n")
+        await service.applyKey(cfg, to: "awg1", originalName: "awg1-us.conf")
+
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.commandDialog()?.kind, .success)
+        XCTAssertEqual(
+            service.lastSuccess,
+            "Туннель awg1 поднялся.\nСервер 153.76.144.41:6373, адрес 100.104.57.194/32."
+        )
+        let okEntry = service.activity.last { $0.kind == .ok }
+        XCTAssertEqual(okEntry?.title, "Туннель awg1 поднялся")
+        XCTAssertTrue(okEntry?.detail.contains("153.76.144.41:6373") == true)
+        XCTAssertTrue(okEntry?.detail.contains("100.104.57.194/32") == true)
+
+        // Switching via useKey when there is no handshake yet still notifies internally without failing.
+        service.commandRunner = { _, command, _ in
+            if command.contains(" apply-key ") {
+                return SSHResult(
+                    code: 0,
+                    out: "endpoint=78.17.26.32:6373\naddress=100.104.57.195/32\nhs_age=-1\nhandshake=0\n",
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        let saved = SavedKey(file: "awg1-east.conf", endpoint: "78.17.26.32:6373", address: "100.104.57.195/32", activeOn: [], modified: nil)
+        await service.useKey(saved, on: "awg1")
+
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.commandDialog()?.kind, .success)
+        XCTAssertTrue(service.lastSuccess?.contains("Туннель awg1 не получил рукопожатие.") == true)
+        XCTAssertTrue(service.lastSuccess?.contains("78.17.26.32:6373") == true)
+        let infoEntry = service.activity.last { $0.kind == .info }
+        XCTAssertEqual(infoEntry?.title, "Туннель awg1 не получил рукопожатие")
+        XCTAssertTrue(infoEntry?.detail.contains("78.17.26.32:6373") == true)
+
+        // Restarting a tunnel must not reuse the previous apply's endpoint/address.
+        service.commandRunner = { _, command, _ in
+            if command.contains(" restart-tunnel ") {
+                return SSHResult(code: 0, out: "handshake=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.restartTunnel("awg0")
+        XCTAssertEqual(service.lastSuccess, "Перезапуск awg0")
+        XCTAssertEqual(service.activity.last?.title, "Перезапуск awg0")
+    }
+
+    func testRouterConnectFlowBlocksPasswordUntilVerifiedAndRoutesAllKeyVariants() {
+        // 1. Awaiting response stays on .checking and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .checking), .checking)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .checking, hostStatus: .awaitingResponse))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .awaitingResponse))
+
+        // 2. Out-of-band updates while already on password or connecting preserve current step.
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .password), .password)
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .connecting), .connecting)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .connecting), .connecting)
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .connecting), .connecting)
+
+        // 3. Variant 1: new or unapproved key routes to .newKey; password remains locked.
+        XCTAssertEqual(RouterConnectFlow.step(for: .needsRegistration, currentStep: .checking), .newKey)
+        XCTAssertEqual(RouterConnectFlow.step(for: .needsApproval, currentStep: .checking), .newKey)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .newKey, hostStatus: .needsRegistration))
+
+        // 4. Variant 2: saved & matching key routes automatically to .keyVerified (then .password).
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .checking), .keyVerified)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: false)), .keySaved(updated: false))
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keySaved(updated: true)), .keySaved(updated: true))
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .password), .password)
+        XCTAssertTrue(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .verified))
+
+        // 5. Variant 3: mismatched key routes to .keyMismatch, even if user was on .password, and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .checking), .keyMismatch)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .password), .keyMismatch)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .keyCompare), .keyCompare)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keyCompare), .keyCompare)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyMismatch, hostStatus: .differs))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .differs))
+
+        // 6. Unavailable host key routes to .keyUnavailable and blocks password entry.
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .checking), .keyUnavailable("timeout"))
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyUnavailable("timeout"), hostStatus: .unavailable("timeout")))
+
+        // 7. Animation pacing stays comfortably visible (>= 1 s) so the user sees the orb & checkmarks.
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumCheckingDuration, .seconds(1))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.checkmarkHoldDuration, .seconds(1))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.minimumConnectSettleDuration, .seconds(1))
+        XCTAssertEqual(RouterConnectFlow.minimumConnectSettleDuration, .milliseconds(2500))
+        XCTAssertEqual(RouterConnectFlow.postPasswordAnimationDuration, .milliseconds(2500))
+    }
+
+    func testThinkingOrbPureSwiftEngineProducesDotsForSolvingAndConnecting() {
+        let solving = orbFrame(state: .solving, size: .px64, t: 0.5)
+        XCTAssertFalse(solving.dots.isEmpty)
+
+        let connecting = orbFrame(state: .connecting, size: .px64, t: 0.5)
+        XCTAssertFalse(connecting.dots.isEmpty)
+        XCTAssertFalse(connecting.lines.isEmpty)
+    }
+
+    @MainActor
+    func testInitialStatusLoadingTracksFirstRefreshAndResetsAfterCompletion() async {
+        let heldStatus = HeldReply()
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.rememberPassword = false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return await heldStatus.wait()
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let connectTask = Task { await service.connect(with: "secret123") }
+        while !(await heldStatus.started) { await Task.yield() }
+
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertTrue(service.isInitialStatusLoading, "Workspace must wait for initial status refresh to avoid flashing empty state")
+
+        await heldStatus.finish(SSHResult(code: 0, out: "hostname=router\n", err: ""))
+        await connectTask.value
+
+        XCTAssertFalse(service.isInitialStatusLoading)
+        XCTAssertEqual(service.status?.hostname, "router")
+    }
+
+    @MainActor
+    func testRouterNameIsRememberedAfterConnectionForConnectSheetHeader() async {
+        let testHost = "192.168.10.252"
+        let suiteName = "test.routername.remember.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.rememberPassword = false
+        service.selectRouter(testHost)
+
+        // Before the first connection completes, no router name is known yet and key is not pinned.
+        XCTAssertTrue(service.isFirstConnection(for: testHost))
+        XCTAssertNil(service.routerName(for: testHost))
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+
+        // First connection receives hostname from router status and user pins/trusts the key.
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return SSHResult(code: 0, out: "hostname=HomeKeenetic\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.connect(with: "secret123")
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        XCTAssertFalse(service.isFirstConnection(for: testHost))
+        XCTAssertEqual(service.routerName(for: testHost), "HomeKeenetic")
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: HomeKeenetic")
+
+        // Relaunching remembers the router name for subsequent logins.
+        let relaunched = RouterService(defaults: customDefaults)
+        XCTAssertFalse(relaunched.isFirstConnection(for: testHost))
+        XCTAssertEqual(relaunched.routerName(for: testHost), "HomeKeenetic")
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: HomeKeenetic")
+
+        // Removing the router clears the remembered name as well.
+        relaunched.removeKnownHost(testHost)
+        XCTAssertTrue(relaunched.isFirstConnection(for: testHost))
+        XCTAssertNil(relaunched.routerName(for: testHost))
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+    }
+
+    @MainActor
+    func testRouterNamePrefersHardwareModelOverGenericOpenWrtFirmware() async {
+        let testHost = "192.168.10.254"
+        let suiteName = "test.generic.openwrt.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.rememberPassword = false
+        service.selectRouter(testHost)
+
+        // 1. Generic firmware hostname "OpenWrt" is rejected as a router name.
+        XCTAssertTrue(RouterService.isGenericRouterName("OpenWrt", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName("openwrt.lan", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName("ImmortalWrt", host: testHost))
+        XCTAssertTrue(RouterService.isGenericRouterName(testHost, host: testHost))
+        XCTAssertFalse(RouterService.isGenericRouterName("Keenetic Extra KN-1711", host: testHost))
+        XCTAssertFalse(RouterService.isGenericRouterName("HomeKeenetic", host: testHost))
+
+        // 2. If an older build previously saved "OpenWrt" into defaults, routerName purges it.
+        customDefaults.set("OpenWrt", forKey: "routerName.\(testHost)")
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+        customDefaults.set(true, forKey: "authorizedHost.\(testHost)")
+
+        XCTAssertFalse(service.isFirstConnection(for: testHost))
+        XCTAssertNil(service.routerName(for: testHost))
+        XCTAssertNil(customDefaults.string(forKey: "routerName.\(testHost)"))
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: \(testHost)")
+
+        // 3. Status with hostname=OpenWrt does not set routerName.
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            if cmd.hasSuffix(" status") {
+                return SSHResult(code: 0, out: "hostname=OpenWrt\n", err: "")
+            }
+            if cmd.hasSuffix(" settings") {
+                return SSHResult(code: 0, out: "hostname=OpenWrt\n", err: "")
+            }
+            if cmd.hasSuffix(" caps") {
+                return SSHResult(code: 0, out: "model=Keenetic Extra (KN-1711)\nfirmware=OpenWrt 23.05.2\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.connect(with: "secret123")
+        await service.loadSettings(force: true)
+
+        // Model is learned and preferred over "OpenWrt".
+        XCTAssertEqual(service.routerName(for: testHost), "Keenetic Extra (KN-1711)")
+        XCTAssertEqual(service.connectSheetTitle(for: testHost), "Wi‑Fi роутер: Keenetic Extra (KN-1711)")
+
+        // 4. On app relaunch, cached model is loaded immediately before SSH connects.
+        let relaunched = RouterService(defaults: customDefaults)
+        XCTAssertFalse(relaunched.isFirstConnection(for: testHost))
+        XCTAssertEqual(relaunched.routerName(for: testHost), "Keenetic Extra (KN-1711)")
+        XCTAssertEqual(relaunched.connectSheetTitle(for: testHost), "Wi‑Fi роутер: Keenetic Extra (KN-1711)")
+    }
+
+    @MainActor
+    func testInvalidPasswordFailsConnectionAndClearsStatusAndKeychain() async {
+        let testHost = "192.168.10.253"
+        let suiteName = "test.invalidpw.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        RouterCache.remove(host: testHost)
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+            RouterCache.remove(host: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        _ = Keychain.savePassword("saved-wrong-password", for: testHost)
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITESTKEY", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        // Seed a cached status on disk to ensure failed connect clears it and refuses workspace
+        var cache = RouterCache(helper: RouterHelperScript.version)
+        cache.store("status", "hostname=CachedRouter\n")
+        cache.save(host: testHost)
+
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+
+        await service.connect(with: "badPassword123")
+
+        XCTAssertEqual(service.connection, .failed("Неверный пароль"))
+        XCTAssertNil(service.status, "Failed connection must clear status to prevent workspace admission")
+        XCTAssertNil(service.password, "Failed password must be cleared")
+        XCTAssertTrue(service.needsPassword)
+        XCTAssertNil(Keychain.password(for: testHost), "Rejected password must be deleted from Keychain")
+    }
+
+    @MainActor
+    func testFirstConnectionUntrustedHostKeyIsErasedOnExitWithoutAuth() {
+        let testHost = "192.168.1.99"
+        let suiteName = "test.firstconn.erase.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+
+        // User trusts presented host key during first connection
+        let dummyKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstConnUntrustedKey00000000000"
+        SSHSessionPool.recordPresentedHostKey(dummyKey, host: testHost)
+        XCTAssertTrue(service.trustPresentedHostKey(expectedKey: dummyKey, for: testHost))
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: testHost), dummyKey)
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+
+        // Exiting without successful root authorization must erase the key
+        service.forgetUntrustedHostKey(for: testHost)
+
+        XCTAssertNil(SSHSessionPool.pinnedHostKey(host: testHost), "Untrusted host key must be erased if root authorization never succeeded")
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertTrue(service.isFirstConnection(for: testHost))
+    }
+
+    @MainActor
+    func testAuthorizedHostRetainsHostKeyOnSubsequentPasswordFailure() async {
+        let testHost = "192.168.1.88"
+        let suiteName = "test.authhost.retain.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+
+        let dummyKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAuthorizedHostKey000000000000"
+        _ = Keychain.savePinnedHostKey(dummyKey, for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        // 1. Initial successful connection: marks host as authorized
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("pilot.sh.ver") {
+                return SSHResult(code: 0, out: "helper-current\n", err: "")
+            }
+            return SSHResult(code: 0, out: "hostname=HomeRouter\n", err: "")
+        }
+        await service.connect(with: "validPassword123")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+
+        // 2. Disconnect and simulate entering wrong password later
+        service.disconnect()
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+        await service.connect(with: "wrongPassword")
+        XCTAssertEqual(service.connection, .failed("Неверный пароль"))
+
+        // Exiting sheet/dialog must NOT erase the host key because it was previously authorized
+        service.forgetUntrustedHostKey(for: testHost)
+        XCTAssertEqual(SSHSessionPool.pinnedHostKey(host: testHost), dummyKey, "Previously authorized router must retain host key across bad password attempts")
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+    }
+
+    @MainActor
+    func testAutoConnectRequiresPriorAuthorizedConnection() {
+        let testHost = "192.168.1.77"
+        let suiteName = "test.autoconnect.auth.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let pinned = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAutoConnectAuthGateKey0000000000"
+        SSHSessionPool.recordPresentedHostKey(pinned, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+        XCTAssertTrue(Keychain.savePassword("saved-pass", for: testHost))
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.rememberPassword = true
+        service.password = nil
+
+        // Without prior authorization, canAutoConnect MUST be false
+        XCTAssertFalse(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertFalse(service.canAutoConnect, "canAutoConnect must be false for an unauthenticated router")
+
+        // Once authorized, canAutoConnect evaluates to true
+        customDefaults.set(true, forKey: "authorizedHost.\(testHost)")
+        XCTAssertTrue(service.hasAuthorizedConnection(for: testHost))
+        XCTAssertTrue(service.canAutoConnect)
+    }
+
+    @MainActor
+    func testWrongPasswordRepeatedAttemptsNeverAdmitWorkspace() async {
+        let testHost = "192.168.1.66"
+        let suiteName = "test.repeated.wrongpw.\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            customDefaults.removePersistentDomain(forName: suiteName)
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            Keychain.deletePinnedHostKey(for: testHost)
+            Keychain.setHostKeyApproved(false, for: testHost)
+        }
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        _ = Keychain.savePinnedHostKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRepeatedAttemptKey0000", for: testHost)
+        _ = Keychain.setHostKeyApproved(true, for: testHost)
+
+        service.commandRunner = { _, _, _ in
+            return SSHResult(code: 255, out: "", err: "Permission denied (publickey,password).", transportKind: .auth)
+        }
+
+        for attempt in 1...5 {
+            await service.connect(with: "wrongPassword\(attempt)")
+            XCTAssertEqual(service.connection, .failed("Неверный пароль"), "Attempt \(attempt) must fail")
+            XCTAssertNil(service.status, "Attempt \(attempt) must not produce status")
+            XCTAssertNil(service.settings, "Attempt \(attempt) must not produce settings")
+            XCTAssertNil(service.password, "Attempt \(attempt) must clear typed password")
+            XCTAssertFalse(service.connection == .connected, "Attempt \(attempt) must never admit workspace")
+        }
+    }
+
+    func testRouterRootPhaseColdLaunchAndManualSheetIsolation() {
+        // 1. Cold launch with saved session enters autoConnecting until initial status finishes.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .disconnected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: false,
+                hostKeyChanged: false
+            ),
+            .autoConnecting
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: true,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .autoConnecting
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .workspace
+        )
+
+        // 2. First login inside sheet keeps routerSelection while connecting and during checkmark hold,
+        //    then transitions cleanly to workspace once sheet dismissal begins (isConnectingInSheet == false).
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connecting,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: false,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .workspace
+        )
+
+        // 3. Switching to a previously authorized saved router in sheet (canAutoConnect == true)
+        //    must NEVER trigger .autoConnecting underneath the sheet.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connecting,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .connected,
+                isConnectingInSheet: true,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: true,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+
+        // 4. Wrong password for a previously authorized router inside the sheet keeps .routerSelection
+        //    (never switches backdrop to .autoConnectFailed).
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .failed("Неверный пароль"),
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .routerSelection,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+
+        // 5. Opening the retry sheet from AutoConnectFailedView preserves the .autoConnectFailed backdrop
+        //    instead of snapping to .routerSelection or .autoConnecting.
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: .failed("Неверный пароль"),
+                isConnectingInSheet: false,
+                isSheetPresented: true,
+                sheetOrigin: .autoConnectFailed,
+                isInitialStatusLoading: false,
+                canAutoConnect: true,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .autoConnectFailed
+        )
+    }
+
+    @MainActor
+    func testDismissingLoginFailureDoesNotKeepTheRetryScreen() {
+        let service = RouterService()
+        service.connection = .failed("Неверный пароль")
+        service.clearPresentedLoginFailure()
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: service.connection,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+    }
+
+    @MainActor
+    func testTodayTrafficUsesOnlyTheProviderInterface() {
+        let service = RouterService()
+        service.providerInterface = "wan"
+        var report = UsageReport()
+        let today = Date()
+        report.daily["wan"] = [UsagePeriod(date: today, rx: 1_000, tx: 500)]
+        report.daily["awg0"] = [UsagePeriod(date: today, rx: 4_000, tx: 4_000)]
+        service.usage = report
+        XCTAssertEqual(service.todayTrafficText, Format.bytes(1_500))
+    }
+
+    func testRouterConnectFlowConnectedStepStaysLocked() {
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .awaitingResponse, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .connected), .connected)
+        XCTAssertEqual(RouterConnectFlow.step(for: .unavailable("timeout"), currentStep: .connected), .connected)
+        XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .connected, hostStatus: .verified))
+        XCTAssertGreaterThanOrEqual(RouterConnectFlow.connectedCheckmarkHoldDuration, .milliseconds(500))
+    }
+
+    func testHDRDisplaySupportFollowsPotentialEDRHeadroom() {
+        XCTAssertFalse(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 0.0))
+        XCTAssertFalse(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 1.0))
+        XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 2.0))
+        XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 8.0))
+    }
+}
+
+private final class CancelProbe: @unchecked Sendable {
+    var started = false
+    var cancelled = false
 }

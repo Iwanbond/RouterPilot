@@ -214,9 +214,9 @@ extension WiFiAir.Radio {
 
     var bandTitle: String {
         switch band {
-        case "2g": return "2,4 ГГц"
-        case "5g": return "5 ГГц"
-        case "6g": return "6 ГГц"
+        case "2g": return L("2,4 ГГц")
+        case "5g": return L("5 ГГц")
+        case "6g": return L("6 ГГц")
         default: return band
         }
     }
@@ -303,21 +303,28 @@ extension WiFiAir.Radio {
         var reason: String
         let (n, top, _) = pressure(on: WiFiAir.frequency(channel, band: band))
         var facts: [String] = []
-        if n > 0 { facts.append(Self.networks(n) + (top.map { ", сильнейшая \(Self.dbm($0))" } ?? "")) }
-        if let busy = load?.others { facts.append("эфир занят другими на \(busy)%") }
-        let now = "на канале \(channel)" + (facts.isEmpty ? " соседей не слышно" : ": " + facts.joined(separator: "; "))
+        if n > 0 {
+            let base = Self.networks(n)
+            facts.append(top.map { "\(base), \(L("сильнейшая \(Self.dbm($0))"))" } ?? base)
+        }
+        if let busy = load?.others { facts.append(L("эфир занят другими на \(busy)%")) }
+        let now = facts.isEmpty
+            ? L("на канале \(channel) соседей не слышно")
+            : L("на канале \(channel): \(facts.joined(separator: "; "))")
         if move {
-            reason = "Сейчас \(now). Канал \(primary) свободнее"
-            if w > 20 { reason += " (блок \(block.first!)–\(block.last!), \(w) МГц)" }
+            reason = L("Сейчас \(now). Канал \(primary) свободнее")
+            if w > 20 { reason += L(" (блок \(block.first!)–\(block.last!), \(w) МГц)") }
             reason += "."
-            if w != width { reason += " На 2,4 ГГц лучше 20 МГц: широкий канал задевает соседей и сам страдает от них." }
-            if dfs { reason += " Канал с радаром (DFS): после переключения Wi‑Fi пропадёт примерно на минуту." }
+            if w != width { reason += " " + L("На 2,4 ГГц лучше 20 МГц: широкий канал задевает соседей и сам страдает от них.") }
+            if dfs { reason += " " + L("Канал с радаром (DFS): после переключения Wi‑Fi пропадёт примерно на минуту.") }
         } else {
-            reason = measured ? "Текущий канал \(channel) — лучший из доступных, \(now)." : "Менять канал незачем, \(now)."
-            if w != width { reason += " Ширину стоит уменьшить до 20 МГц." }
+            reason = measured
+                ? L("Текущий канал \(channel) — лучший из доступных, \(now).")
+                : L("Менять канал незачем, \(now).")
+            if w != width { reason += " " + L("Ширину стоит уменьшить до 20 МГц.") }
         }
         if !measured {
-            reason += " Другие каналы не сканировались: оценка только по соседям рабочего канала."
+            reason += " " + L("Другие каналы не сканировались: оценка только по соседям рабочего канала.")
         }
         return Recommendation(channel: primary, width: w, isCurrent: !move && w == width, measured: measured,
                               dfs: dfs, block: block, reason: reason)
@@ -385,12 +392,11 @@ extension WiFiAir.Radio {
     }
 
     static func dbm(_ v: Int) -> String {
-        v < 0 ? "−\(-v) дБм" : "\(v) дБм"
+        let unit = L("дБм")
+        return v < 0 ? "−\(-v) \(unit)" : "\(v) \(unit)"
     }
 
     private static func networks(_ n: Int) -> String {
-        let m10 = n % 10, m100 = n % 100
-        let word = m10 == 1 && m100 != 11 ? "сеть" : ((2...4).contains(m10) && !(12...14).contains(m100) ? "сети" : "сетей")
-        return "\(n) \(word)"
+        L("\(n) сетей")
     }
 }

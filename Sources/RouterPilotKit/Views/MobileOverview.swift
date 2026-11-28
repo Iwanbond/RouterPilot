@@ -21,7 +21,7 @@ struct MobileOverview: View {
                     dnsCard(s)
                     freshness
                     if let d = service.lastRefresh {
-                        Text("Обновлено в " + d.formatted(date: .omitted, time: .standard))
+                        Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
@@ -30,13 +30,13 @@ struct MobileOverview: View {
                 .padding(16)
             } else if service.connection == .connected || service.connection == .connecting {
                 ContentUnavailableView {
-                    Label(service.connection == .connecting ? "Подключаюсь к роутеру…" : "Загружаю состояние…", systemImage: "wifi.router")
+                    Label(service.connection == .connecting ? L("Подключаюсь к Wi‑Fi роутеру…") : L("Загружаю состояние…"), systemImage: "wifi.router")
                 } description: {
                     ProgressView()
                 }
                 .padding(.top, 60)
             } else {
-                ContentUnavailableView("Нет данных", systemImage: "wifi.router",
+                ContentUnavailableView(L("Нет данных"), systemImage: "wifi.router",
                                        description: Text(PagePlaceholder.connectHint))
                     .padding(.top, 60)
             }
@@ -49,7 +49,7 @@ struct MobileOverview: View {
 
     @ViewBuilder private var freshness: some View {
         if service.statusFromCache {
-            Text("из кэша, роутер ещё не подтвердил")
+            Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
                 .font(.footnote)
                 .foregroundStyle(.orange)
         }
@@ -59,7 +59,7 @@ struct MobileOverview: View {
     }
 
     private func tunnelsCard(_ s: RouterStatus) -> some View {
-        Card(title: "Туннели") {
+        Card(title: L("Туннели")) {
             if s.tunnels.isEmpty {
                 Text(s.tunnelsMissingTitle).font(.callout).foregroundStyle(.secondary)
             }
@@ -73,29 +73,29 @@ struct MobileOverview: View {
                     Spacer(minLength: 8)
                     if s.shownTunnel?.id == t.id {
                         if t.alive {
-                            Pill(text: "активен", tint: .green)
+                            Pill(text: L("активен"), tint: .green)
                         } else if t.probeAnswered && !t.probeOK {
-                            Pill(text: "не отвечает", tint: .red)
+                            Pill(text: L("не отвечает"), tint: .red)
                         } else {
-                            Pill(text: "выбран", tint: .secondary)
+                            Pill(text: L("выбран"), tint: .secondary)
                         }
                     }
                 }
             }
-            Button("Туннели и ключи…") { open(.tunnels) }
+            Button(L("Туннели и ключи…")) { open(.tunnels) }
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.tunnels")
         }
     }
 
     private func tunnelDetail(_ t: TunnelStatus) -> String {
-        guard t.present else { return "интерфейс не поднят" }
+        guard t.present else { return L("интерфейс не поднят") }
         if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered {
-            return "\(t.handshakeText), зонд ещё не обновлён"
+            return L("\(t.handshakeText), зонд ещё не обновлён")
         }
-        let state = t.alive ? "живой" : "не отвечает"
+        let state = t.alive ? L("живой") : L("не отвечает")
         if let ping = t.pingText {
-            return "\(state), \(t.handshakeText), пинг \(ping)"
+            return L("\(state), \(t.handshakeText), пинг \(ping)")
         }
         return "\(state), \(t.handshakeText)"
     }
@@ -104,16 +104,16 @@ struct MobileOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
-            InfoRow("Прямой доступ", ru.isEmpty ? "—" : "через провайдера")
+            InfoRow(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
             VStack(alignment: .leading, spacing: 2) {
-                Text("Остальное").foregroundStyle(.secondary)
+                Text(L("Остальное")).foregroundStyle(.secondary)
                 Text(global.isEmpty ? "—" : global.joined(separator: ", "))
                     .monospacedDigit()
                     .textSelection(.enabled)
             }
             .font(.callout)
             .accessibilityElement(children: .combine)
-            Button("DNS и блокировка рекламы…") { open(.dns) }
+            Button(L("DNS и блокировка рекламы…")) { open(.dns) }
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.dns")
         }
@@ -183,8 +183,8 @@ private struct RouterVPNCard: View {
                 Button(action: openMode) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Режим работы").font(.subheadline.weight(.semibold))
-                            Text(status.tunnelCardMode == .unknown ? "Состояние туннеля неизвестно" : "Сейчас: через провайдера")
+                            Text(L("Режим работы")).font(.subheadline.weight(.semibold))
+                            Text(status.tunnelCardMode == .unknown ? L("Состояние туннеля неизвестно") : L("Сейчас: через провайдера"))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -202,10 +202,10 @@ private struct RouterVPNCard: View {
             HStack(alignment: .center, spacing: 10) {
                 StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Интернет: \(status.internetState.title)")
+                    Text(L("Интернет: \(status.internetState.title)"))
                         .font(.subheadline)
                     let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
-                    let gw = status.wanGateway.isEmpty ? "" : " · шлюз \(status.wanGateway)"
+                    let gw = status.wanGateway.isEmpty ? "" : " · " + L("шлюз \(status.wanGateway)")
                     Text("\(wan)\(gw)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -239,9 +239,9 @@ private struct RouterVPNCard: View {
 
     private var titles: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(model.isEmpty ? "Роутер" : model).font(.headline)
+            Text(model.isEmpty ? L("Wi‑Fi Роутер") : model).font(.headline)
             Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-            Label("работает \(Format.age(status.uptimeSeconds))", systemImage: "clock")
+            Label(L("работает \(Format.age(status.uptimeSeconds))"), systemImage: "clock")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -258,9 +258,9 @@ private struct RouterVPNCard: View {
         let mem = status.memAvailKB > 0 ? Format.megabytes(status.memAvailKB) : "—"
         let online = service.onlineCountText
         return VStack(spacing: 6) {
-            InfoRow("Температура", temp, monospaced: true)
-            InfoRow("Свободно памяти", mem, monospaced: true)
-            InfoRow("Устройств в сети", online, monospaced: true)
+            InfoRow(L("Температура"), temp, monospaced: true)
+            InfoRow(L("Свободно памяти"), mem, monospaced: true)
+            InfoRow(L("Устройств в сети"), online, monospaced: true)
         }
     }
 
@@ -287,17 +287,17 @@ private struct RouterVPNCard: View {
         if service.modeApply != .none {
             EmptyView()
         } else if case .unknown = status.reading.shown {
-            Text("путь неизвестен").font(.footnote).foregroundStyle(.secondary)
+            Text(L("путь неизвестен")).font(.footnote).foregroundStyle(.secondary)
         } else if status.isDirect {
-            Text("Пинг: туннель отключён").font(.footnote).foregroundStyle(.secondary)
+            Text(L("Пинг: туннель отключён")).font(.footnote).foregroundStyle(.secondary)
         } else if let id = status.shownTunnel?.id, status.tunnelProbePending(id) {
-            Text("зонд ещё не обновлён").font(.footnote).foregroundStyle(.secondary)
+            Text(L("зонд ещё не обновлён")).font(.footnote).foregroundStyle(.secondary)
         } else if let ms = activeTunnel?.pingText {
-            Text("Пинг \(ms)").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            Text(L("Пинг \(ms)")).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
         } else if activeTunnel?.probeOK == true {
-            Text("Пинг: нет данных").font(.footnote).foregroundStyle(.tertiary)
+            Text(L("Пинг: нет данных")).font(.footnote).foregroundStyle(.tertiary)
         } else {
-            Text("Пинг: недоступен").font(.footnote).foregroundStyle(.secondary)
+            Text(L("Пинг: недоступен")).font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -308,7 +308,9 @@ private struct RouterVPNCard: View {
     }
 
     private var activeTunnel: TunnelStatus? { status.shownTunnel }
-    private var tunnelDown: Bool { service.modeApply == .none && status.glanceHeadline == "туннель не отвечает" }
+    private var tunnelDown: Bool {
+        service.modeApply == .none && (activeTunnel.map { $0.probeAnswered && !$0.probeOK && !status.tunnelAlive($0.id) } ?? false)
+    }
 
     private var headline: String { status.cardHeadline(modeApply: service.modeApply) }
 
@@ -389,15 +391,15 @@ private struct MobileLoadCard: View {
 
     var body: some View {
         NavigationLink(value: MobileRoute.page(.traffic)) {
-            LinkCard(title: "Нагрузка и потребление", icon: Page.traffic.icon, detail: loadSummary, animateDetail: true)
+            LinkCard(title: L("Нагрузка и потребление"), icon: Page.traffic.icon, detail: loadSummary, animateDetail: true)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("overview.traffic")
     }
 
     private var loadSummary: String {
-        guard let p = service.rates.last else { return "Процессор, память, трафик по дням" }
-        return String(format: "Процессор %.0f %% · память %.0f %%", p.cpuPercent, p.memUsedPercent)
+        guard let p = service.rates.last else { return L("Процессор, память, трафик по дням") }
+        return String(format: L("Процессор %.0f %% · память %.0f %%"), p.cpuPercent, p.memUsedPercent)
     }
 }
 #endif

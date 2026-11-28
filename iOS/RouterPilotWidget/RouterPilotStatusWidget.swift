@@ -8,8 +8,8 @@ struct RouterPilotStatusWidget: Widget {
             StatusWidgetView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("Статус роутера")
-        .description("Модель, туннель и страна, устройства в сети.")
+        .configurationDisplayName(L("Статус Wi‑Fi роутера"))
+        .description(L("Модель, туннель и страна, устройства в сети."))
         .supportedFamilies([.systemMedium])
     }
 }
@@ -47,7 +47,7 @@ struct StatusWidgetView: View {
                 .frame(width: 84, height: 72)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(s.model.isEmpty ? "Роутер" : s.model)
+                Text(s.model.isEmpty ? L("Wi‑Fi Роутер") : s.model)
                     .font(.headline)
                     .lineLimit(1)
                 if !subtitle.isEmpty {
@@ -102,8 +102,8 @@ struct StatusWidgetView: View {
     }
 
     private var onlineLine: String {
-        var line = "в сети \(entry.snapshot.onlineText)"
-        if entry.snapshot.fromCache { line += " · из кэша" }
+        var line = L("в сети \(entry.snapshot.onlineText)")
+        if entry.snapshot.fromCache { line += " · " + L("из кэша") }
         if entry.snapshot.updatedAt > .distantPast {
             line += " · " + entry.snapshot.updatedAt.formatted(date: .omitted, time: .shortened)
         }

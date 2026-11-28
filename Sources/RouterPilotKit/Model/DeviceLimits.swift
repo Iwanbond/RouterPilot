@@ -31,10 +31,10 @@ struct DeviceLimits: Equatable {
         case quota, cutoff, schedule, clock
         var title: String {
             switch self {
-            case .quota: return "время на сегодня вышло"
-            case .cutoff: return "после отбоя"
-            case .schedule: return "вне расписания"
-            case .clock: return "не удалось определить время правила"
+            case .quota: return L("время на сегодня вышло")
+            case .cutoff: return L("после отбоя")
+            case .schedule: return L("вне расписания")
+            case .clock: return L("не удалось определить время правила")
             }
         }
     }

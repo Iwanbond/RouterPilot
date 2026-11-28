@@ -11,8 +11,8 @@ public struct InterfacesListView: View {
     @State private var editingTunnel: TunnelTarget?
     @State private var restartingIface: String?
 
-    private struct InterfaceEditTarget: Identifiable {
-        var id: String { interface.id }
+    struct InterfaceEditTarget: Identifiable {
+        let id = UUID()
         let interface: NetworkInterfaceInfo
         let liveSeed: InterfaceEditorSeed
     }
@@ -37,7 +37,7 @@ public struct InterfacesListView: View {
                 } else if interfaces.isEmpty && service.isLoadingInterfaces {
                     VStack(spacing: 12) {
                         ProgressView()
-                        Text("Загрузка интерфейсов…")
+                        Text(L("Загрузка интерфейсов…"))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }
@@ -59,7 +59,9 @@ public struct InterfacesListView: View {
                 await service.loadInterfaces()
             }
         }
-        .sheet(item: $editingTarget) { target in
+        .sheet(item: $editingTarget, onDismiss: {
+            editingTarget = nil
+        }) { target in
             InterfaceEditView(interface: target.interface, liveSeed: target.liveSeed) {
                 editingTarget = nil
             }
@@ -69,6 +71,9 @@ public struct InterfacesListView: View {
             editingTarget = nil
             loadingInterfaceName = nil
         }
+        .onDisappear {
+            loadingInterfaceName = nil
+        }
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)
         }
@@ -76,7 +81,10 @@ public struct InterfacesListView: View {
 
     @MainActor
     private func openInterfaceEditor(for iface: NetworkInterfaceInfo) async {
-        guard loadingInterfaceName == nil, !service.interfaceEditIsLocked(iface.name) else { return }
+        guard loadingInterfaceName == nil,
+              !service.interfaceEditIsLocked(iface.name),
+              service.commandDialog() == nil,
+              service.pendingActionFailure == nil else { return }
         loadingInterfaceName = iface.name
         defer { loadingInterfaceName = nil }
         guard let live = await service.readLiveInterface(router: service.host, port: iface.name) else {
@@ -85,15 +93,25 @@ public struct InterfacesListView: View {
             }
             return
         }
-        guard !service.interfaceEditIsLocked(iface.name) else { return }
+        guard !Task.isCancelled, !service.interfaceEditIsLocked(iface.name) else { return }
+        if let lastTransition = service.lastAlertTransitionAt {
+            let remaining = CommandDialog.switchGapInterval - Date().timeIntervalSince(lastTransition)
+            if remaining > 0.005 {
+                try? await Task.sleep(for: .milliseconds(Int((remaining * 1000).rounded(.up))))
+            }
+        }
+        guard !Task.isCancelled,
+              !service.interfaceEditIsLocked(iface.name),
+              service.commandDialog() == nil,
+              service.pendingActionFailure == nil else { return }
         editingTarget = InterfaceEditTarget(interface: iface, liveSeed: InterfaceEditorSeed(live: live))
     }
 
     private var emptyState: some View {
         ContentUnavailableView(
-            "Интерфейсы не найдены",
+            L("Интерфейсы не найдены"),
             systemImage: "rectangle.stack",
-            description: Text(service.connection == .connected ? "Роутер не сообщил о сетевых интерфейсах." : PagePlaceholder.connectHint)
+            description: Text(service.connection == .connected ? L("Wi‑Fi Роутер не сообщил о сетевых интерфейсах.") : PagePlaceholder.connectHint)
         )
         .padding(40)
     }
@@ -138,8 +156,8 @@ public struct InterfacesListView: View {
             service.settings?.mode == .full
         )
         let stopMessage = isRoutingTunnel
-            ? "Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано."
-            : "Соединение через этот интерфейс будет разорвано."
+            ? L("Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано.")
+            : L("Соединение через этот интерфейс будет разорвано.")
 
         Group {
             if iface.kind == .vpn {
@@ -159,144 +177,164 @@ public struct InterfacesListView: View {
                 .contextMenu { contextMenuItems(for: iface) }
                 #endif
             } else {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if expandedInterfaceID == iface.id {
-                            expandedInterfaceID = nil
-                        } else {
-                            expandedInterfaceID = iface.id
-                        }
-                    }
-                } label: {
-                    interfaceRowContent(iface)
-                }
-                .buttonStyle(.plain)
-                .contextMenu { contextMenuItems(for: iface) }
+                nonVPNRowContent(iface)
+                    .contextMenu { contextMenuItems(for: iface) }
             }
         }
         .confirmationDialog(
-            "Остановить интерфейс \(iface.name)?",
+            L("Остановить интерфейс \(iface.name)?"),
             isPresented: isConfirmingDown,
             titleVisibility: .visible
         ) {
-            Button("Остановить интерфейс", role: .destructive) {
+            Button(L("Остановить интерфейс"), role: .destructive) {
                 Task {
                     await service.ifaceDown(iface.name)
                 }
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
             Text(stopMessage)
         }
         .confirmationDialog(
-            "Удалить интерфейс \(iface.name)?",
+            L("Удалить интерфейс \(iface.name)?"),
             isPresented: isConfirmingDelete,
             titleVisibility: .visible
         ) {
-            Button("Удалить интерфейс", role: .destructive) {
+            Button(L("Удалить интерфейс"), role: .destructive) {
                 Task {
                     await service.ifaceDelete(iface.name)
                 }
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
-            Text("Конфигурация интерфейса будет безвозвратно удалена.")
+            Text(L("Конфигурация интерфейса будет безвозвратно удалена."))
         }
     }
 
     @ViewBuilder
-    private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
+    private func nonVPNRowContent(_ iface: NetworkInterfaceInfo) -> some View {
         let isExpanded = expandedInterfaceID == iface.id
-        let isRestarting = restartingIface == iface.name
-        let state = service.status?.interfaceState(for: iface) ?? iface.offlineState
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                if let mark = service.interfaceApplyMark(for: iface.name) {
-                    switch mark {
-                    case .spinning:
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel("Выполняю…")
-                    case .ready:
-                        Text("Готово")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.green)
-                    case .failed(let message):
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .foregroundStyle(.red)
-                            .accessibilityLabel(message)
-                    }
-                } else if isRestarting {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if state == .notAnswering {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.red)
-                        .accessibilityLabel(state.title)
-                } else {
-                    StatusDot(ok: state.isOk, neutral: state.isNeutral)
-                        .accessibilityLabel(state.title)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(iface.name)
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-
-                        if let dev = iface.device, !dev.isEmpty, dev != iface.name {
-                            Text("\(dev) · \(iface.proto.uppercased())")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(iface.proto.uppercased())
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if iface.isStale {
-                            Text("данные устарели")
-                                .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(.quaternary))
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    Text(state.title)
-                        .font(.caption)
-                        .foregroundStyle(stateColor(for: state))
-                    if case .failed(let message) = service.interfaceApplyMark(for: iface.name) {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+            // Keep expandedDetails outside the expand/collapse Button so «Редактировать интерфейс»
+            // is never a Button nested inside another Button (#26).
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if expandedInterfaceID == iface.id {
+                        expandedInterfaceID = nil
+                    } else {
+                        expandedInterfaceID = iface.id
                     }
                 }
-
-                Spacer()
-
-                protectionBadges(for: iface)
-
-                if iface.kind == .vpn {
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    interfaceRowHeader(iface, isExpanded: isExpanded)
+                    if !isExpanded {
+                        collapsedSummary(iface)
+                    }
                 }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
             if isExpanded {
                 expandedDetails(for: iface)
-            } else {
-                collapsedSummary(iface)
             }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            interfaceRowHeader(iface, isExpanded: false)
+            collapsedSummary(iface)
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func interfaceRowHeader(_ iface: NetworkInterfaceInfo, isExpanded: Bool) -> some View {
+        let isRestarting = restartingIface == iface.name
+        let state = service.status?.interfaceState(for: iface) ?? iface.offlineState
+        HStack(alignment: .center, spacing: 8) {
+            if let mark = service.interfaceApplyMark(for: iface.name) {
+                switch mark {
+                case .spinning:
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(L("Выполняю…"))
+                case .ready:
+                    Text(L("Готово"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                case .failed(let message):
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .accessibilityLabel(message)
+                }
+            } else if isRestarting {
+                ProgressView()
+                    .controlSize(.small)
+            } else if state == .notAnswering {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityLabel(state.title)
+            } else {
+                StatusDot(ok: state.isOk, neutral: state.isNeutral)
+                    .accessibilityLabel(state.title)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(iface.name)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    if let dev = iface.device, !dev.isEmpty, dev != iface.name {
+                        Text("\(dev) · \(iface.proto.uppercased())")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(iface.proto.uppercased())
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if iface.isStale {
+                        Text(L("данные устарели"))
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(.quaternary))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text(state.title)
+                    .font(.caption)
+                    .foregroundStyle(stateColor(for: state))
+                if case .failed(let message) = service.interfaceApplyMark(for: iface.name) {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Spacer()
+
+            protectionBadges(for: iface)
+
+            if iface.kind == .vpn {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
     }
 
     private func stateColor(for state: InterfaceOperationalState) -> Color {
@@ -314,7 +352,7 @@ public struct InterfacesListView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? "Адрес в туннеле:" : "IP:"
+                let label = iface.kind == .vpn ? L("Адрес в туннеле:") : L("IP:")
                 HStack(spacing: 4) {
                     Text(label)
                         .font(.footnote)
@@ -326,10 +364,10 @@ public struct InterfacesListView: View {
             }
 
             if iface.rxBytes != nil || iface.txBytes != nil {
-                let rx = iface.rxBytes.map { Format.bytes($0) } ?? "0 Б"
-                let tx = iface.txBytes.map { Format.bytes($0) } ?? "0 Б"
+                let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                let tx = iface.txBytes.map { Format.bytes($0) } ?? Format.bytes(0)
                 HStack(spacing: 4) {
-                    Text("Трафик:")
+                    Text(L("Трафик:"))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Text("↓ \(rx)  ↑ \(tx)")
@@ -345,28 +383,28 @@ public struct InterfacesListView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? "Адрес в туннеле" : "IP-адрес"
+                let label = iface.kind == .vpn ? L("Адрес в туннеле") : L("IP-адрес")
                 InfoRow(label, formatted)
             }
             if let gw = iface.gateway, !gw.isEmpty {
-                InfoRow("Шлюз", gw)
+                InfoRow(L("Шлюз"), gw)
             }
             if !iface.dnsServers.isEmpty {
                 InfoRow("DNS", iface.dnsServers.joined(separator: ", "))
             }
             if iface.rxBytes != nil || iface.txBytes != nil {
-                let rx = iface.rxBytes.map { Format.bytes($0) } ?? "0 Б"
-                let tx = iface.txBytes.map { Format.bytes($0) } ?? "0 Б"
-                InfoRow("Трафик", "↓ \(rx)  ↑ \(tx)")
+                let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                let tx = iface.txBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                InfoRow(L("Трафик"), "↓ \(rx)  ↑ \(tx)")
             }
             if let uptime = iface.uptime, uptime > 0 {
-                InfoRow("Время работы", Format.age(Int(uptime)))
+                InfoRow(L("Время работы"), Format.age(Int(uptime)))
             }
             if let zone = iface.zone, !zone.isEmpty {
-                InfoRow("Зона", zone)
+                InfoRow(L("Зона"), zone)
             }
             if iface.isStale {
-                InfoRow("Состояние данных", "данные устарели")
+                InfoRow(L("Состояние данных"), L("данные устарели"))
             }
 
             HStack {
@@ -374,7 +412,15 @@ public struct InterfacesListView: View {
                 Button {
                     Task { await openInterfaceEditor(for: iface) }
                 } label: {
-                    Label("Редактировать интерфейс", systemImage: "pencil")
+                    if loadingInterfaceName == iface.name {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(L("Загрузка…"))
+                        }
+                    } else {
+                        Label(L("Редактировать интерфейс"), systemImage: "pencil")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
@@ -388,13 +434,13 @@ public struct InterfacesListView: View {
     private func protectionBadges(for iface: NetworkInterfaceInfo) -> some View {
         HStack(spacing: 4) {
             if iface.protection.isActiveSession {
-                badge("SSH-сессия", color: .orange)
+                badge(L("SSH-сессия"), color: .orange)
             }
             if iface.protection.isDefaultGateway {
-                badge("Шлюз", color: .blue)
+                badge(L("Шлюз"), color: .blue)
             }
             if iface.protection.isSystemCore {
-                badge("Система", color: .secondary)
+                badge(L("Система"), color: .secondary)
             }
         }
     }
@@ -412,46 +458,48 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
         if service.status == nil {
-            Text("Состояние интерфейса не подтверждено")
+            Text(L("Состояние интерфейса не подтверждено"))
         }
 
         if iface.upState == false {
             Button {
                 Task {
-                    guard await service.askToApply(description: "Интерфейс \(iface.name) будет \(iface.isUp ? "перезапущен" : "запущен").") else { return }
+                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
+                    guard await service.askToApply(description: msg) else { return }
                     restartingIface = iface.name
                     await service.ifaceUp(iface.name)
                     restartingIface = nil
                 }
             } label: {
-                Label("Запустить интерфейс", systemImage: "play.circle")
+                Label(L("Запустить интерфейс"), systemImage: "play.circle")
             }
-            .disabled(restartingIface != nil)
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
         } else {
             Button {
                 Task {
-                    guard await service.askToApply(description: "Интерфейс \(iface.name) будет \(iface.isUp ? "перезапущен" : "запущен").") else { return }
+                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
+                    guard await service.askToApply(description: msg) else { return }
                     restartingIface = iface.name
                     await service.ifaceUp(iface.name)
                     restartingIface = nil
                 }
             } label: {
-                Label("Перезапустить интерфейс", systemImage: "arrow.clockwise")
+                Label(L("Перезапустить интерфейс"), systemImage: "arrow.clockwise")
             }
-            .disabled(restartingIface != nil)
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
 
             Button {
                 confirmingDown = iface
             } label: {
-                Label("Остановить интерфейс", systemImage: "stop.circle")
+                Label(L("Остановить интерфейс"), systemImage: "stop.circle")
             }
-            .disabled(!iface.protection.canDown || iface.protection.isActiveSession)
+            .disabled(!iface.protection.canDown || iface.protection.isActiveSession || service.isBusy || service.interfaceEditIsLocked(iface.name))
         }
 
         Button {
             Task { await openInterfaceEditor(for: iface) }
         } label: {
-            Label("Редактировать интерфейс", systemImage: "pencil")
+            Label(L("Редактировать интерфейс"), systemImage: "pencil")
         }
         .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
 
@@ -459,14 +507,14 @@ public struct InterfacesListView: View {
             Button {
                 editingTunnel = TunnelTarget(id: iface.name)
             } label: {
-                Label("Редактировать туннель", systemImage: "gearshape")
+                Label(L("Редактировать туннель"), systemImage: "gearshape")
             }
         }
 
         Button(role: .destructive) {
             confirmingDelete = iface
         } label: {
-            Label("Удалить интерфейс", systemImage: "trash")
+            Label(L("Удалить интерфейс"), systemImage: "trash")
         }
         .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.upState != false)
     }

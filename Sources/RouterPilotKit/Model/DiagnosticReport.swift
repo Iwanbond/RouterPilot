@@ -42,7 +42,7 @@ public struct DiagnosticReport: Identifiable, Sendable {
         self.routerHost = routerHost
         self.routerModel = routerModel
         self.routerFirmware = routerFirmware
-        self.connectionState = connectionState
+        self.connectionState = ErrorSanitizer.sanitize(connectionState, knownSecrets: knownSecrets)
         self.targetError = targetError
         self.recentErrors = recentErrors
         self.sanitizedCmdlogSnippet = ErrorSanitizer.sanitize(sanitizedCmdlogSnippet, knownSecrets: knownSecrets)

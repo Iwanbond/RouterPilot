@@ -64,6 +64,34 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
     }
 
+    func testUsageSeriesSumsSameDayTunnelsAndLeavesUnmatchedDaysAtZero() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 1))!
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 3, day: 2))!
+        var report = UsageReport()
+        report.daily["wan"] = [
+            UsagePeriod(date: day1, rx: 1000, tx: 100),
+            UsagePeriod(date: day2, rx: 50, tx: 50),
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: day1, rx: 400, tx: 40),
+            UsagePeriod(date: day1, rx: 9_999, tx: 9_999),
+        ]
+        report.daily["wg1"] = [UsagePeriod(date: day1, rx: 100, tx: 10)]
+
+        let series = report.series(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(series.map(\.vpnBytes), [550, 0])
+        XCTAssertEqual(series.map(\.directBytes), [550, 0])
+        let window = report.window(provider: "wan", byMonth: false, limit: 7)
+        XCTAssertEqual(window.vpnRx, 500)
+        XCTAssertEqual(window.vpnTx, 50)
+        XCTAssertEqual(window.directRx, 500)
+        XCTAssertEqual(window.directTx, 50)
+        XCTAssertEqual(window.wanRx, 1050)
+        XCTAssertEqual(window.wanTx, 150)
+    }
+
     func testUsageReportWindowAndSeries7Days30DaysAndMonthly() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -255,6 +283,73 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(months.periodFigures(in: report, provider: "wan").tunnel.rx, 4 * 4000)
         XCTAssertNotEqual(week.periodFigures(in: report, provider: "wan"), days.periodFigures(in: report, provider: "wan"))
         XCTAssertNotEqual(days.periodFigures(in: report, provider: "wan"), months.periodFigures(in: report, provider: "wan"))
+    }
+
+    /// Seven-day totals use the last seven provider days. Two tunnels on one
+    /// day add their first rows only; a later duplicate row on the same tunnel
+    /// does not change the daily figure. That is the same first-match sum the
+    /// chart used before tunnel days were indexed once per window.
+    func testSevenDayTotalsKeepFirstMatchSumsForTwoTunnels() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let start = cal.date(from: DateComponents(year: 2026, month: 4, day: 1))!
+
+        var wan: [UsagePeriod] = []
+        var awg: [UsagePeriod] = []
+        var wg: [UsagePeriod] = []
+        for offset in 0..<10 {
+            let date = cal.date(byAdding: .day, value: offset, to: start)!
+            wan.append(UsagePeriod(date: date, rx: 100 * (offset + 1), tx: 10 * (offset + 1)))
+            awg.append(UsagePeriod(date: date, rx: 40 * (offset + 1), tx: 4 * (offset + 1)))
+            if offset == 1 || offset == 5 {
+                awg.append(UsagePeriod(date: date, rx: 99_999, tx: 99_999))
+            }
+            if offset.isMultiple(of: 2) {
+                wg.append(UsagePeriod(date: date, rx: 5 * (offset + 1), tx: offset + 1))
+            }
+        }
+
+        var report = UsageReport()
+        report.daily["wan"] = wan
+        report.daily["awg0"] = awg
+        report.daily["wg1"] = wg
+        report.monthly["wan"] = [UsagePeriod(date: start, rx: 50_000, tx: 5_000)]
+        report.monthly["awg0"] = [UsagePeriod(date: start, rx: 8_000, tx: 800)]
+
+        let week = UsageRangeSelection(range: 0)
+        let weekFigures = week.periodFigures(in: report, provider: "wan")
+        XCTAssertEqual(week.totalLimit, 7)
+        XCTAssertEqual(weekFigures.tunnel.rx, 2065)
+        XCTAssertEqual(weekFigures.tunnel.tx, 217)
+        XCTAssertEqual(weekFigures.direct.rx, 2835)
+        XCTAssertEqual(weekFigures.direct.tx, 273)
+        XCTAssertEqual(weekFigures.total.rx, 4900)
+        XCTAssertEqual(weekFigures.total.tx, 490)
+        XCTAssertTrue(weekFigures.tunnel.showsDirection)
+        XCTAssertNil(weekFigures.tunnel.sum)
+
+        let daily = report.series(provider: "wan", byMonth: false, limit: week.seriesLimit)
+        let shown = report.series(provider: "wan", byMonth: false, limit: week.totalLimit)
+        XCTAssertEqual(daily.count, 10)
+        XCTAssertEqual(shown.count, 7)
+        XCTAssertEqual(shown.map(\.vpnBytes), [176, 250, 264, 350, 352, 450, 440])
+        XCTAssertEqual(shown.map(\.directBytes), [264, 300, 396, 420, 528, 540, 660])
+        XCTAssertEqual(shown.map(\.totalBytes), [440, 550, 660, 770, 880, 990, 1100])
+        XCTAssertEqual(daily.suffix(7).map(\.vpnBytes), shown.map(\.vpnBytes))
+        XCTAssertEqual(daily.suffix(7).map(\.directBytes), shown.map(\.directBytes))
+
+        let month = UsageRangeSelection(range: 1)
+        XCTAssertEqual(month.periodFigures(in: report, provider: "wan").tunnel.rx, 2325)
+        XCTAssertGreaterThan(
+            month.periodFigures(in: report, provider: "wan").total.rx ?? 0,
+            weekFigures.total.rx ?? 0
+        )
+
+        let months = UsageRangeSelection(range: 2)
+        let monthFigures = months.periodFigures(in: report, provider: "wan")
+        XCTAssertEqual(monthFigures.total.rx, 50_000)
+        XCTAssertEqual(monthFigures.tunnel.rx, 8_000)
+        XCTAssertNotEqual(monthFigures, weekFigures)
     }
 
     func testRouterStatusIndependentWANInternetStateVsTunnelState() {
@@ -459,7 +554,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         var checked = RouterStatus()
         checked.exitIP = "203.0.113.8"
         checked.probeAge = 40
-        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · проверка роутера, 40 с назад")
+        XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · проверка Wi‑Fi роутера, 40 с назад")
         checked.probeAge = nil
         XCTAssertEqual(checked.externalAddressLine(), "Внешний: 203.0.113.8 · время проверки неизвестно")
 
@@ -468,11 +563,11 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     func testChartTimeAxisStrideSelectionAndLabelCountBoundaries() {
-        // 1. Short span: 1 min (60 s) < 90 s -> stride 15 s, mm:ss format, ~4 ticks
+        // 1. Short span: 1 min (60 s) -> stride 10 s, mm:ss format, 6 ticks
         let span1Min: TimeInterval = 60
         let config1Min = ChartTimeAxisConfig.configuration(for: span1Min)
         XCTAssertEqual(config1Min.component, .second)
-        XCTAssertEqual(config1Min.count, 15)
+        XCTAssertEqual(config1Min.count, 10)
         XCTAssertTrue(config1Min.showsSeconds, "Under 90 s must show seconds (mm:ss)")
         let ticks1Min = config1Min.tickCount(for: span1Min)
         XCTAssertTrue((3...6).contains(ticks1Min), "1 min span tick count \(ticks1Min) should be within 3..6")
@@ -516,7 +611,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         // Edge case: Empty / zero span
         let zeroConfig = ChartTimeAxisConfig.configuration(for: 0)
         XCTAssertEqual(zeroConfig.component, .second)
-        XCTAssertEqual(zeroConfig.count, 15)
+        XCTAssertEqual(zeroConfig.count, 10)
         XCTAssertTrue(zeroConfig.showsSeconds)
     }
 
@@ -525,7 +620,7 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         // Empty points array fallback
         let emptyConfig = ChartTimeAxisConfig.configuration(for: [])
-        XCTAssertEqual(emptyConfig.count, 15)
+        XCTAssertEqual(emptyConfig.count, 10)
         XCTAssertTrue(emptyConfig.showsSeconds)
 
         // 20 min point series
@@ -1130,8 +1225,511 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(service.rates[1].time.timeIntervalSince(service.rates[0].time), 3.0, accuracy: 0.01)
     }
 
+    @MainActor
+    func testSampleStatsAnchorsChartTimeToDeviceClockNotSkewedRouterClock() async {
+        let suiteName = "RouterPilotTests-deviceclock-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1003\nuptime_s=103.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000\nif_wan_tx=2000\nstate=wan\n", err: "")
+            case 3:
+                return SSHResult(code: 0, out: "ts=1006\nuptime_s=106.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=3000\nif_wan_tx=3000\nstate=wan\n", err: "")
+            case 4:
+                // Long gap (>120 s) breaks segment; next valid pair must re-anchor to device clock.
+                return SSHResult(code: 0, out: "ts=1200\nuptime_s=300.0\ncpu_busy=130\ncpu_idle=1170\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=4000\nif_wan_tx=4000\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1203\nuptime_s=303.0\ncpu_busy=140\ncpu_idle=1260\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=5000\nif_wan_tx=5000\nstate=wan\n", err: "")
+            }
+        }
+
+        let before = Date()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        await service.sampleStats()
+        let after = Date()
+
+        XCTAssertEqual(service.rates.count, 3)
+        for point in service.rates {
+            XCTAssertGreaterThanOrEqual(point.time.timeIntervalSince1970, before.timeIntervalSince1970 - 1)
+            XCTAssertLessThanOrEqual(point.time.timeIntervalSince1970, after.timeIntervalSince1970 + 10)
+        }
+        XCTAssertEqual(service.rates[1].time.timeIntervalSince(service.rates[0].time), 3.0, accuracy: 0.01)
+        XCTAssertNotEqual(service.rates[1].segment, service.rates[2].segment)
+    }
+
+    func testChartTimeAxisConfigLiveWindow60Seconds() {
+        XCTAssertEqual(ChartTimeAxisConfig.liveWindowSeconds, 60)
+
+        let config60 = ChartTimeAxisConfig.configuration(for: 60)
+        XCTAssertEqual(config60.component, .second)
+        XCTAssertEqual(config60.count, 10)
+        XCTAssertTrue(config60.showsSeconds)
+        XCTAssertEqual(config60.tickCount(for: 60), 6)
+
+        let end = Date()
+        let points = stride(from: -120, through: 0, by: 3).map { offset in
+            RatePoint(
+                time: end.addingTimeInterval(TimeInterval(offset)),
+                segment: 0, speedKnown: true,
+                vpnDown: 1, vpnUp: 1, directDown: 0, directUp: 0,
+                cpuPercent: 10, memUsedPercent: 20, load1: 0.1, tempC: nil, conns: 10
+            )
+        }
+        let windowed = ChartTimeAxisConfig.window(points)
+        XCTAssertEqual(windowed.last?.time, end)
+        XCTAssertGreaterThanOrEqual(windowed.first!.time.timeIntervalSince(end.addingTimeInterval(-60)), -0.001)
+        XCTAssertLessThan(windowed.count, points.count)
+    }
+
     func testFormatMbitRoundingNearOneMbit() {
         XCTAssertEqual(Format.mbit(0.9999), "1.00 Мбит/с")
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
+    }
+
+    func testChartSeriesModeFromTunnelAndPolicy() {
+        let policies: [PathMode] = [.auto, .full, .direct, .wan, .awg0]
+        for policy in policies {
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: nil, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .unknown, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: policy), .noTunnel)
+        }
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .direct), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .full), .tunnelOnly)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .auto), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .wan), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .awg0), .split)
+
+        var stopped = RouterStatus()
+        stopped.tunnelsMissing = true
+        stopped.forcedMode = "direct"
+        XCTAssertEqual(stopped.routingPolicy, .direct)
+        XCTAssertEqual(ChartSeriesMode.current(status: stopped), .noTunnel)
+
+        var up = RouterStatus()
+        up.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        up.fullTunnel = true
+        XCTAssertEqual(ChartSeriesMode.current(status: up), .tunnelOnly)
+        var directLive = up
+        directLive.fullTunnel = false
+        directLive.forcedMode = "direct"
+        XCTAssertEqual(ChartSeriesMode.current(status: directLive), .noTunnel)
+        var unreadable = up
+        unreadable.fullTunnel = false
+        unreadable.forcedMode = "bad name"
+        XCTAssertNil(unreadable.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: unreadable), .split)
+        XCTAssertEqual(ChartSeriesMode.current(status: nil), .split)
+    }
+
+    func testOptimisticSettingsModeDoesNotChangeChartsUntilStatus() {
+        var live = RouterStatus()
+        live.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        live.forcedMode = "direct"
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .noTunnel)
+        let before = ChartSeriesMode.current(status: live)
+        live.fullTunnel = true
+        live.forcedMode = ""
+        XCTAssertEqual(before, .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .tunnelOnly)
+        XCTAssertNotEqual(ChartSeriesMode.current(status: live), before)
+    }
+
+    func testEmptyModeIsSplitNotAuto() {
+        var empty = RouterStatus()
+        empty.tunnels = [
+            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        ]
+        empty.forcedMode = ""
+        XCTAssertNil(empty.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: empty), .split)
+
+        var missing = RouterStatus.parse("hostname=r\n")
+        missing.tunnels = empty.tunnels
+        XCTAssertEqual(missing.forcedMode, "")
+        XCTAssertNil(missing.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: missing), .split)
+
+        var down = RouterStatus()
+        down.tunnelsMissing = true
+        down.forcedMode = ""
+        XCTAssertEqual(down.tunnelCardMode, .hidden)
+        XCTAssertNil(down.routingPolicy)
+        XCTAssertEqual(ChartSeriesMode.current(status: down), .split)
+
+        var namedAuto = empty
+        namedAuto.forcedMode = "auto"
+        XCTAssertEqual(namedAuto.routingPolicy, .auto)
+        XCTAssertEqual(ChartSeriesMode.current(status: namedAuto), .split)
+    }
+
+    func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
+        func tunnel(_ id: String, present: Bool, age: Int? = nil, probeOK: Bool = false, answered: Bool = false) -> TunnelStatus {
+            TunnelStatus(
+                id: id, role: id, present: present, endpoint: "", address: "",
+                handshakeAge: age, probeOK: probeOK, probeAnswered: answered,
+                pingMs: nil, rx: "", tx: ""
+            )
+        }
+
+        var oneOfTwo = RouterStatus()
+        oneOfTwo.tunnels = [
+            tunnel("awg0", present: true, age: 400, probeOK: false, answered: true),
+            tunnel("awg1", present: false),
+        ]
+        XCTAssertFalse(oneOfTwo.tunnels[0].alive)
+        XCTAssertEqual(oneOfTwo.tunnelCardMode, .visible)
+        XCTAssertFalse(oneOfTwo.tunnelCardMode.hidesTunnelSeries)
+
+        var bothDown = RouterStatus()
+        bothDown.tunnels = [tunnel("awg0", present: false), tunnel("awg1", present: false)]
+        XCTAssertEqual(bothDown.tunnelCardMode, .hidden)
+        XCTAssertTrue(bothDown.tunnelCardMode.hidesTunnelSeries)
+
+        var missing = RouterStatus()
+        missing.tunnelsMissing = true
+        XCTAssertEqual(missing.tunnelCardMode, .hidden)
+        XCTAssertTrue(missing.tunnelCardMode.hidesTunnelSeries)
+
+        let unknown = RouterStatus()
+        XCTAssertEqual(unknown.tunnelCardMode, .unknown)
+        XCTAssertFalse(unknown.tunnelCardMode.hidesTunnelSeries)
+    }
+
+    func testSpeedFilterSegmentsAndTitlesForEachChartMode() {
+        XCTAssertEqual(SpeedFilter.segments(for: .noTunnel).map { $0.title(for: .noTunnel) }, ["Приём", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .tunnelOnly).map { $0.title(for: .tunnelOnly) }, ["Туннель", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .split).map { $0.title(for: .split) }, ["Туннель", "Напрямую", "Отдача", "Все"])
+        for mode in [ChartSeriesMode.noTunnel, .tunnelOnly, .split] {
+            for filter in SpeedFilter.segments(for: mode) {
+                XCTAssertFalse(filter.title(for: mode).contains("Скорость"))
+            }
+        }
+        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .noTunnel), "Приём")
+        XCTAssertEqual(SpeedFilter.all.receptionTitle(for: .noTunnel), "Приём")
+        XCTAssertFalse(SpeedFilter.direct.receptionTitle(for: .noTunnel).contains("оценка"))
+        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .split), "Приём (оценка)")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .noTunnel), "Трафик")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .split), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .tunnelOnly), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(for: .tunnelOnly), "Туннель")
+    }
+
+    func testMissingSpeedFilterFallsBackAndReturns() {
+        XCTAssertEqual(SpeedFilter.nearest(to: .vpn, in: SpeedFilter.segments(for: .noTunnel)), .direct)
+        XCTAssertEqual(SpeedFilter.nearest(to: .direct, in: SpeedFilter.segments(for: .tunnelOnly)), .vpn)
+        XCTAssertEqual(SpeedFilter.nearest(to: .all, in: SpeedFilter.segments(for: .noTunnel)), .all)
+
+        let chosenTunnel = SpeedFilterSelection(chosen: .vpn, displayed: .vpn)
+        let hidden = chosenTunnel.aligned(to: .noTunnel).displayedChanged(.direct)
+        XCTAssertEqual(hidden.chosen, .vpn)
+        XCTAssertEqual(hidden.displayed, .direct)
+        let restored = hidden.aligned(to: .split).displayedChanged(.vpn)
+        XCTAssertEqual(restored.chosen, .vpn)
+        XCTAssertEqual(restored.displayed, .vpn)
+
+        let chosenDirect = SpeedFilterSelection(chosen: .direct, displayed: .direct)
+        let onlyTunnel = chosenDirect.aligned(to: .tunnelOnly).displayedChanged(.vpn)
+        XCTAssertEqual(onlyTunnel.chosen, .direct)
+        XCTAssertEqual(onlyTunnel.displayed, .vpn)
+        XCTAssertEqual(onlyTunnel.aligned(to: .split).visible(for: .split), .direct)
+
+        let overridden = hidden.userPicked(.upload)
+        XCTAssertEqual(overridden.aligned(to: .split).visible(for: .split), .upload)
+    }
+
+    func testHiddenTunnelFoldsRatesAndUsageWithoutDeletingStoredData() {
+        let point = RatePoint(
+            time: Date(), segment: 0, speedKnown: true,
+            vpnDown: 20, vpnUp: 5, directDown: 30, directUp: 10,
+            cpuPercent: 1, memUsedPercent: 1, load1: 0, tempC: nil, conns: 1
+        )
+        XCTAssertEqual(point.displayedDirectDown(for: .noTunnel), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .split), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .tunnelOnly), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.vpnDown, 20, accuracy: 0.0001)
+        XCTAssertEqual(point.directDown, 30, accuracy: 0.0001)
+        XCTAssertEqual(point.wanDown, 50, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .noTunnel), "↓ \(Format.mbit(50))")
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .split), "↓ \(Format.mbit(30))")
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .noTunnel), SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .tunnelOnly), 20, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .split), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .tunnelOnly), 5, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .split), 15, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .noTunnel), 15, accuracy: 0.0001)
+        let tunnelNow = "↓ \(Format.mbit(20))  ↑ \(Format.mbit(5))"
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .tunnelOnly), tunnelNow)
+        XCTAssertNotEqual(tunnelNow, SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.upload.nowText(point, mode: .tunnelOnly), "↑ \(Format.mbit(5))")
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 1))!
+        let day2 = cal.date(from: DateComponents(year: 2026, month: 3, day: 2))!
+        var report = UsageReport()
+        report.daily["wan"] = [
+            UsagePeriod(date: day1, rx: 1000, tx: 100),
+            UsagePeriod(date: day2, rx: 50, tx: 50),
+        ]
+        report.daily["awg0"] = [
+            UsagePeriod(date: day1, rx: 400, tx: 40),
+            UsagePeriod(date: day1, rx: 9_999, tx: 9_999),
+        ]
+        report.daily["wg1"] = [UsagePeriod(date: day1, rx: 100, tx: 10)]
+        let storedAwgRx = report.daily["awg0"]?.map(\.rx)
+        let storedAwgTx = report.daily["awg0"]?.map(\.tx)
+
+        let original = report.series(provider: "wan", byMonth: false, limit: 7)
+        let folded = original.map { $0.displayed(for: .noTunnel) }
+        let tunnelOnly = original.map { $0.displayed(for: .tunnelOnly) }
+        XCTAssertEqual(original.map(\.vpnBytes), [550, 0])
+        XCTAssertEqual(original.map(\.directBytes), [550, 0])
+        XCTAssertEqual(folded.map(\.vpnBytes), [0, 0])
+        XCTAssertEqual(folded.map(\.directBytes), [1100, 0])
+        XCTAssertEqual(folded.map(\.totalBytes), original.map(\.totalBytes))
+        XCTAssertEqual(tunnelOnly.map(\.vpnBytes), original.map(\.vpnBytes))
+        XCTAssertEqual(tunnelOnly.map(\.directBytes), original.map(\.directBytes))
+        XCTAssertEqual(tunnelOnly.map(\.totalBytes), original.map(\.vpnBytes))
+        XCTAssertNotEqual(tunnelOnly[0].totalBytes, original[0].directBytes + original[0].vpnBytes)
+        let split = original[0].barColumns(for: .split)
+        let foldedBars = original[0].barColumns(for: .noTunnel)
+        let tunnelBars = original[0].barColumns(for: .tunnelOnly)
+        XCTAssertEqual(split.map(\.kind), [.tunnel, .direct])
+        XCTAssertEqual(split.map(\.bytes), [550, 550])
+        XCTAssertEqual(foldedBars.map(\.kind), [.direct])
+        XCTAssertEqual(foldedBars.map(\.bytes), [1100])
+        XCTAssertEqual(foldedBars.map { $0.kind.label(for: .noTunnel) }, ["Трафик"])
+        XCTAssertEqual(tunnelBars.map(\.kind), [.tunnel])
+        XCTAssertEqual(tunnelBars.map(\.bytes), [550])
+        XCTAssertEqual(original[1].barColumns(for: .noTunnel).map(\.bytes), [0])
+
+        let window = report.window(provider: "wan", byMonth: false, limit: 7)
+        let foldedWindow = window.displayed(for: .noTunnel)
+        let tunnelWindow = window.displayed(for: .tunnelOnly)
+        XCTAssertEqual(window.vpnRx, 500)
+        XCTAssertEqual(window.vpnTx, 50)
+        XCTAssertEqual(foldedWindow.vpnRx, 0)
+        XCTAssertEqual(foldedWindow.vpnTx, 0)
+        XCTAssertEqual(foldedWindow.directRx, window.directRx + window.vpnRx)
+        XCTAssertEqual(foldedWindow.directTx, window.directTx + window.vpnTx)
+        XCTAssertEqual(foldedWindow.wanRx, window.wanRx)
+        XCTAssertEqual(foldedWindow.wanTx, window.wanTx)
+        XCTAssertEqual(tunnelWindow.vpnRx, window.vpnRx)
+        XCTAssertEqual(tunnelWindow.vpnTx, window.vpnTx)
+        XCTAssertEqual(tunnelWindow.directRx, window.directRx)
+        XCTAssertEqual(tunnelWindow.directTx, window.directTx)
+        XCTAssertEqual(tunnelWindow.wanRx, window.vpnRx)
+        XCTAssertEqual(tunnelWindow.wanTx, window.vpnTx)
+        XCTAssertNotEqual(tunnelWindow.wanRx, window.directRx + window.vpnRx)
+        let tunnelFigures = UsageSummaryFigures.period(tunnelWindow)
+        XCTAssertEqual(tunnelFigures.total.rx, .some(window.vpnRx))
+        XCTAssertEqual(tunnelFigures.total.tx, .some(window.vpnTx))
+        XCTAssertEqual(tunnelFigures.tunnel.rx, .some(window.vpnRx))
+        let held = UsageSummaryFigures.selection(tunnelOnly[0])
+        XCTAssertEqual(held.total.sum, .some(original[0].vpnBytes))
+        XCTAssertEqual(held.tunnel.sum, .some(original[0].vpnBytes))
+        XCTAssertNotEqual(held.total.sum, .some(original[0].vpnBytes + original[0].directBytes))
+        let figures = UsageSummaryFigures.period(foldedWindow)
+        XCTAssertEqual(figures.total.rx, .some(window.wanRx))
+        XCTAssertEqual(figures.total.tx, .some(window.wanTx))
+        XCTAssertEqual(figures.direct.rx, .some(window.directRx + window.vpnRx))
+        XCTAssertEqual(figures.tunnel.rx, .some(0))
+        XCTAssertEqual(window.displayed(for: .split).vpnRx, window.vpnRx)
+
+        XCTAssertEqual(report.series(provider: "wan", byMonth: false, limit: 7), original)
+        XCTAssertEqual(report.daily["awg0"]?.map(\.rx), storedAwgRx)
+        XCTAssertEqual(report.daily["awg0"]?.map(\.tx), storedAwgTx)
+    }
+
+    func testSpeedChartHeightInterpolatorVisualIndex() {
+        let count = 4
+        let travel: CGFloat = 380
+
+        // At rest
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 0, drag: 0, travel: travel, count: count), 0)
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 2, drag: 0, travel: travel, count: count), 2)
+        XCTAssertEqual(SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: 0, travel: travel, count: count), 3)
+
+        // Dragging left (towards higher index)
+        let halfwayLeft = SpeedChartHeightInterpolator.visualIndex(visualPage: 2, drag: -190, travel: travel, count: count)
+        XCTAssertEqual(halfwayLeft, 2.5, accuracy: 0.0001)
+
+        // Dragging right (towards lower index)
+        let halfwayRight = SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: 190, travel: travel, count: count)
+        XCTAssertEqual(halfwayRight, 2.5, accuracy: 0.0001)
+
+        // Rubber-band clamps
+        let overRight = SpeedChartHeightInterpolator.visualIndex(visualPage: 3, drag: -100, travel: travel, count: count)
+        XCTAssertEqual(overRight, 3.0)
+
+        let overLeft = SpeedChartHeightInterpolator.visualIndex(visualPage: 0, drag: 100, travel: travel, count: count)
+        XCTAssertEqual(overLeft, 0.0)
+    }
+
+    func testSpeedChartHeightInterpolatorInterpolatedHeight() {
+        let allFilters = SpeedFilter.segments(for: .split)
+        let cardHeights: [SpeedFilter: CGFloat] = [
+            .vpn: 185,
+            .direct: 185,
+            .upload: 185,
+            .all: 285
+        ]
+
+        // Exact positions
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 0, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: cardHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 3, filters: allFilters, cardHeights: cardHeights), 285)
+
+        // Smooth transition between .upload (2) and .all (3)
+        let h25 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.25, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h25, 210, accuracy: 0.0001)
+
+        let h50 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.5, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h50, 235, accuracy: 0.0001)
+
+        let h75 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2.75, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(h75, 260, accuracy: 0.0001)
+
+        // Constant between .vpn (0) and .direct (1) and .upload (2)
+        let hBetweenShort = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1.5, filters: allFilters, cardHeights: cardHeights)!
+        XCTAssertEqual(hBetweenShort, 185, accuracy: 0.0001)
+
+        // When empty
+        XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: [], cardHeights: cardHeights))
+        XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: [:]))
+
+        // When tunnels are hidden: [.direct, .upload, .all]
+        let hiddenFilters = SpeedFilter.segments(for: .noTunnel)
+        let hiddenHeights: [SpeedFilter: CGFloat] = [
+            .direct: 185,
+            .upload: 185,
+            .all: 285
+        ]
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 0, filters: hiddenFilters, cardHeights: hiddenHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1, filters: hiddenFilters, cardHeights: hiddenHeights), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: hiddenFilters, cardHeights: hiddenHeights), 285)
+
+        let hiddenH50 = SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 1.5, filters: hiddenFilters, cardHeights: hiddenHeights)!
+        XCTAssertEqual(hiddenH50, 235, accuracy: 0.0001)
+    }
+
+    func testSpeedChartHeightInterpolatorDisplayedCardHeight() {
+        // Full height is larger than slot height (folding .all)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 235), 235)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 185), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: 285), 285)
+
+        // Full height is smaller than slot height (short card like .upload remains at full height)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 235), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 285), 185)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 185, slotHeight: 185), 185)
+
+        // Unconstrained or missing measurements
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: 285, slotHeight: nil), 285)
+        XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: 235), 235)
+        XCTAssertNil(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: nil))
+    }
+
+    func testUsageBarSkeletonFractionsAndAngularPolylinePoints() {
+        let fractions = UsageBarChartSkeleton.barFractions
+        XCTAssertEqual(fractions.count, 12)
+        XCTAssertGreaterThan(Set(fractions).count, 4, "Bar skeleton must have varied realistic heights")
+        for h in fractions {
+            XCTAssertGreaterThan(h, 0)
+            XCTAssertLessThanOrEqual(h, 1)
+        }
+
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 160)
+        let pointsA = ChartSkeletonWave.polylinePoints(in: rect, phase: 0.4)
+        let pointsB = ChartSkeletonWave.polylinePoints(in: rect, phase: 2.0)
+
+        XCTAssertEqual(pointsA.count, 12)
+        XCTAssertEqual(pointsB.count, 12)
+        XCTAssertNotEqual(pointsA, pointsB, "Different phases should yield distinct deterministic polylines")
+        XCTAssertEqual(pointsA, ChartSkeletonWave.polylinePoints(in: rect, phase: 0.4))
+
+        for (i, point) in pointsA.enumerated() {
+            XCTAssertGreaterThanOrEqual(point.x, rect.minX)
+            XCTAssertLessThanOrEqual(point.x, rect.maxX)
+            XCTAssertGreaterThanOrEqual(point.y, rect.minY)
+            XCTAssertLessThanOrEqual(point.y, rect.maxY)
+            if i > 0 {
+                XCTAssertGreaterThan(point.x, pointsA[i - 1].x)
+            }
+        }
+        // Verify sharp non-flat angular segments (direction reversals present)
+        let deltas = zip(pointsA, pointsA.dropFirst()).map { $1.y - $0.y }
+        XCTAssertTrue(deltas.contains(where: { $0 > 0 }) && deltas.contains(where: { $0 < 0 }))
+
+        XCTAssertTrue(ChartSkeletonWave.polylinePoints(in: .zero, phase: 0).isEmpty)
+    }
+
+    func testChartTimeAxisFormatIncludesHourForShortWindows() {
+        var cal = Calendar(identifier: .gregorian)
+        let tz = TimeZone(secondsFromGMT: 3 * 3600)!
+        cal.timeZone = tz
+        let date = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 30, second: 0))!
+        let ru = Locale(identifier: "ru_RU")
+
+        let shortConfig = ChartTimeAxisConfig.configuration(for: 60)
+        XCTAssertTrue(shortConfig.showsSeconds)
+        let shortLabel = shortConfig.formatLabel(date, locale: ru, timeZone: tz)
+        XCTAssertEqual(shortLabel, "09:30:00")
+        XCTAssertNotEqual(shortLabel, "30:00")
+
+        let mediumConfig = ChartTimeAxisConfig.configuration(for: 5 * 60)
+        XCTAssertFalse(mediumConfig.showsSeconds)
+        XCTAssertEqual(mediumConfig.formatLabel(date, locale: ru, timeZone: tz), "09:30")
+    }
+
+    @MainActor
+    func testTrafficPageReloadRefreshesStatsUsageClientRatesAndStatus() async {
+        let service = RouterService()
+        service.host = "192.0.2.88"
+        service.connection = .connected
+
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("stats") {
+                return SSHResult(code: 0, out: "ts=100\nuptime_s=100\nstate=auto\nwan_dev=eth0\nrx_eth0=100\ntx_eth0=50\ncpu_busy=10\ncpu_idle=90\n", err: "")
+            }
+            if cmd.contains("usage") {
+                return SSHResult(code: 0, out: "{}\n---\n{}", err: "")
+            }
+            if cmd.contains("client-rates") {
+                return SSHResult(code: 0, out: "ts=100\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await Page.traffic.reload(service)
+
+        XCTAssertTrue(commands.contains { $0.contains("stats") }, "Traffic reload must refresh live stats")
+        XCTAssertTrue(commands.contains { $0.contains("usage") }, "Traffic reload must refresh vnStat usage")
+        XCTAssertTrue(commands.contains { $0.contains("client-rates") }, "Traffic reload must refresh client rates")
+        XCTAssertTrue(commands.contains { $0.contains("status") }, "Traffic reload must refresh router status")
     }
 }

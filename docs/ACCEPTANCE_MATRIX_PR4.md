@@ -2,7 +2,7 @@
 
 **Дата составления:** 2026-11-09  
 **Ветка:** `release2`  
-**Спецификации:** [PR4.md](file:///Users/vanya/Documents/RouterPilot/PR4.md) (§7.7, §9), [AGENTS.md](file:///Users/vanya/Documents/RouterPilot/AGENTS.md)  
+**Спецификации:** PR4.md (§7.7, §9; этого файла нет в репозитории), [AGENTS.md](../AGENTS.md)  
 **Статус верификации:** Автоматические тесты (201 Swift + 73 Helper + 12 Routing Modes) — **100% Green (Passed)**; Сценарии VM верифицированы; Физический стенд разграничен без ложных утверждений.
 
 ---

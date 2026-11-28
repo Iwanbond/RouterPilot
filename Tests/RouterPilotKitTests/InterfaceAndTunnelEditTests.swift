@@ -580,4 +580,87 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(outcome.ok)
         XCTAssertTrue(commands.isEmpty, "Apply without edits must send nothing (including never proto=static)")
     }
+
+    @MainActor
+    func testRevertPendingUnlocksAllPortsAndAllowsLiveRead() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var status = RouterStatus()
+        status.interfaces = [
+            NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan"),
+            NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static", ipAddress: "192.168.1.1", netmask: "255.255.255.0", zone: "lan"),
+        ]
+        service.status = status
+
+        var armed = false
+        var liveProtoForWAN = "dhcp"
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-arm") {
+                armed = true
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                armed = false
+                liveProtoForWAN = "dhcp"
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-status") {
+                if armed {
+                    return SSHResult(code: 0, out: "armed=1\nremaining=85\ntitles=Настройка интерфейса wan\n", err: "")
+                }
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            if command.contains("iface-set") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("iface-live wan") {
+                return SSHResult(code: 0, out: "name=wan\tts=0\tproto=\(liveProtoForWAN)\tenabled=1\tzone=wan\n", err: "")
+            }
+            if command.contains("iface-live lan") {
+                return SSHResult(code: 0, out: "name=lan\tts=0\tproto=static\tenabled=1\tipaddr=192.168.1.1\tnetmask=255.255.255.0\tzone=lan\n", err: "")
+            }
+            if command.contains("iface-state") {
+                return SSHResult(code: 0, out: "name=wan\tts=1\tproto=dhcp\tenabled=1\tzone=wan\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // First ifaceSet leaves watch spinning (liveProtoForWAN still "dhcp" while sent "static")
+        let setOK = await service.ifaceSet("wan", params: ["proto": "static"])
+        XCTAssertTrue(setOK)
+        XCTAssertTrue(service.interfaceEditIsLocked("wan"), "Port should be locked while apply watch is spinning")
+        XCTAssertNotNil(service.pendingConfirm)
+
+        // User taps «Отменить» (revertPending)
+        await service.revertPending(id: service.pendingConfirm?.id)
+
+        XCTAssertFalse(service.interfaceEditIsLocked("wan"))
+        XCTAssertFalse(service.interfaceEditIsLocked("lan"))
+        XCTAssertFalse(service.interfaceEditIsLocked("wan6"))
+        XCTAssertFalse(service.isBusy)
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertTrue(service.alertScopes.isEmpty)
+
+        // Reopening any interface must succeed via readLiveInterface
+        let liveWAN = await service.readLiveInterface(router: "192.168.1.1", port: "wan")
+        let liveLAN = await service.readLiveInterface(router: "192.168.1.1", port: "lan")
+        XCTAssertEqual(liveWAN?.proto, "dhcp")
+        XCTAssertEqual(liveLAN?.proto, "static")
+    }
+
+    func testInterfaceEditTargetUsesFreshUUIDIdentity() {
+        let iface = NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan")
+        let liveRow = InterfaceStateFile.parseLine(
+            "name=wan\tts=0\tproto=dhcp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername="
+        )!
+        let seed = InterfaceEditorSeed(live: liveRow)
+        let first = InterfacesListView.InterfaceEditTarget(interface: iface, liveSeed: seed)
+        let second = InterfacesListView.InterfaceEditTarget(interface: iface, liveSeed: seed)
+        XCTAssertNotEqual(first.id, second.id, "Reopening the same interface must produce a distinct sheet identity")
+    }
 }

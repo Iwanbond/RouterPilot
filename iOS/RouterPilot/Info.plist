@@ -6,6 +6,11 @@
 	<array>
 		<string>local.vanya.routerpilot.health</string>
 	</array>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>ru</string>
+		<string>en</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>RouterPilot управляет вашим роутером по SSH внутри домашней сети.</string>
 	<key>UIBackgroundModes</key>

@@ -1,0 +1,26 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "Статус Wi‑Fi роутера": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi Router Status"
+          }
+        }
+      }
+    },
+    "Модель, туннель и страна, устройства в сети.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model, tunnel & country, online devices."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
