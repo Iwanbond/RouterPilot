@@ -30,13 +30,47 @@ public enum InterfaceCache {
     }
 
     public static func saveAsync(_ interfaces: [NetworkInterfaceInfo], forFingerprint fingerprint: String) {
+        let token = bumpWriteToken(fingerprint)
         Task.detached(priority: .utility) {
-            await CachePersistence.shared.writeInterfaces(interfaces, fingerprint: fingerprint)
+            await CachePersistence.shared.writeInterfaces(interfaces, fingerprint: fingerprint, token: token)
         }
     }
 
     public static func remove(fingerprint: String) {
+        _ = bumpWriteToken(fingerprint)
+        deleteFile(fingerprint: fingerprint)
+    }
+
+    static func writeToken(fingerprint: String) -> Int {
+        WriteGuard.token(for: "iface:\(fingerprint)")
+    }
+
+    static func bumpWriteToken(_ fingerprint: String) -> Int {
+        WriteGuard.bump("iface:\(fingerprint)")
+    }
+
+    static func deleteFile(fingerprint: String) {
         guard let url = url(fingerprint: fingerprint) else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// Monotonic tokens so a cache write queued before a purge cannot recreate the file.
+enum WriteGuard {
+    private static let lock = NSLock()
+    private static var values: [String: Int] = [:]
+
+    static func bump(_ key: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let next = (values[key] ?? 0) + 1
+        values[key] = next
+        return next
+    }
+
+    static func token(for key: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[key] ?? 0
     }
 }

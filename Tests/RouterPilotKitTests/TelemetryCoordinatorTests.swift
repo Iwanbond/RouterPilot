@@ -56,6 +56,31 @@ final class TelemetryCoordinatorTests: XCTestCase {
         XCTAssertNotEqual(updatedHistory.first?.segment, updatedHistory.last?.segment)
     }
 
+    func testReappearingCounterBreaksTheChartSegment() {
+        let coordinator = TelemetryCoordinator()
+        let start = Date()
+        coordinator.appendDeviceRateHistory(id: "mac:aa", rxRate: 10, txRate: 1, at: start)
+        let empty = Self.sample(at: start.addingTimeInterval(2), counters: [:])
+        let back = Self.sample(at: start.addingTimeInterval(4), counters: ["aa": (100, 40)])
+        coordinator.updateDeviceRates(sample: back, previous: empty, dt: 2, devices: [], timestamp: back.time)
+        XCTAssertTrue(coordinator.pendingDeviceSegmentBreak.contains("mac:aa"))
+        let laterPrev = Self.sample(at: start.addingTimeInterval(6), counters: ["aa": (100, 40)])
+        let later = Self.sample(at: start.addingTimeInterval(8), counters: ["aa": (180, 60)])
+        coordinator.updateDeviceRates(sample: later, previous: laterPrev, dt: 2, devices: [], timestamp: later.time)
+        let history = coordinator.deviceRateHistory["mac:aa"] ?? []
+        XCTAssertGreaterThan(history.count, 1)
+        XCTAssertGreaterThan(history.last?.segment ?? 0, history.first?.segment ?? 0)
+        XCTAssertFalse(coordinator.pendingDeviceSegmentBreak.contains("mac:aa"))
+    }
+
+    private static func sample(at time: Date, counters: [String: (rx: Int, tx: Int)]) -> StatsSample {
+        StatsSample(
+            time: time, load1: 0, cpuBusy: 0, cpuIdle: 1, memTotalKB: 1, memAvailKB: 1,
+            tempC: nil, conns: 0, rx: [:], tx: [:], state: "", wanDevice: "wan",
+            wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0, devCounters: counters, uptimeSeconds: nil
+        )
+    }
+
     func testResetClearsTelemetryState() {
         let coordinator = TelemetryCoordinator()
         coordinator.breakSegment()

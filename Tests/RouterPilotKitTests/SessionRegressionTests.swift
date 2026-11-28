@@ -5422,6 +5422,8 @@ final class SessionRegressionTests: XCTestCase {
         // 5. Variant 3: mismatched key routes to .keyMismatch, even if user was on .password, and blocks password entry.
         XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .checking), .keyMismatch)
         XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .password), .keyMismatch)
+        XCTAssertEqual(RouterConnectFlow.step(for: .differs, currentStep: .keyCompare), .keyCompare)
+        XCTAssertEqual(RouterConnectFlow.step(for: .verified, currentStep: .keyCompare), .keyCompare)
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .keyMismatch, hostStatus: .differs))
         XCTAssertFalse(RouterConnectFlow.allowsPasswordEntry(step: .password, hostStatus: .differs))
 
@@ -5933,6 +5935,40 @@ final class SessionRegressionTests: XCTestCase {
             ),
             .autoConnectFailed
         )
+    }
+
+    @MainActor
+    func testDismissingLoginFailureDoesNotKeepTheRetryScreen() {
+        let service = RouterService()
+        service.connection = .failed("Неверный пароль")
+        service.clearPresentedLoginFailure()
+        XCTAssertEqual(service.connection, .disconnected)
+        XCTAssertEqual(
+            RouterRootPhase.resolve(
+                connection: service.connection,
+                isConnectingInSheet: false,
+                isSheetPresented: false,
+                sheetOrigin: nil,
+                isInitialStatusLoading: false,
+                canAutoConnect: false,
+                hasAuthorizedConnection: true,
+                didStart: true,
+                hostKeyChanged: false
+            ),
+            .routerSelection
+        )
+    }
+
+    @MainActor
+    func testTodayTrafficUsesOnlyTheProviderInterface() {
+        let service = RouterService()
+        service.providerInterface = "wan"
+        var report = UsageReport()
+        let today = Date()
+        report.daily["wan"] = [UsagePeriod(date: today, rx: 1_000, tx: 500)]
+        report.daily["awg0"] = [UsagePeriod(date: today, rx: 4_000, tx: 4_000)]
+        service.usage = report
+        XCTAssertEqual(service.todayTrafficText, Format.bytes(1_500))
     }
 
     func testRouterConnectFlowConnectedStepStaysLocked() {

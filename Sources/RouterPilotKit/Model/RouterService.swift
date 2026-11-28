@@ -1647,17 +1647,25 @@ public final class RouterService {
         )
     }
 
+    /// Today's provider-interface total. The tunnel is already inside that counter,
+    /// so it is not added again. A missing reading stays unknown.
     var todayTrafficText: String? {
-        guard let usage = usage else { return nil }
+        guard let usage else { return nil }
+        let name = providerInterface.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let periods = usage.daily[name] else { return nil }
         let cal = Calendar.current
-        var totalTodayBytes = 0
-        for (_, periods) in usage.daily {
-            if let today = periods.first(where: { cal.isDateInToday($0.date) }) {
-                totalTodayBytes += (today.rx + today.tx)
-            }
-        }
-        guard totalTodayBytes > 0 else { return nil }
-        return Format.bytes(totalTodayBytes)
+        guard let today = periods.first(where: { cal.isDateInToday($0.date) }) else { return nil }
+        let total = today.rx + today.tx
+        guard total > 0 else { return nil }
+        return Format.bytes(total)
+    }
+
+    /// Drops a failure that the login sheet already showed, so closing it
+    /// does not open a second «password wrong / retry» screen.
+    public func clearPresentedLoginFailure() {
+        guard case .failed = connection else { return }
+        connection = .disconnected
+        lastError = nil
     }
 
     private func publishWidgetSnapshotIfStale(interval: TimeInterval = 30) {

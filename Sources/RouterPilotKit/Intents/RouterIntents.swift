@@ -10,15 +10,14 @@ public struct GetConnectedDevicesCountIntent: AppIntent {
 
     public init() {}
 
-    public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int> {
+    public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int?> {
         let snap = WidgetSnapshotStore.load()
-        let count = Int(snap.onlineText) ?? 0
-        let dialog: LocalizedStringResource
-        if count <= 0 {
-            dialog = LocalizedStringResource("Данные о подключённых устройствах недоступны или Wi‑Fi роутер отключён.", bundle: .atURL(Bundle.module.bundleURL))
-        } else {
-            dialog = LocalizedStringResource("К сети Wi‑Fi роутера подключено \(count) устройств.", bundle: .atURL(Bundle.module.bundleURL))
+        let raw = snap.onlineText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let count = Int(raw), count >= 0 else {
+            let dialog = LocalizedStringResource("Данные о подключённых устройствах недоступны или Wi‑Fi роутер отключён.", bundle: .atURL(Bundle.module.bundleURL))
+            return .result(value: nil, dialog: IntentDialog(dialog))
         }
+        let dialog = LocalizedStringResource("К сети Wi‑Fi роутера подключено \(count) устройств.", bundle: .atURL(Bundle.module.bundleURL))
         return .result(value: count, dialog: IntentDialog(dialog))
     }
 }

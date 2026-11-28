@@ -8,12 +8,20 @@ import Foundation
 actor CachePersistence {
     static let shared = CachePersistence()
 
-    func write(_ snapshot: RouterCache, host: String) {
+    func write(_ snapshot: RouterCache, host: String, token: Int) {
+        guard RouterCache.writeToken(host: host) == token else { return }
         snapshot.save(host: host)
+        if RouterCache.writeToken(host: host) != token {
+            RouterCache.deleteFile(host: host)
+        }
     }
 
-    func writeInterfaces(_ interfaces: [NetworkInterfaceInfo], fingerprint: String) {
+    func writeInterfaces(_ interfaces: [NetworkInterfaceInfo], fingerprint: String, token: Int) {
+        guard InterfaceCache.writeToken(fingerprint: fingerprint) == token else { return }
         InterfaceCache.save(interfaces, forFingerprint: fingerprint)
+        if InterfaceCache.writeToken(fingerprint: fingerprint) != token {
+            InterfaceCache.deleteFile(fingerprint: fingerprint)
+        }
     }
 
     func writeWidgetSnapshot(_ snapshot: WidgetSnapshot) {
@@ -64,12 +72,26 @@ struct RouterCache: Codable, Sendable {
 
     func saveAsync(host: String) {
         let snapshot = self
+        let token = Self.bumpWriteToken(host)
         Task.detached(priority: .utility) {
-            await CachePersistence.shared.write(snapshot, host: host)
+            await CachePersistence.shared.write(snapshot, host: host, token: token)
         }
     }
 
     static func remove(host: String) {
+        _ = bumpWriteToken(host)
+        deleteFile(host: host)
+    }
+
+    static func writeToken(host: String) -> Int {
+        WriteGuard.token(for: "router:\(host)")
+    }
+
+    static func bumpWriteToken(_ host: String) -> Int {
+        WriteGuard.bump("router:\(host)")
+    }
+
+    static func deleteFile(host: String) {
         guard let url = url(host: host) else { return }
         try? FileManager.default.removeItem(at: url)
     }

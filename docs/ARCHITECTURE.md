@@ -347,6 +347,8 @@ sequenceDiagram
 
 iOS deep-link routes (`MobileRoute`): `.page(Page)`, `.wifiBand(Int)`, `.wifiSettings(Int)`, `.devices(DeviceGroup)`, `.device(String)`, `.password`, `.leds`, `.rebootSchedule`, `.backup`.
 
+iOS login (`RouterConnectSheet`) verifies the SSH host key before the password field. A matching key uses the green flood and checkmark. A different key uses the same flood in red with a cross, then «Показать SSH‑ключ» reveals the key on the device and the new key. «Сохранить» plays the green flood with «SSH ключ обновлён» and continues to the password. «Отмена» dismisses the sheet and asks whether to delete that router. A wrong password is shown on the password step; closing the sheet clears that failure so the router list does not open a second retry screen. Auto-connect waits for the SSH attempt itself and does not fail the session on a fixed 3-second UI timer.
+
 ### Command & Safe Apply alert state machine (`SafeApplyBanner.swift`)
 - All user commands and Safe Apply confirmations flow through a single native system `.alert` modifier (`commandStatusAlerts(inSheet:deferConfirm:)`), coordinated by `CommandAlertCoordinator` with an `alertScopes` stack so modal sheets own alerts while open and the window root owns them otherwise.
 - **`CommandDialog.current(...)` priority order**:

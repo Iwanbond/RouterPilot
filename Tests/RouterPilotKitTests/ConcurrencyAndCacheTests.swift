@@ -58,6 +58,18 @@ final class ConcurrencyAndCacheTests: XCTestCase {
         RouterCache.remove(host: testHost)
     }
 
+    func testPurgeWinsOverAQueuedCacheWrite() async throws {
+        let testHost = "127.0.0.98"
+        var cache = RouterCache(helper: RouterHelperScript.version)
+        cache.store("caps", "should-not-survive")
+        cache.saveAsync(host: testHost)
+        RouterCache.remove(host: testHost)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let reloaded = RouterCache.load(host: testHost)
+        XCTAssertNil(reloaded["caps"])
+        RouterCache.remove(host: testHost)
+    }
+
     func testAsyncInterfaceCachePersistence() async throws {
         let testFP = "concurrency-test-fp-12345"
         let iface = NetworkInterfaceInfo(

@@ -9,6 +9,7 @@ public enum RouterConnectStep: Hashable, Sendable {
     case keySaved(updated: Bool)
     case keyVerified
     case keyMismatch
+    case keyCompare
     case keyUnavailable(String)
     case password
     case connecting
@@ -47,6 +48,7 @@ enum RouterConnectFlow {
                 return .newKey
             }
         case .differs:
+            if currentStep == .keyCompare { return .keyCompare }
             return .keyMismatch
         case .unavailable(let message):
             switch currentStep {
@@ -57,7 +59,7 @@ enum RouterConnectFlow {
             }
         case .verified:
             switch currentStep {
-            case .password, .connecting, .connected, .keySaved, .keyVerified:
+            case .password, .connecting, .connected, .keySaved, .keyVerified, .keyCompare:
                 return currentStep
             case .checking, .newKey, .keyMismatch, .keyUnavailable:
                 return .keyVerified
@@ -80,6 +82,7 @@ struct RouterConnectSheet: View {
 
     let host: String
     var onBeginWorkspaceReveal: (() -> Void)? = nil
+    var onDeclinedNewKey: ((String) -> Void)? = nil
 
     @State private var step: RouterConnectStep = .checking
     @State private var passwordField = ""
@@ -146,11 +149,19 @@ struct RouterConnectSheet: View {
         }
     }
 
+    private var isFailureFloodStep: Bool {
+        step == .keyMismatch
+    }
+
+    private var isFloodStep: Bool {
+        isSuccessFloodStep || isFailureFloodStep
+    }
+
     private var sheetDetents: Set<PresentationDetent> {
         switch step {
         case .password:
             return [.height(failureMessage == nil ? 312 : 352)]
-        case .newKey, .keyMismatch:
+        case .newKey, .keyCompare:
             return [.medium, .large]
         default:
             return [.medium]
@@ -174,7 +185,12 @@ struct RouterConnectSheet: View {
                 .ignoresSafeArea()
 
             if isSuccessFloodStep {
-                SuccessFloodBackground(reduceMotion: reduceMotion)
+                SuccessFloodBackground(reduceMotion: reduceMotion, color: Self.successFlood)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            } else if isFailureFloodStep {
+                SuccessFloodBackground(reduceMotion: reduceMotion, color: Self.failureFlood)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
                     .transition(.opacity)
@@ -185,7 +201,7 @@ struct RouterConnectSheet: View {
                     title: sheetTitle,
                     subtitle: sheetSubtitle,
                     canClose: step != .connecting && step != .connected,
-                    isInverted: isSuccessFloodStep,
+                    isInverted: isFloodStep,
                     onClose: cancelAndClose
                 )
                 .padding(.horizontal, 20)
@@ -204,7 +220,7 @@ struct RouterConnectSheet: View {
                 )
             }
         }
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.3), value: isSuccessFloodStep)
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .easeInOut(duration: 0.3), value: isFloodStep)
         .hdrDynamicRange()
         .interactiveDismissDisabled(step == .connecting || step == .connected)
         .presentationDetents(sheetDetents)
@@ -262,6 +278,7 @@ struct RouterConnectSheet: View {
                 if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
                     service.forgetUntrustedHostKey(for: host)
                 }
+                service.clearPresentedLoginFailure()
             }
         }
     }
@@ -281,17 +298,20 @@ struct RouterConnectSheet: View {
             )
             .transition(stepTransition)
         case .keySaved(let updated):
-            CheckmarkStepView(title: updated ? L("Ключ обновлён и сохранён") : L("Ключ сохранён"))
+            CheckmarkStepView(title: updated ? L("SSH ключ обновлён") : L("Ключ сохранён"))
                 .transition(stepTransition)
         case .keyVerified:
             CheckmarkStepView(title: L("Ключ верный"))
                 .transition(stepTransition)
         case .keyMismatch:
-            MismatchKeyStepView(
+            KeyRejectedStepView(onShowKeys: { step = .keyCompare })
+                .transition(stepTransition)
+        case .keyCompare:
+            KeyCompareStepView(
                 pinnedFingerprint: pinnedFingerprint,
                 presentedFingerprint: presentedFingerprint,
-                onUpdate: { trustAndAdvance(updated: true) },
-                onCancel: cancelAndClose
+                onSave: { trustAndAdvance(updated: true) },
+                onCancel: declineNewKey
             )
             .transition(stepTransition)
         case .keyUnavailable(let message):
@@ -472,8 +492,18 @@ struct RouterConnectSheet: View {
         if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
             service.forgetUntrustedHostKey(for: host)
         }
+        service.clearPresentedLoginFailure()
         dismiss()
     }
+
+    private func declineNewKey() {
+        let declinedHost = host
+        cancelAndClose()
+        onDeclinedNewKey?(declinedHost)
+    }
+
+    private static let successFlood = Color(red: 0.16, green: 0.78, blue: 0.36)
+    private static let failureFlood = Color(red: 0.86, green: 0.16, blue: 0.18)
 }
 
 // MARK: - Dedicated Step Subviews (isolated invalidation boundaries)
@@ -527,13 +557,14 @@ private struct SheetHeaderView: View {
 
 private struct SuccessFloodBackground: View {
     let reduceMotion: Bool
+    let color: Color
     @State private var expanded = false
 
     var body: some View {
         GeometryReader { geo in
             let diameter = hypot(geo.size.width, geo.size.height) * 1.15
             Circle()
-                .fill(Color(red: 0.16, green: 0.78, blue: 0.36))
+                .fill(color)
                 .frame(width: diameter, height: diameter)
                 .scaleEffect(expanded || reduceMotion ? 1.0 : 0.01)
                 .position(x: geo.size.width / 2, y: geo.size.height / 2)
@@ -658,45 +689,86 @@ private struct NewKeyStepView: View {
     }
 }
 
-private struct MismatchKeyStepView: View {
+private struct KeyRejectedStepView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let onShowKeys: () -> Void
+    @State private var titleVisible = false
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Spacer()
+            AnimatedCrossBadge()
+            Text(L("Ключ неверный"))
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .opacity(titleVisible || reduceMotion ? 1 : 0)
+                .offset(y: titleVisible || reduceMotion ? 0 : 8)
+            Button(action: onShowKeys) {
+                Text(L("Показать SSH‑ключ"))
+                    .font(.headline)
+                    .foregroundStyle(Color(red: 0.72, green: 0.10, blue: 0.12))
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 12)
+                    .background(.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("connect.showHostKey")
+            .opacity(titleVisible || reduceMotion ? 1 : 0)
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 20)
+        .onAppear {
+            if reduceMotion {
+                titleVisible = true
+            } else {
+                withAnimation(.easeOut(duration: 0.35).delay(0.28)) {
+                    titleVisible = true
+                }
+            }
+        }
+    }
+}
+
+private struct KeyCompareStepView: View {
     let pinnedFingerprint: String?
     let presentedFingerprint: String?
-    let onUpdate: () -> Void
+    let onSave: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         ScrollView {
             VStack(spacing: 14) {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 36))
-                        .foregroundStyle(.red)
-                    Text(L("Ключ неверный или устарел"))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.red)
-                    Text(L("Сохранённый ключ отличается от ключа Wi‑Fi роутера. Это бывает после перепрошивки или сброса, либо при подмене сети."))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                }
+                Text(L("Сохранить новый ключ?"))
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+
+                Text(L("Сохранённый ключ отличается от ключа Wi‑Fi роутера. Это бывает после перепрошивки или сброса, либо при подмене сети."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
 
                 VStack(spacing: 10) {
-                    FingerprintCard(title: L("Старый ключ"), value: pinnedFingerprint ?? "—", tint: .secondary)
+                    FingerprintCard(title: L("Ключ на устройстве"), value: pinnedFingerprint ?? "—", tint: .secondary)
                     FingerprintCard(title: L("Новый ключ"), value: presentedFingerprint ?? "—", tint: .red)
                 }
 
                 DropbearDisclosure()
 
                 VStack(spacing: 8) {
-                    Button(L("Обновить ключ"), action: onUpdate)
+                    Button(L("Сохранить"), action: onSave)
                         .font(.headline)
                         .buttonStyle(.glassProminent)
                         .buttonBorderShape(.capsule)
                         .controlSize(.large)
-                        .tint(.red)
                         .accessibilityIdentifier("connect.trustHostKey")
 
-                    SheetCancelButton(action: onCancel)
+                    Button(L("Отмена"), action: onCancel)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.red)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("connect.declineHostKey")
                 }
                 .padding(.top, 6)
             }
@@ -1001,6 +1073,90 @@ private struct AnimatedCheckmarkBadge: View {
             guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.28)) {
                 checkProgress = 1
+            }
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.56)) {
+                popped = true
+            }
+        }
+    }
+}
+
+private struct CrossStrokeShape: Shape {
+    var rising: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        if rising {
+            path.move(to: CGPoint(x: rect.minX + rect.width * 0.32, y: rect.minY + rect.height * 0.68))
+            path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.68, y: rect.minY + rect.height * 0.32))
+        } else {
+            path.move(to: CGPoint(x: rect.minX + rect.width * 0.32, y: rect.minY + rect.height * 0.32))
+            path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.68, y: rect.minY + rect.height * 0.68))
+        }
+        return path
+    }
+}
+
+private struct AnimatedCrossBadge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var badgeScale: CGFloat = 0.72
+    @State private var badgeOpacity: Double = 0
+    @State private var strokeProgress: CGFloat = 0
+    @State private var popped = false
+
+    private var badgeFill: Color {
+        colorScheme == .dark ? .black : Color.white.hdrBoost(0.25)
+    }
+
+    private var stroke: Color {
+        colorScheme == .dark ? Color.white.hdrBoost(0.45) : .black
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(badgeFill.opacity(0.22))
+                .frame(width: 108, height: 108)
+                .scaleEffect(popped ? 1.0 : 0.88)
+
+            Circle()
+                .fill(badgeFill)
+                .frame(width: 92, height: 92)
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.12), radius: 12, y: 4)
+
+            CrossStrokeShape(rising: false)
+                .trim(from: 0, to: strokeProgress)
+                .stroke(stroke, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                .frame(width: 92, height: 92)
+            CrossStrokeShape(rising: true)
+                .trim(from: 0, to: strokeProgress)
+                .stroke(stroke, style: StrokeStyle(lineWidth: 5.5, lineCap: .round))
+                .frame(width: 92, height: 92)
+        }
+        .opacity(badgeOpacity)
+        .scaleEffect(popped ? 1.04 : badgeScale)
+        .sensoryFeedback(.error, trigger: popped)
+        .task {
+            if reduceMotion {
+                badgeScale = 1
+                badgeOpacity = 1
+                strokeProgress = 1
+                popped = true
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                badgeScale = 1
+                badgeOpacity = 1
+            }
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.28)) {
+                strokeProgress = 1
             }
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }

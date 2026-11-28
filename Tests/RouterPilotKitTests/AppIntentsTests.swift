@@ -29,7 +29,22 @@ final class AppIntentsTests: XCTestCase {
     func testGetConnectedDevicesCountIntent() async throws {
         let intent = GetConnectedDevicesCountIntent()
         let result = try await intent.perform()
-        XCTAssertEqual(result.value, 5)
+        XCTAssertEqual(result.value, Optional(5))
+
+        WidgetSnapshotStore.save(WidgetSnapshot(
+            updatedAt: Date(),
+            hostname: "test-router",
+            vpnHeadline: "туннель работает",
+            model: "AX6000",
+            firmware: "OpenWrt 24.10",
+            country: "Нидерланды",
+            onlineText: "—",
+            busyWiFi: nil,
+            fromCache: true,
+            todayTraffic: nil
+        ))
+        let unknown = try await GetConnectedDevicesCountIntent().perform()
+        XCTAssertNil(unknown.value)
     }
 
     func testGetTodayTrafficIntent() async throws {

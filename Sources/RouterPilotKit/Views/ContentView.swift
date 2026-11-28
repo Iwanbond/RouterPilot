@@ -192,15 +192,6 @@ struct AutoConnectConnectingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding()
-        .task {
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            if service.connection != .connected {
-                if service.connection == .connecting {
-                    service.connection = .failed(L("Превышено время ожидания подключения"))
-                }
-            }
-        }
     }
 }
 

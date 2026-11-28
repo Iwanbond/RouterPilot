@@ -135,6 +135,7 @@ final class TelemetryCoordinator {
                 deviceRates[id] = rate
                 appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
             } else {
+                pendingDeviceSegmentBreak.insert(id)
                 deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
             }
         }

@@ -119,6 +119,7 @@ struct MobileRoot: View {
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var connectSheetTarget: ConnectSheetTarget?
+    @State private var deletePromptHost: String?
 
     private struct ConnectSheetTarget: Identifiable {
         let id: String
@@ -251,14 +252,42 @@ struct MobileRoot: View {
         .hdrDynamicRange()
         .sheet(item: $connectSheetTarget, onDismiss: {
             service.isConnectingInSheet = false
+            service.clearPresentedLoginFailure()
         }) { target in
-            RouterConnectSheet(host: target.id) {
-                Task { @MainActor in
-                    if !reduceMotion {
-                        try? await Task.sleep(for: .milliseconds(70))
+            RouterConnectSheet(
+                host: target.id,
+                onBeginWorkspaceReveal: {
+                    Task { @MainActor in
+                        if !reduceMotion {
+                            try? await Task.sleep(for: .milliseconds(70))
+                        }
+                        service.isConnectingInSheet = false
                     }
-                    service.isConnectingInSheet = false
+                },
+                onDeclinedNewKey: { declinedHost in
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(420))
+                        deletePromptHost = declinedHost
+                    }
                 }
+            )
+        }
+        .confirmationDialog(
+            L("Удалить Wi‑Fi роутер \(deletePromptHost ?? "")?"),
+            isPresented: Binding(
+                get: { deletePromptHost != nil },
+                set: { if !$0 { deletePromptHost = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button(L("Удалить"), role: .destructive) {
+                if let host = deletePromptHost {
+                    service.removeKnownHost(host)
+                }
+                deletePromptHost = nil
+            }
+            Button(L("Оставить"), role: .cancel) {
+                deletePromptHost = nil
             }
         }
         .commandStatusAlerts()

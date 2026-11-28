@@ -37,6 +37,13 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(L("Блокировка рекламы: включена, списков \(1)"), "Ad blocking: enabled (1 list)")
             XCTAssertEqual(L("Блокировка рекламы: включена, списков \(3)"), "Ad blocking: enabled (3 lists)")
             XCTAssertEqual(L("эфир занят другими на \(42)%"), "channel airtime occupied by others: 42%")
+            XCTAssertEqual(L("Ключ неверный"), "Key does not match")
+            XCTAssertEqual(L("Показать SSH‑ключ"), "Show SSH key")
+            XCTAssertEqual(L("Сохранить новый ключ?"), "Save the new key?")
+            XCTAssertEqual(L("SSH ключ обновлён"), "SSH key updated")
+            XCTAssertEqual(L("Ключ на устройстве"), "Key on this device")
+            XCTAssertEqual(L("Оставить"), "Keep")
+            XCTAssertEqual(L("Удалить Wi‑Fi роутер \("192.168.1.1")?"), "Remove Wi‑Fi router 192.168.1.1?")
         }
     }
 

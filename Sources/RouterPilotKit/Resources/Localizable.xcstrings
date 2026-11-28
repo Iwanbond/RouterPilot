@@ -14380,6 +14380,66 @@
           }
         }
       }
+    },
+    "Ключ на устройстве": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key on this device"
+          }
+        }
+      }
+    },
+    "Ключ неверный": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key does not match"
+          }
+        }
+      }
+    },
+    "Показать SSH‑ключ": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show SSH key"
+          }
+        }
+      }
+    },
+    "Сохранить новый ключ?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the new key?"
+          }
+        }
+      }
+    },
+    "SSH ключ обновлён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH key updated"
+          }
+        }
+      }
+    },
+    "Оставить": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
