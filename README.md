@@ -31,7 +31,7 @@ LAN discovery only checks whether TCP port 22 is open. It does not log in.
 
 ## Requirements
 
-- macOS 14 or later for the Mac app (`Package.swift`).
+- macOS 15 or later for the Mac app (`Package.swift`).
 - iOS 27 for the Xcode app and widget.
 - Swift 6.4 toolchain. SwiftUI macros need a full Xcode install (release or beta). Command Line Tools alone are not enough. `scripts/build-app.sh` sets `DEVELOPER_DIR` to Xcode when it is unset.
 - An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`).

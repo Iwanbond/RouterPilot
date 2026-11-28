@@ -106,14 +106,10 @@ public struct RebootRouterIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        // Enforce explicit confirmation before executing destructive/disruptive work:
-        if #available(macOS 15.0, iOS 18.0, *) {
-            try await requestConfirmation(
-                dialog: IntentDialog(LocalizedStringResource("Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и туннели будут временно недоступны.", bundle: .atURL(Bundle.module.bundleURL)))
-            )
-        } else {
-            try await requestConfirmation()
-        }
+        // Enforce explicit confirmation before executing destructive/disruptive work.
+        try await requestConfirmation(
+            dialog: IntentDialog(LocalizedStringResource("Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и туннели будут временно недоступны.", bundle: .atURL(Bundle.module.bundleURL)))
+        )
 
         try await Self.performReboot()
         return .result(dialog: IntentDialog(LocalizedStringResource("Команда перезагрузки отправлена на Wi‑Fi роутер.", bundle: .atURL(Bundle.module.bundleURL))))

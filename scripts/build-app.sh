@@ -53,7 +53,7 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>CFBundleLocalizations</key><array><string>ru</string></array>
 	<key>CFBundleExecutable</key><string>RouterPilot</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>LSMinimumSystemVersion</key><string>14.0</string>
+	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
 	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

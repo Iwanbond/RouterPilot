@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "RouterPilot",
     defaultLocalization: "ru",
-    platforms: [.macOS(.v14), .iOS(.v27)],
+    platforms: [.macOS(.v15), .iOS(.v27)],
     products: [
         .library(name: "RouterPilotKit", targets: ["RouterPilotKit"]),
     ],

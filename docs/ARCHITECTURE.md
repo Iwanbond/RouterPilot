@@ -63,7 +63,7 @@ flowchart LR
 
 | Path | Purpose |
 |---|---|
-| `Package.swift` | SwiftPM manifest (`swift-tools-version:6.4`, Swift 5 language mode, `.macOS(.v14)` / `.iOS(.v27)`). Defines `RouterPilotSSH`, `RouterPilotKit` (library product + `Resources`), `RouterPilot` (macOS executable), and `RouterPilotKitTests`. |
+| `Package.swift` | SwiftPM manifest (`swift-tools-version:6.4`, Swift 5 language mode, `.macOS(.v15)` / `.iOS(.v27)`). Defines `RouterPilotSSH`, `RouterPilotKit` (library product + `Resources`), `RouterPilot` (macOS executable), and `RouterPilotKitTests`. |
 | `AGENTS.md` | Repository rules, workflow, product invariants, and UI guidelines. |
 | `Sources/RouterPilot/RouterPilotApp.swift` | macOS entry point (`WindowGroup(id: "main")` + `MenuBarExtra`), legacy password migration, and `SMAppService.mainApp` login item registration. |
 | `Sources/RouterPilotSSH/` | SSH session pool, host-key pinning, and Keychain storage (`SSHSessionPool.swift`, `Keychain.swift`). |
