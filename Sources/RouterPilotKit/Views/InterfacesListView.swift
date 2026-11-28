@@ -1,0 +1,546 @@
+import SwiftUI
+
+public struct InterfacesListView: View {
+    @Environment(RouterService.self) private var service
+    #if os(macOS)
+    @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
+    #endif
+    @State private var expandedInterfaceID: String?
+    @State private var editingTarget: InterfaceEditTarget?
+    @State private var loadingInterfaceName: String?
+    @State private var editingTunnel: TunnelTarget?
+    @State private var restartingIface: String?
+
+    struct InterfaceEditTarget: Identifiable {
+        let id = UUID()
+        let interface: NetworkInterfaceInfo
+        let liveSeed: InterfaceEditorSeed
+    }
+
+    struct TunnelTarget: Identifiable {
+        let id: String
+    }
+    @State private var confirmingDown: NetworkInterfaceInfo?
+    @State private var confirmingDelete: NetworkInterfaceInfo?
+
+    public init() {}
+
+    private var interfaces: [NetworkInterfaceInfo] {
+        service.status?.interfaces ?? []
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if service.status == nil && service.connection != .connected {
+                    PagePlaceholder(icon: "rectangle.stack")
+                } else if interfaces.isEmpty && service.isLoadingInterfaces {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text(L("Загрузка интерфейсов…"))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(40)
+                } else if interfaces.isEmpty {
+                    emptyState
+                } else {
+                    interfacesList
+                }
+            }
+            .pagePadding()
+        }
+        .screenRefreshable()
+        .loadWhenConnected {
+            if service.status == nil {
+                await service.refresh()
+            } else {
+                await service.loadInterfaces()
+            }
+        }
+        .sheet(item: $editingTarget, onDismiss: {
+            editingTarget = nil
+        }) { target in
+            InterfaceEditView(interface: target.interface, liveSeed: target.liveSeed) {
+                editingTarget = nil
+            }
+        }
+        .onChange(of: service.connection) { _, newValue in
+            if case .connected = newValue { return }
+            editingTarget = nil
+            loadingInterfaceName = nil
+        }
+        .onDisappear {
+            loadingInterfaceName = nil
+        }
+        .sheet(item: $editingTunnel) { tunnel in
+            TunnelEditView(tunnel: tunnel.id)
+        }
+    }
+
+    @MainActor
+    private func openInterfaceEditor(for iface: NetworkInterfaceInfo) async {
+        guard loadingInterfaceName == nil,
+              !service.interfaceEditIsLocked(iface.name),
+              service.commandDialog() == nil,
+              service.pendingActionFailure == nil else { return }
+        loadingInterfaceName = iface.name
+        defer { loadingInterfaceName = nil }
+        guard let live = await service.readLiveInterface(router: service.host, port: iface.name) else {
+            if service.connection == .connected {
+                service.reportInterfaceLiveLoadError(port: iface.name)
+            }
+            return
+        }
+        guard !Task.isCancelled, !service.interfaceEditIsLocked(iface.name) else { return }
+        if let lastTransition = service.lastAlertTransitionAt {
+            let remaining = CommandDialog.switchGapInterval - Date().timeIntervalSince(lastTransition)
+            if remaining > 0.005 {
+                try? await Task.sleep(for: .milliseconds(Int((remaining * 1000).rounded(.up))))
+            }
+        }
+        guard !Task.isCancelled,
+              !service.interfaceEditIsLocked(iface.name),
+              service.commandDialog() == nil,
+              service.pendingActionFailure == nil else { return }
+        editingTarget = InterfaceEditTarget(interface: iface, liveSeed: InterfaceEditorSeed(live: live))
+    }
+
+    private var emptyState: some View {
+        ContentUnavailableView(
+            L("Интерфейсы не найдены"),
+            systemImage: "rectangle.stack",
+            description: Text(service.connection == .connected ? L("Wi‑Fi Роутер не сообщил о сетевых интерфейсах.") : PagePlaceholder.connectHint)
+        )
+        .padding(40)
+    }
+
+    private var interfacesList: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(InterfaceKind.allCases, id: \.self) { kind in
+                let items = interfaces.filter { $0.kind == kind }
+                if !items.isEmpty {
+                    Card(title: kind.title) {
+                        VStack(spacing: 12) {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
+                                VStack(spacing: 12) {
+                                    if index > 0 {
+                                        Divider()
+                                    }
+                                    interfaceItemView(iface)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func interfaceItemView(_ iface: NetworkInterfaceInfo) -> some View {
+        let isConfirmingDown = Binding<Bool>(
+            get: { confirmingDown?.name == iface.name },
+            set: { if !$0 && confirmingDown?.name == iface.name { confirmingDown = nil } }
+        )
+        let isConfirmingDelete = Binding<Bool>(
+            get: { confirmingDelete?.name == iface.name },
+            set: { if !$0 && confirmingDelete?.name == iface.name { confirmingDelete = nil } }
+        )
+
+        let isRoutingTunnel = iface.kind == .vpn && (
+            iface.protection.isDefaultGateway ||
+            service.status?.shownTunnel?.id == iface.name ||
+            service.status?.activePath == iface.name ||
+            service.settings?.mode == .full
+        )
+        let stopMessage = isRoutingTunnel
+            ? L("Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано.")
+            : L("Соединение через этот интерфейс будет разорвано.")
+
+        Group {
+            if iface.kind == .vpn {
+                #if os(macOS)
+                Button {
+                    pageRaw = Page.tunnels.rawValue
+                } label: {
+                    interfaceRowContent(iface)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuItems(for: iface) }
+                #else
+                NavigationLink(value: MobileRoute.page(.tunnels)) {
+                    interfaceRowContent(iface)
+                }
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuItems(for: iface) }
+                #endif
+            } else {
+                nonVPNRowContent(iface)
+                    .contextMenu { contextMenuItems(for: iface) }
+            }
+        }
+        .confirmationDialog(
+            L("Остановить интерфейс \(iface.name)?"),
+            isPresented: isConfirmingDown,
+            titleVisibility: .visible
+        ) {
+            Button(L("Остановить интерфейс"), role: .destructive) {
+                Task {
+                    await service.ifaceDown(iface.name)
+                }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: {
+            Text(stopMessage)
+        }
+        .confirmationDialog(
+            L("Удалить интерфейс \(iface.name)?"),
+            isPresented: isConfirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button(L("Удалить интерфейс"), role: .destructive) {
+                Task {
+                    await service.ifaceDelete(iface.name)
+                }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: {
+            Text(L("Конфигурация интерфейса будет безвозвратно удалена."))
+        }
+    }
+
+    @ViewBuilder
+    private func nonVPNRowContent(_ iface: NetworkInterfaceInfo) -> some View {
+        let isExpanded = expandedInterfaceID == iface.id
+        VStack(alignment: .leading, spacing: 8) {
+            // Keep expandedDetails outside the expand/collapse Button so «Редактировать интерфейс»
+            // is never a Button nested inside another Button (#26).
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if expandedInterfaceID == iface.id {
+                        expandedInterfaceID = nil
+                    } else {
+                        expandedInterfaceID = iface.id
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    interfaceRowHeader(iface, isExpanded: isExpanded)
+                    if !isExpanded {
+                        collapsedSummary(iface)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded {
+                expandedDetails(for: iface)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            interfaceRowHeader(iface, isExpanded: false)
+            collapsedSummary(iface)
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 4)
+    }
+
+    @ViewBuilder
+    private func interfaceRowHeader(_ iface: NetworkInterfaceInfo, isExpanded: Bool) -> some View {
+        let isRestarting = restartingIface == iface.name
+        let state = service.status?.interfaceState(for: iface) ?? iface.offlineState
+        HStack(alignment: .center, spacing: 8) {
+            if let mark = service.interfaceApplyMark(for: iface.name) {
+                switch mark {
+                case .spinning:
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel(L("Выполняю…"))
+                case .ready:
+                    Text(L("Готово"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                case .failed(let message):
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                        .accessibilityLabel(message)
+                }
+            } else if isRestarting {
+                ProgressView()
+                    .controlSize(.small)
+            } else if state == .notAnswering {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .accessibilityLabel(state.title)
+            } else {
+                StatusDot(ok: state.isOk, neutral: state.isNeutral)
+                    .accessibilityLabel(state.title)
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(iface.name)
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+
+                    if let dev = iface.device, !dev.isEmpty, dev != iface.name {
+                        Text("\(dev) · \(iface.proto.uppercased())")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(iface.proto.uppercased())
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if iface.isStale {
+                        Text(L("данные устарели"))
+                            .font(.caption2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(.quaternary))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text(state.title)
+                    .font(.caption)
+                    .foregroundStyle(stateColor(for: state))
+                if case .failed(let message) = service.interfaceApplyMark(for: iface.name) {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Spacer()
+
+            protectionBadges(for: iface)
+
+            if iface.kind == .vpn {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func stateColor(for state: InterfaceOperationalState) -> Color {
+        switch state {
+        case .working: return .secondary
+        case .stopped: return .secondary
+        case .notAnswering: return .red
+        case .checking: return .orange
+        case .unknown: return .secondary
+        }
+    }
+
+    @ViewBuilder
+    private func collapsedSummary(_ iface: NetworkInterfaceInfo) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let ip = iface.ipAddress, !ip.isEmpty {
+                let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
+                let label = iface.kind == .vpn ? L("Адрес в туннеле:") : L("IP:")
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(formatted)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                }
+            }
+
+            if iface.rxBytes != nil || iface.txBytes != nil {
+                let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                let tx = iface.txBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                HStack(spacing: 4) {
+                    Text(L("Трафик:"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text("↓ \(rx)  ↑ \(tx)")
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func expandedDetails(for iface: NetworkInterfaceInfo) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let ip = iface.ipAddress, !ip.isEmpty {
+                let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
+                let label = iface.kind == .vpn ? L("Адрес в туннеле") : L("IP-адрес")
+                InfoRow(label, formatted)
+            }
+            if let gw = iface.gateway, !gw.isEmpty {
+                InfoRow(L("Шлюз"), gw)
+            }
+            if !iface.dnsServers.isEmpty {
+                InfoRow("DNS", iface.dnsServers.joined(separator: ", "))
+            }
+            if iface.rxBytes != nil || iface.txBytes != nil {
+                let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                let tx = iface.txBytes.map { Format.bytes($0) } ?? Format.bytes(0)
+                InfoRow(L("Трафик"), "↓ \(rx)  ↑ \(tx)")
+            }
+            if let uptime = iface.uptime, uptime > 0 {
+                InfoRow(L("Время работы"), Format.age(Int(uptime)))
+            }
+            if let zone = iface.zone, !zone.isEmpty {
+                InfoRow(L("Зона"), zone)
+            }
+            if iface.isStale {
+                InfoRow(L("Состояние данных"), L("данные устарели"))
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    Task { await openInterfaceEditor(for: iface) }
+                } label: {
+                    if loadingInterfaceName == iface.name {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(L("Загрузка…"))
+                        }
+                    } else {
+                        Label(L("Редактировать интерфейс"), systemImage: "pencil")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
+            }
+            .padding(.top, 4)
+        }
+        .padding(.top, 4)
+    }
+
+    @ViewBuilder
+    private func protectionBadges(for iface: NetworkInterfaceInfo) -> some View {
+        HStack(spacing: 4) {
+            if iface.protection.isActiveSession {
+                badge(L("SSH-сессия"), color: .orange)
+            }
+            if iface.protection.isDefaultGateway {
+                badge(L("Шлюз"), color: .blue)
+            }
+            if iface.protection.isSystemCore {
+                badge(L("Система"), color: .secondary)
+            }
+        }
+    }
+
+    private func badge(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15))
+            .foregroundStyle(color)
+            .clipShape(Capsule())
+    }
+
+    @ViewBuilder
+    private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
+        if service.status == nil {
+            Text(L("Состояние интерфейса не подтверждено"))
+        }
+
+        if iface.upState == false {
+            Button {
+                Task {
+                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
+                    guard await service.askToApply(description: msg) else { return }
+                    restartingIface = iface.name
+                    await service.ifaceUp(iface.name)
+                    restartingIface = nil
+                }
+            } label: {
+                Label(L("Запустить интерфейс"), systemImage: "play.circle")
+            }
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+        } else {
+            Button {
+                Task {
+                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
+                    guard await service.askToApply(description: msg) else { return }
+                    restartingIface = iface.name
+                    await service.ifaceUp(iface.name)
+                    restartingIface = nil
+                }
+            } label: {
+                Label(L("Перезапустить интерфейс"), systemImage: "arrow.clockwise")
+            }
+            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+
+            Button {
+                confirmingDown = iface
+            } label: {
+                Label(L("Остановить интерфейс"), systemImage: "stop.circle")
+            }
+            .disabled(!iface.protection.canDown || iface.protection.isActiveSession || service.isBusy || service.interfaceEditIsLocked(iface.name))
+        }
+
+        Button {
+            Task { await openInterfaceEditor(for: iface) }
+        } label: {
+            Label(L("Редактировать интерфейс"), systemImage: "pencil")
+        }
+        .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
+
+        if iface.kind == .vpn {
+            Button {
+                editingTunnel = TunnelTarget(id: iface.name)
+            } label: {
+                Label(L("Редактировать туннель"), systemImage: "gearshape")
+            }
+        }
+
+        Button(role: .destructive) {
+            confirmingDelete = iface
+        } label: {
+            Label(L("Удалить интерфейс"), systemImage: "trash")
+        }
+        .disabled(!iface.protection.canDelete || iface.protection.isActiveSession || iface.upState != false)
+    }
+
+    /// Standardizes IP address formatting to consistent CIDR `/prefix` notation.
+    public static func formatCIDR(ip: String, netmask: String?) -> String {
+        let trimmedIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedIP.isEmpty else { return "" }
+        if trimmedIP.contains("/") {
+            return trimmedIP
+        }
+        guard let nm = netmask?.trimmingCharacters(in: .whitespacesAndNewlines), !nm.isEmpty else {
+            return trimmedIP
+        }
+        if let prefix = Int(nm.hasPrefix("/") ? String(nm.dropFirst()) : nm), (0...128).contains(prefix) {
+            return "\(trimmedIP)/\(prefix)"
+        }
+        let parts = nm.split(separator: ".")
+        if parts.count == 4 {
+            var bits = 0
+            for part in parts {
+                guard let byte = UInt8(part) else { return "\(trimmedIP) / \(nm)" }
+                bits += byte.nonzeroBitCount
+            }
+            return "\(trimmedIP)/\(bits)"
+        }
+        return "\(trimmedIP) / \(nm)"
+    }
+}

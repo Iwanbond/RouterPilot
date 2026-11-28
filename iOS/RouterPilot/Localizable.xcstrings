@@ -1,0 +1,146 @@
+{
+  "sourceLanguage" : "ru",
+  "strings" : {
+    "Перезагружает домашний Wi‑Fi роутер с обязательным подтверждением пользователя" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reboots your home Wi‑Fi router with mandatory user confirmation"
+          }
+        }
+      }
+    },
+    "Перезагрузить Wi‑Fi роутер" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reboot Wi‑Fi Router"
+          }
+        }
+      }
+    },
+    "Подключённые устройства" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected Devices"
+          }
+        }
+      }
+    },
+    "Показывает количество активных устройств, подключённых к сети Wi‑Fi роутера" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the number of active devices connected to your Wi‑Fi router"
+          }
+        }
+      }
+    },
+    "Показывает модель, версию прошивки и статус Wi‑Fi роутера" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows the model, firmware version, and status of your Wi‑Fi router"
+          }
+        }
+      }
+    },
+    "Показывает суммарный объём трафика, прошедшего через Wi‑Fi роутер за сегодня" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows total traffic passed through your Wi‑Fi router today"
+          }
+        }
+      }
+    },
+    "Показывает текущее состояние туннеля и страну выхода" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows current tunnel status and exit country"
+          }
+        }
+      }
+    },
+    "Расход трафика за сегодня" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's Traffic Usage"
+          }
+        }
+      }
+    },
+    "Сколько устройств подключено" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected Devices Count"
+          }
+        }
+      }
+    },
+    "Состояние Wi‑Fi роутера" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi‑Fi Router Status"
+          }
+        }
+      }
+    },
+    "Состояние туннеля" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tunnel Status"
+          }
+        }
+      }
+    },
+    "Статус Wi‑Fi роутера" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi‑Fi Router Status"
+          }
+        }
+      }
+    },
+    "Статус туннеля" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tunnel Status"
+          }
+        }
+      }
+    },
+    "Трафик за сегодня" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Today's Traffic"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

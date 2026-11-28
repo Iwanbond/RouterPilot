@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// Routing policy (PathMode) and, separately, the custom watchdog program
-/// that can fail over tunnels when the path is not pinned.
+/// Routing policy (PathMode).
 struct ModeView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
@@ -11,57 +10,81 @@ struct ModeView: View {
         ScrollView {
             if let s = service.settings {
                 VStack(alignment: .leading, spacing: 16) {
+                    LegacyModeBanner()
                     modeCard(s)
-                    watchdogBlock(s)
                 }
                 .padding(compact ? 16 : 20)
             } else {
                 PagePlaceholder(icon: "point.3.connected.trianglepath.dotted")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
         .confirmationDialog(
-            confirmMode.map { "Включить режим «\($0.title)»?" } ?? "",
-            isPresented: Binding(get: { confirmMode != nil }, set: { if !$0 { confirmMode = nil } }),
+            confirmMode.map { L("Включить режим «\($0.title)»?") } ?? "",
+            item: $confirmMode,
             titleVisibility: .visible
-        ) {
-            Button("Включить") {
-                if let m = confirmMode { Task { await service.setMode(m) } }
-                confirmMode = nil
+        ) { mode in
+            Button(L("Включить")) {
+                Task { await service.setMode(mode) }
             }
-            Button("Отмена", role: .cancel) { confirmMode = nil }
-        } message: {
-            Text(confirmMode?.switchWarning(service.status) ?? "")
+            Button(L("Отмена"), role: .cancel) {}
+        } message: { mode in
+            Text(mode.switchWarning(service.status))
         }
     }
 
-    // MARK: Routing (PathMode) — not the watchdog
+    // MARK: Routing (PathMode)
 
     private func modeCard(_ s: RouterSettings) -> some View {
-        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], current: s.mode)
-        return Card(title: "Куда пускать трафик") {
-            Text("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути. Сторож — отдельный блок ниже: он меняет туннель только если текущий недоступен, и только в режимах «Автоматически» и «Всё через туннель».")
+        let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
+        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
+        let card = service.status?.tunnelCardMode ?? .unknown
+        let showNoTunnelsFallback = card != .visible && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
+
+        return Card(title: L("Куда пускать трафик")) {
+            if showNoTunnelsFallback {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(card == .unknown ? L("Состояние туннеля неизвестно") : L("Туннели остановлены"))
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Text(L("Настроенный режим: \(s.mode.title)"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(L("Фактический путь: \(service.status?.actualPathSummary ?? L("Путь сейчас неизвестен"))"))
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.primary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+            } else if s.mode.isManual {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                    Text(L("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут."))
+                        .font(.callout)
+                }
+                .padding(.top, 4)
+            }
+
+            Text(L("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути."))
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(modes) { m in
                     modeRow(m, selected: s.mode == m)
                 }
             }
-            if s.mode.isManual {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text("Путь закреплён вручную. Сторож при этом не переключает туннель — снимите закрепление («Автоматически» или «Всё через туннель»), если снова нужно его переключение.")
-                        .font(.callout)
-                }
-                .padding(.top, 4)
-            }
         }
     }
 
     private func modeRow(_ m: PathMode, selected: Bool) -> some View {
-        Button {
+        let zapretChecking = (m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil)
+        return Button {
             if m == .auto {
-                Task { await service.setMode(.auto) }
+                service.requestApply(description: L("Режим: \(PathMode.auto.title).")) { await service.setMode(.auto) }
             } else {
                 confirmMode = m
             }
@@ -84,222 +107,144 @@ struct ModeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(service.isBusy || selected)
+        .disabled(service.isBusy || selected || zapretChecking)
     }
 
     @ViewBuilder
     private func modeTitle(_ m: PathMode, selected: Bool) -> some View {
+        let card = service.status?.tunnelCardMode ?? .unknown
         Text(m.title).fontWeight(selected ? .semibold : .regular)
-        if m == .auto {
-            Text("раздельно")
+        if card == .unknown && selected && (m == .full || m.isTunnel || m == .auto) {
+            Text(L("состояние туннеля неизвестно"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if card == .hidden && selected && (m == .full || m.isTunnel) {
+            Text(L("не активен: туннели остановлены"))
+                .font(.caption)
+                .foregroundStyle(.orange)
+        } else if card == .hidden && selected && m == .auto {
+            Text(L("туннели остановлены"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if m == .wan && (service.settings?.zapretInstalled ?? service.status?.zapretInstalled) == nil {
+            Text(L("проверяется…"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if m == .auto && card == .visible {
+            Text(L("раздельно"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
         if let hint = m.tunnelHint(service.status) {
-            Text(hint).font(.caption).foregroundStyle(hint.contains("не отвечает") ? .red : .secondary)
-        }
-    }
-
-    // MARK: Watchdog — custom program, not PathMode «Авто»
-
-    private func watchdogBlock(_ s: RouterSettings) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Сторож")
-                .font(.title3.weight(.semibold))
-                .accessibilityAddTraits(.isHeader)
-            Text("Это не режим «Автоматически». Отдельная программа на роутере (не часть OpenWrt), вкл/выкл независимо от режима пути. В «Автоматически» и «Всё через туннель» может сменить туннель (основной → запасной → напрямую с zapret); в ручном режиме путь не трогает.")
-                .font(.callout).foregroundStyle(.secondary)
-            AdaptiveStack {
-                WatchdogStatusCard(settings: s)
-                WatchdogTuningCard(settings: s)
-            }
+            Text(hint).font(.caption).foregroundStyle(m.isTunnelHintDead(service.status) ? .red : .secondary)
         }
     }
 }
 
-private struct WatchdogStatusCard: View {
+/// Informs user when legacy force mode (awg0 / awg1) was migrated to auto mode.
+struct LegacyModeBanner: View {
     @Environment(RouterService.self) private var service
-    let settings: RouterSettings
+    @AppStorage("dismissed_migration_awg0") private var dismissedAwg0 = false
+    @AppStorage("dismissed_migration_awg1") private var dismissedAwg1 = false
+    @State private var dismissedDynamic = false
 
-    var body: some View {
-        let s = settings
-        Card(title: "Сторож туннелей") {
-            Toggle(isOn: Binding(
-                get: { s.watchdogEnabled },
-                set: { on in Task { await service.setWatchdogEnabled(on) } }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Сторож включён")
-                    Text("Работает отдельно от режима пути. Включение сторожа не делает режим «Автоматически» и не меняет split/full/ручной пин.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-            .disabled(service.isBusy)
-            HStack(spacing: 8) {
-                StatusDot(ok: s.watchdogRunning)
-                Text(s.watchdogRunning ? "Сейчас работает" : "Сейчас не работает")
-                Spacer()
-                Button("Перезапустить") { Task { await service.restartWatchdog() } }
-                    .disabled(service.isBusy || !s.watchdogEnabled)
-            }
-            .font(.callout)
-            if let mode = service.settings?.mode, mode.isManual, s.watchdogEnabled {
-                Text("Ручной режим: сторож может быть включён, но путь не переключает, пока есть закрепление.")
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            Divider()
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    StatusDot(ok: s.zapretInstalled, neutral: true)
-                    Text("zapret установлен").font(.callout)
-                    Spacer()
-                    zapretNote(s)
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    StatusDot(ok: s.zapretInstalled, neutral: true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("zapret установлен").font(.callout)
-                        zapretNote(s)
-                    }
-                }
-            }
+    private func isDismissed(for key: String) -> Bool {
+        if key == "awg0" { return dismissedAwg0 }
+        if key == "awg1" { return dismissedAwg1 }
+        return dismissedDynamic
+    }
+
+    private func dismissMigration(for key: String) {
+        if key == "awg0" {
+            dismissedAwg0 = true
+        } else if key == "awg1" {
+            dismissedAwg1 = true
+        } else {
+            UserDefaults.standard.set(true, forKey: "dismissed_migration_\(key)")
+            dismissedDynamic = true
         }
     }
 
-    private func zapretNote(_ s: RouterSettings) -> some View {
-        Text(s.zapretInstalled
-             ? "да; сторож может включить его, когда оба туннеля мертвы"
-             : "нет")
-            .font(.caption).foregroundStyle(.secondary)
+    private var activeMigratedFrom: String? {
+        if let mf = service.status?.migratedFrom, !mf.isEmpty { return mf }
+        if let mf = service.settings?.migratedFrom, !mf.isEmpty { return mf }
+        return nil
+    }
+
+    var body: some View {
+        if let migratedFrom = activeMigratedFrom,
+           !isDismissed(for: migratedFrom) {
+            let label = migratedFrom == "awg0" ? L("основной туннель") : L("запасной туннель")
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.blue)
+                    Text(L("Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."))
+                        .font(.callout)
+                    Spacer()
+                }
+                HStack {
+                    Spacer()
+                    Button(L("Понятно")) {
+                        dismissMigration(for: migratedFrom)
+                        service.status?.migratedFrom = nil
+                        service.settings?.migratedFrom = nil
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+            .cardPadding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard()
+        }
     }
 }
 
 extension PathMode {
-    /// Live state of the tunnel this mode pins, if it pins one.
-    func tunnelHint(_ status: RouterStatus?) -> String? {
+    private func pinnedTunnel(_ status: RouterStatus?) -> TunnelStatus? {
         guard let st = status, isTunnel else { return nil }
         let targetID: String = {
             if self == .awg0 { return st.tunnels.first?.id ?? rawValue }
             if self == .awg1 { return st.tunnels.count > 1 ? st.tunnels[1].id : rawValue }
             return rawValue
         }()
-        guard let t = st.tunnels.first(where: { $0.id == targetID }) else { return nil }
-        return t.alive ? "сейчас живой" : "сейчас не отвечает"
+        return st.tunnels.first(where: { $0.id == targetID })
+    }
+
+    func isTunnelHintDead(_ status: RouterStatus?) -> Bool {
+        guard let t = pinnedTunnel(status) else { return false }
+        return !t.alive
+    }
+
+    /// Live state of the tunnel this mode pins, if it pins one.
+    func tunnelHint(_ status: RouterStatus?) -> String? {
+        guard let t = pinnedTunnel(status) else { return nil }
+        return t.alive ? L("сейчас живой") : L("сейчас не отвечает")
     }
 
     /// What the confirmation before switching to this mode warns about.
     func switchWarning(_ status: RouterStatus?) -> String {
-        let dead = tunnelHint(status)?.contains("не отвечает") == true
+        let dead = isTunnelHintDead(status)
         switch self {
         case .wan:
-            return "Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму."
+            return L("Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму.")
         case .direct:
-            return "Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим."
+            return L("Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим.")
         case .full:
-            return "Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Напрямую» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути. (Сторож — отдельная программа: если включён, может сменить живой туннель.)"
+            return L("Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути.")
         default:
             if isTunnel {
-                let tunnelName = (self == .awg0 ? "Основной туннель" : "Туннель \(rawValue)")
+                let tunnelName = (self == .awg0 ? L("Основной туннель") : L("Туннель \(rawValue)"))
                 if dead {
-                    return "\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим."
+                    return L("\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим.")
                 }
-                return "Путь будет закреплён вручную на туннель \(rawValue). Это не выключение сторожа: программа может остаться включённой, но путь не переключит. Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь."
+                return L("Путь будет закреплён вручную на туннель \(rawValue). Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь.")
             }
             return ""
-        }
-    }
-}
-
-/// Interval and thresholds of the custom watchdog (failover.sh), not PathMode.
-private struct WatchdogTuningCard: View {
-    @Environment(RouterService.self) private var service
-    let settings: RouterSettings
-    @State private var interval = 20
-    @State private var fails = 3
-    @State private var oks = 3
-
-    var body: some View {
-        Card(title: "Чувствительность сторожа") {
-            Text("Пороги программы-сторожа. Это не режим «Авто»: split / full / ручной пин здесь не меняются.")
-                .font(.caption).foregroundStyle(.secondary)
-
-            appliedBlock
-
-            Stepper(value: $interval, in: 10...60, step: 5) {
-                stepRow("Интервал проверки", "раз в \(interval) с",
-                        hint: "Как часто сторож пингует туннели. Меньше — быстрее реакция и больше ложных срабатываний.")
-            }
-            Stepper(value: $fails, in: 2...6) {
-                stepRow("Промахов до смены", "\(fails)",
-                        hint: "Сколько подряд неудачных проверок нужно сторожу, чтобы уйти на запасной путь.")
-            }
-            Stepper(value: $oks, in: 2...6) {
-                stepRow("Удач до возврата", "\(oks)",
-                        hint: "Сколько подряд удачных проверок основного, чтобы сторож вернул основной туннель.")
-            }
-            Text("Упавший туннель сторож заменит примерно через \(interval * fails) с, ожившим основной станет через \(interval * oks) с.")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("По умолчанию") { interval = 20; fails = 3; oks = 3 }
-                    .disabled(interval == 20 && fails == 3 && oks == 3)
-                Spacer()
-                Button("Применить") {
-                    Task { await service.setWatchdogParams(interval: interval, fails: fails, oks: oks) }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!dirty || service.isBusy)
-            }
-        }
-        .onAppear(perform: seed)
-        .onChange(of: settings.watchdogInterval) { _, _ in seed() }
-        .onChange(of: settings.watchdogFails) { _, _ in seed() }
-        .onChange(of: settings.watchdogOKs) { _, _ in seed() }
-    }
-
-    private var appliedBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Сейчас на роутере")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text("интервал \(settings.watchdogInterval) с · промахов \(settings.watchdogFails) · удач \(settings.watchdogOKs)")
-                .font(.callout.monospacedDigit())
-            Text(settings.watchdogEnabled
-                 ? (settings.watchdogRunning ? "Программа-сторож включена и работает." : "Программа-сторож включена, но сейчас не запущена.")
-                 : "Программа-сторож выключена — пороги не применяются, пока её не включат.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityIdentifier("mode.watchdog.applied")
-    }
-
-    private var dirty: Bool {
-        interval != settings.watchdogInterval || fails != settings.watchdogFails || oks != settings.watchdogOKs
-    }
-
-    private func seed() {
-        interval = settings.watchdogInterval
-        fails = settings.watchdogFails
-        oks = settings.watchdogOKs
-    }
-
-    private func stepRow(_ k: String, _ v: String, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    Text(k)
-                    Spacer()
-                    Text(v).foregroundStyle(.secondary).monospacedDigit()
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(k)
-                    Text(v).foregroundStyle(.secondary).monospacedDigit()
-                }
-            }
-            .font(.callout)
-            Text(hint).font(.caption2).foregroundStyle(.tertiary)
         }
     }
 }

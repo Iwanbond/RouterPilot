@@ -14,9 +14,14 @@ struct DNSView: View {
             }
             .padding(compact ? 16 : 20)
         }
-        .loadWhenConnected {
-            await service.loadDNS()
-            await service.loadAdblock()
+        .screenRefreshable()
+        .task(id: service.connection) {
+            // Reload on every visit. A once-only load kept a list from earlier
+            // in the same session and hid a server that was already on the router.
+            guard service.connection == .connected else { return }
+            async let d: Void = service.loadDNS()
+            async let a: Void = service.loadAdblock()
+            _ = await (d, a)
         }
     }
 }
@@ -30,48 +35,124 @@ private struct DNSCard: View {
     @State private var global: [String] = []
     @State private var newRU = ""
     @State private var newGlobal = ""
-    @State private var seeded = false
+    @State private var redirect53 = false
+    @State private var localError: String? = nil
+    /// Last lists taken from the router. Edits are unsaved only when the fields differ from this.
+    @State private var adoptedRU: [String] = []
+    @State private var adoptedGlobal: [String] = []
+    @State private var adoptedRedirect = false
+    @State private var hasAdopted = false
 
     var body: some View {
-        Card(title: "DNS-серверы", trailing: service.dns.map { $0.mode == "direct" ? "сейчас: всё через провайдера" : "сейчас: раздельно" }) {
+        Card(title: L("DNS-серверы"), trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
             if service.dns == nil {
-                HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
+                HStack { ProgressView().controlSize(.small); Text(L("Загружаю…")).foregroundStyle(.secondary) }
             } else {
                 AdaptiveStack(spacing: compact ? 16 : 24) {
-                    list(title: "Прямые зоны (.ru, .su, .рф) — напрямую через провайдера",
+                    list(title: L("Провайдерские / Локальные DNS"),
+                         subtitle: L("Местные доменные зоны — прямые резолверы"),
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
-                    list(title: "Остальные имена — через туннель, параллельно несколько служб",
+                    list(title: L("Резолверы через туннель"),
+                         subtitle: L("Глобальные резолверы"),
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
-                Text("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера.")
+                Text(L("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера."))
                     .font(.caption).foregroundStyle(.secondary)
-                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
-                    Button("Отменить") { seed() }.disabled(!dirty)
-                    Button("Применить") {
-                        Task { await service.saveDNS(ru: ru, global: global) }
+
+                Divider().padding(.vertical, 4)
+
+                Toggle(isOn: $redirect53) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Перехват DNS-запросов (Port 53 redirect)"))
+                        Text(L("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер Wi‑Fi роутера, исключая утечки DNS мимо настроенных серверов."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!dirty || ru.isEmpty || global.isEmpty || service.isBusy)
+                }
+                .toggleStyle(.switch)
+
+                ApplyBar(note: applyNote) {
+                    Button(L("Отменить")) { seed() }
+                        .cancelActionButtonStyle()
+                        .disabled(!dirty)
+                    Button(L("Применить")) {
+                        let provider = ru
+                        let tunnel = global
+                        let redirect = redirect53
+                        Task {
+                            guard await service.askToApply(description: L("Wi‑Fi Роутер применит новые DNS-серверы и перезапустит dnsmasq.")) else { return }
+                            await service.saveDNS(ru: provider, global: tunnel, redirect53: redirect)
+                            if service.lastError == nil {
+                                adopt(service.dns)
+                            }
+                        }
+                    }
+                    .primaryActionButtonStyle()
+                    .disabled(!dirty || listsIncomplete || service.isBusy)
                 }
             }
         }
-        .onAppear { if !seeded { seed() } }
-        .onChange(of: service.dns?.ru) { _, _ in seed() }
-        .onChange(of: service.dns?.global) { _, _ in seed() }
+        .onAppear { if !dirty { adopt(service.dns) } }
+        .onChange(of: routerDNSToken) { _, _ in
+            if !dirty { adopt(service.dns) }
+        }
     }
 
-    private var dirty: Bool { ru != service.dns?.ru ?? [] || global != service.dns?.global ?? [] }
+    private var routerDNSToken: String {
+        guard let d = service.dns else { return "" }
+        return d.ru.joined(separator: " ") + "\n" + d.global.joined(separator: " ") + "\n" + (d.redirect53 ? "1" : "0") + "\n" + d.mode
+    }
+
+    /// Nil until a fresh status says whether a tunnel is up. A cached status is not that.
+    private var tunnelUp: Bool? {
+        guard let status = service.status, !service.statusFromCache else { return nil }
+        return status.confirmedTunnelUp
+    }
+
+    private var listsIncomplete: Bool {
+        DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) != nil
+    }
+
+    private var applyNote: String? {
+        if let reason = DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) {
+            return reason
+        }
+        return dirty ? L("Есть несохранённые изменения") : nil
+    }
+
+    private var dirty: Bool {
+        guard hasAdopted else { return false }
+        return !DNSSettings.shouldReplaceEditor(
+            localProvider: ru,
+            localTunnel: global,
+            localRedirect: redirect53,
+            adoptedProvider: adoptedRU,
+            adoptedTunnel: adoptedGlobal,
+            adoptedRedirect: adoptedRedirect,
+            hasAdopted: hasAdopted
+        )
+    }
 
     private func seed() {
-        guard let d = service.dns else { return }
-        ru = d.ru
-        global = d.global
-        seeded = true
+        adopt(service.dns)
     }
 
-    private func list(title: String, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {
+    private func adopt(_ settings: DNSSettings?) {
+        guard let settings else { return }
+        ru = settings.ru
+        global = settings.global
+        redirect53 = settings.redirect53
+        adoptedRU = settings.ru
+        adoptedGlobal = settings.global
+        adoptedRedirect = settings.redirect53
+        hasAdopted = true
+    }
+
+    private func list(title: String, subtitle: String? = nil, items: Binding<[String]>, field: Binding<String>, presets: [DNSSettings.Preset]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.callout).fontWeight(.medium)
+            if let subtitle {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
             FlowRow(spacing: 6) {
                 ForEach(items.wrappedValue, id: \.self) { ip in
                     HStack(spacing: 4) {
@@ -94,12 +175,20 @@ private struct DNSCard: View {
                         addButton(field, items)
                     }
                     presetsMenu(items, presets)
+                    if let localError, !field.wrappedValue.isEmpty {
+                        Text(localError).font(.caption).foregroundStyle(.red)
+                    }
                 }
             } else {
-                HStack {
-                    addressField(field, items).frame(maxWidth: 180)
-                    addButton(field, items)
-                    presetsMenu(items, presets).frame(maxWidth: 110)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        addressField(field, items).frame(maxWidth: 180)
+                        addButton(field, items)
+                        presetsMenu(items, presets).frame(maxWidth: 110)
+                    }
+                    if let localError, !field.wrappedValue.isEmpty {
+                        Text(localError).font(.caption).foregroundStyle(.red)
+                    }
                 }
             }
         }
@@ -107,18 +196,18 @@ private struct DNSCard: View {
     }
 
     private func addressField(_ field: Binding<String>, _ items: Binding<[String]>) -> some View {
-        TextField("адрес, например 1.1.1.1", text: field)
+        TextField(L("адрес, например 1.1.1.1"), text: field)
             .inputField(.address)
             .onSubmit { add(field, items) }
     }
 
     private func addButton(_ field: Binding<String>, _ items: Binding<[String]>) -> some View {
-        Button("Добавить") { add(field, items) }
+        Button(L("Добавить")) { add(field, items) }
             .disabled(field.wrappedValue.isEmpty)
     }
 
     private func presetsMenu(_ items: Binding<[String]>, _ presets: [DNSSettings.Preset]) -> some View {
-        Menu("Готовые") {
+        Menu(L("Готовые")) {
             ForEach(presets) { p in
                 Button("\(p.name) — \(p.servers.joined(separator: ", "))") {
                     for s in p.servers where !items.wrappedValue.contains(s) { items.wrappedValue.append(s) }
@@ -131,9 +220,10 @@ private struct DNSCard: View {
         let v = field.wrappedValue.trimmingCharacters(in: .whitespaces)
         let parts = v.split(separator: ".")
         guard parts.count == 4, parts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) else {
-            service.lastError = "Нужен IPv4-адрес вида 1.1.1.1."
+            localError = L("Нужен IPv4-адрес вида 1.1.1.1.")
             return
         }
+        localError = nil
         if !items.wrappedValue.contains(v) { items.wrappedValue.append(v) }
         field.wrappedValue = ""
     }
@@ -147,23 +237,23 @@ private struct AdblockCard: View {
     @State private var picked: Set<Int> = []
 
     var body: some View {
-        Card(title: "Блокировка рекламы", trailing: trailing) {
+        Card(title: L("Блокировка рекламы"), trailing: trailing) {
             if let a = service.adblock {
                 if !a.installed {
-                    Text("На роутере не установлен adblock-fast.").foregroundStyle(.secondary)
+                    Text(L("На Wi‑Fi роутере не установлен adblock-fast.")).foregroundStyle(.secondary)
                 } else {
                     Toggle(isOn: $enabled) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Блокировать рекламу и трекеры для всей сети")
-                            Text("Роутер не отвечает на запросы к рекламным доменам, поэтому реклама пропадает на всех устройствах сразу, без программ на них. Ролики внутри YouTube так не убрать: они идут с тех же адресов, что и видео.")
+                            Text(L("Блокировать рекламу и трекеры для всей сети"))
+                            Text(L("Wi‑Fi Роутер не отвечает на запросы к рекламным доменам, поэтому реклама пропадает на всех устройствах сразу, без программ на них. Ролики внутри YouTube так не убрать: они идут с тех же адресов, что и видео."))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .toggleStyle(.switch)
 
                     if enabled {
-                        Text("Списки блокировки").font(.callout.weight(.medium)).padding(.top, 4)
-                        Text("Чем больше списков, тем больше блокируется, но тем выше шанс, что сломается нужный сайт. Для начала хватит одного‑двух.")
+                        Text(L("Списки блокировки")).font(.callout.weight(.medium)).padding(.top, 4)
+                        Text(L("Чем больше списков, тем больше блокируется, но тем выше шанс, что сломается нужный сайт. Для начала хватит одного‑двух."))
                             .font(.caption).foregroundStyle(.secondary)
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: compact ? 1 : 2), spacing: compact ? 10 : 6) {
                             ForEach(a.lists) { l in
@@ -176,33 +266,37 @@ private struct AdblockCard: View {
                             }
                         }
                     }
-                    ApplyBar(note: enabled && picked.isEmpty ? "Выберите хотя бы один список." : nil) {
-                        Button("Отменить") { seed() }.disabled(!dirty)
-                        Button("Применить") {
+                    ApplyBar(note: enabled && picked.isEmpty ? L("Выберите хотя бы один список.") : nil) {
+                        Button(L("Отменить")) { seed() }
+                            .cancelActionButtonStyle()
+                            .disabled(!dirty)
+                        Button(L("Применить")) {
                             let e = enabled, p = picked
-                            Task { await service.saveAdblock(enabled: e, lists: p) }
+                            service.requestApply(description: e ? L("Wi‑Fi Роутер скачает списки и перезапустит DNS.") : L("Блокировка рекламы будет выключена.")) {
+                                await service.saveAdblock(enabled: e, lists: p)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .primaryActionButtonStyle()
                         .disabled(!dirty || (enabled && picked.isEmpty) || service.isBusy)
                     }
                     if dirty, enabled {
-                        Text("Роутер скачает списки заново и перезапустит DNS: на несколько секунд сайты могут не открываться.")
+                        Text(L("Wi‑Fi Роутер скачает списки заново и перезапустит DNS: на несколько секунд сайты могут не открываться."))
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
             } else {
-                HStack { ProgressView().controlSize(.small); Text("Загружаю…").foregroundStyle(.secondary) }
+                HStack { ProgressView().controlSize(.small); Text(L("Загружаю…")).foregroundStyle(.secondary) }
             }
         }
         .onAppear(perform: seed)
-        .onChange(of: service.adblock?.enabled) { _, _ in seed() }
-        .onChange(of: service.adblock?.lists) { _, _ in seed() }
+        .onChange(of: service.adblock?.enabled) { _, _ in if !dirty { seed() } }
+        .onChange(of: service.adblock?.lists) { _, _ in if !dirty { seed() } }
     }
 
     private var trailing: String? {
         guard let a = service.adblock, a.installed else { return nil }
-        if !a.enabled { return "выключена" }
-        return a.entries.map { "блокируется доменов: \($0.formatted())" } ?? "включена"
+        if !a.enabled { return L("выключена") }
+        return a.entries.map { L("блокируется доменов: \($0.formatted())") } ?? L("включена")
     }
 
     private var dirty: Bool {

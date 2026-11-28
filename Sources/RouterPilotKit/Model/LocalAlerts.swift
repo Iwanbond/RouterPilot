@@ -23,6 +23,9 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
         defaults.removeObject(forKey: "localAlertKind")
         defaults.removeObject(forKey: "localAlertTroubleAt")
         defaults.removeObject(forKey: "localAlertsAsked")
+        defaults.removeObject(forKey: shared.devicePresenceKey)
+        defaults.removeObject(forKey: shared.mutedMACsKey)
+        shared.presenceTracker.reset()
         for key in defaults.dictionaryRepresentation().keys
         where key.hasPrefix("localAlertKind.") || key.hasPrefix("localAlertTroubleAt.") {
             defaults.removeObject(forKey: key)
@@ -64,6 +67,9 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     private let legacyKindKey = "localAlertKind"
     private let legacyTroubleKey = "localAlertTroubleAt"
     private let askedKey = "localAlertsAsked"
+    private let devicePresenceKey = "localAlertsDevicePresence"
+    private let mutedMACsKey = "localAlertsMutedMACs"
+    private let presenceTracker = DevicePresenceTracker()
 
     private func kindKey(for scope: String) -> String {
         "localAlertKind.\(scope)"
@@ -112,6 +118,47 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
     var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "localAlerts") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "localAlerts") }
+    }
+
+    public var devicePresenceEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: devicePresenceKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: devicePresenceKey)
+            if !newValue {
+                presenceTracker.reset()
+            }
+        }
+    }
+
+    public var mutedDeviceMACs: Set<String> {
+        get {
+            let stored = UserDefaults.standard.stringArray(forKey: mutedMACsKey) ?? []
+            return Set(stored.compactMap(DevicePresenceTracker.normalizeMAC))
+        }
+        set {
+            let normalized = Array(Set(newValue.compactMap(DevicePresenceTracker.normalizeMAC))).sorted()
+            UserDefaults.standard.set(normalized, forKey: mutedMACsKey)
+        }
+    }
+
+    public func isDeviceMuted(_ mac: String) -> Bool {
+        guard let normalized = DevicePresenceTracker.normalizeMAC(mac) else { return false }
+        return mutedDeviceMACs.contains(normalized)
+    }
+
+    public func setDeviceMuted(_ mac: String, muted: Bool) {
+        guard let normalized = DevicePresenceTracker.normalizeMAC(mac) else { return }
+        var updated = mutedDeviceMACs
+        if muted {
+            updated.insert(normalized)
+        } else {
+            updated.remove(normalized)
+        }
+        mutedDeviceMACs = updated
+    }
+
+    public func clearMutedDevices() {
+        mutedDeviceMACs = []
     }
 
     func requestOnce() {
@@ -171,20 +218,50 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
         UserDefaults.standard.set(next.rawValue, forKey: scopedKindKey)
     }
 
+    func considerDevices(
+        host: String = "",
+        hostKey: String? = nil,
+        devices: [LANDevice],
+        fromCache: Bool,
+        confirmed: Bool
+    ) {
+        guard devicePresenceEnabled, confirmed, !fromCache else { return }
+        let scope = Self.scopeKey(for: host, hostKey: hostKey)
+        let events = presenceTracker.process(scope: scope, devices: devices, mutedMACs: mutedDeviceMACs)
+        for event in events {
+            postDeviceEvent(event)
+        }
+    }
+
+    public func postDeviceEvent(_ event: DevicePresenceEvent) {
+        let body: String
+        switch event {
+        case .joined(_, let name, let ip):
+            body = ip.isEmpty
+                ? L("Подключилось устройство: \(name)")
+                : L("Подключилось устройство: \(name) (\(ip))")
+        case .left(_, let name, let ip):
+            body = ip.isEmpty
+                ? L("Отключилось устройство: \(name)")
+                : L("Отключилось устройство: \(name) (\(ip))")
+        }
+        post(body)
+    }
+
     private func recovery(from previous: Kind) -> String {
         switch previous {
-        case .internet: return "Интернет роутера снова есть"
-        case .vpn: return "Туннель снова отвечает"
-        case .unreachable: return "Связь с роутером есть"
-        case .ok: return "Связь с роутером есть"
+        case .internet: return L("Интернет Wi‑Fi роутера снова есть")
+        case .vpn: return L("Туннель снова отвечает")
+        case .unreachable: return L("Связь с Wi‑Fi роутером есть")
+        case .ok: return L("Связь с Wi‑Fi роутером есть")
         }
     }
 
     private func text(for kind: Kind, previous: Kind) -> String {
         switch kind {
-        case .internet: return "У роутера нет интернета"
-        case .vpn: return "Туннель не отвечает"
-        case .unreachable: return "Мак не видит роутер"
+        case .internet: return L("У Wi‑Fi роутера нет интернета")
+        case .vpn: return L("Туннель не отвечает")
+        case .unreachable: return L("Мак не видит Wi‑Fi роутер")
         case .ok: return recovery(from: previous)
         }
     }

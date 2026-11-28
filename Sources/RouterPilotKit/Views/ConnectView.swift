@@ -50,7 +50,7 @@ public struct ConnectView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 11, weight: .semibold))
-                        Text("Роутеры")
+                        Text(L("Wi‑Fi Роутеры"))
                             .font(.subheadline)
                     }
                     .foregroundStyle(.secondary)
@@ -62,10 +62,10 @@ public struct ConnectView: View {
 
                 HostKeyVerificationCard(service: service, host: currentHost, status: hostStatus, passwordField: $passwordField)
 
-                Card(title: "Вход на роутер") {
+                Card(title: L("Вход на Wi‑Fi роутер")) {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                         GridRow {
-                            Text("Адрес").foregroundStyle(.secondary)
+                            Text(L("Адрес")).foregroundStyle(.secondary)
                             TextField("192.168.1.1", text: $hostField)
                                 .inputField(.address)
                                 #if os(iOS)
@@ -76,8 +76,8 @@ public struct ConnectView: View {
                                 .accessibilityIdentifier("connect.host")
                         }
                         GridRow {
-                            Text("Пароль").foregroundStyle(.secondary)
-                            SecretField(prompt: "пароль администратора", text: $passwordField, revealed: $showPassword, id: "connect.password")
+                            Text(L("Пароль")).foregroundStyle(.secondary)
+                            SecretField(prompt: L("пароль администратора"), text: $passwordField, revealed: $showPassword, id: "connect.password")
                                 .frame(maxWidth: fieldWidth)
                                 .disabled(hostStatus != .verified)
                                 .onSubmit { connect() }
@@ -85,29 +85,29 @@ public struct ConnectView: View {
                     }
 
                     #if os(iOS)
-                    Toggle("Запомнить пароль", isOn: $service.rememberPassword)
-                    Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
+                    Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
+                    Button(service.needsPassword ? L("Войти") : L("Подключиться")) { connect() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canConnect)
                     #else
                     HStack(spacing: 12) {
-                        Button(service.needsPassword ? "Войти" : "Подключиться") { connect() }
+                        Button(service.needsPassword ? L("Войти") : L("Подключиться")) { connect() }
                             .buttonStyle(.borderedProminent)
                             .disabled(!canConnect)
-                        Toggle("Запомнить пароль", isOn: $service.rememberPassword)
+                        Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
                             .toggleStyle(.checkbox)
                         Spacer()
                     }
                     #endif
 
                     if hostStatus != .verified {
-                        Label("Подтвердите ключ безопасности выше для продолжения.", systemImage: "info.circle")
+                        Label(L("Подтвердите ключ безопасности выше для продолжения."), systemImage: "info.circle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     } else if service.connection == .connecting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("Подключение к роутеру…")
+                            Text(L("Подключение к Wi‑Fi роутеру…"))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
@@ -115,7 +115,7 @@ public struct ConnectView: View {
                         Label(why, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange).font(.callout)
                     } else {
-                        Text("Введите пароль root (тот же, что для веб‑интерфейса роутера).")
+                        Text(L("Введите пароль root (тот же, что для веб‑интерфейса Wi‑Fi роутера)."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -129,9 +129,9 @@ public struct ConnectView: View {
         }
         .scrollContentBackground(.hidden)
         .pageBackground()
-        .navigationTitle(currentHost.isEmpty ? "Подключение" : currentHost)
+        .navigationTitle(currentHost.isEmpty ? L("Подключение") : currentHost)
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(.inline)
         #endif
         .onAppear {
             if !initialHost.isEmpty {
@@ -146,13 +146,23 @@ public struct ConnectView: View {
                 passwordField = ""
             }
             probeTask?.cancel()
-            probeTask = Task {
-                await service.probeHostKey(for: currentHost, force: true)
+            if service.connection != .connected || service.host != currentHost {
+                probeTask = Task {
+                    await service.probeHostKey(for: currentHost, force: true)
+                }
             }
         }
         .onDisappear {
             probeTask?.cancel()
             probeTask = nil
+            // Do not drop active pooled sessions when ConnectView disappears
+            // right after a successful connect() transition.
+            if service.connection != .connected || service.host != currentHost {
+                service.cancelHostKeyProbe(for: currentHost)
+                if service.connection != .connected && !service.hasAuthorizedConnection(for: currentHost) {
+                    service.forgetUntrustedHostKey(for: currentHost)
+                }
+            }
         }
         .onChange(of: service.host) { _, newHost in
             let trimmed = newHost.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,6 +183,9 @@ public struct ConnectView: View {
             passwordField = ""
             service.password = nil
             probeTask?.cancel()
+            if !oldTrimmed.isEmpty {
+                service.cancelHostKeyProbe(for: oldTrimmed)
+            }
             let target = currentHost
             guard !target.isEmpty else { return }
             probeTask = Task {
@@ -198,13 +211,13 @@ public struct ConnectView: View {
     }
 
     #if os(iOS)
-    public static let submitTitle = "Готово"
-    public static let scanHint = "Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса роутеров."
-    public static let notFoundHint = "iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot."
+    public static var submitTitle: String { L("Готово") }
+    public static var scanHint: String { L("Проверяются первый адрес текущей Wi‑Fi-сети и обычные адреса Wi‑Fi роутеров.") }
+    public static var notFoundHint: String { L("iPhone должен быть подключён к Wi‑Fi роутера: через мобильный интернет Wi‑Fi роутер недоступен. Если при первом запуске iOS спрашивала про доступ к устройствам в локальной сети, его нужно разрешить: Настройки → Конфиденциальность и безопасность → Локальная сеть → RouterPilot.") }
     #else
-    public static let submitTitle = "Войти"
-    public static let scanHint = "Проверяются шлюз этого Mac и обычные адреса роутеров."
-    public static let notFoundHint = "Mac должен быть в сети роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и той же сети, macOS путает маршруты и роутер пропадает. Оставьте один интерфейс."
+    public static var submitTitle: String { L("Войти") }
+    public static var scanHint: String { L("Проверяются шлюз этого Mac и обычные адреса Wi‑Fi роутеров.") }
+    public static var notFoundHint: String { L("Mac должен быть в сети Wi‑Fi роутера (192.168.1.0/24). Если одновременно подключены кабель и Wi‑Fi к одной и же сети, macOS путает маршруты и Wi‑Fi роутер пропадает. Оставьте один интерфейс.") }
     #endif
 
     private func connect() {
@@ -221,6 +234,8 @@ public enum HostKeyState: Sendable, Equatable {
     case needsApproval
     case differs
     case awaitingResponse
+    /// The check finished without a key. This is not a host-key change.
+    case unavailable(String)
 }
 
 private struct HostKeyVerificationCard: View {
@@ -234,12 +249,10 @@ private struct HostKeyVerificationCard: View {
         service.pinnedHostKeyFingerprint(for: host)
     }
 
-    private var presentedFingerprint: String? {
-        service.presentedHostKeyFingerprint(for: host)
-    }
-
     var body: some View {
-        Card(title: "Безопасность соединения (SSH Host Key)") {
+        let shownKey = service.presentedHostKey(for: host)
+        let presentedFingerprint = shownKey.flatMap { SSHSessionPool.dropbearFingerprint(openSSHPublicKey: $0) }
+        Card(title: L("Безопасность соединения (SSH Host Key)")) {
             VStack(alignment: .leading, spacing: 12) {
                 switch status {
                 case .verified:
@@ -247,7 +260,7 @@ private struct HostKeyVerificationCard: View {
                         Image(systemName: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                             .font(.title3)
-                        Text("Ключи совпадают. Подлинность роутера подтверждена.")
+                        Text(L("Ключи совпадают. Подлинность Wi‑Fi роутера подтверждена."))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.green)
                     }
@@ -260,7 +273,7 @@ private struct HostKeyVerificationCard: View {
                         Image(systemName: "exclamationmark.shield.fill")
                             .foregroundStyle(.orange)
                             .font(.title3)
-                        Text("Новый роутер: подтвердите ключ хоста")
+                        Text(L("Новый Wi‑Fi роутер: подтвердите ключ хоста"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.orange)
                     }
@@ -273,7 +286,7 @@ private struct HostKeyVerificationCard: View {
                         Image(systemName: "exclamationmark.shield.fill")
                             .foregroundStyle(.orange)
                             .font(.title3)
-                        Text("Ключ роутера ожидает подтверждения")
+                        Text(L("Ключ Wi‑Fi роутера ожидает подтверждения"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.orange)
                     }
@@ -286,7 +299,7 @@ private struct HostKeyVerificationCard: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.red)
                             .font(.title3)
-                        Text("Внимание! Ключ хоста отличается от сохранённого.")
+                        Text(L("Внимание! Ключ хоста отличается от сохранённого."))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.red)
                     }
@@ -297,13 +310,33 @@ private struct HostKeyVerificationCard: View {
                 case .awaitingResponse:
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Проверка ключа роутера…")
+                        Text(L("Проверка ключа Wi‑Fi роутера…"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+
+                case .unavailable(let message):
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "wifi.exclamationmark")
+                                .foregroundStyle(.orange)
+                                .font(.title3)
+                            Text(message)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                        }
+                        Button(L("Проверить снова")) {
+                            Task { await service.probeHostKey(for: host, force: true) }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("connect.retryHostKey")
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 GroupBox {
@@ -320,13 +353,13 @@ private struct HostKeyVerificationCard: View {
                                 default:
                                     Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
                                 }
-                                Text(pinnedFingerprint ?? "Не сохранён (новое устройство)")
+                                Text(pinnedFingerprint ?? L("Не сохранён (новое устройство)"))
                                     .font(.system(.subheadline, design: .monospaced))
                                     .foregroundStyle(pinnedFingerprint != nil ? .primary : .secondary)
                                     .textSelection(.enabled)
                             }
                         } label: {
-                            Text("Сохранённый ключ:")
+                            Text(L("Сохранённый ключ:"))
                                 .font(.subheadline.weight(.medium))
                         }
 
@@ -341,17 +374,17 @@ private struct HostKeyVerificationCard: View {
                                     Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
                                 case .needsRegistration, .needsApproval:
                                     Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
-                                case .awaitingResponse:
+                                case .awaitingResponse, .unavailable:
                                     Image(systemName: "clock").foregroundStyle(.secondary)
                                 }
-                                Text(presentedFingerprint ?? (status == .verified ? (pinnedFingerprint ?? "Подтверждён") : "Ожидание ответа…"))
+                                Text(presentedFingerprint ?? (status == .verified ? (pinnedFingerprint ?? L("Подтверждён")) : L("Ожидание ответа…")))
                                     .font(.system(.subheadline, design: .monospaced))
                                     .foregroundStyle(presentedFingerprint != nil || status == .verified ? .primary : .secondary)
                                     .textSelection(.enabled)
                                     .accessibilityIdentifier("connect.hostKeyFingerprint")
                             }
                         } label: {
-                            Text("Ключ роутера:")
+                            Text(L("Ключ Wi‑Fi роутера:"))
                                 .font(.subheadline.weight(.medium))
                         }
                     }
@@ -360,7 +393,7 @@ private struct HostKeyVerificationCard: View {
 
                 if status == .needsRegistration {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("При первом подключении зарегистрируйте ключ хоста роутера. Приложение сохранит его в защищённом хранилище Keychain для защиты от подмены.")
+                        Text(L("При первом подключении зарегистрируйте ключ хоста Wi‑Fi роутера. Приложение сохранит его в защищённом хранилище Keychain для защиты от подмены."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
@@ -368,9 +401,9 @@ private struct HostKeyVerificationCard: View {
 
                         Button {
                             passwordField = ""
-                            service.trustPresentedHostKey(for: host)
+                            service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                         } label: {
-                            Label("Зарегистрировать ключ и доверять", systemImage: "checkmark.shield.fill")
+                            Label(L("Зарегистрировать ключ и доверять"), systemImage: "checkmark.shield.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -378,15 +411,15 @@ private struct HostKeyVerificationCard: View {
                     }
                 } else if status == .needsApproval {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Ключ совпадает с сохранённым. Подтвердите доверие к этому роутеру для безопасного подключения.")
+                        Text(L("Ключ совпадает с сохранённым. Подтвердите доверие к этому Wi‑Fi роутеру для безопасного подключения."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
                         Button {
                             passwordField = ""
-                            service.trustPresentedHostKey(for: host)
+                            service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                         } label: {
-                            Label("Подтвердить ключ роутера", systemImage: "checkmark.shield.fill")
+                            Label(L("Подтвердить ключ Wi‑Fi роутера"), systemImage: "checkmark.shield.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
@@ -394,9 +427,9 @@ private struct HostKeyVerificationCard: View {
                     }
                 } else if status == .differs {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Почему это могло произойти:")
+                        Text(L("Почему это могло произойти:"))
                             .font(.subheadline.weight(.semibold))
-                        Text("• Роутер был перепрошит, обновлён или сброшен до заводских настроек.\n• Роутер был заменён на другое устройство с тем же IP-адресом.\n• Вы подключены к чужой сети (например, в отеле или кафе) — возможна попытка подмены роутера (Man-in-the-Middle).")
+                        Text(L("• Wi‑Fi Роутер был перепрошит, обновлён или сброшен до заводских настроек.\n• Wi‑Fi Роутер был заменён на другое устройство с тем же IP-адресом.\n• Вы подключены к чужой сети (например, в отеле или кафе) — возможна попытка подмены Wi‑Fi роутера (Man-in-the-Middle)."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -408,9 +441,9 @@ private struct HostKeyVerificationCard: View {
 
                     Button {
                         passwordField = ""
-                        service.trustPresentedHostKey(for: host)
+                        service.trustPresentedHostKey(expectedKey: shownKey, for: host)
                     } label: {
-                        Label("Я доверяю новому ключу (обновить ключ)", systemImage: "checkmark.shield.fill")
+                        Label(L("Я доверяю новому ключу (обновить ключ)"), systemImage: "checkmark.shield.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -422,7 +455,7 @@ private struct HostKeyVerificationCard: View {
                     Button(role: .destructive) {
                         confirmForget = true
                     } label: {
-                        Label("Забыть сохранённый ключ", systemImage: "trash")
+                        Label(L("Забыть сохранённый ключ"), systemImage: "trash")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
@@ -432,11 +465,11 @@ private struct HostKeyVerificationCard: View {
             }
         }
         .confirmationDialog(
-            "Забыть сохранённый ключ?",
+            L("Забыть сохранённый ключ?"),
             isPresented: $confirmForget,
             titleVisibility: .visible
         ) {
-            Button("Забыть ключ", role: .destructive) {
+            Button(L("Забыть ключ"), role: .destructive) {
                 service.forgetHostKey(for: host)
                 passwordField = ""
                 service.password = nil
@@ -445,15 +478,15 @@ private struct HostKeyVerificationCard: View {
                     await service.probeHostKey(for: host, force: true)
                 }
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
-            Text("При следующем подключении к \(host) потребуется проверить и зарегистрировать ключ заново.")
+            Text(L("При следующем подключении к \(host) потребуется проверить и зарегистрировать ключ заново."))
         }
     }
 
     private func dropbearCommandBox() -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Команда проверки ключа на роутере (dropbear):")
+            Text(L("Команда проверки ключа на Wi‑Fi роутере (dropbear):"))
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             HStack {
@@ -473,11 +506,11 @@ private struct HostKeyVerificationCard: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Скопировать команду")
+                .help(L("Скопировать команду"))
             }
             .padding(8)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-            Text("Или выполните dropbearkey -y для просмотра отпечатка активного ключа.")
+            Text(L("Или выполните dropbearkey -y для просмотра отпечатка активного ключа."))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

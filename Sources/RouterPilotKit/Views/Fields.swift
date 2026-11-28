@@ -35,17 +35,12 @@ extension View {
 
 private struct InputField: ViewModifier {
     let kind: FieldKind
-    #if os(iOS)
-    @FocusState private var focused: Bool
-    #endif
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
-            .focused($focused)
             .inputTraits(kind)
             .fieldChrome()
-            .onTapGesture { focused = true }
         #else
         content.textFieldStyle(.roundedBorder)
         #endif
@@ -55,14 +50,19 @@ private struct InputField: ViewModifier {
 private struct InputTraits: ViewModifier {
     let kind: FieldKind
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         #if os(iOS)
-        content
+        let base = content
             .keyboardType(keyboard)
             .textInputAutocapitalization(kind == .name ? .sentences : .never)
             .autocorrectionDisabled()
-            .textContentType(contentType)
             .submitLabel(.done)
+        if let contentType {
+            base.textContentType(contentType)
+        } else {
+            base
+        }
         #else
         content
         #endif
@@ -114,22 +114,35 @@ struct SecretField: View {
     /// Shared between fields of one form, so the repeat field follows.
     @Binding var revealed: Bool
     var showsToggle = true
+    var submitLabel: SubmitLabel = .done
     /// Accessibility identifier of the field; the eye gets `<id>.reveal`.
     var id: String?
-    #if os(iOS)
-    @FocusState private var focused: Bool
-    #endif
 
     var body: some View {
         #if os(iOS)
-        HStack(spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        HStack(spacing: 4) {
             field
-                .focused($focused)
+                .textFieldStyle(.plain)
+                .foregroundStyle(.primary)
+                .padding(.leading, 14)
+                .padding(.vertical, 11)
+                .padding(.trailing, showsToggle ? 4 : 14)
                 .inputTraits(kind)
-            if showsToggle { eye.foregroundStyle(.secondary) }
+                .submitLabel(submitLabel)
+            if showsToggle {
+                eye
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .padding(.trailing, 4)
+            }
         }
-        .fieldChrome()
-        .onTapGesture { focused = true }
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .background(Color(uiColor: .tertiarySystemFill), in: shape)
+        .overlay(shape.strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5))
+        .clipShape(shape)
+        .contentShape(shape)
         #else
         HStack {
             field.textFieldStyle(.roundedBorder)
@@ -157,7 +170,7 @@ struct SecretField: View {
             Image(systemName: revealed ? "eye.slash" : "eye")
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(revealed ? "Скрыть пароль" : "Показать пароль")
+        .accessibilityLabel(revealed ? L("Скрыть пароль") : L("Показать пароль"))
         .accessibilityIdentifier(id.map { $0 + ".reveal" } ?? "")
     }
 }

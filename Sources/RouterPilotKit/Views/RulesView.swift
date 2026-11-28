@@ -18,6 +18,10 @@ struct RulesView: View {
     @State private var vpnDraft: [String] = []
     @State private var newDirect = ""
     @State private var newVPN = ""
+    @State private var domainError: String? = nil
+    @State private var showLists = false
+    @State private var showImport = false
+    @State private var importTarget: TargetList = .direct
 
     var body: some View {
         domains
@@ -27,6 +31,31 @@ struct RulesView: View {
                     directDraft = service.domains
                     vpnDraft = service.vpnDomains
                 }
+            }
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showImport = true
+                    } label: {
+                        Label(L("Импорт правил…"), systemImage: "arrow.down.doc")
+                    }
+                }
+            }
+            .sheet(isPresented: $showImport) {
+                RulesImportSheet(
+                    directCurrent: directDraft,
+                    vpnCurrent: vpnDraft,
+                    initialTarget: importTarget,
+                    onApply: { updatedList, target in
+                        showLists = true
+                        switch target {
+                        case .direct:
+                            directDraft = updatedList
+                        case .vpn:
+                            vpnDraft = updatedList
+                        }
+                    }
+                )
             }
     }
 
@@ -40,75 +69,140 @@ struct RulesView: View {
 
     private var dirty: Bool { directDraft != service.domains || vpnDraft != service.vpnDomains }
 
+    private var isRulesEmpty: Bool {
+        directDraft.isEmpty && vpnDraft.isEmpty && service.domains.isEmpty && service.vpnDomains.isEmpty
+    }
+
     private var domains: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д. Проверить, как сейчас открывается сайт, можно в разделе «\(diagnosticsPlace)».")
+                Text(L("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д. Проверить, как сейчас открывается сайт, можно в разделе «\(diagnosticsPlace)»."))
                     .font(.callout).foregroundStyle(.secondary)
                     .padding(.trailing, compact ? 0 : 30)
-                AdaptiveStack {
-                    domainList(
-                        title: "Напрямую, мимо туннеля",
-                        icon: "arrow.up.right", tint: .orange,
-                        hint: service.settings?.mode == .full
-                            ? "Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком."
-                            : "Для сервисов, которые не любят адрес туннеля: банки, госуслуги, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля.",
-                        draft: $directDraft, field: $newDirect
-                    )
-                    domainList(
-                        title: "Через туннель принудительно",
-                        icon: "lock.shield", tint: .green,
-                        hint: "Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером).",
-                        draft: $vpnDraft, field: $newVPN
-                    )
-                }
-                ApplyBar(note: dirty ? "Есть несохранённые изменения" : nil) {
-                    Button("Отменить") { directDraft = service.domains; vpnDraft = service.vpnDomains }
-                        .disabled(!dirty)
-                    Button("Сохранить на роутер") {
-                        Task { await service.saveDomainLists(direct: directDraft, vpn: vpnDraft) }
+                if isRulesEmpty && !showLists {
+                    emptyStateCard
+                } else {
+                    HStack {
+                        Spacer()
+                        Button {
+                            showImport = true
+                        } label: {
+                            Label(L("Импорт правил…"), systemImage: "arrow.down.doc")
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!dirty || service.isBusy)
+                    AdaptiveStack {
+                        domainList(
+                            title: L("Список: Через провайдера"),
+                            icon: "arrow.up.right", tint: .orange,
+                            hint: service.settings?.mode == .full
+                                ? L("Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком.")
+                                : L("Для сервисов, которые не любят адрес туннеля: банки, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля."),
+                            draft: $directDraft, field: $newDirect
+                        )
+                        domainList(
+                            title: L("Список: Через туннель"),
+                            icon: "lock.shield", tint: .green,
+                            hint: L("Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером)."),
+                            draft: $vpnDraft, field: $newVPN
+                        )
+                    }
+                    ApplyBar(note: dirty ? L("Есть несохранённые изменения") : nil) {
+                        Button(L("Отменить")) { directDraft = service.domains; vpnDraft = service.vpnDomains }
+                            .cancelActionButtonStyle()
+                            .disabled(!dirty)
+                        Button(L("Сохранить")) {
+                            let d = directDraft, v = vpnDraft
+                            service.requestApply(description: L("Wi‑Fi Роутер сохранит списки доменов: напрямую \(d.count), через туннель \(v.count).")) {
+                                await service.saveDomainLists(direct: d, vpn: v)
+                            }
+                        }
+                        .primaryActionButtonStyle()
+                        .disabled(!dirty || service.isBusy)
+                    }
+                    if isRulesEmpty {
+                        Button(L("Свернуть списки")) {
+                            showLists = false
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 if !service.builtinDomains.isEmpty {
-                    Card(title: "Встроенные правила", trailing: "менять из приложения нельзя") {
+                    Card(title: L("Встроенные правила"), trailing: L("менять из приложения нельзя")) {
                         Text(service.settings?.mode == .full
-                             ? "Список на роутере остаётся (PlayStation Network). В режиме «Всё через туннель» эти имена тоже идут через туннель и снова работают напрямую в «Автоматически»."
-                             : "Эти имена идут напрямую в раздельном туннелировании — они прописаны в роутере отдельно (PlayStation Network, чтобы загрузки игр не упирались в туннель). В режиме «Всё через туннель» они тоже идут через туннель.")
+                             ? L("Список на Wi‑Fi роутере остаётся (PlayStation Network). В режиме «Всё через туннель» эти имена тоже идут через туннель и снова работают напрямую в «Автоматически».")
+                             : L("Эти имена идут напрямую в раздельном туннелировании — они прописаны в Wi‑Fi роутере отдельно (PlayStation Network, чтобы загрузки игр не упирались в туннель). В режиме «Всё через туннель» они тоже идут через туннель."))
                             .font(.callout).foregroundStyle(.secondary)
                         Text(service.builtinDomains.joined(separator: "  ·  "))
                             .font(.callout.monospaced()).textSelection(.enabled)
                     }
                 }
                 AdaptiveStack {
-                    Card(title: "Что идёт напрямую само") {
-                        Bullet("Сети прямого доступа — список адресов обновляется каждую ночь. В режиме «Всё через туннель» они идут через туннель.")
-                        Bullet("Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — туннель эти порты не пропускает.")
-                        Bullet("Устройства с переключателем «Напрямую» \(devicesPlace).")
+                    Card(title: L("Что идёт напрямую само")) {
+                        Bullet(L("Сети прямого доступа — список адресов обновляется каждую ночь. В режиме «Всё через туннель» они идут через туннель."))
+                        Bullet(L("Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — туннель эти порты не пропускает."))
+                        Bullet(L("Устройства с переключателем «Напрямую» \(devicesPlace)."))
                         Bullet(service.settings?.mode == .full
-                               ? "Список «Напрямую» и встроенные правила сохранены, но в режиме «Всё через туннель» не действуют."
-                               : "Сайты из списка «Напрямую» выше и встроенные правила — пока включено раздельное туннелирование.")
-                        Bullet("Всё остальное идёт в активный туннель AmneziaWG.")
+                               ? L("Список «Через провайдера» и встроенные правила сохранены, но в режиме «Всё через туннель» не действуют.")
+                               : L("Сайты из списка «Через провайдера» выше и встроенные правила — пока включено раздельное туннелирование."))
+                        Bullet(L("Всё остальное идёт в активный туннель."))
                     }
-                    Card(title: "Как работает DNS") {
-                        Bullet("Зоны .ru, .su, .рф резолвятся через серверы провайдера напрямую.")
-                        Bullet("Остальные имена — через туннель сразу у нескольких служб; один мёртвый резолвер ничего не ломает.")
-                        Bullet("Если туннели упали, все имена временно идут через серверы провайдера.")
-                        Bullet("Серверы меняются в разделе «DNS и реклама».")
+                    Card(title: L("Как работает DNS")) {
+                        Bullet(L("Местные доменные зоны резолвятся через серверы провайдера напрямую."))
+                        Bullet(L("Остальные имена — через туннель сразу у нескольких служб; один мёртвый резолвер ничего не ломает."))
+                        Bullet(L("Если туннели упали, все имена временно идут через серверы провайдера."))
+                        Bullet(L("Серверы меняются в разделе «DNS и реклама»."))
                     }
                 }
             }
             .padding(compact ? 16 : 20)
         }
+        .screenRefreshable()
+    }
+
+    private var emptyStateCard: some View {
+        Card(title: L("Правила маршрутизации")) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(L("Пользовательские правила для отдельных сайтов пока не добавлены"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("Импорт правил…")) {
+                        showImport = true
+                    }
+                    .buttonStyle(.bordered)
+                    Button(L("Добавить правило")) {
+                        showLists = true
+                    }
+                    .buttonStyle(.bordered)
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(L("Пользовательские правила для отдельных сайтов пока не добавлены"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Button(L("Импорт правил…")) {
+                            showImport = true
+                        }
+                        .buttonStyle(.bordered)
+                        Button(L("Добавить правило")) {
+                            showLists = true
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
     }
 
     #if os(iOS)
-    private let diagnosticsPlace = "Роутер → Диагностика"
-    private let devicesPlace = "на экране устройства (вкладка «Сеть»)"
+    private var diagnosticsPlace: String { L("Wi‑Fi Роутер → Диагностика") }
+    private var devicesPlace: String { L("на экране устройства (вкладка «Сеть»)") }
     #else
-    private let diagnosticsPlace = "Диагностика"
-    private let devicesPlace = "в разделе «Устройства»"
+    private var diagnosticsPlace: String { L("Диагностика") }
+    private var devicesPlace: String { L("в разделе «Устройства»") }
     #endif
 
     private func domainList(title: String, icon: String, tint: Color, hint: String, draft: Binding<[String]>, field: Binding<String>) -> some View {
@@ -118,11 +212,14 @@ struct RulesView: View {
                 TextField("example.com", text: field)
                     .inputField(.domain)
                     .onSubmit { add(field, to: draft) }
-                Button("Добавить") { add(field, to: draft) }
+                Button(L("Добавить")) { add(field, to: draft) }
                     .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            if let domainError, !field.wrappedValue.isEmpty {
+                Text(domainError).font(.caption).foregroundStyle(.red)
+            }
             if draft.wrappedValue.isEmpty {
-                Text("Список пуст.").font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
+                Text(L("Список пуст.")).font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
             }
             ForEach(draft.wrappedValue, id: \.self) { d in
                 HStack(spacing: 8) {
@@ -135,7 +232,7 @@ struct RulesView: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.plain)
-                    .help("Убрать")
+                    .help(L("Убрать"))
                 }
                 .padding(.vertical, 2)
             }
@@ -149,9 +246,10 @@ struct RulesView: View {
         d = d.split(separator: "/").first.map(String.init) ?? ""
         if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
         guard !d.isEmpty, d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
-            service.lastError = "Введите домен вида example.com (латиница, без пути и протокола)."
+            domainError = L("Введите домен вида example.com (латиница, без пути и протокола).")
             return
         }
+        domainError = nil
         guard !draft.wrappedValue.contains(d) else { field.wrappedValue = ""; return }
         directDraft.removeAll { $0 == d }
         vpnDraft.removeAll { $0 == d }
@@ -170,22 +268,22 @@ struct BlockMigrationBanner: View {
         let list = service.devicesBlockedByIP
         VStack(alignment: .leading, spacing: 6) {
             Label {
-                Text("Интернет выключен по IP-адресу: " + list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))
+                Text(L("Интернет выключен по IP-адресу: \(list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))"))
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
             .font(.callout)
-            Text("Такая блокировка слетит, если роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг.")
+            Text(L("Такая блокировка слетит, если Wi‑Fi роутер выдаст устройству другой адрес. Блокировка по MAC держится за само устройство; при переводе интернет у них не появится ни на миг."))
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Перевести на MAC…") { confirm = true }
+            Button(L("Перевести на MAC…")) { confirm = true }
                 .disabled(service.isBusy || service.connection != .connected)
                 .accessibilityIdentifier("devices.migrateBlocks")
         }
-        .confirmationDialog(list.count == 1 ? "Перевести блокировку на MAC?" : "Перевести блокировки на MAC?",
+        .confirmationDialog(list.count == 1 ? L("Перевести блокировку на MAC?") : L("Перевести блокировки на MAC?"),
                             isPresented: $confirm, titleVisibility: .visible) {
-            Button("Перевести") { Task { await service.migrateBlocks() } }
+            Button(L("Перевести")) { Task { await service.migrateBlocks() } }
                 .accessibilityIdentifier("devices.migrateBlocks.confirm")
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
             Text(Self.summary(list))
         }
@@ -194,28 +292,30 @@ struct BlockMigrationBanner: View {
     static func summary(_ list: [LANDevice]) -> String {
         let lines = list.map { d in
             d.mac.isEmpty
-                ? "• \(d.displayName) (\(d.ip)): MAC неизвестен, останется по IP"
+                ? "• " + L("\(d.displayName) (\(d.ip)): MAC неизвестен, останется по IP")
                 : "• \(d.displayName): \(d.ip) → \(d.mac)"
         }
-        return "Интернет останется выключенным, но роутер будет узнавать устройство по MAC-адресу, а не по IP:\n\n"
+        return L("Интернет останется выключенным, но Wi‑Fi роутер будет узнавать устройство по MAC-адресу, а не по IP:")
+            + "\n\n"
             + lines.joined(separator: "\n")
-            + "\n\nВключить интернет потом можно как обычно — переключателем «Интернет» у устройства."
+            + "\n\n"
+            + L("Включить интернет потом можно как обычно — переключателем «Интернет» у устройства.")
     }
 }
 
 extension LANDevice {
     /// What else goes away with the device, so nothing surprises later.
     var forgetWarning: String {
-        var s = ["Устройство пропадёт из списка. Если оно снова подключится, то появится как новое."]
-        if !alias.isEmpty { s.append("Ваше имя «\(alias)» будет удалено.") }
+        var s = [L("Устройство пропадёт из списка. Если оно снова подключится, то появится как новое.")]
+        if !alias.isEmpty { s.append(L("Ваше имя «\(alias)» будет удалено.")) }
         if !staticName.isEmpty {
-            s.append("Закрепление адреса \(ip) («\(staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с роутер вернёт закрепление.")
+            s.append(L("Закрепление адреса \(ip) («\(staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с Wi‑Fi роутер вернёт закрепление."))
         }
         if bypass {
-            s.append("Адрес \(ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через туннель.")
+            s.append(L("Адрес \(ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через туннель."))
         }
         if !mac.isEmpty {
-            s.append("Если у устройства ещё осталась аренда адреса, роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду.")
+            s.append(L("Если у устройства ещё осталась аренда адреса, Wi‑Fi роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду."))
         }
         return s.joined(separator: "\n\n")
     }
@@ -226,7 +326,7 @@ extension LANDevice {
         let day = Calendar.current.isDateInToday(since)
             ? since.formatted(date: .omitted, time: .shortened)
             : since.formatted(.dateTime.day().month(.abbreviated).hour().minute())
-        return "\(Format.age(s)), с \(day)"
+        return L("\(Format.age(s)), с \(day)")
     }
 }
 
@@ -236,7 +336,7 @@ extension RouterService {
         let n = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard n != device.alias, !(device.alias.isEmpty && n == device.name) else { return }
         guard n.count <= 32, !n.contains("|") else {
-            lastError = "Имя устройства: до 32 символов, без «|»."
+            lastError = L("Имя устройства: до 32 символов, без «|».")
             return
         }
         Task { await renameDevice(device, to: n) }

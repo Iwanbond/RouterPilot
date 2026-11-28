@@ -2,9 +2,11 @@
 
 RouterPilot is a SwiftUI app for iOS and macOS that monitors and manages an OpenWrt router over SSH. The interface is in Russian.
 
-It shows router status (load, firmware, VPN headline, exit country, online devices) and traffic charts (live rates and usage). It switches routing modes: automatic split tunneling, all traffic through VPN, a pinned primary tunnel, provider-only, or a direct path with no VPN. A watchdog can fail over tunnels when the path is not pinned. The app manages saved VPN tunnel configs, per-domain bypass and force-tunnel lists, DNS and ad blocking, LAN devices (names, per-device routing and limits), Wi‑Fi (radios and a channel scan), DHCP leases, scheduled reboot, LEDs, diagnostics, and a command journal. It can download a full settings archive (`sysupgrade -b`). Local notifications report internet or VPN loss and recovery; there is no push service. The Mac app also has a menu-bar status window. A home-screen / desktop widget shows a snapshot the app already wrote; the widget does not open SSH.
+It shows router status (load, firmware, tunnel headline, exit country, online devices) and traffic charts (live rates, usage, and per-device traffic sparklines). It switches routing modes: automatic split tunneling, all traffic through a tunnel, a pinned tunnel, provider-only, or a direct path without a tunnel. Built-in probes monitor WAN and tunnel reachability separately and automatically fall back to the provider path when unpinned tunnels stop responding. The app manages network interfaces (WAN, LAN, and tunnels with DHCP, DHCPv6, Static, PPPoE, and AmneziaWG/WireGuard settings, anti-lockout checks, and Curve25519 public key derivation), saved tunnel configs, per-domain bypass and force-tunnel lists (including HTTPS/text import), DNS servers, Port 53 DNS intercept, and ad blocking. It also manages LAN devices (names, local device icons, per-device routing, speed/time limits), Wi‑Fi (radios and a channel scan), DHCP leases, scheduled reboot, LEDs, diagnostics, an error journal with secret-sanitized diagnostic report export, and a command journal. Risky changes use Safe Apply confirmation with an automatic rollback timer on the router. Settings backups (`sysupgrade -b`) are saved as password-encrypted `.rpbackup` archives (AES-256-GCM / PBKDF2) and can be decrypted offline with `scripts/decrypt-backup.py`. Local notifications report internet or tunnel loss and recovery; there is no push service. The Mac app also has a menu-bar status window. A home-screen / desktop widget shows a snapshot the app already wrote; the widget does not open SSH.
 
 ## Architecture
+
+For the full architecture narrative and data flows, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 | Target | Role |
 | --- | --- |
@@ -29,7 +31,7 @@ LAN discovery only checks whether TCP port 22 is open. It does not log in.
 
 ## Requirements
 
-- macOS 14 or later for the Mac app (`Package.swift`).
+- macOS 15 or later for the Mac app (`Package.swift`).
 - iOS 27 for the Xcode app and widget.
 - Swift 6.4 toolchain. SwiftUI macros need a full Xcode install (release or beta). Command Line Tools alone are not enough. `scripts/build-app.sh` sets `DEVELOPER_DIR` to Xcode when it is unset.
 - An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`).
@@ -71,6 +73,10 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 
 `swift test` covers model and session parsing in `RouterPilotKit`. The Python tests run the helper offline with fake router commands. They do not connect to a router.
 
+Before a pull request, run all three test suites.
+
+For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md). Release notes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Project layout
 
 - `Package.swift` — Swift package: libraries, Mac executable, tests.
@@ -79,10 +85,11 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 - `Sources/RouterPilotSSH/` — SSH transport and Keychain.
 - `iOS/` — iPhone app and widget Xcode project.
 - `Mac/` — macOS widget Xcode project, copied into the app by `scripts/build-app.sh`.
-- `scripts/` — Mac app packaging, icon and device-art helpers.
+- `scripts/` — Mac app packaging (`build-app.sh`), `.rpbackup` offline decryptor (`decrypt-backup.py`), OUI database builder (`make-oui.py`), icon and device-art helpers.
 - `Tests/` — Swift package tests and offline Python helper tests.
+- `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)) and device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
 
 ## Connection security
 
-The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). The password is stored in the system Keychain when you choose to remember it. On the first connection you confirm the SSH host key; if that key later changes, login is blocked until you accept the new key.
+The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). Passwords and per-interface PPPoE credentials are stored in the system Keychain (using the local Data Protection Keychain on macOS with legacy fallback) when saved, and are purged together with RouterCache when you delete a router profile, trust a presented host key (`trustPresentedHostKey`), or forget a host key. On the first connection you confirm the exact displayed SSH host key (silent background key changes before tapping Trust are rejected, pooled sessions for that host are dropped on trust, and live-session reconnect key changes surface as untrusted-key warnings rather than offline errors). Router identity is tracked by its SHA-256 host-key fingerprint for automatic reconnection. Widget snapshots are stored in the App Group container with `completeFileProtectionUntilFirstUserAuthentication`. Destructive Shortcuts actions (`RebootRouterIntent`) require local device authentication (Face ID / Touch ID / passcode), explicit confirmation, and await command delivery.

@@ -1,55 +1,629 @@
 import SwiftUI
 
-/// Countdown for changes the router will undo unless the user keeps them.
-struct SafeApplyBanner: View {
-    @Environment(RouterService.self) private var service
+/// A change waiting for «Применить» before anything is sent to the router (#9).
+struct ApplyRequest: Identifiable, Equatable {
+    let id: UUID
+    var title: String
+    var message: String
 
-    var body: some View {
-        if let p = service.pendingConfirm {
-            TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                let left = max(Int(p.deadline.timeIntervalSince(ctx.date).rounded(.up)), 0)
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "clock.arrow.circlepath")
-                            .font(.title3)
-                            .foregroundStyle(.orange)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Всё работает? Подтвердите изменения")
-                                .font(.headline)
-                            Text(p.titles.joined(separator: "\n"))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text(left > 0
-                                 ? "Без подтверждения роутер вернёт прежние настройки через \(left) с."
-                                 : "Роутер возвращает прежние настройки…")
-                                .font(.callout)
-                                .monospacedDigit()
-                                .foregroundStyle(.orange)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    HStack(spacing: 10) {
-                        Button("Вернуть как было") {
-                            Task { await service.revertPending() }
-                        }
-                        Button("Оставить") {
-                            Task { await service.confirmPending() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
-                    }
-                    .disabled(service.isBusy || left == 0)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .padding(14)
-                .floatingGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.5), lineWidth: 1)
-                )
-                .frame(maxWidth: 560)
+    init(id: UUID = UUID(), title: String, message: String) {
+        self.id = id
+        self.title = title
+        self.message = message
+    }
+}
+
+/// Which stage of a user command the single native dialog shows.
+enum CommandDialogKind: Equatable {
+    /// «Отменить» / «Применить» before anything is sent.
+    case ask
+    /// Guarded change applied: «Отменить» rolls back, «Продолжить» keeps it.
+    case confirm
+    /// Guarded change pending while the session is down.
+    case routerWillRevert
+    /// Command running. Closes by itself when the router answers.
+    case progress
+    case success
+    case error
+}
+
+/// State of the one system alert that walks a user command through
+/// ask → progress → (rollback confirm) → result. Only the kind changes;
+/// the view never stacks several alerts.
+/// https://developer.apple.com/documentation/swiftui/view/alert(_:ispresented:presenting:actions:message:)
+struct CommandDialog: Equatable {
+    var kind: CommandDialogKind
+    var title: String
+    var message: String
+    /// «Продолжить» may call safe-confirm only while a session is up.
+    var allowsConfirm: Bool
+    /// The question being answered, for `.ask`.
+    var requestID: UUID? = nil
+
+    /// `.confirm` and `.routerWillRevert` use the compact `SafeApplyConfirmSheet`
+    /// so `TimelineView` keeps ticking live every second (#9).
+    var usesSafeApplySheet: Bool {
+        kind == .confirm || kind == .routerWillRevert
+    }
+
+    static func current(
+        pending: PendingChange?,
+        connected: Bool,
+        isBusy: Bool,
+        stage: CommandExecutionStage,
+        lastSuccess: String?,
+        lastError: String?,
+        hasFailureReport: Bool,
+        ask: ApplyRequest? = nil,
+        now: Date = Date()
+    ) -> CommandDialog? {
+        if let pending, !connected {
+            return CommandDialog(
+                kind: .routerWillRevert,
+                title: L("Нет связи с Wi‑Fi роутером"),
+                message: revertMessage(pending, now: now, offline: true),
+                allowsConfirm: false
+            )
+        }
+        if isBusy {
+            let (title, text) = progressCopy(stage: stage)
+            return CommandDialog(kind: .progress, title: title, message: text, allowsConfirm: false)
+        }
+        // An error from confirm/rollback must not be hidden behind hasFailureReport or
+        // shadowed behind the confirm prompt while pending is kept alive.
+        if pending != nil, case .error = stage, let lastError, !lastError.isEmpty {
+            return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
+        }
+        if let pending, !isBusy {
+            return CommandDialog(
+                kind: .confirm,
+                title: L("Подтвердите изменения"),
+                message: revertMessage(pending, now: now, offline: false),
+                allowsConfirm: true
+            )
+        }
+        // A fresh question wins over a stale result from the previous command.
+        if let ask {
+            return CommandDialog(kind: .ask, title: ask.title, message: ask.message, allowsConfirm: false, requestID: ask.id)
+        }
+        if let lastError, !lastError.isEmpty, !hasFailureReport {
+            let commandError: Bool
+            if case .error = stage { commandError = true } else { commandError = false }
+            if commandError || connected {
+                return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
             }
         }
+        if let lastSuccess, !lastSuccess.isEmpty, pending == nil {
+            return CommandDialog(kind: .success, title: L("Готово"), message: lastSuccess, allowsConfirm: false)
+        }
+        return nil
+    }
+
+    private static func revertMessage(_ pending: PendingChange, now: Date, offline: Bool) -> String {
+        let left = max(Int(pending.deadline.timeIntervalSince(now).rounded(.up)), 0)
+        let changed = pending.titles.isEmpty ? L("Настройки изменены.") : pending.titles.joined(separator: "\n")
+        let wait: String
+        if left > 0 {
+            wait = offline
+                ? L("Wi‑Fi Роутер сам вернёт прежние настройки через \(left) с. Подтвердить без связи нельзя: таймер на Wi‑Fi роутере продолжается.")
+                : L("Без ответа Wi‑Fi роутер вернёт прежние настройки через \(left) с. «Отменить» возвращает их сейчас. «Продолжить» оставляет новые.")
+        } else {
+            wait = L("Wi‑Fi Роутер возвращает прежние настройки.")
+        }
+        return changed + "\n" + wait
+    }
+
+    private static func progressCopy(stage: CommandExecutionStage) -> (String, String) {
+        switch stage {
+        case .verifying(let text):
+            return (L("Проверка"), text.isEmpty ? L("Проверяю результат…") : text)
+        case .executing(let text):
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
+        case .success(let text):
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
+        case .error(let text):
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
+        case .idle:
+            return (L("Выполняю…"), L("Выполняю команду…"))
+        }
+    }
+
+    /// Two different alerts must not be swapped in one update: UIKit drops a
+    /// presentation that starts while the previous alert is still closing,
+    /// which is how the progress alert got stuck and the confirm never showed.
+    static let switchGap: Duration = .milliseconds(550)
+    static let switchGapInterval: TimeInterval = 0.55
+    static let minimumPresentDuration: TimeInterval = 0.35
+}
+
+enum PresentedAlertKind: Equatable {
+    case command(CommandDialogKind)
+    case failureReport(UUID)
+
+    /// Whether this presentation uses the compact Safe Apply `.sheet` rather than `.alert`.
+    var isSafeApplySheet: Bool {
+        switch self {
+        case .command(.confirm), .command(.routerWillRevert):
+            return true
+        case .command(.ask), .command(.progress), .command(.success), .command(.error), .failureReport:
+            return false
+        }
+    }
+
+    /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
+    var retriesIfDropped: Bool {
+        switch self {
+        case .command(.ask), .command(.confirm), .command(.progress), .failureReport:
+            return true
+        case .command(.routerWillRevert), .command(.success), .command(.error):
+            return false
+        }
+    }
+}
+
+/// Pure transition scheduler for `CommandStatusAlerts`.
+/// Records closure timestamps across both direct switches and `nil` gaps,
+/// enforces `CommandDialog.switchGap`, and detects dropped UIKit presentations.
+struct CommandAlertCoordinator: Equatable {
+    enum ScheduleDecision: Equatable {
+        case noop
+        case cleared(recordedCloseAt: Date?)
+        case showNow
+        case wait(Duration)
+    }
+
+    var shown: PresentedAlertKind?
+    var openedAt: Date?
+    var closedAt: Date?
+
+    mutating func reset() {
+        shown = nil
+        openedAt = nil
+        closedAt = nil
+    }
+
+    mutating func sync(
+        to desired: PresentedAlertKind?,
+        now: Date = Date(),
+        externalClosedAt: Date? = nil
+    ) -> ScheduleDecision {
+        guard let kind = desired else {
+            let didClose = shown != nil
+            if didClose {
+                closedAt = now
+            }
+            shown = nil
+            openedAt = nil
+            return .cleared(recordedCloseAt: didClose ? now : nil)
+        }
+        if shown == kind {
+            return .noop
+        }
+        let closingNow = shown != nil
+        if closingNow {
+            closedAt = now
+        }
+        let latestClosedAt = [closedAt, externalClosedAt].compactMap { $0 }.max()
+        let gap = CommandDialog.switchGapInterval
+        var waitSeconds = closingNow ? gap : 0
+        if let latestClosedAt {
+            let elapsed = now.timeIntervalSince(latestClosedAt)
+            if elapsed < gap {
+                waitSeconds = max(waitSeconds, gap - elapsed)
+            }
+        }
+        if closingNow, let openedAt {
+            // A short-lived alert may still be mid-present when dismissed; wait for
+            // both the presentation and dismissal animations to settle.
+            let sinceOpen = now.timeIntervalSince(openedAt)
+            if sinceOpen < CommandDialog.minimumPresentDuration {
+                waitSeconds = max(waitSeconds, (CommandDialog.minimumPresentDuration - sinceOpen) + gap)
+            }
+        }
+        shown = nil
+        openedAt = nil
+        if waitSeconds <= 0.005 {
+            shown = kind
+            openedAt = now
+            return .showNow
+        }
+        return .wait(.milliseconds(Int((waitSeconds * 1000).rounded(.up))))
+    }
+
+    mutating func completeWait(for kind: PresentedAlertKind, now: Date = Date()) {
+        shown = kind
+        openedAt = now
+    }
+
+    mutating func systemDismissed(stillDesired: PresentedAlertKind?, now: Date = Date()) -> (closedKind: PresentedAlertKind?, shouldRetry: Bool) {
+        guard let kind = shown else { return (nil, false) }
+        shown = nil
+        openedAt = nil
+        closedAt = now
+        return (kind, stillDesired == kind && kind.retriesIfDropped)
+    }
+}
+
+private enum PresentedAlert {
+    case command(CommandDialog)
+    case failureReport(ActionFailure)
+
+    var kind: PresentedAlertKind {
+        switch self {
+        case .command(let d): return .command(d.kind)
+        case .failureReport(let f): return .failureReport(f.event.id)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .command(let d): return d.title
+        case .failureReport(let f): return f.title.isEmpty ? L("Ошибка выполнения") : f.title
+        }
+    }
+}
+
+private struct SafeApplySheetPresentation: Identifiable {
+    let dialog: CommandDialog
+    var id: String { dialog.kind == .confirm ? "confirm" : "routerWillRevert" }
+}
+
+/// Compact non-fullscreen Safe Apply confirmation sheet (#9).
+/// Uses a real `.sheet` instead of `.alert` so `TimelineView` ticks every second.
+struct SafeApplyConfirmSheet: View {
+    @Environment(RouterService.self) private var service
+    let dialog: CommandDialog
+    let onRevert: (UUID?) -> Void
+    let onConfirm: (UUID?) -> Void
+    let onAcknowledgeOffline: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let live = service.commandDialog(at: ctx.date) ?? dialog
+            let countdown = countdownDetails(at: ctx.date, fallback: live)
+
+            VStack(spacing: 16) {
+                ThinkingOrb(state: .working, size: .px64, displaySize: 72, hdr: true)
+                    .padding(.top, 4)
+
+                VStack(spacing: 8) {
+                    Text(live.title)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+
+                    if !countdown.titles.isEmpty {
+                        Text(countdown.titles.joined(separator: "\n"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    Text(countdown.statusText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .monospacedDigit()
+                }
+
+                Spacer(minLength: 4)
+
+                actionButtons(live: live)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(maxWidth: .infinity)
+        }
+        .hdrDynamicRange()
+        .interactiveDismissDisabled(true)
+        #if os(iOS)
+        .presentationDetents([.height(360), .medium])
+        .presentationDragIndicator(.hidden)
+        #else
+        .frame(width: 400)
+        #endif
+    }
+
+    private func countdownDetails(at now: Date, fallback: CommandDialog) -> (titles: [String], statusText: String) {
+        Self.countdownDetails(pending: service.pendingConfirm, dialog: fallback, at: now)
+    }
+
+    static func countdownDetails(
+        pending: PendingChange?,
+        dialog: CommandDialog,
+        at now: Date
+    ) -> (titles: [String], statusText: String) {
+        guard let pending else {
+            return ([], dialog.message)
+        }
+        let left = max(Int(pending.deadline.timeIntervalSince(now).rounded(.up)), 0)
+        let isOffline = dialog.kind == .routerWillRevert
+        let statusText: String
+        if left > 0 {
+            statusText = isOffline
+                ? L("Wi‑Fi Роутер сам вернёт прежние настройки через \(left) с. Подтвердить без связи нельзя: таймер на Wi‑Fi роутере продолжается.")
+                : L("Без ответа Wi‑Fi роутер вернёт прежние настройки через \(left) с. «Отменить» возвращает их сейчас. «Продолжить» оставляет новые.")
+        } else {
+            statusText = L("Wi‑Fi Роутер возвращает прежние настройки.")
+        }
+        return (pending.titles, statusText)
+    }
+
+    @ViewBuilder
+    private func actionButtons(live: CommandDialog) -> some View {
+        if live.kind == .confirm {
+            HStack(spacing: 12) {
+                Button {
+                    onRevert(service.pendingConfirm?.id)
+                } label: {
+                    Text(L("Отменить"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .accessibilityIdentifier("safeApply.revert")
+
+                Button {
+                    onConfirm(service.pendingConfirm?.id)
+                } label: {
+                    Text(L("Продолжить"))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(!live.allowsConfirm)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("safeApply.confirm")
+            }
+        } else {
+            Button {
+                onAcknowledgeOffline()
+            } label: {
+                Text(L("Понятно"))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("safeApply.offline")
+        }
+    }
+}
+
+/// Presents `RouterService.commandDialog` and `pendingActionFailure` through
+/// one native `.alert` (for ask, progress, success, error, failureReport) and
+/// the compact `SafeApplyConfirmSheet` (for `.confirm` and `.routerWillRevert`),
+/// coordinated through `CommandAlertCoordinator` with `CommandDialog.switchGap`
+/// so UIKit never drops colliding alert/sheet transitions.
+private struct CommandStatusAlerts: ViewModifier {
+    @Environment(RouterService.self) private var service
+    let inSheet: Bool
+    let deferConfirm: Bool
+    @State private var scopeID = UUID()
+    @State private var coordinator = CommandAlertCoordinator()
+    @State private var switchTask: Task<Void, Never>?
+    @State private var failureReport: DiagnosticReport?
+    @State private var showFailureReportSheet = false
+
+    private var activeScopeID: UUID? {
+        inSheet ? scopeID : nil
+    }
+
+    private var desiredAlert: PresentedAlert? {
+        guard service.isAlertScopeActive(activeScopeID) else { return nil }
+        if let dialog = service.commandDialog() {
+            if deferConfirm && dialog.kind == .confirm {
+                return nil
+            }
+            return .command(dialog)
+        }
+        if let failure = service.pendingActionFailure {
+            return .failureReport(failure)
+        }
+        return nil
+    }
+
+    func body(content: Content) -> some View {
+        let desired = desiredAlert
+        let visible = desired.flatMap { $0.kind == coordinator.shown ? $0 : nil }
+        let visibleAlert = visible.flatMap { $0.kind.isSafeApplySheet ? nil : $0 }
+        let visibleSafeApplySheet: SafeApplySheetPresentation? = visible.flatMap { alert in
+            guard alert.kind.isSafeApplySheet, case .command(let dialog) = alert else { return nil }
+            return SafeApplySheetPresentation(dialog: dialog)
+        }
+
+        content
+            .alert(
+                visibleAlert?.title ?? "",
+                isPresented: Binding(
+                    get: { visibleAlert != nil },
+                    set: { isShown in
+                        guard !isShown else { return }
+                        handlePresentationDismissed()
+                    }
+                ),
+                presenting: visibleAlert
+            ) { alert in
+                actions(for: alert)
+            } message: { alert in
+                message(for: alert)
+            }
+            .sheet(
+                item: Binding(
+                    get: { visibleSafeApplySheet },
+                    set: { next in
+                        if next == nil {
+                            handlePresentationDismissed()
+                        }
+                    }
+                )
+            ) { presentation in
+                SafeApplyConfirmSheet(
+                    dialog: presentation.dialog,
+                    onRevert: { id in
+                        Task { await service.revertPending(id: id) }
+                    },
+                    onConfirm: { id in
+                        Task { await service.confirmPending(id: id) }
+                    },
+                    onAcknowledgeOffline: {
+                        handlePresentationDismissed()
+                    }
+                )
+            }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .sheet(isPresented: $showFailureReportSheet) {
+                        if let report = failureReport {
+                            DiagnosticReportSheet(report: report)
+                        }
+                    }
+            }
+            .onChange(of: desired?.kind, initial: true) { _, kind in
+                show(kind)
+            }
+            .onAppear {
+                if inSheet {
+                    service.pushAlertScope(scopeID)
+                }
+            }
+            .onDisappear {
+                switchTask?.cancel()
+                switchTask = nil
+                coordinator.reset()
+                if inSheet {
+                    service.popAlertScope(scopeID)
+                }
+            }
+    }
+
+    private func handlePresentationDismissed() {
+        let now = Date()
+        let outcome = coordinator.systemDismissed(stillDesired: desiredAlert?.kind, now: now)
+        guard let kind = outcome.closedKind else { return }
+        service.lastAlertTransitionAt = now
+        closed(kind)
+        if outcome.shouldRetry {
+            show(desiredAlert?.kind)
+        }
+    }
+
+    @ViewBuilder
+    private func actions(for alert: PresentedAlert) -> some View {
+        switch alert {
+        case .failureReport(let failure):
+            Button(L("Создать отчёт")) {
+                failureReport = service.generateDiagnosticReport(for: failure.event)
+                service.pendingActionFailure = nil
+                showFailureReportSheet = true
+            }
+            Button(L("Отмена"), role: .cancel) {
+                service.dismissPendingFailure()
+            }
+        case .command(let d):
+            switch d.kind {
+            case .ask:
+                Button(L("Отменить"), role: .cancel) {
+                    service.answerApply(false, id: d.requestID)
+                }
+                .accessibilityIdentifier("apply.cancel")
+                Button(L("Применить")) {
+                    service.answerApply(true, id: d.requestID)
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("apply.apply")
+            case .confirm, .routerWillRevert:
+                // Presented by `SafeApplyConfirmSheet`, never inside `.alert`.
+                EmptyView()
+            case .progress:
+                // An alert always has an action; this one cannot be tapped.
+                // The alert closes by itself when the command finishes.
+                Button(L("Подождите…")) {}
+                    .disabled(true)
+                    .accessibilityIdentifier("command.progress")
+            case .success:
+                Button("OK") { clearSuccess() }
+                    .accessibilityIdentifier("command.success")
+            case .error:
+                Button("OK") { clearError() }
+                    .accessibilityIdentifier("command.error")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func message(for alert: PresentedAlert) -> some View {
+        switch alert {
+        case .failureReport(let failure):
+            Text(failure.message)
+        case .command(let d):
+            Text(d.message)
+        }
+    }
+
+    private func show(_ kind: PresentedAlertKind?) {
+        switchTask?.cancel()
+        switchTask = nil
+        let now = Date()
+        let previousClosedAt = coordinator.closedAt
+        let decision = coordinator.sync(to: kind, now: now, externalClosedAt: service.lastAlertTransitionAt)
+        if let closedAt = coordinator.closedAt, closedAt != previousClosedAt {
+            service.lastAlertTransitionAt = closedAt
+        }
+        switch decision {
+        case .noop, .cleared, .showNow:
+            return
+        case .wait(let delay):
+            guard let kind else { return }
+            switchTask = Task { @MainActor in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
+                coordinator.completeWait(for: kind)
+            }
+        }
+    }
+
+    /// The system closed the alert (button or swipe). Clears only results
+    /// that are still the current stage.
+    private func closed(_ kind: PresentedAlertKind) {
+        guard desiredAlert?.kind == kind else { return }
+        switch kind {
+        case .command(.success):
+            clearSuccess()
+        case .command(.error):
+            clearError()
+        case .failureReport:
+            service.pendingActionFailure = nil
+        // The ask buttons answer themselves; the binding may be written
+        // before the tapped action runs, so closing must not answer «no».
+        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress):
+            break
+        }
+    }
+
+    private func clearSuccess() {
+        service.lastSuccess = nil
+        if case .success = service.commandStage {
+            service.commandStage = .idle
+        }
+    }
+
+    private func clearError() {
+        service.lastError = nil
+        if case .error = service.commandStage {
+            service.commandStage = .idle
+        }
+        if service.pendingActionFailure != nil {
+            service.pendingActionFailure = nil
+        }
+    }
+}
+
+extension View {
+    /// The system alert for a user command: ask, progress, Safe Apply, result.
+    /// Attached at the window root so a dropped session does not take the dialog with it,
+    /// and on modal edit sheets so UIKit never dismisses an open sheet behind an alert.
+    func commandStatusAlerts(inSheet: Bool = false, deferConfirm: Bool = false) -> some View {
+        modifier(CommandStatusAlerts(inSheet: inSheet, deferConfirm: deferConfirm))
     }
 }

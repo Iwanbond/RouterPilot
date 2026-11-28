@@ -43,17 +43,20 @@ struct SystemView: View {
                 PagePlaceholder(icon: "gear.circle")
             }
         }
+        .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }
 }
 
-/// Local internet and VPN alerts. The iPhone line does not promise background delivery.
+/// Local internet, tunnel, and device presence alerts. The iPhone line does not promise background delivery.
 struct LocalAlertsCard: View {
     @State private var on = LocalAlerts.shared.enabled
+    @State private var devicePresenceOn = LocalAlerts.shared.devicePresenceEnabled
+    @State private var mutedCount = LocalAlerts.shared.mutedDeviceMACs.count
 
     var body: some View {
-        Card(title: "Уведомления") {
-            Toggle("Сообщать об интернете и туннелях", isOn: Binding(
+        Card(title: L("Уведомления")) {
+            Toggle(L("Сообщать об интернете и туннелях"), isOn: Binding(
                 get: { on },
                 set: { value in
                     on = value
@@ -63,12 +66,48 @@ struct LocalAlertsCard: View {
             ))
             .accessibilityIdentifier("alerts.enabled")
             #if os(iOS)
-            Text("iPhone сообщает, только пока приложение открыто или если система сама дала короткий фон. В кармане вне дома уведомления не обещаны.")
+            Text(L("iPhone сообщает, только пока приложение открыто или если система сама дала короткий фон. В кармане вне дома уведомления не обещаны."))
                 .font(.caption).foregroundStyle(.secondary)
             #else
-            Text("Мак сообщает, пока приложение запущено, в том числе из строки меню. Если Мак не видит роутер, текст будет «Мак не видит роутер», а не пропадание интернета.")
+            Text(L("Мак сообщает, пока приложение запущено, в том числе из строки меню. Если Мак не видит Wi‑Fi роутер, текст будет «Мак не видит Wi‑Fi роутер», а не пропадание интернета."))
                 .font(.caption).foregroundStyle(.secondary)
             #endif
+
+            Divider()
+
+            Toggle(L("Сообщать о подключении и отключении устройств"), isOn: Binding(
+                get: { devicePresenceOn },
+                set: { value in
+                    devicePresenceOn = value
+                    LocalAlerts.shared.devicePresenceEnabled = value
+                    if value { LocalAlerts.shared.requestOnce() }
+                }
+            ))
+            .accessibilityIdentifier("alerts.devicePresence")
+
+            Text(L("Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд."))
+                .font(.caption).foregroundStyle(.secondary)
+
+            if mutedCount > 0 {
+                HStack {
+                    Text(L("Уведомления выключены для \(mutedCount) устр."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("Включить для всех")) {
+                        LocalAlerts.shared.clearMutedDevices()
+                        mutedCount = 0
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("alerts.unmuteAll")
+                }
+            }
+        }
+        .onAppear {
+            on = LocalAlerts.shared.enabled
+            devicePresenceOn = LocalAlerts.shared.devicePresenceEnabled
+            mutedCount = LocalAlerts.shared.mutedDeviceMACs.count
         }
     }
 }
@@ -76,9 +115,9 @@ struct LocalAlertsCard: View {
 /// App version / CFBundleVersion at the bottom of System settings.
 struct AppBuildCard: View {
     var body: some View {
-        Card(title: "Приложение") {
-            InfoRow("Версия", AppBuildInfo.version)
-            InfoRow("Сборка", AppBuildInfo.build)
+        Card(title: L("Приложение")) {
+            InfoRow(L("Версия"), AppBuildInfo.version)
+            InfoRow(L("Сборка"), AppBuildInfo.build)
         }
         .accessibilityIdentifier("system.build")
     }
@@ -93,24 +132,28 @@ struct RouterIdentityCard: View {
 
     var body: some View {
         let s = settings
-        Card(title: "Роутер") {
+        Card(title: L("Wi‑Fi Роутер")) {
             VStack(alignment: .leading, spacing: 4) {
-                FieldLabel("Имя")
+                FieldLabel(L("Имя"))
                 HStack {
                     TextField("OpenWrt", text: $hostnameDraft)
                         .inputField(.hostname)
                         .accessibilityIdentifier("router.hostname")
-                    Button("Сохранить") {
-                        Task { await service.setHostname(hostnameDraft) }
+                    Button(L("Сохранить")) {
+                        let name = hostnameDraft
+                        service.requestApply(description: L("Имя Wi‑Fi роутера: \(name). \(service.applyRollbackNote)")) {
+                            await service.setHostname(name)
+                        }
                     }
+                    .primaryActionButtonStyle()
                     .disabled(!hostnameValid || hostnameDraft == s.hostname || service.isBusy)
                 }
                 if !hostnameValid {
-                    Text("Только латинские буквы, цифры и дефис.").font(.caption).foregroundStyle(.red)
+                    Text(L("Только латинские буквы, цифры и дефис.")).font(.caption).foregroundStyle(.red)
                 }
             }
             VStack(alignment: .leading, spacing: 4) {
-                FieldLabel("Часовой пояс")
+                FieldLabel(L("Часовой пояс"))
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         zonePicker
@@ -121,7 +164,7 @@ struct RouterIdentityCard: View {
                         applyZone
                     }
                 }
-                Text("Время на роутере: \(s.routerTime). От пояса зависят журнал программы-сторожа и время плановой перезагрузки.")
+                Text(L("Время на Wi‑Fi роутере: \(s.routerTime). От пояса зависят журналы и время плановой перезагрузки."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -131,7 +174,7 @@ struct RouterIdentityCard: View {
     }
 
     @ViewBuilder private var zonePicker: some View {
-        let picker = Picker("Часовой пояс", selection: $zoneDraft) {
+        let picker = Picker(L("Часовой пояс"), selection: $zoneDraft) {
             ForEach(zoneOptions) { z in
                 Text(z.title).tag(Optional(z))
             }
@@ -143,7 +186,7 @@ struct RouterIdentityCard: View {
             picker.pickerStyle(.inline)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(zoneDraft?.title ?? "Выберите")
+                Text(zoneDraft?.title ?? L("Выберите"))
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.up.chevron.down")
@@ -151,7 +194,7 @@ struct RouterIdentityCard: View {
                     .imageScale(.small)
             }
         }
-        .accessibilityLabel("Часовой пояс")
+        .accessibilityLabel(L("Часовой пояс"))
         .accessibilityValue(zoneDraft?.title ?? "")
         .accessibilityIdentifier("router.timeZone")
         #else
@@ -160,9 +203,14 @@ struct RouterIdentityCard: View {
     }
 
     private var applyZone: some View {
-        Button("Применить") {
-            if let z = zoneDraft { Task { await service.setTimeZone(z) } }
+        Button(L("Применить")) {
+            if let z = zoneDraft {
+                service.requestApply(description: L("Часовой пояс: \(z.title).")) {
+                    await service.setTimeZone(z)
+                }
+            }
         }
+        .primaryActionButtonStyle()
         .disabled(zoneDraft == nil || zoneDraft?.zonename == settings.zonename || service.isBusy)
     }
 
@@ -191,18 +239,18 @@ struct DeviceInfoCard: View {
 
     var body: some View {
         let s = settings
-        Card(title: "Об устройстве") {
-            InfoRow("Модель", s.model)
-            InfoRow("Прошивка", s.firmware)
-            InfoRow("Ядро", s.kernel)
+        Card(title: L("Об устройстве")) {
+            InfoRow(L("Модель"), s.model)
+            InfoRow(L("Прошивка"), s.firmware)
+            InfoRow(L("Ядро"), s.kernel)
             if let st = service.status {
-                InfoRow("Работает без перезагрузки", Format.age(st.uptimeSeconds))
-                InfoRow("Память", s.memTotalKB > 0 ? "свободно \(Format.megabytes(st.memAvailKB)) из \(Format.megabytes(s.memTotalKB))" : Format.megabytes(st.memAvailKB))
+                InfoRow(L("Работает без перезагрузки"), Format.age(st.uptimeSeconds))
+                InfoRow(L("Память"), s.memTotalKB > 0 ? L("свободно \(Format.megabytes(st.memAvailKB)) из \(Format.megabytes(s.memTotalKB))") : Format.megabytes(st.memAvailKB))
             }
             if s.overlayTotalKB > 0 {
                 let used = Double(s.overlayUsedKB) / Double(s.overlayTotalKB)
                 VStack(alignment: .leading, spacing: 4) {
-                    InfoRow("Хранилище настроек", "занято \(Format.megabytes(s.overlayUsedKB)) из \(Format.megabytes(s.overlayTotalKB))")
+                    InfoRow(L("Хранилище настроек"), L("занято \(Format.megabytes(s.overlayUsedKB)) из \(Format.megabytes(s.overlayTotalKB))"))
                     ProgressView(value: used)
                         .tint(used > 0.85 ? .orange : .accentColor)
                 }
@@ -210,7 +258,7 @@ struct DeviceInfoCard: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(capsNote).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                Button("Обновить") { Task { await service.refreshCapabilities() } }
+                Button(L("Обновить")) { Task { await service.refreshCapabilities() } }
                     .font(.caption)
                     .disabled(service.isBusy || service.connection != .connected)
             }
@@ -220,8 +268,8 @@ struct DeviceInfoCard: View {
     /// Model, firmware, packages and radio abilities are read once and kept
     /// until the router reports a change.
     private var capsNote: String {
-        guard let at = service.capsUpdatedAt else { return "Сведения о роутере ещё не загружены" }
-        return "Сведения о роутере от " + at.formatted(date: .abbreviated, time: .shortened) + ", обновляются сами после смены прошивки или пакетов"
+        guard let at = service.capsUpdatedAt else { return L("Сведения о Wi‑Fi роутере ещё не загружены") }
+        return L("Сведения о Wi‑Fi роутере от \(at.formatted(date: .abbreviated, time: .shortened)), обновляются сами после смены прошивки или пакетов")
     }
 }
 
@@ -231,16 +279,20 @@ struct LEDsCard: View {
 
     var body: some View {
         let s = settings
-        Card(title: "Индикаторы") {
+        Card(title: L("Индикаторы")) {
             Toggle(isOn: Binding(
                 get: { s.ledsOn },
-                set: { on in Task { await service.setLEDs(on) } }
+                set: { on in
+                    service.requestApply(description: on ? L("Индикаторы на корпусе будут включены.") : L("Индикаторы на корпусе будут погашены.")) {
+                        await service.setLEDs(on)
+                    }
+                }
             )) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Светодиоды на корпусе")
+                    Text(L("Светодиоды на корпусе"))
                     Text(s.ledsOn
-                         ? "Верхний показывает интернет, нижний — туннель. Мигание оранжевым — что‑то не так."
-                         : "Все индикаторы погашены, в том числе после перезагрузки. Состояние смотрите в приложении.")
+                         ? L("Верхний показывает интернет, нижний — туннель. Мигание оранжевым — что‑то не так.")
+                         : L("Все индикаторы погашены, в том числе после перезагрузки. Состояние смотрите в приложении."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -255,7 +307,7 @@ struct MaintenanceCard: View {
     @State private var confirmReboot = false
 
     var body: some View {
-        Card(title: "Обслуживание") {
+        Card(title: L("Обслуживание")) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
                     buttons
@@ -266,28 +318,30 @@ struct MaintenanceCard: View {
                 }
             }
             .disabled(service.isBusy)
-            Text("Перезапуск Wi‑Fi занимает несколько секунд и обрывает беспроводные устройства. Перезагрузка роутера — около минуты без интернета.")
+            Text(L("Перезапуск Wi‑Fi занимает несколько секунд и обрывает беспроводные устройства. Перезагрузка Wi‑Fi роутера — около минуты без интернета."))
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .confirmationDialog("Перезагрузить роутер?", isPresented: $confirmReboot, titleVisibility: .visible) {
-            Button("Перезагрузить", role: .destructive) {
+        .confirmationDialog(L("Перезагрузить Wi‑Fi роутер?"), isPresented: $confirmReboot, titleVisibility: .visible) {
+            Button(L("Перезагрузить"), role: .destructive) {
                 Task { await service.rebootRouter() }
             }
         } message: {
-            Text("Интернет и Wi‑Fi пропадут примерно на минуту. Приложение само переподключится.")
+            Text(L("Интернет и Wi‑Fi пропадут примерно на минуту. Приложение само переподключится."))
         }
     }
 
     @ViewBuilder private var buttons: some View {
         Button {
-            Task { await service.restartWiFi() }
+            service.requestApply(description: L("Wi‑Fi будет перезапущен, беспроводные устройства на несколько секунд отключатся.")) {
+                await service.restartWiFi()
+            }
         } label: {
-            Label("Перезапустить Wi‑Fi", systemImage: "wifi")
+            Label(L("Перезапустить Wi‑Fi"), systemImage: "wifi")
         }
         Button(role: .destructive) {
             confirmReboot = true
         } label: {
-            Label("Перезагрузить роутер", systemImage: "power")
+            Label(L("Перезагрузить Wi‑Fi роутер"), systemImage: "power")
         }
     }
 }
@@ -299,40 +353,45 @@ struct RebootScheduleCard: View {
     @State private var draft = RebootSchedule()
 
     var body: some View {
-        Card(title: "Плановая перезагрузка") {
-            Toggle("Перезагружать по расписанию", isOn: $draft.enabled)
+        Card(title: L("Плановая перезагрузка")) {
+            Toggle(L("Перезагружать по расписанию"), isOn: $draft.enabled)
                 .toggleStyle(.switch)
             if draft.enabled {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         dayPicker.frame(maxWidth: 200)
-                        Text("в")
+                        Text(L("в"))
                         timePickers
                         Spacer()
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         dayPicker
                         HStack(spacing: 10) {
-                            Text("в")
+                            Text(L("в"))
                             timePickers
                             Spacer()
                         }
                     }
                 }
-                Text("Время по часам роутера (\(settings.zonename.isEmpty ? "пояс не задан" : settings.zonename)). Сейчас там \(settings.routerTime). Выбирайте ночь, когда сетью никто не пользуется.")
+                let zone = settings.zonename.isEmpty ? L("пояс не задан") : settings.zonename
+                Text(L("Время по часам Wi‑Fi роутера (\(zone)). Сейчас там \(settings.routerTime). Выбирайте ночь, когда сетью никто не пользуется."))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("Роутер работает без плановых перезагрузок. Включите, если со временем он начинает тормозить.")
+                Text(L("Wi‑Fi Роутер работает без плановых перезагрузок. Включите, если со временем он начинает тормозить."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 Spacer()
-                Button("Отменить") { draft = settings.reboot }.disabled(draft == settings.reboot)
-                Button("Сохранить") {
+                Button(L("Отменить")) { draft = settings.reboot }
+                    .cancelActionButtonStyle()
+                    .disabled(draft == settings.reboot)
+                Button(L("Сохранить")) {
                     let d = draft
-                    Task { await service.setRebootSchedule(d) }
+                    service.requestApply(description: L("Wi‑Fi Роутер сохранит расписание перезагрузки.")) {
+                        await service.setRebootSchedule(d)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
+                .primaryActionButtonStyle()
                 .disabled(draft == settings.reboot || service.isBusy)
             }
         }
@@ -342,9 +401,9 @@ struct RebootScheduleCard: View {
 
     private var dayPicker: some View {
         Picker("", selection: $draft.weekday) {
-            Text("Каждый день").tag(Int?.none)
+            Text(L("Каждый день")).tag(Int?.none)
             ForEach(0..<7, id: \.self) { d in
-                Text("Каждое \(RebootSchedule.weekdays[d])").tag(Int?.some(d))
+                Text(L("Каждое \(RebootSchedule.weekdays[d])")).tag(Int?.some(d))
             }
         }
         .labelsHidden()
@@ -364,29 +423,59 @@ struct RebootScheduleCard: View {
 }
 
 /// Downloads a sysupgrade settings archive: a save panel on the Mac, the
-/// Files picker or the share sheet on iOS.
+/// Files picker or the share sheet on iOS. Supports AES-GCM encryption with password.
 struct BackupCard: View {
     @Environment(RouterService.self) private var service
     @State private var savedTo: String?
+    @State private var encrypt = true
+    @State private var password = ""
+    @State private var showPassword = false
+
+    @State private var showRestoreSheet = false
+    @State private var pendingRestoreData: Data?
+    @State private var pendingRestoreFilename: String = ""
+    @State private var restorePassword = ""
+    @State private var showRestoreSecret = false
+    @State private var restoreStatus: String?
+
     #if os(iOS)
     @State private var archive: BackupArchive?
     @State private var exporting = false
+    @State private var importing = false
     #endif
 
     var body: some View {
-        Card(title: "Резервная копия") {
-            Text("Архив всех настроек роутера: сеть, Wi‑Fi, конфигурации туннелей, программа-сторож, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование).")
+        Card(title: L("Резервная копия")) {
+            Text(L("Архив всех настроек Wi‑Fi роутера: сеть, Wi‑Fi, конфигурации туннелей, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование)."))
                 .font(.callout).foregroundStyle(.secondary)
-            Label("В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте.", systemImage: "key.fill")
+            Label(L("В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте."), systemImage: "key.fill")
                 .font(.caption).foregroundStyle(.orange)
+
+            Toggle(L("Защитить архив паролем (AES-GCM)"), isOn: $encrypt)
+            if encrypt {
+                SecretField(
+                    prompt: L("Пароль для шифрования архива"),
+                    text: $password,
+                    kind: .newPassword,
+                    revealed: $showPassword,
+                    showsToggle: true
+                )
+            }
+
             #if os(macOS)
-            HStack {
+            HStack(spacing: 12) {
                 Button {
                     Task { await save() }
                 } label: {
-                    Label("Сохранить на Mac…", systemImage: "square.and.arrow.down")
+                    Label(L("Сохранить на Mac…"), systemImage: "square.and.arrow.down")
                 }
                 .disabled(service.connection != .connected || service.isBusy)
+
+                Button {
+                    chooseFileToRestore()
+                } label: {
+                    Label(L("Восстановить из .rpbackup…"), systemImage: "lock.open.fill")
+                }
                 Spacer()
             }
             #else
@@ -396,15 +485,40 @@ struct BackupCard: View {
             }
             #endif
             if let savedTo {
-                Text("Сохранено: \(savedTo)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(L("Сохранено: \(savedTo)")).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if let restoreStatus {
+                Text(restoreStatus).font(.caption).foregroundStyle(.green).textSelection(.enabled)
             }
         }
+        .sheet(isPresented: $showRestoreSheet) {
+            restoreSheetView
+        }
         #if os(iOS)
-        .fileExporter(isPresented: $exporting, document: archive, contentType: .gzip,
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .item]) { result in
+            switch result {
+            case .success(let url):
+                guard url.startAccessingSecurityScopedResource() else { return }
+                defer { url.stopAccessingSecurityScopedResource() }
+                do {
+                    let data = try Data(contentsOf: url)
+                    pendingRestoreData = data
+                    let base = url.deletingPathExtension().lastPathComponent
+                    pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+                    restorePassword = ""
+                    showRestoreSheet = true
+                } catch {
+                    service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
+                }
+            case .failure(let error):
+                service.lastError = L("Ошибка выбора файла: \(error.localizedDescription)")
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: archive, contentType: .data,
                       defaultFilename: archive?.filename) { result in
             switch result {
             case .success(let url): savedTo = url.lastPathComponent
-            case .failure(let error): service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
+            case .failure(let error): service.lastError = L("Не удалось сохранить архив: \(error.localizedDescription)")
             }
         }
         .onChange(of: archive) { old, new in
@@ -418,56 +532,157 @@ struct BackupCard: View {
         #endif
     }
 
-    private static var filename: String {
+    private var restoreSheetView: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(L("Введите пароль для расшифровки файла «\(pendingRestoreFilename)»:"))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+
+                SecretField(
+                    prompt: L("Пароль архива"),
+                    text: $restorePassword,
+                    kind: .password,
+                    revealed: $showRestoreSecret,
+                    showsToggle: true
+                )
+
+                HStack {
+                    Button(L("Отмена")) {
+                        showRestoreSheet = false
+                        pendingRestoreData = nil
+                    }
+                    .cancelActionButtonStyle()
+                    Spacer()
+                    Button(L("Расшифровать")) {
+                        Task { await decryptAndSave() }
+                    }
+                    .primaryActionButtonStyle()
+                    .disabled(restorePassword.isEmpty)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 320)
+            .navigationTitle(L("Расшифровка архива"))
+        }
+    }
+
+    private var filename: String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
-        return "router-backup-\(f.string(from: Date())).tar.gz"
+        let ext = encrypt ? "rpbackup" : "tar.gz"
+        return "router-backup-\(f.string(from: Date())).\(ext)"
+    }
+
+    private func prepareBackupData() async -> (Data, String)? {
+        guard let raw = await service.downloadBackup() else { return nil }
+        if encrypt {
+            guard !password.isEmpty else {
+                service.lastError = L("Задайте пароль для шифрования архива.")
+                return nil
+            }
+            do {
+                let pw = password
+                let enc = try await Task.detached(priority: .userInitiated) {
+                    try BackupCrypto.encrypt(data: raw, password: pw)
+                }.value
+                return (enc, filename)
+            } catch {
+                service.lastError = L("Ошибка шифрования: \(error.localizedDescription)")
+                return nil
+            }
+        }
+        return (raw, filename)
+    }
+
+    private func decryptAndSave() async {
+        guard let data = pendingRestoreData else { return }
+        do {
+            let pw = restorePassword
+            let decrypted = try await Task.detached(priority: .userInitiated) {
+                try BackupCrypto.decrypt(encryptedData: data, password: pw)
+            }.value
+            showRestoreSheet = false
+            pendingRestoreData = nil
+            #if os(macOS)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = pendingRestoreFilename
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            try decrypted.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            restoreStatus = L("Архив расшифрован: \(url.path)")
+            #else
+            archive = BackupArchive(data: decrypted, filename: pendingRestoreFilename)
+            exporting = true
+            restoreStatus = L("Архив успешно расшифрован.")
+            #endif
+        } catch {
+            service.lastError = error.localizedDescription
+        }
     }
 
     #if os(macOS)
     private func save() async {
-        guard let data = await service.downloadBackup() else { return }
+        guard let (data, name) = await prepareBackupData() else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = Self.filename
+        panel.nameFieldStringValue = name
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             savedTo = url.path
+            restoreStatus = nil
         } catch {
-            service.lastError = "Не удалось сохранить архив: \(error.localizedDescription)"
+            service.lastError = L("Не удалось сохранить архив: \(error.localizedDescription)")
+        }
+    }
+
+    private func chooseFileToRestore() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            pendingRestoreData = data
+            let base = url.deletingPathExtension().lastPathComponent
+            pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+            restorePassword = ""
+            showRestoreSheet = true
+        } catch {
+            service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
         }
     }
     #else
     @ViewBuilder private var iosButtons: some View {
         Button {
             Task {
-                if archive == nil { await download() }
+                await download()
                 if archive != nil { exporting = true }
             }
         } label: {
-            Label("Сохранить в Файлы…", systemImage: "square.and.arrow.down")
+            Label(L("Сохранить в Файлы…"), systemImage: "square.and.arrow.down")
         }
-        .buttonStyle(.borderedProminent)
+        .primaryActionButtonStyle()
         .disabled(service.connection != .connected || service.isBusy)
         if let archive, let url = archive.temporaryURL {
             ShareLink(item: url) {
-                Label("Отправить…", systemImage: "square.and.arrow.up")
+                Label(L("Отправить…"), systemImage: "square.and.arrow.up")
             }
-        } else {
-            Button {
-                Task { await download() }
-            } label: {
-                Label("Скачать для отправки", systemImage: "square.and.arrow.up")
-            }
-            .disabled(service.connection != .connected || service.isBusy)
+        }
+        Button {
+            importing = true
+        } label: {
+            Label(L("Восстановить из .rpbackup…"), systemImage: "lock.open.fill")
         }
     }
 
     private func download() async {
-        guard let data = await service.downloadBackup() else { return }
-        archive = BackupArchive(data: data, filename: Self.filename)
+        guard let (data, name) = await prepareBackupData() else { return }
+        archive = BackupArchive(data: data, filename: name)
     }
     #endif
 }
@@ -477,7 +692,7 @@ struct BackupCard: View {
 /// share sheet needs a real file, so a copy goes to the temporary folder
 /// (readable by this app only) and is replaced on the next download.
 struct BackupArchive: FileDocument, Equatable {
-    static var readableContentTypes: [UTType] { [.gzip] }
+    static var readableContentTypes: [UTType] { [.gzip, .data] }
     let data: Data
     let filename: String
     let temporaryURL: URL?
@@ -530,26 +745,26 @@ struct AdminCard: View {
     @State private var show = false
 
     var body: some View {
-        Card(title: "Администратор") {
+        Card(title: L("Администратор")) {
             HStack(spacing: 8) {
                 StatusDot(ok: settings.passwordSet, neutral: !settings.passwordSet)
-                Text(settings.passwordSet ? "Пароль установлен" : "Пароля нет — вход свободный")
+                Text(settings.passwordSet ? L("Пароль установлен") : L("Пароля нет — вход свободный"))
                     .fontWeight(.medium)
                 Spacer()
             }
-            Text("Это пароль root: им защищены и SSH, и веб‑интерфейс роутера. После смены пароля текущая сессия завершится — нужно будет войти с новым паролем.")
+            Text(L("Это пароль root: им защищены и SSH, и веб‑интерфейс Wi‑Fi роутера. После смены пароля текущая сессия завершится — нужно будет войти с новым паролем."))
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 if settings.passwordSet {
-                    FieldLabel("Текущий пароль")
-                    secretField("чтобы сменить пароль", text: $old, kind: .password, showsToggle: true)
-                    FieldLabel("Новый пароль")
+                    FieldLabel(L("Текущий пароль"))
+                    secretField(L("чтобы сменить пароль"), text: $old, kind: .password, showsToggle: true)
+                    FieldLabel(L("Новый пароль"))
                 } else {
-                    FieldLabel("Пароль")
+                    FieldLabel(L("Пароль"))
                 }
-                secretField("не меньше 6 символов", text: $pw1, kind: .newPassword, showsToggle: !settings.passwordSet)
-                FieldLabel("Ещё раз")
-                secretField("повторите пароль", text: $pw2, kind: .newPassword)
+                secretField(L("не меньше 6 символов"), text: $pw1, kind: .newPassword, showsToggle: !settings.passwordSet)
+                FieldLabel(L("Ещё раз"))
+                secretField(L("повторите пароль"), text: $pw2, kind: .newPassword)
                 if let p = problem {
                     Text(p).font(.caption).foregroundStyle(.red)
                 }
@@ -562,7 +777,7 @@ struct AdminCard: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button(settings.passwordSet ? "Сменить пароль" : "Установить пароль") {
+        Button(settings.passwordSet ? L("Сменить пароль") : L("Установить пароль")) {
             let o = old, p = pw1
             Task {
                 if await service.setRouterPassword(p, old: o) {
@@ -570,7 +785,7 @@ struct AdminCard: View {
                 }
             }
         }
-        .buttonStyle(.borderedProminent)
+        .primaryActionButtonStyle()
         .disabled(!canChange || service.isBusy)
     }
 
@@ -584,13 +799,13 @@ struct AdminCard: View {
 
     private var problem: String? {
         if settings.passwordSet, old.isEmpty, (!pw1.isEmpty || !pw2.isEmpty) {
-            return "Сначала введите текущий пароль."
+            return L("Сначала введите текущий пароль.")
         }
         guard !pw1.isEmpty || !pw2.isEmpty else { return nil }
-        if pw1.count < 6 { return "Пароль короче 6 символов." }
-        if pw1.contains(where: { $0.isWhitespace }) { return "Без пробелов." }
-        if pw1 != pw2 { return "Пароли не совпадают." }
-        if settings.passwordSet, !old.isEmpty, old == pw1 { return "Новый пароль совпадает с текущим." }
+        if pw1.count < 6 { return L("Пароль короче 6 символов.") }
+        if pw1.contains(where: { $0.isWhitespace }) { return L("Без пробелов.") }
+        if pw1 != pw2 { return L("Пароли не совпадают.") }
+        if settings.passwordSet, !old.isEmpty, old == pw1 { return L("Новый пароль совпадает с текущим.") }
         return nil
     }
 }

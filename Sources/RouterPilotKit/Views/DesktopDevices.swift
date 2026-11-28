@@ -53,6 +53,7 @@ struct DesktopDevices: View {
     @AppStorage("devicesSource") private var sourceRaw = "all"
     @State private var selection: String?
     @State private var filter = ""
+    @State private var cachedShown: [LANDevice] = []
 
     private var source: DeviceSource { DeviceSource(raw: sourceRaw) }
     private var radios: [WiFiRadio] { service.settings?.radios ?? [] }
@@ -78,11 +79,19 @@ struct DesktopDevices: View {
             }
         }
         .loadWhenConnected {
-            if service.settings == nil { await service.loadSettings() }
-            await service.loadSplit()
-            await service.loadLimits()
+            let needSettings = service.settings == nil
+            async let s: Void = needSettings ? service.loadSettings() : ()
+            async let sp: Void = service.loadSplit()
+            async let l: Void = service.loadLimits()
+            _ = await (s, sp, l)
         }
-        .onChange(of: sourceRaw) { _, _ in filter = "" }
+        .onAppear { updateCachedShown() }
+        .onChange(of: service.devices) { _, _ in updateCachedShown() }
+        .onChange(of: filter) { _, _ in updateCachedShown() }
+        .onChange(of: sourceRaw) { _, _ in
+            filter = ""
+            updateCachedShown()
+        }
     }
 
     private var hairline: some View {
@@ -100,23 +109,23 @@ struct DesktopDevices: View {
         return List(selection: sourceBinding) {
             Section("Wi‑Fi") {
                 if radios.isEmpty {
-                    Text(service.connection == .connected ? "Загружаю…" : "Нет связи с роутером")
+                    Text(service.connection == .connected ? L("Загружаю…") : L("Нет связи с Wi‑Fi роутером"))
                         .foregroundStyle(.secondary)
                 }
                 ForEach(radios) { r in
                     sourceRow(.radio(r.id), title: "Wi‑Fi \(r.bandTitle)", icon: r.on ? "wifi" : "wifi.slash",
-                              detail: r.on ? r.ssid : "выключена")
+                              detail: r.on ? r.ssid : L("выключена"))
                 }
             }
-            Section("Кабель") {
-                sourceRow(.wired, title: "По кабелю", icon: "cable.connector", detail: nil)
+            Section(L("Кабель")) {
+                sourceRow(.wired, title: L("По кабелю"), icon: "cable.connector", detail: nil)
             }
-            Section("Устройства") {
+            Section(L("Устройства")) {
                 if devices.contains(where: { DeviceSource.unknown.contains($0, radios: radios) }) || source == .unknown {
-                    sourceRow(.unknown, title: "Не определено", icon: "questionmark.circle", detail: nil)
+                    sourceRow(.unknown, title: L("Не определено"), icon: "questionmark.circle", detail: nil)
                 }
-                sourceRow(.offline, title: "Не в сети", icon: "moon.zzz", detail: nil)
-                sourceRow(.all, title: "Все устройства", icon: Page.devices.icon, detail: nil)
+                sourceRow(.offline, title: L("Не в сети"), icon: "moon.zzz", detail: nil)
+                sourceRow(.all, title: L("Все устройства"), icon: Page.devices.icon, detail: nil)
             }
         }
         .listStyle(.sidebar)
@@ -148,6 +157,13 @@ struct DesktopDevices: View {
     // MARK: Device list
 
     private var shown: [LANDevice] {
+        if cachedShown.isEmpty && !service.devices.isEmpty && filter.isEmpty {
+            return computeShown()
+        }
+        return cachedShown
+    }
+
+    private func computeShown() -> [LANDevice] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
         let list = service.devices.filter { d in
             source.contains(d, radios: radios)
@@ -156,12 +172,16 @@ struct DesktopDevices: View {
         return Self.byName(list)
     }
 
+    private func updateCachedShown() {
+        cachedShown = computeShown()
+    }
+
     private var deviceList: some View {
         VStack(alignment: .leading, spacing: 8) {
             listHeader
                 .padding(.horizontal, 14)
                 .padding(.top, 16)
-            TextField("Имя, адрес или MAC", text: $filter)
+            TextField(L("Имя, адрес или MAC"), text: $filter)
                 .inputField(.name)
                 .padding(.horizontal, 12)
             List(selection: $selection) {
@@ -171,32 +191,32 @@ struct DesktopDevices: View {
                     // Plain rows rather than sections: pinned section
                     // headers get an opaque bar that hides the glass.
                     if !online.isEmpty {
-                        groupTitle("В сети · \(online.count)")
-                        ForEach(online) { row($0) }
+                        groupTitle(L("В сети · \(online.count)"))
+                        ForEach(online) { DesktopDeviceRow(device: $0) }
                     }
                     if !offline.isEmpty {
-                        groupTitle("Не в сети · \(offline.count)")
-                        ForEach(offline) { row($0) }
+                        groupTitle(L("Не в сети · \(offline.count)"))
+                        ForEach(offline) { DesktopDeviceRow(device: $0) }
                     }
                 } else if source == .wired {
                     let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
                     ForEach(sections) { section in
                         groupTitle("\(section.port.title) · \(section.port.speedLabel)")
                         if section.devices.isEmpty {
-                            Text("На порту никого нет")
+                            Text(L("На порту никого нет"))
                                 .foregroundStyle(.secondary)
                                 .selectionDisabled()
                         }
-                        ForEach(section.devices) { row($0) }
+                        ForEach(section.devices) { DesktopDeviceRow(device: $0) }
                         if section.id == sections.last?.id {
-                            Text("роутер не видит порты свитча за этим кабелем")
+                            Text(L("Wi‑Fi роутер не видит порты свитча за этим кабелем"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .selectionDisabled()
                         }
                     }
                 } else {
-                    ForEach(shown) { row($0) }
+                    ForEach(shown) { DesktopDeviceRow(device: $0) }
                 }
             }
             .listStyle(.inset)
@@ -212,7 +232,7 @@ struct DesktopDevices: View {
                     }
                 }
             }
-            Text("Зелёная точка — в сети. Оранжевая стрелка — исключение «Всегда напрямую»; красный знак — интернет выключен.")
+            Text(L("Зелёная точка — в сети. Оранжевая стрелка — исключение «Всегда напрямую»; красный знак — интернет выключен."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -227,10 +247,10 @@ struct DesktopDevices: View {
             if let r = radios.first(where: { $0.id == id }) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Wi‑Fi \(r.bandTitle)").font(.headline)
-                    Text(r.on ? "«\(r.ssid)» · канал \(r.channel.isEmpty || r.channel == "auto" ? "авто" : r.channel)" : "Сеть выключена, устройства к ней не подключатся")
+                    Text(r.on ? L("«\(r.ssid)» · канал \(r.channel.isEmpty || r.channel == "auto" ? L("авто") : r.channel)") : L("Сеть выключена, устройства к ней не подключатся"))
                         .font(.caption).foregroundStyle(.secondary)
                         .lineLimit(2)
-                    Button("Настройки сети…") { page = .wifi }
+                    Button(L("Настройки сети…")) { page = .wifi }
                         .buttonStyle(.link)
                         .font(.caption)
                         .accessibilityIdentifier("devices.wifiSettings")
@@ -240,31 +260,31 @@ struct DesktopDevices: View {
             }
         case .wired:
             VStack(alignment: .leading, spacing: 2) {
-                Text("По кабелю").font(.headline)
-                Text("Устройства в портах роутера. Время подключения для кабеля роутер не записывает.")
+                Text(L("По кабелю")).font(.headline)
+                Text(L("Устройства в портах Wi‑Fi роутера. Время подключения для кабеля Wi‑Fi роутер не записывает."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Адреса и DHCP…") { page = .lan }
+                Button(L("Адреса и DHCP…")) { page = .lan }
                     .buttonStyle(.link)
                     .font(.caption)
             }
         case .unknown:
             VStack(alignment: .leading, spacing: 2) {
-                Text("Подключение не определено").font(.headline)
-                Text("Живое устройство, которому мост не назвал порт, отличный от Wi‑Fi.")
+                Text(L("Подключение не определено")).font(.headline)
+                Text(L("Живое устройство, которому мост не назвал порт, отличный от Wi‑Fi."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .offline:
             VStack(alignment: .leading, spacing: 2) {
-                Text("Не в сети").font(.headline)
-                Text("Роутер их помнит, но сейчас их нет. Отключённое устройство можно забыть.")
+                Text(L("Не в сети")).font(.headline)
+                Text(L("Wi‑Fi Роутер их помнит, но сейчас их нет. Отключённое устройство можно забыть."))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         case .all:
             VStack(alignment: .leading, spacing: 2) {
-                Text("Все устройства").font(.headline)
+                Text(L("Все устройства")).font(.headline)
                 Text(summary).font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -272,19 +292,19 @@ struct DesktopDevices: View {
 
     private var summary: String {
         let all = service.devices
-        guard !all.isEmpty else { return "Поиск по имени, адресу и MAC" }
-        var s = "в сети \(all.filter(\.online).count) из \(all.count)"
-        if let t = service.devicesRefreshedAt { s += " · обновлено " + t.formatted(date: .omitted, time: .shortened) }
+        guard !all.isEmpty else { return L("Поиск по имени, адресу и MAC") }
+        var s = L("в сети \(all.filter(\.online).count) из \(all.count)")
+        if let t = service.devicesRefreshedAt { s += " · " + L("обновлено \(t.formatted(date: .omitted, time: .shortened))") }
         return s
     }
 
     private var emptyTitle: String {
         switch source {
-        case .radio: return "Сейчас никто не подключён"
-        case .wired: return "По кабелю никого нет"
-        case .unknown: return "Таких устройств нет"
-        case .offline: return "Все устройства в сети"
-        case .all: return "Список пуст"
+        case .radio: return L("Сейчас никто не подключён")
+        case .wired: return L("По кабелю никого нет")
+        case .unknown: return L("Таких устройств нет")
+        case .offline: return L("Все устройства в сети")
+        case .all: return L("Список пуст")
         }
     }
 
@@ -295,59 +315,6 @@ struct DesktopDevices: View {
             .padding(.top, 6)
             .listRowSeparator(.hidden)
             .selectionDisabled()
-    }
-
-    private func row(_ d: LANDevice) -> some View {
-        let id = service.identity(for: d)
-        let title: String = {
-            if !d.name.isEmpty || d.ip.isEmpty { return d.displayName }
-            if let announced = id.announcedName, !announced.isEmpty { return announced }
-            return "Без имени · \(d.ip)"
-        }()
-        return HStack(spacing: 8) {
-            DeviceIconView(device: d, identity: id, info: service.info(for: d), size: 22)
-            Circle()
-                .fill(d.online ? Color.green : Color.secondary.opacity(0.5))
-                .frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .foregroundStyle(d.name.isEmpty ? .secondary : .primary)
-                    .lineLimit(1)
-                if id.kind != .unknown || id.manufacturer != nil {
-                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 6)
-            if !d.staticName.isEmpty {
-                Text("адрес закреплён").font(.caption2).foregroundStyle(.secondary)
-            }
-            if d.blocked {
-                Image(systemName: "nosign").foregroundStyle(.red).help("Интернет выключен")
-            } else if d.bypass {
-                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help("исключение")
-            }
-        }
-        .padding(.vertical, 2)
-        .tag(d.id)
-        .selectionDisabled(d.ip.isEmpty)
-        .contextMenu {
-            if !d.ip.isEmpty {
-                Toggle("Всегда напрямую", isOn: Binding(
-                    get: { d.bypass },
-                    set: { on in Task { await service.setBypass(d, on: on) } }
-                ))
-                .disabled(service.isBusy)
-                Toggle("Доступ в интернет", isOn: Binding(
-                    get: { !d.blocked },
-                    set: { on in Task { await service.setBlocked(d, on: !on) } }
-                ))
-                .disabled(service.isBusy)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue(DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply))
-        .accessibilityIdentifier("device.\(d.ip.isEmpty ? d.id : d.ip)")
     }
 
     /// Named devices alphabetically, then the nameless ones by address.
@@ -370,11 +337,11 @@ struct DesktopDevices: View {
                 .id(d.ip)
         } else {
             ContentUnavailableView(
-                selection == nil ? "Выберите устройство" : "Устройства нет в списке",
+                selection == nil ? L("Выберите устройство") : L("Устройства нет в списке"),
                 systemImage: Page.devices.icon,
                 description: Text(selection == nil
-                                  ? "Имя, подключение и доступ в интернет — здесь."
-                                  : "Его забыли или роутер его больше не видит.")
+                                  ? L("Имя, подключение и доступ в интернет — здесь.")
+                                  : L("Его забыли или Wi‑Fi роутер его больше не видит."))
             )
         }
     }
@@ -389,6 +356,7 @@ struct DesktopDeviceDetail: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
+    @State private var presenceMuted = false
     @FocusState private var nameFocused: Bool
 
     private var d: LANDevice { device }
@@ -404,7 +372,9 @@ struct DesktopDeviceDetail: View {
                 header
                 nameCard
                 connectionCard
+                trafficCard
                 internetCard
+                if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsCard }
                 if !d.mac.isEmpty { limitsCard }
                 if !d.online { forgetCard }
             }
@@ -420,25 +390,26 @@ struct DesktopDeviceDetail: View {
             let phoneSaved = DeviceLimitsEditor.phoneDraft(from: new, service: service)
             if draft.editable == phoneSaved.editable { draft = phoneSaved }
         }
-        .confirmationDialog("Забыть «\(d.displayName)»?", isPresented: $askForget, titleVisibility: .visible) {
-            Button("Забыть", role: .destructive) { Task { await service.forgetDevice(d) } }
-            Button("Отмена", role: .cancel) {}
+        .confirmationDialog(L("Забыть «\(d.displayName)»?"), isPresented: $askForget, titleVisibility: .visible) {
+            Button(L("Забыть"), role: .destructive) { Task { await service.forgetDevice(d) } }
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
             Text(d.forgetWarning)
         }
-        .confirmationDialog("Снять все ограничения с «\(d.displayName)»?", isPresented: $askClearLimits, titleVisibility: .visible) {
-            Button("Снять", role: .destructive) {
+        .confirmationDialog(L("Снять все ограничения с «\(d.displayName)»?"), isPresented: $askClearLimits, titleVisibility: .visible) {
+            Button(L("Снять"), role: .destructive) {
                 Task { await service.setLimits(DeviceLimits(mac: d.mac.lowercased()), name: d.displayName) }
             }
             .accessibilityIdentifier("device.limits.clear.confirm")
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
-            Text("Скорость, дневной лимит и расписание снова станут без ограничений. Доступ в интернет этим не включается — за него отвечает переключатель выше.")
+            Text(L("Скорость, дневной лимит и расписание снова станут без ограничений. Доступ в интернет этим не включается — за него отвечает переключатель выше."))
         }
     }
 
     private func syncDraft() {
         let mac = d.mac.lowercased()
+        presenceMuted = LocalAlerts.shared.isDeviceMuted(mac)
         let router = service.limits.limits[mac] ?? DeviceLimits(mac: mac)
         draft = DeviceLimitsEditor.phoneDraft(from: router, service: service)
     }
@@ -482,43 +453,43 @@ struct DesktopDeviceDetail: View {
     }
 
     private var statusLine: String {
-        guard d.online else { return "Не в сети" }
+        guard d.online else { return L("Не в сети") }
         var s = [DevicePath.sentence(device: d, status: service.status, modeApply: service.modeApply)]
         if let l = d.linkTitle { s.append(l) }
-        if !d.staticName.isEmpty { s.append("адрес закреплён") }
+        if !d.staticName.isEmpty { s.append(L("адрес закреплён")) }
         return s.joined(separator: " · ")
     }
 
     // MARK: Name
 
     private var nameCard: some View {
-        Card(title: "Имя") {
+        Card(title: L("Имя")) {
             if renaming {
                 HStack {
-                    TextField(d.name.isEmpty ? "Своё имя" : d.name, text: $nameDraft)
+                    TextField(d.name.isEmpty ? L("Своё имя") : d.name, text: $nameDraft)
                         .inputField(.name)
                         .focused($nameFocused)
                         .onSubmit(saveName)
                         .onExitCommand { renaming = false }
                         .accessibilityIdentifier("device.nameField")
-                    Button("Отмена") { renaming = false }
-                    Button("Сохранить", action: saveName)
+                    Button(L("Отмена")) { renaming = false }
+                    Button(L("Сохранить"), action: saveName)
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.defaultAction)
                 }
-                Text("До 32 символов. Пустое поле вернёт автоматическое имя. Имя хранится на роутере и видно на всех ваших устройствах.")
+                Text(L("До 32 символов. Пустое поле вернёт автоматическое имя. Имя хранится на Wi‑Fi роутере и видно на всех ваших устройствах."))
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 HStack {
                     Text(d.displayName).foregroundStyle(d.name.isEmpty ? .secondary : .primary)
                     Spacer()
                     if !d.alias.isEmpty {
-                        Button("Вернуть автоматическое") {
+                        Button(L("Вернуть автоматическое")) {
                             Task { await service.renameDevice(d, to: "") }
                         }
                         .accessibilityIdentifier("device.resetName")
                     }
-                    Button("Переименовать…") {
+                    Button(L("Переименовать…")) {
                         nameDraft = d.alias.isEmpty ? d.name : d.alias
                         renaming = true
                         nameFocused = true
@@ -535,9 +506,9 @@ struct DesktopDeviceDetail: View {
     }
 
     private var nameNote: String? {
-        if d.mac.isEmpty { return "Роутер не знает MAC-адрес устройства, поэтому своё имя дать нельзя." }
+        if d.mac.isEmpty { return L("Wi‑Fi Роутер не знает MAC-адрес устройства, поэтому своё имя дать нельзя.") }
         if let o = d.nameOrigin { return o.prefix(1).uppercased() + o.dropFirst() + "." }
-        if !d.alias.isEmpty { return "Ваше имя, хранится на роутере." }
+        if !d.alias.isEmpty { return L("Ваше имя, хранится на Wi‑Fi роутере.") }
         return nil
     }
 
@@ -549,26 +520,32 @@ struct DesktopDeviceDetail: View {
     // MARK: Connection
 
     private var connectionCard: some View {
-        Card(title: "Подключение") {
-            InfoRow("Сеть", d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? (d.online ? "не определена" : "—"))
+        Card(title: L("Подключение")) {
+            InfoRow(L("Сеть"), d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? (d.online ? L("не определена") : "—"))
             if let s = d.sessionText {
-                InfoRow("Подключено", s)
+                InfoRow(L("Подключено"), s)
             }
             if d.online, let sig = d.signal {
-                InfoRow("Сигнал", "\(sig) дБм · \(Self.signalWord(sig))")
+                InfoRow(L("Сигнал"), L("\(sig) дБм · \(Self.signalWord(sig))"))
             }
             if d.online, let rate = d.rateMbps, rate > 0 {
-                InfoRow(d.isWired ? "скорость соединения порта" : "Скорость связи", Self.rateText(rate))
+                InfoRow(d.isWired ? L("скорость соединения порта") : L("Скорость связи"), Self.rateText(rate))
             }
-            monoRow("IP-адрес", d.ip)
-            monoRow("MAC-адрес", d.mac.isEmpty ? "неизвестен" : d.mac)
+            monoRow(L("IP-адрес"), d.ip)
+            monoRow(L("MAC-адрес"), d.mac.isEmpty ? L("неизвестен") : d.mac)
             if d.randomMAC {
-                Text("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново.")
+                Text(L("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново."))
                     .font(.caption).foregroundStyle(.secondary)
             } else if d.online, d.isWired {
-                Text("Время подключения для кабеля роутер не записывает.")
+                Text(L("Время подключения для кабеля Wi‑Fi роутер не записывает."))
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+    }
+
+    private var trafficCard: some View {
+        Card(title: L("Трафик")) {
+            DeviceTrafficView(device: d)
         }
     }
 
@@ -582,36 +559,37 @@ struct DesktopDeviceDetail: View {
     }
 
     private static func rateText(_ mbps: Int) -> String {
-        guard mbps >= 1000 else { return "\(mbps) Мбит/с" }
+        guard mbps >= 1000 else { return L("\(mbps) Мбит/с") }
         let g = Double(mbps) / 1000
-        return (g.rounded() == g ? String(Int(g)) : String(format: "%.1f", g).replacingOccurrences(of: ".", with: ",")) + " Гбит/с"
+        let num = g.rounded() == g ? String(Int(g)) : (RouterPilotLocalization.isEnglish ? String(format: "%.1f", g) : String(format: "%.1f", g).replacingOccurrences(of: ".", with: ","))
+        return L("\(num) Гбит/с")
     }
 
     private static func signalWord(_ dbm: Int) -> String {
         switch dbm {
-        case (-55)...: return "отличный"
-        case (-67)...: return "хороший"
-        case (-75)...: return "средний"
-        default: return "слабый"
+        case (-55)...: return L("отличный")
+        case (-67)...: return L("хороший")
+        case (-75)...: return L("средний")
+        default: return L("слабый")
         }
     }
 
     // MARK: Internet
 
     private var internetCard: some View {
-        Card(title: "Интернет") {
-            switchRow("Всегда напрямую", "Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель».", tint: .orange, id: "device.bypass",
-                      isOn: Binding(get: { d.bypass }, set: { on in Task { await service.setBypass(d, on: on) } }))
-            switchRow("Доступ в интернет", "Без него остаётся только домашняя сеть.", tint: .green, id: "device.internet",
-                      isOn: Binding(get: { !d.blocked }, set: { on in Task { await service.setBlocked(d, on: !on) } }))
-            Text("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу.")
+        Card(title: L("Интернет")) {
+            switchRow(L("Всегда напрямую"), L("Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель»."), tint: .orange, id: "device.bypass",
+                      isOn: Binding(get: { d.bypass }, set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }))
+            switchRow(L("Доступ в интернет"), L("Без него остаётся только домашняя сеть."), tint: .green, id: "device.internet",
+                      isOn: Binding(get: { !d.blocked }, set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }))
+            Text(L("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу."))
                 .font(.caption).foregroundStyle(.secondary)
             if !d.blocked {
-                Text("Расход этого устройства роутер по дням не ведёт. График на странице трафика — весь дом.")
+                Text(L("Расход этого устройства Wi‑Fi роутер по дням не ведёт. График на странице трафика — весь дом."))
                     .font(.caption).foregroundStyle(.secondary)
             }
             if d.blocked, d.blockedBy == "ip" {
-                Text("Интернет выключен по IP-адресу и включится сам, если роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств.")
+                Text(L("Интернет выключен по IP-адресу и включится сам, если Wi‑Fi роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств."))
                     .font(.caption).foregroundStyle(.orange)
             }
         }
@@ -637,8 +615,26 @@ struct DesktopDeviceDetail: View {
 
     // MARK: Limits
 
+    private var notificationsCard: some View {
+        Card(title: L("Уведомления")) {
+            switchRow(
+                L("Сообщать о подключении и отключении"),
+                L("Если выключить, уведомления для этого устройства не будут приходить."),
+                tint: .accentColor,
+                id: "device.presenceAlerts",
+                isOn: Binding(
+                    get: { !presenceMuted },
+                    set: { enabled in
+                        presenceMuted = !enabled
+                        LocalAlerts.shared.setDeviceMuted(d.mac, muted: !enabled)
+                    }
+                )
+            )
+        }
+    }
+
     private var limitsCard: some View {
-        Card(title: "Ограничения и расписание") {
+        Card(title: L("Ограничения и расписание")) {
             DeviceLimitsEditor(
                 draft: $draft,
                 saved: saved,
@@ -651,15 +647,84 @@ struct DesktopDeviceDetail: View {
     // MARK: Forget
 
     private var forgetCard: some View {
-        Card(title: "Забыть") {
+        Card(title: L("Забыть")) {
             Text(d.blocked
-                 ? "Чтобы забыть устройство, сначала включите ему интернет."
-                 : "Роутер удалит всё, что о нём помнит. Если устройство подключится снова, оно появится как новое.")
+                 ? L("Чтобы забыть устройство, сначала включите ему интернет.")
+                 : L("Wi‑Fi Роутер удалит всё, что о нём помнит. Если устройство подключится снова, оно появится как новое."))
                 .font(.callout).foregroundStyle(.secondary)
-            Button("Забыть устройство…", role: .destructive) { askForget = true }
+            Button(L("Забыть устройство…"), role: .destructive) { askForget = true }
                 .disabled(d.blocked || service.isBusy)
                 .accessibilityIdentifier("device.forget")
         }
+    }
+}
+
+private struct DesktopDeviceRow: View {
+    @Environment(RouterService.self) private var service
+    let device: LANDevice
+
+    var body: some View {
+        let id = service.identity(for: device)
+        let title: String = {
+            if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
+            if let announced = id.announcedName, !announced.isEmpty { return announced }
+            return L("Без имени · \(device.ip)")
+        }()
+        HStack(spacing: 8) {
+            DeviceIconView(device: device, identity: id, info: service.info(for: device), size: 22)
+            Circle()
+                .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                if id.kind != .unknown || id.manufacturer != nil {
+                    Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 6)
+            if let rate = service.rate(for: device), device.online {
+                if rate.hasActiveTraffic {
+                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                } else if rate.isZeroTraffic {
+                    Text(L("0 Б/с"))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            if !device.staticName.isEmpty {
+                Text(L("адрес закреплён")).font(.caption2).foregroundStyle(.secondary)
+            }
+            if device.blocked {
+                Image(systemName: "nosign").foregroundStyle(.red).help(L("Интернет выключен"))
+            } else if device.bypass {
+                Image(systemName: "arrow.up.right").foregroundStyle(.orange).help(L("исключение"))
+            }
+        }
+        .padding(.vertical, 2)
+        .tag(device.id)
+        .selectionDisabled(device.ip.isEmpty)
+        .contextMenu {
+            if !device.ip.isEmpty {
+                Toggle(L("Всегда напрямую"), isOn: Binding(
+                    get: { device.bypass },
+                    set: { on in service.requestApply(description: service.bypassQuestion(device, on: on)) { await service.setBypass(device, on: on) } }
+                ))
+                .disabled(service.isBusy)
+                Toggle(L("Доступ в интернет"), isOn: Binding(
+                    get: { !device.blocked },
+                    set: { on in service.requestApply(description: service.internetQuestion(device, on: on)) { await service.setBlocked(device, on: !on) } }
+                ))
+                .disabled(service.isBusy)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(DevicePath.sentence(device: device, status: service.status, modeApply: service.modeApply))
+        .accessibilityIdentifier("device.\(device.ip.isEmpty ? device.id : device.ip)")
     }
 }
 #endif

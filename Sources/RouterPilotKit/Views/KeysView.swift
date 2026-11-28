@@ -9,11 +9,23 @@ struct KeysView: View {
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .store
-    @State private var pending: (config: AWGConfig, name: String)?
+    @State private var pending: PendingImport?
     @State private var readError: String?
-    @State private var confirmUse: (key: SavedKey, iface: String)?
+    @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
     @State private var loaded = false
+
+    struct PendingImport: Identifiable {
+        let id = UUID()
+        let config: AWGConfig
+        let name: String
+    }
+
+    struct PendingUse: Identifiable {
+        let id = UUID()
+        let key: SavedKey
+        let iface: String
+    }
 
     enum ImportMode {
         case apply(String)   // put on this tunnel right away
@@ -26,28 +38,13 @@ struct KeysView: View {
                 AdaptiveStack {
                     let tunnels = service.status?.tunnels ?? []
                     if tunnels.isEmpty {
-                        Card(title: "Туннели") {
-                            Text(service.status?.tunnelsMissingTitle ?? "Туннели не настроены")
+                        Card(title: L("Туннели")) {
+                            Text(service.status?.tunnelsMissingTitle ?? L("Туннели не настроены"))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
                         ForEach(tunnels) { t in
                             tunnelCard(t)
-                        }
-                    }
-                }
-
-                if let r = service.keyResult {
-                    Card(title: "Результат") {
-                        HStack(spacing: 8) {
-                            StatusDot(ok: r.ok)
-                            Text(r.ok ? "Туннель \(r.iface) поднялся" : "Туннель \(r.iface) не получил рукопожатие")
-                                .fontWeight(.medium)
-                        }
-                        Text("Сервер \(r.endpoint), адрес \(r.address).").font(.callout)
-                        if !r.ok {
-                            Text("Конфигурация записана, но сервер не отвечает. Программа-сторож не станет использовать этот туннель, пока нет рукопожатия.")
-                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -60,6 +57,7 @@ struct KeysView: View {
             }
             .pagePadding()
         }
+        .screenRefreshable()
         .task {
             if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }
         }
@@ -72,49 +70,59 @@ struct KeysView: View {
             case .failure(let e): readError = e.localizedDescription
             }
         }
-        .sheet(isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
-            if let p = pending {
-                switch importMode {
-                case .apply(let iface):
-                    ConfirmKeySheet(title: "Поставить эту конфигурацию на \(ifaceName(iface)) туннель?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: isPrimary(iface), action: "Поставить") {
-                        let cfg = p.config, name = p.name
-                        pending = nil
-                        Task { await service.applyKey(cfg, to: iface, originalName: name) }
-                    } cancel: { pending = nil }
-                case .store:
-                    ConfirmKeySheet(title: "Сохранить конфигурацию на роутере?",
-                                    rows: rows(for: p.config, file: p.name), isPrimary: false, action: "Сохранить") {
-                        let cfg = p.config, name = p.name
-                        pending = nil
-                        Task { await service.saveKeyOnly(cfg, originalName: name) }
-                    } cancel: { pending = nil }
-                }
+        .sheet(item: $pending) { p in
+            switch importMode {
+            case .apply(let iface):
+                let tunnel = L("\(ifaceName(iface)) туннель")
+                ConfirmKeySheet(
+                    title: L("Поставить эту конфигурацию на \(tunnel)?"),
+                    rows: rows(for: p.config, file: p.name),
+                    isPrimary: isPrimary(iface),
+                    tunnelName: tunnel,
+                    action: L("Поставить")
+                ) {
+                    let cfg = p.config, name = p.name
+                    pending = nil
+                    Task { await service.applyKey(cfg, to: iface, originalName: name) }
+                } cancel: { pending = nil }
+            case .store:
+                ConfirmKeySheet(
+                    title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
+                    rows: rows(for: p.config, file: p.name),
+                    isPrimary: false,
+                    action: L("Сохранить")
+                ) {
+                    let cfg = p.config, name = p.name
+                    pending = nil
+                    Task { await service.saveKeyOnly(cfg, originalName: name) }
+                } cancel: { pending = nil }
             }
         }
-        .sheet(isPresented: Binding(get: { confirmUse != nil }, set: { if !$0 { confirmUse = nil } })) {
-            if let c = confirmUse {
-                ConfirmKeySheet(title: "Переключить \(ifaceName(c.iface)) туннель на «\(c.key.title)»?",
-                                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
-                                isPrimary: isPrimary(c.iface), action: "Переключить") {
-                    let k = c.key, i = c.iface
-                    confirmUse = nil
-                    Task { await service.useKey(k, on: i) }
-                } cancel: { confirmUse = nil }
-            }
+        .sheet(item: $confirmUse) { c in
+            let tunnel = L("\(ifaceName(c.iface)) туннель")
+            ConfirmKeySheet(
+                title: L("Переключить \(tunnel) на «\(c.key.title)»?"),
+                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в туннеле"), c.key.address)],
+                isPrimary: isPrimary(c.iface),
+                tunnelName: tunnel,
+                action: L("Переключить")
+            ) {
+                let k = c.key, i = c.iface
+                confirmUse = nil
+                Task { await service.useKey(k, on: i) }
+            } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
-            confirmDelete.map { "Удалить «\($0.title)» с роутера?" } ?? "",
-            isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+            confirmDelete.map { L("Удалить «\($0.title)» с Wi‑Fi роутера?") } ?? "",
+            item: $confirmDelete,
             titleVisibility: .visible
-        ) {
-            Button("Удалить", role: .destructive) {
-                if let k = confirmDelete { Task { await service.deleteKey(k) } }
-                confirmDelete = nil
+        ) { k in
+            Button(L("Удалить"), role: .destructive) {
+                Task { await service.deleteKey(k) }
             }
-            Button("Отмена", role: .cancel) { confirmDelete = nil }
-        } message: {
-            Text("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново.")
+            Button(L("Отмена"), role: .cancel) {}
+        } message: { _ in
+            Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
     }
 
@@ -124,31 +132,33 @@ struct KeysView: View {
         let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
         let alive = service.status?.tunnelAlive(t.id) ?? t.alive
         let pending = service.status?.tunnelProbePending(t.id) == true
-        return Card(title: "\(t.role) туннель", trailing: t.id) {
+        return Card(title: L("\(t.role) туннель"), trailing: t.id) {
             if t.present {
                 HStack(spacing: 8) {
                     StatusDot(ok: alive, neutral: pending)
-                    Text(alive ? "Живой" : (pending ? "Проверяется" : "Не отвечает")).fontWeight(.medium)
+                    Text(alive ? L("Живой") : (pending ? L("Проверяется") : L("Не отвечает"))).fontWeight(.medium)
                     Spacer()
                 }
-                row("Конфигурация", current?.title ?? "не из сохранённых")
-                row("Сервер", t.endpoint)
-                row("Адрес", t.address)
-                row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
+                row(L("Конфигурация"), current?.title ?? L("не из сохранённых"))
+                row(L("Сервер"), t.endpoint)
+                row(L("Адрес"), t.address)
+                row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
             } else {
-                Text("Не настроен").foregroundStyle(.secondary)
+                Text(L("Не настроен")).foregroundStyle(.secondary)
             }
             HStack {
                 Button {
                     importMode = .apply(t.id)
                     importing = true
                 } label: {
-                    Label("Из файла…", systemImage: "doc.badge.plus")
+                    Label(L("Из файла…"), systemImage: "doc.badge.plus")
                 }
                 Button {
-                    Task { await service.restartTunnel(t.id) }
+                    service.requestApply(description: L("Туннель \(t.id) будет перезапущен.")) {
+                        await service.restartTunnel(t.id)
+                    }
                 } label: {
-                    Label("Перезапустить", systemImage: "arrow.triangle.2.circlepath")
+                    Label(L("Перезапустить"), systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(!t.present)
             }
@@ -158,11 +168,11 @@ struct KeysView: View {
     }
 
     private var savedCard: some View {
-        Card(title: "Сохранённые конфигурации", trailing: "на роутере, /etc/vpnsplit/secrets") {
-            Text("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
+        Card(title: L("Сохранённые конфигурации"), trailing: L("на Wi‑Fi роутере, /etc/vpnsplit/secrets")) {
+            Text(L("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически."))
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
-                Text(loaded ? "Пока ничего не сохранено." : "Загружаю…").foregroundStyle(.secondary)
+                Text(loaded ? L("Пока ничего не сохранено.") : L("Загружаю…")).foregroundStyle(.secondary)
             }
             ForEach(service.savedKeys) { k in
                 Group {
@@ -191,7 +201,7 @@ struct KeysView: View {
                 importMode = .store
                 importing = true
             } label: {
-                Label("Добавить конфигурацию…", systemImage: "plus")
+                Label(L("Добавить конфигурацию…"), systemImage: "plus")
             }
             .disabled(service.connection != .connected || service.isBusy)
         }
@@ -229,7 +239,7 @@ struct KeysView: View {
     private func keyActions(_ k: SavedKey) -> some View {
         let tunnels = service.status?.tunnels ?? []
         ForEach(tunnels) { t in
-            Button("→ \(t.role.lowercased())") { confirmUse = (k, t.id) }
+            Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
@@ -239,7 +249,7 @@ struct KeysView: View {
         }
         .buttonStyle(.borderless)
         .disabled(!k.activeOn.isEmpty)
-        .help(k.activeOn.isEmpty ? "Удалить с роутера" : "Используется — удалить нельзя")
+        .help(k.activeOn.isEmpty ? L("Удалить с Wi‑Fi роутера") : L("Используется — удалить нельзя"))
     }
 
     // MARK: Helpers
@@ -254,25 +264,28 @@ struct KeysView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
-            readError = "Не удалось прочитать файл."
+            readError = L("Не удалось прочитать файл.")
             return
         }
         let cfg = AWGConfig.parse(text)
         guard cfg.isComplete else {
-            readError = "Это не похоже на конфиг AmneziaWG: " + cfg.problems.joined(separator: ", ") + "."
+            readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
             return
         }
-        pending = (cfg, url.lastPathComponent)
+        pending = PendingImport(config: cfg, name: url.lastPathComponent)
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
-        [
-            ("Файл", file),
-            ("Сервер", c.endpoint),
-            ("Адрес в туннеле", c.address),
-            ("Параметры AWG", "Jc \(c.jc)" + (c.hasHeaderKey ? ", защита заголовка" : "")),
-            ("Ключи", c.hasPresharedKey ? "приватный, пира, preshared" : "приватный, пира"),
+        var r: [(String, String)] = [
+            (L("Файл"), file),
+            (L("Сервер"), c.endpoint),
+            (L("Адрес в туннеле"), c.address),
         ]
+        if !c.paramsSummary.isEmpty {
+            r.append((L("Параметры AWG"), c.paramsSummary))
+        }
+        r.append((L("Ключи"), c.keysSummary))
+        return r
     }
 
     private func ifaceName(_ i: String) -> String {
@@ -289,52 +302,5 @@ struct KeysView: View {
             Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
         }
         .font(.callout)
-    }
-}
-
-struct ConfirmKeySheet: View {
-    let title: String
-    let rows: [(String, String)]
-    let isPrimary: Bool
-    let action: String
-    let confirm: () -> Void
-    let cancel: () -> Void
-
-    init(title: String, rows: [(String, String)], isPrimary: Bool = false, action: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
-        self.title = title
-        self.rows = rows
-        self.isPrimary = isPrimary
-        self.action = action
-        self.confirm = confirm
-        self.cancel = cancel
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(title).font(.title3.weight(.semibold))
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
-                    GridRow {
-                        Text(r.0).foregroundStyle(.secondary)
-                        Text(r.1).monospaced().lineLimit(2).truncationMode(.middle)
-                    }
-                }
-            }
-            if isPrimary {
-                Label("Основной туннель перезапустится, интернет пропадёт на несколько секунд.", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-            HStack {
-                Spacer()
-                Button("Отмена", action: cancel).keyboardShortcut(.cancelAction)
-                Button(action, action: confirm).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(22)
-        #if os(macOS)
-        .frame(width: 480)
-        #else
-        .presentationDetents([.medium, .large])
-        #endif
     }
 }

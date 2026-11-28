@@ -1,0 +1,116 @@
+{
+  "sourceLanguage": "ru",
+  "strings": {
+    "Сколько устройств подключено в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How many devices are connected in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Сколько устройств в сети ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How many devices are on the network in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Количество устройств в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connected device count in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Сколько трафика потрачено сегодня в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "How much traffic was used today in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Расход трафика за сегодня в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today's traffic usage in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Трафик сегодня в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traffic today in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Какое состояние туннеля в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What is the tunnel status in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Статус туннеля в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel status in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Работает ли туннель в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Is the tunnel working in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Какое состояние Wi‑Fi роутера в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What is the Wi‑Fi router status in ${applicationName}"
+          }
+        }
+      }
+    },
+    "Статус Wi‑Fi роутера в ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi router status in ${applicationName}"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -1,8 +1,10 @@
+import CryptoKit
 import Foundation
 
-/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. The app
-/// uploads it on every connect, so the router always runs the version that
-/// matches the app. BusyBox ash only: no bashisms.
+/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. On connect,
+/// the app checks `/etc/vpnsplit/pilot.sh` (executable bit, `.ver` file, and
+/// content MD5 digest) and uploads it atomically only when missing, stale, or
+/// damaged. BusyBox ash only: no bashisms.
 enum RouterHelperScript {
     static let path = "/etc/vpnsplit/pilot.sh"
 
@@ -12,6 +14,13 @@ enum RouterHelperScript {
         var h: UInt64 = 0xcbf2_9ce4_8422_2325
         for b in text.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
         return String(h, radix: 16)
+    }()
+
+    /// Lowercase hex MD5 digest of `text` for verifying `/etc/vpnsplit/pilot.sh`
+    /// contents against OpenWrt BusyBox `md5sum`.
+    static let md5: String = {
+        let digest = Insecure.MD5.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }()
 
     static let text = #"""
@@ -28,11 +37,22 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live)
 			: ;;
+		iface-state)
+			if [ $# -gt 0 ]; then
+				LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200)
+				echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
+			fi
+			;;
 		*)
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|set-wifi) LOGARGS="(hidden)" ;;
+				apply-key|delete-key|iface-up|iface-down|iface-delete|iface-set|restart-tunnel|set-mode)
+					rm -f /tmp/pilot-tuns.cache 2>/dev/null
+					;;
+			esac
+			case "$CMD" in
+				set-password|apply-key|export-key|delete-key|set-wifi|iface-set) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -65,6 +85,9 @@ CRON=/etc/crontabs/root
 SAFE_DIR=/tmp/pilot-safe
 DNS_CONF=/etc/vpnsplit/dns.conf
 PROBE_FILE=/tmp/pilot-probe
+# One small file for every interface. A rewrite replaces a single port's row.
+IFACE_FILE=/tmp/pilot-ifaces
+MIGRATED_FILE=/tmp/pilot-migrated-from
 PROBE_LOCK="${PROBE_FILE}.lock"
 PROBE_MAX_AGE=120
 PROBE_MAX_TARGETS=4
@@ -83,12 +106,27 @@ caps_key() {
 }
 
 valid_mac() {
-	echo "$1" | grep -qE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+	echo "$1" | grep -qE '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$'
+}
+
+valid_ipv6() {
+	case "$1" in
+		""|*[!0-9a-fA-F:]*) return 1 ;;
+		*:::*) return 1 ;;
+		*::*::*) return 1 ;;
+		*:*) ;;
+		*) return 1 ;;
+	esac
+	echo "$1" | grep -qiE '^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?$'
 }
 
 # Tunnel and diag interface names. Anything else is not interpolated.
+# A leading dash is an ifup/ifdown flag (`-a` would touch every interface).
 valid_ifname() {
-	echo "$1" | grep -qE '^[A-Za-z0-9_.-]{1,15}$'
+	case "$1" in
+		""|-*|*[!A-Za-z0-9_.-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 15 ]
 }
 
 skip_bad_ifname() {
@@ -108,6 +146,39 @@ read_ifname_file() {
 	fi
 }
 
+migrate_legacy_force() {
+	_f=$(read_ifname_file /etc/vpnsplit/force)
+	case "$_f" in
+		awg0|awg1)
+			printf '%s\n' "$_f" > "$MIGRATED_FILE"
+			rm -f /etc/vpnsplit/force
+			;;
+	esac
+}
+
+get_migrated_from() {
+	if [ -f "$MIGRATED_FILE" ]; then
+		_mf=$(read_ifname_file "$MIGRATED_FILE")
+		case "$_mf" in
+			awg0|awg1) printf '%s\n' "$_mf" ;;
+		esac
+	fi
+}
+
+ensure_backup_dir() {
+	umask 077
+	mkdir -p /root/pilot-backups
+	chmod 700 /root/pilot-backups
+}
+
+save_backup_uci() {
+	_pkg=$1
+	ensure_backup_dir
+	_bak="/root/pilot-backups/${_pkg}-$(date +%Y%m%d-%H%M%S).uci"
+	uci export "$_pkg" > "$_bak"
+	chmod 600 "$_bak"
+}
+
 valid_ipv4() {
 	case "$1" in ""|*[!0-9.]*|*..*|.*|*.) return 1 ;; esac
 	case "$1" in *.*.*.*.*) return 1 ;; *.*.*.*) ;; *) return 1 ;; esac
@@ -121,6 +192,56 @@ valid_ipv4() {
 		[ "$_o" -le 255 ] 2>/dev/null || return 1
 	done
 	return 0
+}
+
+active_logical_interface() {
+	_cip="${SSH_CLIENT%% *}"
+	[ -z "$_cip" ] && _cip="${SSH_CONNECTION%% *}"
+	[ -z "$_cip" ] && return 0
+	_dev=$(ip route get "$_cip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)
+	[ -z "$_dev" ] && return 0
+	_act=""
+	if command -v ubus >/dev/null 2>&1; then
+		# One netifd snapshot. A second dump repeats the same walk.
+		_dump=$(ubus call network.interface dump 2>/dev/null)
+		if [ -n "$_dump" ] && command -v jsonfilter >/dev/null 2>&1; then
+			_act=$(printf '%s\n' "$_dump" | jsonfilter -e "@.interface[@.l3_device='$_dev'].interface" 2>/dev/null | head -n1)
+			[ -z "$_act" ] && _act=$(printf '%s\n' "$_dump" | jsonfilter -e "@.interface[@.device='$_dev'].interface" 2>/dev/null | head -n1)
+		fi
+	fi
+	if [ -z "$_act" ]; then
+		for _s in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do
+			_idev=$(uci -q get "network.$_s.device" 2>/dev/null || uci -q get "network.$_s.ifname" 2>/dev/null)
+			[ -z "$_idev" ] && _idev="$_s"
+			if [ "$_idev" = "$_dev" ]; then _act="$_s"; break; fi
+		done
+	fi
+	printf '%s\n' "$_act"
+}
+
+cidr_to_netmask() {
+	case "$1" in
+		32) echo "255.255.255.255" ;;
+		31) echo "255.255.255.254" ;;
+		30) echo "255.255.255.252" ;;
+		29) echo "255.255.255.248" ;;
+		28) echo "255.255.255.240" ;;
+		27) echo "255.255.255.224" ;;
+		26) echo "255.255.255.192" ;;
+		25) echo "255.255.255.128" ;;
+		24) echo "255.255.255.0" ;;
+		23) echo "255.255.254.0" ;;
+		22) echo "255.255.252.0" ;;
+		21) echo "255.255.248.0" ;;
+		20) echo "255.255.240.0" ;;
+		19) echo "255.255.224.0" ;;
+		18) echo "255.255.192.0" ;;
+		17) echo "255.255.128.0" ;;
+		16) echo "255.255.0.0" ;;
+		12) echo "255.240.0.0" ;;
+		8)  echo "255.0.0.0" ;;
+		*)  ;;
+	esac
 }
 
 # Unicast mDNS reverse lookup: a one-shot PTR query sent straight to each
@@ -531,6 +652,16 @@ fetch_upnp_description() {
 # search runs at most every 6 hours.
 devinfo_refresh() {
 	now=$(date +%s)
+	_di_lock=/tmp/pilot-devinfo.lock
+	if ! mkdir "$_di_lock" 2>/dev/null; then
+		_di_then=$(date -r "$_di_lock" +%s 2>/dev/null || echo "$now")
+		if [ $((now - _di_then)) -gt 20 ]; then
+			rmdir "$_di_lock" 2>/dev/null || true
+			mkdir "$_di_lock" 2>/dev/null || return 0
+		else
+			return 0
+		fi
+	fi
 	F=/etc/hotplug.d/iface/30-pc-bypass
 	lan=$(uci -q get network.lan.ipaddr)
 	lan=${lan%%/*}
@@ -547,7 +678,10 @@ devinfo_refresh() {
 	ssdp=""
 	at=$(cat /tmp/pilot-ssdp-at 2>/dev/null)
 	if [ $((now - ${at:-0})) -ge 21600 ]; then ssdp=1; echo $now > /tmp/pilot-ssdp-at; fi
-	[ -n "$due" ] || [ -n "$ssdp" ] || return 0
+	if [ -z "$due" ] && [ -z "$ssdp" ]; then
+		rmdir "$_di_lock" 2>/dev/null || true
+		return 0
+	fi
 	got=$(devinfo_probe ${ssdp:+ssdp ${lan:-192.168.1.1}} $(echo "$due" | awk '{print $2}'))
 	# UPnP descriptions: only an http URL whose host is the answering address.
 	up=$(echo "$got" | awk '$1=="S" {print $2, $3}' | sort -u -k1,1 | while read -r ip loc; do
@@ -593,7 +727,8 @@ devinfo_refresh() {
 			}
 			for (k in out_a) print k, out_ts[k], out_a[k], out_b[k]
 			for (m in old) if (!(m in out_a) && !(m in q) && now - ts[m] < 604800) print m, ts[m], old[m], oldu[m]
-		}' > $DEVINFO.tmp && mv $DEVINFO.tmp $DEVINFO
+		}' > "$DEVINFO.tmp.$$" && mv -f "$DEVINFO.tmp.$$" "$DEVINFO" || rm -f "$DEVINFO.tmp.$$"
+	rmdir "$_di_lock" 2>/dev/null || true
 }
 
 # Parse once, rejecting ambiguous consumed fields before any privileged writes.
@@ -601,7 +736,7 @@ devinfo_refresh() {
 parse_awg() {
 	LC_ALL=C awk '
 		BEGIN {
-			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
+			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
 			for(i=1;i<=n;i++) known[order[i]]=1
 			split("PrivateKey PublicKey PresharedKey HeaderProtectionKey", keys, " ")
 			for(i in keys) is_key[keys[i]]=1
@@ -609,9 +744,19 @@ parse_awg() {
 			for(i in nums) is_num[nums[i]]=1
 		}
 		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
-		  if (line ~ /^[#;]/) next
+		  if (line ~ /^[#;]/) {
+		    if (line ~ /[$][(]|`/) { bad=1; next }
+		    next
+		  }
+		  if (line ~ /[$][(]|`/) { bad=1; next }
 		  eq=index(line,"="); if (!eq) next
 		  k=substr(line,1,eq-1); sub(/[ \t]+$/, "", k)
+		  kn=tolower(k); gsub(/[-_]/, "", kn)
+		  if (kn ~ /^(postup|preup|postdown|predown|exec|execute|command|script|hook)$/) {
+		    printf "forbidden command directive: %s\n", k > "/dev/stderr"
+		    bad=1
+		    next
+		  }
 		  if (!(k in known)) next
 		  v=substr(line,eq+1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
 		  if (v ~ /[^ -~]/ || k in seen) { bad=1; next }
@@ -620,8 +765,8 @@ parse_awg() {
 		    if (v !~ /^[A-Za-z0-9+\/=]+$/) fmt_ok=0
 		  } else if (k in is_num) {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
-		  } else if (k == "I1") {
-		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]rd [0-9]+[>])[ ]*)+$/) fmt_ok=0
+		  } else if (k ~ /^I[1-5]$/) {
+		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>])[ ]*)+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
 		  } else if (k == "Endpoint") {
@@ -644,9 +789,8 @@ kv() {
 }
 
 uci_set_safe() {
-	# $1: option path, $2: value
-	local esc=$(printf '%s' "$2" | sed "s/'/'\\\\''/g")
-	eval "uci set $1='$esc'"
+	# $1: option path, $2: value (direct argv avoids eval injection)
+	uci set "$1=$2"
 }
 
 valid_endpoint() {
@@ -889,7 +1033,7 @@ drop_flows() {
 
 # Drop external conntrack flows for all non-bypassed LAN clients when switching
 # routing mode (e.g. "everything through VPN" vs split tunneling), so offloaded
-# connections to Russian / direct-list sites switch immediately.
+# connections to local / direct-list sites switch immediately.
 drop_lan_flows() {
 	command -v conntrack >/dev/null 2>&1 || return 0
 	F=/etc/hotplug.d/iface/30-pc-bypass
@@ -907,7 +1051,8 @@ drop_lan_flows() {
 ensure_zapret_lastresort() {
 	mkdir -p /etc/vpnsplit 2>/dev/null || return 0
 	[ -w /etc/vpnsplit ] || return 0
-	cat > /etc/vpnsplit/zapret-lastresort.sh << 'EOF'
+	_zlr_tmp="/tmp/zapret-lastresort.$$"
+	cat > "$_zlr_tmp" << 'EOF'
 #!/bin/sh
 STATE="${1:-$(cat /tmp/vpnsplit.active 2>/dev/null)}"
 FORCED="$(cat /etc/vpnsplit/force 2>/dev/null | tr -d ' \t\r\n')"
@@ -935,7 +1080,12 @@ else
 	"$ZAPRET_INIT" enabled >/dev/null 2>&1 && "$ZAPRET_INIT" disable >/dev/null 2>&1 || true
 fi
 EOF
-	chmod 755 /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || true
+	if [ ! -x /etc/vpnsplit/zapret-lastresort.sh ] || ! cmp -s "$_zlr_tmp" /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null; then
+		mv -f "$_zlr_tmp" /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || rm -f "$_zlr_tmp"
+		chmod 755 /etc/vpnsplit/zapret-lastresort.sh 2>/dev/null || true
+	else
+		rm -f "$_zlr_tmp"
+	fi
 }
 
 # Start/enable or stop/disable zapret2 to match the active path.
@@ -963,6 +1113,10 @@ sync_zapret() {
 	fi
 }
 
+is_zapret_installed() {
+	[ -x /etc/init.d/zapret2 ] || [ -x /opt/zapret2/init.d/openwrt/zapret2 ] || [ -x /opt/zapret2/nfq2/nfqws2 ]
+}
+
 # DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
 # Returns all candidate DNS IPs configured for the interface.
 tunnel_dns_candidates() {
@@ -972,6 +1126,9 @@ tunnel_dns_candidates() {
 	# The router's own addresses on other interfaces (LAN etc.) never answer
 	# through the tunnel. Pinging them there would report a false failure.
 	_own=""
+	_tdc_noglob=0
+	case "$-" in *f*) _tdc_noglob=1 ;; esac
+	set -f
 	for _line in $(uci -q show network 2>/dev/null | grep '\.ipaddr='); do
 		case "$_line" in "network.${_if}.ipaddr="*) continue ;; esac
 		for _oip in $(echo "${_line#*=}" | tr -d "\"'"); do
@@ -1012,13 +1169,18 @@ tunnel_dns_candidates() {
 			_add_cand "$_ip"
 		done
 	fi
-	for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
-		[ -f "$_sc" ] || continue
-		_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
-		for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
-			_add_cand "$_ip"
+	if [ -d /etc/vpnsplit/secrets ]; then
+		[ "$_tdc_noglob" = 0 ] && set +f
+		for _sc in /etc/vpnsplit/secrets/${_if}-*.conf /etc/vpnsplit/secrets/${_if}_*.conf; do
+			[ -f "$_sc" ] || continue
+			set -f
+			_s_dns=$(sed -n -e 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "$_sc" 2>/dev/null)
+			for _ip in $(echo "$_s_dns" | tr -d "\"'" | tr ',' ' '); do
+				_add_cand "$_ip"
+			done
 		done
-	done
+	fi
+	set -f
 
 	# 3) User DNS from /etc/vpnsplit/dns.conf (GLOBAL_DNS, then RU_DNS)
 	if [ -f /etc/vpnsplit/dns.conf ]; then
@@ -1029,6 +1191,7 @@ tunnel_dns_candidates() {
 		done
 	fi
 
+	[ "$_tdc_noglob" = 0 ] && set +f
 	printf '%s\n' "$_cands"
 	[ -n "$_cands" ] && return 0 || return 1
 }
@@ -1138,12 +1301,12 @@ write_block_nft() {
 
 # Mode "everything through VPN" turns split tunneling off. It runs after the
 # RU / direct / mail marking chains and clears the direct mark (0x200) on
-# every address, so Russian networks and the saved "direct" list (user names
+# every address, so local networks and the saved "direct" list (user names
 # and the built-in PSN set in @direct4) follow the tunnel. The list files are
 # not deleted; deleting this chain (auto, or any pin) turns the same list
 # back on. Still direct: mail ports (the tunnel drops them) and devices
-# switched to "direct" (routed by source address, not by mark). The watchdog,
-# failover and DNS rules are not touched.
+# switched to "direct" (routed by source address, not by mark).
+# DNS rules are not touched.
 FULL_RULES='iifname != "br-lan" return
 meta mark != 0x200 return
 tcp dport { 143, 465, 587, 993, 995 } return
@@ -1259,7 +1422,7 @@ is_tunnel_if() {
 	_dev=$1
 	[ -n "$_dev" ] || return 1
 	case "$_dev" in
-		wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 1 ;;
+		wan|wan6|lan|lan[0-9]*|br-*|pppoe-*|ifb*|teql*|erspan*|gretap*|ip6gre*|veth*|docker*|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 1 ;;
 	esac
 	valid_ifname "$_dev" || return 1
 
@@ -1286,7 +1449,7 @@ remember_tunnel() {
 	_cand=$1
 	[ -n "$_cand" ] || return 0
 	case "$_cand" in
-		wan|wan6|lan|br-lan|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 0 ;;
+		wan|wan6|lan|lan[0-9]*|br-*|pppoe-*|ifb*|teql*|erspan*|gretap*|ip6gre*|veth*|docker*|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) return 0 ;;
 	esac
 	if ! valid_ifname "$_cand"; then
 		skip_bad_ifname "$_cand"
@@ -1300,22 +1463,27 @@ remember_tunnel() {
 
 list_tunnels() {
 	_tuns=""
+	_uci_lt="${_UCI_NET_PRELOADED:-$(uci -q show network 2>/dev/null)}"
 	_saved_ifs=$IFS
 	IFS='
 '
-	# Scan UCI network for VPN interfaces (proto or awg/wg/tun name with or without trailing digits)
-	for _cand in $(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "lan" && $3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ {print $2}'); do
+	# Extract tunnel sections in one awk pass over uci show network (proto, peer section, or private_key).
+	for _cand in $(printf '%s\n' "$_uci_lt" | awk -F'[.=]' '
+		$2 == "loopback" || $2 == "lan" || $2 == "" { next }
+		$3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ { found[$2]=1; next }
+		$3 == "private_key" { found[$2]=1; next }
+		$2 ~ /_peer$/ { base=substr($2, 1, length($2)-5); if (base != "") found[base]=1; next }
+		END { for (k in found) print k }
+	'); do
 		remember_tunnel "$_cand"
-	done
-	for _cand in $(uci -q show network 2>/dev/null | awk -F'[.=]' '$2 != "loopback" && $2 != "lan" && $2 ~ /^(awg|wg|tun)[0-9]*$/ {print $2}'); do
-		is_tunnel_if "$_cand" && remember_tunnel "$_cand"
 	done
 	IFS=$_saved_ifs
 
-	# Scan sysfs: verify each candidate with actual interface characteristics (not name or type 65534 alone)
+	# Scan sysfs only for interfaces not already identified from UCI.
 	for _p in /sys/class/net/*; do
 		[ -e "$_p" ] || continue
 		_cand="${_p##*/}"
+		case " $_tuns " in *" $_cand "*) continue ;; esac
 		is_tunnel_if "$_cand" && remember_tunnel "$_cand"
 	done
 
@@ -1328,18 +1496,71 @@ list_tunnels() {
 	echo "$_tuns"
 }
 
+# Cheap signature of things LuCI or ip-link can change without a full UCI scan.
+# Names that fail valid_ifname never enter the signature or the cached list.
+tunnel_cache_fingerprint() {
+	_net_mtime=$(date -r /etc/config/network +%s 2>/dev/null || echo 0)
+	_active=$(read_ifname_file /tmp/vpnsplit.active)
+	_force=$(read_ifname_file /etc/vpnsplit/force)
+	_names=""
+	for _p in /sys/class/net/*; do
+		[ -e "$_p" ] || continue
+		_cand="${_p##*/}"
+		case "$_cand" in
+			wan|wan6|lan|lan[0-9]*|br-*|pppoe-*|ifb*|teql*|erspan*|gretap*|ip6gre*|veth*|docker*|lo|direct|eth*|wlan*|phy*|sit*|gre*|ip6tnl*|bonding_masters|dummy*) continue ;;
+		esac
+		valid_ifname "$_cand" || continue
+		_names="${_names:+$_names }$_cand"
+	done
+	_live=""
+	if [ -n "$_names" ]; then
+		for _n in $(printf '%s\n' $_names | sort); do
+			_live="${_live:+$_live,}$_n"
+		done
+	fi
+	printf '%s\n' "${_net_mtime},${_active},${_force},${_live}"
+}
+
+# Cached tunnel list for 3-second stats polls. A matching signature skips UCI.
+# LuCI add/remove changes the signature, so the next poll rebuilds the list.
+# Every cached name is passed through remember_tunnel (valid_ifname).
+list_tunnels_cached() {
+	_tc_file=/tmp/pilot-tuns.cache
+	_tc_now=$(date +%s 2>/dev/null || echo 0)
+	_tc_fp=$(tunnel_cache_fingerprint)
+	_tuns=""
+	if [ -f "$_tc_file" ]; then
+		IFS='|' read -r _tc_ts _tc_sig _tc_list < "$_tc_file" 2>/dev/null || true
+		if [ -n "$_tc_ts" ] && [ "$_tc_sig" = "$_tc_fp" ] && [ $((_tc_now - _tc_ts)) -ge 0 ] && [ $((_tc_now - _tc_ts)) -lt 30 ] 2>/dev/null; then
+			_stored=$_tc_list
+			for _cand in $_tc_list; do
+				remember_tunnel "$_cand"
+			done
+			# Drop names that no longer pass valid_ifname without a UCI scan.
+			if [ "$_tuns" != "$_stored" ]; then
+				printf '%s|%s|%s\n' "$_tc_ts" "$_tc_fp" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
+			fi
+			echo "$_tuns"
+			return 0
+		fi
+	fi
+	_tuns=$(list_tunnels)
+	printf '%s|%s|%s\n' "$_tc_now" "$_tc_fp" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
+	echo "$_tuns"
+}
+
 cron_running() {
 	pidof crond >/dev/null 2>&1 || ps w 2>/dev/null | grep -q '[c]rond'
 }
 
 # Cron cannot run faster than a minute, so three staggered lines cover ~20 s.
 ensure_probe_cron() {
-	touch $CRON
 	need_restart=0
-	if ! grep -q '# pilot-probe' $CRON 2>/dev/null; then
-		echo '* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
-		echo '* * * * * sleep 20; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
-		echo '* * * * * sleep 40; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> $CRON
+	if [ ! -f "$CRON" ] || ! grep -q '# pilot-probe' "$CRON" 2>/dev/null; then
+		touch "$CRON" 2>/dev/null || true
+		echo '* * * * * PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> "$CRON"
+		echo '* * * * * sleep 20; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> "$CRON"
+		echo '* * * * * sleep 40; PILOT_CLIENT=cron sh /etc/vpnsplit/pilot.sh probe # pilot-probe' >> "$CRON"
 		need_restart=1
 	fi
 	if ! cron_running; then
@@ -1352,11 +1573,18 @@ ensure_probe_cron() {
 
 # UCI name of the upstream interface. Not the literal string "wan".
 wan_if_name() {
+	_wan_noglob=0
+	case "$-" in *f*) _wan_noglob=1 ;; esac
+	set -f
 	_i=0
 	while uci -q get "firewall.@zone[$_i].name" >/dev/null 2>&1; do
 		if [ "$(uci -q get "firewall.@zone[$_i].name")" = "wan" ]; then
 			for _n in $(uci -q get "firewall.@zone[$_i].network"); do
-				valid_ifname "$_n" && { echo "$_n"; return 0; }
+				if valid_ifname "$_n"; then
+					[ "$_wan_noglob" = 0 ] && set +f
+					echo "$_n"
+					return 0
+				fi
 			done
 		fi
 		_i=$((_i + 1))
@@ -1375,6 +1603,7 @@ wan_if_name() {
 				case "$_name" in lan|loopback|wan6) continue ;; esac
 				case "$_proto" in dhcp|pppoe|static|ncm|qmi|mbim)
 					if valid_ifname "$_name"; then
+						[ "$_wan_noglob" = 0 ] && set +f
 						IFS=$_saved_ifs
 						echo "$_name"
 						return 0
@@ -1384,6 +1613,7 @@ wan_if_name() {
 				;;
 		esac
 	done
+	[ "$_wan_noglob" = 0 ] && set +f
 	IFS=$_saved_ifs
 	return 1
 }
@@ -1395,17 +1625,21 @@ acquire_probe_lock() {
 		_now=$(date +%s)
 		_then=$(date -r "$PROBE_LOCK" +%s 2>/dev/null || echo "$_now")
 		if [ $((_now - _then)) -gt 30 ]; then
-			rmdir "$PROBE_LOCK" 2>/dev/null || true
+			rm -rf "$PROBE_LOCK" 2>/dev/null || true
 		fi
 		_i=$((_i + 1))
 		[ "$_i" -ge 8 ] && return 1
 		sleep 1
 	done
+	echo "$$" > "$PROBE_LOCK/pid" 2>/dev/null || true
 	return 0
 }
 
 release_probe_lock() {
-	rmdir "$PROBE_LOCK" 2>/dev/null || true
+	_owner=$(cat "$PROBE_LOCK/pid" 2>/dev/null || true)
+	if [ -z "$_owner" ] || [ "$_owner" = "$$" ]; then
+		rm -rf "$PROBE_LOCK" 2>/dev/null || true
+	fi
 }
 
 # Parse ifstatus JSON using awk (no jq on minimal OpenWrt).
@@ -1549,6 +1783,12 @@ user_dns_list() {
 	echo "$_udns"
 }
 
+# One lost reply is not a dead link. Stop when the first of two pings is answered.
+wan_ping() {
+	ping -c 1 -W 1 -I "$1" "$2" >/dev/null 2>&1 && return 0
+	ping -c 1 -W 1 -I "$1" "$2" >/dev/null 2>&1
+}
+
 # Probe WAN connectivity strictly through WAN interface (-I $wan_dev).
 # Output: probe_ru|probe_ru_addr|probe_gw|wan_state|wan_dev|wan_gw
 probe_wan() {
@@ -1579,9 +1819,14 @@ probe_wan_unlocked() {
 
 	gw_ok=0
 	if valid_ipv4 "$w_gw"; then
-		if ping -c 2 -W 1 -I "$w_dev" "$w_gw" >/dev/null 2>&1; then
-			gw_ok=1
-		fi
+		case "$w_gw" in
+			0.*|127.*) ;;
+			*)
+				if wan_ping "$w_dev" "$w_gw"; then
+					gw_ok=1
+				fi
+				;;
+		esac
 	fi
 
 	cands=""
@@ -1602,7 +1847,7 @@ probe_wan_unlocked() {
 	first_cand=""
 	for _ip in $cands; do
 		[ -z "$first_cand" ] && first_cand="$_ip"
-		if ping -c 2 -W 1 -I "$w_dev" "$_ip" >/dev/null 2>&1; then
+		if wan_ping "$w_dev" "$_ip"; then
 			ext_ok=1
 			ext_addr="$_ip"
 			break
@@ -1635,6 +1880,9 @@ run_probe() {
 
 	tuns=$(list_tunnels)
 	tun=""; tok=""
+	any_alive=0
+	any_unknown=0
+	answering_tun=""
 	per_tun_lines=""
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
@@ -1652,6 +1900,7 @@ run_probe() {
 			fi
 			t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
 			if [ -z "$t_targets" ]; then
+				any_unknown=1
 				per_tun_lines="${per_tun_lines}probe_${d}=unknown
 probe_${d}_ok=unknown
 ${d}_probe=unknown
@@ -1670,6 +1919,10 @@ ${d}_probe=unknown
 					break
 				fi
 			done
+			if [ "$p_ok" -eq 1 ]; then
+				any_alive=1
+				[ -z "$answering_tun" ] && answering_tun="$d"
+			fi
 			per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
 probe_${d}_ok=${p_ok}
 "
@@ -1692,10 +1945,377 @@ probe_${d}_ok=${p_ok}
 		echo "probe_tunnel_ok=$tok"
 		printf '%s' "$per_tun_lines"
 	} > "$tmp" && mv "$tmp" "$PROBE_FILE"
+	# Automatic failover to provider when all tunnels stop in auto mode,
+	# and automatic failback when an active tunnel answers again.
+	# Unknown is not down: do not fail over when a present tunnel has no probe targets.
+	if [ -z "$(read_ifname_file /etc/vpnsplit/force)" ] && [ ! -f "$FULL_NFT" ]; then
+		if [ "${any_alive:-0}" -eq 0 ] && [ "${any_unknown:-0}" -eq 0 ]; then
+			case "$dev" in
+				wan|direct|"") ;;
+				*)
+					echo "direct" > /tmp/vpnsplit.active
+					/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+					[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true
+					sync_zapret direct
+					drop_lan_flows
+					;;
+			esac
+		elif [ "$dev" = direct ] || [ "$dev" = wan ]; then
+			if [ -n "$answering_tun" ]; then
+				echo "$answering_tun" > /tmp/vpnsplit.active
+				/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+				[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true
+				sync_zapret "$answering_tun"
+				drop_lan_flows
+			fi
+		fi
+	fi
 }
 
-watchdog_count() {
-	ps w 2>/dev/null | grep -c '[f]ailover.sh' || true
+# LAN port-53 hijack is a firewall redirect, not the old nftables file.
+# It counts only from lan, on port 53, landing on the router itself.
+# A forward to some other host is left untouched.
+dns53_port() {
+	for _p in $1; do
+		case "$_p" in
+			53|53-53) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+dns53_local_dest() {
+	[ -n "$1" ] || return 0
+	_own="$(uci -q get network.lan.ipaddr) $(uci -q get network.lan.ip6addr)"
+	for _dip in $1; do
+		_dip=${_dip%%/*}
+		_hit=0
+		for _cand in $_own; do
+			_cand=${_cand%%/*}
+			[ "$_cand" = "$_dip" ] && _hit=1 && break
+		done
+		[ "$_hit" = 1 ] || return 1
+	done
+	return 0
+}
+
+dns53_each() {
+	_i=0
+	while uci -q get "firewall.@redirect[$_i]" >/dev/null 2>&1; do
+		_src=$(uci -q get "firewall.@redirect[$_i].src")
+		_sport=$(uci -q get "firewall.@redirect[$_i].src_dport")
+		_dport=$(uci -q get "firewall.@redirect[$_i].dest_port")
+		_dip=$(uci -q get "firewall.@redirect[$_i].dest_ip")
+		_tgt=$(uci -q get "firewall.@redirect[$_i].target")
+		_lan=0
+		for _z in $_src; do
+			[ "$_z" = lan ] && _lan=1
+		done
+		_port_ok=0
+		if dns53_port "$_sport"; then
+			if [ -z "$_dport" ] || dns53_port "$_dport"; then
+				_port_ok=1
+			fi
+		fi
+		_tgt_ok=0
+		case "$_tgt" in
+			""|DNAT|dnat|REDIRECT|redirect) _tgt_ok=1 ;;
+		esac
+		if [ "$_lan" = 1 ] && [ "$_port_ok" = 1 ] && [ "$_tgt_ok" = 1 ] && dns53_local_dest "$_dip"; then
+			echo "$_i"
+		fi
+		_i=$((_i + 1))
+	done
+}
+
+dns53_is_on() {
+	_en=$(uci -q get "firewall.@redirect[$1].enabled")
+	case "$_en" in
+		0|no|off|false|disabled) return 1 ;;
+	esac
+	return 0
+}
+
+dns53_active() {
+	_on=0
+	for _idx in $(dns53_each); do
+		if dns53_is_on "$_idx"; then
+			_on=1
+			break
+		fi
+	done
+	echo "$_on"
+}
+
+dns53_section_ok() {
+	case "$1" in
+		""|*[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	return 0
+}
+
+dns53_create_one() {
+	_pref=$1
+	_family=$2
+	_title=$3
+	if uci -q get "firewall.$_pref" >/dev/null 2>&1; then
+		_id=$(uci add firewall redirect) || return 1
+	else
+		_id=$_pref
+		uci set "firewall.$_id=redirect" || return 1
+	fi
+	dns53_section_ok "$_id" || { echo "bad firewall section id" >&2; return 1; }
+	uci_set_safe "firewall.$_id.name" "$_title" || return 1
+	uci set "firewall.$_id.src=lan" || return 1
+	uci_set_safe "firewall.$_id.proto" "tcp udp" || return 1
+	uci set "firewall.$_id.src_dport=53" || return 1
+	uci set "firewall.$_id.dest_port=53" || return 1
+	uci set "firewall.$_id.target=DNAT" || return 1
+	uci set "firewall.$_id.family=$_family" || return 1
+	uci set "firewall.$_id.enabled=1" || return 1
+}
+
+dns53_ensure() {
+	_n=0
+	for _idx in $(dns53_each); do
+		uci set "firewall.@redirect[$_idx].enabled=1" || return 1
+		_n=$((_n + 1))
+	done
+	if [ "$_n" -eq 0 ]; then
+		dns53_create_one dnshijack ipv4 Intercept-DNS || return 1
+		dns53_create_one dnshijack6 ipv6 Intercept-DNS6 || return 1
+	fi
+}
+
+dns53_disable() {
+	for _idx in $(dns53_each); do
+		uci set "firewall.@redirect[$_idx].enabled=0" || return 1
+	done
+}
+
+dns53_apply() {
+	uci commit firewall || { echo "could not commit firewall" >&2; return 1; }
+	rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null || true
+	fw4 reload </dev/null >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
+}
+
+# Drop CR, tab, and newline so a row stays one line.
+iface_clean() {
+	case "$1" in
+		*"	"*|*"
+"*|*"$(printf '\r')"*)
+			_c_tab=$(printf '\t')
+			_c_cr=$(printf '\r')
+			printf '%s' "$1" | tr -d "${_c_tab}${_c_cr}" | tr -d '
+'
+			;;
+		*)
+			printf '%s' "$1"
+			;;
+	esac
+}
+
+iface_state_line() {
+	if [ -n "${IFACE_TS:-}" ]; then
+		_ts=$IFACE_TS
+	else
+		_ts=$(date +%s 2>/dev/null || echo 0)
+	fi
+	_proto=$(iface_clean "$_proto")
+	_enabled=$(iface_clean "$_enabled")
+	_ipaddr=$(iface_clean "$_ipaddr")
+	_netmask=$(iface_clean "$_netmask")
+	_gateway=$(iface_clean "$_gateway")
+	_broadcast=$(iface_clean "$_broadcast")
+	_dns=$(iface_clean "$_dns")
+	_zone=$(iface_clean "$_zone")
+	_mtu=$(iface_clean "$_mtu")
+	_metric=$(iface_clean "$_metric")
+	_macaddr=$(iface_clean "$_macaddr")
+	_mssfix=$(iface_clean "$_mssfix")
+	_reqprefix=$(iface_clean "$_reqprefix")
+	_ip6addr=$(iface_clean "$_ip6addr")
+	_ip6gw=$(iface_clean "$_ip6gw")
+	_ip6prefix=$(iface_clean "$_ip6prefix")
+	_username=$(iface_clean "$_username")
+	_tab=$(printf '\t')
+	printf 'name=%s%sts=%s%sproto=%s%senabled=%s%sipaddr=%s%snetmask=%s%sgateway=%s%sbroadcast=%s%sdns=%s%szone=%s%smtu=%s%smetric=%s%smacaddr=%s%smssfix=%s%sreqprefix=%s%sip6addr=%s%sip6gw=%s%sip6prefix=%s%susername=%s\n' \
+		"$_name" "$_tab" "$_ts" "$_tab" "$_proto" "$_tab" "$_enabled" "$_tab" "$_ipaddr" "$_tab" "$_netmask" "$_tab" "$_gateway" "$_tab" "$_broadcast" "$_tab" "$_dns" "$_tab" "$_zone" "$_tab" "$_mtu" "$_tab" "$_metric" "$_tab" "$_macaddr" "$_tab" "$_mssfix" "$_tab" "$_reqprefix" "$_tab" "$_ip6addr" "$_tab" "$_ip6gw" "$_tab" "$_ip6prefix" "$_tab" "$_username"
+}
+
+# Editor fields for one port, from UCI. No ifstatus: that blocks while netifd reloads.
+iface_state_load_uci() {
+	_net_one=$(uci -q show "network.$_name" 2>/dev/null)
+	_fw_all=$(uci -q show firewall 2>/dev/null)
+	_parsed=$(printf '%s\n' "$_net_one" "$_fw_all" | awk -v target="$_name" '
+		function clean(s) {
+			gsub(/\r|\t|\037/, "", s)
+			gsub(/\047 \047/, " ", s)
+			if (substr(s, 1, 1) == "\047") s = substr(s, 2)
+			if (substr(s, length(s), 1) == "\047") s = substr(s, 1, length(s) - 1)
+			return s
+		}
+		{
+			eq = index($0, "=")
+			if (eq == 0) next
+			k = substr($0, 1, eq - 1)
+			v = clean(substr($0, eq + 1))
+			if (index(k, "network." target ".") == 1) {
+				opt = substr(k, length("network." target ".") + 1)
+				if (opt in net && net[opt] != "") net[opt] = net[opt] " " v
+				else net[opt] = v
+			} else if (index(k, "firewall.") == 1) {
+				rest = substr(k, 10)
+				dot = index(rest, ".")
+				if (dot > 0) {
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					if (!(sec in fw_seen)) { fw_seen[sec] = 1; fw_order[++fw_n] = sec }
+					if (opt == "name") fw_name[sec] = v
+					else if (opt == "network") fw_net[sec] = (fw_net[sec] != "" ? fw_net[sec] " " v : v)
+				}
+			}
+		}
+		END {
+			proto = (net["proto"] != "") ? net["proto"] : "none"
+			enabled = (net["disabled"] == "1" || net["enabled"] == "0") ? "0" : "1"
+			dns = net["dns"]; gsub(/[ \t]+/, ",", dns)
+			zone = net["zone"]
+			if (zone == "") {
+				for (i = 1; i <= fw_n; i++) {
+					sec = fw_order[i]
+					if (fw_name[sec] == "") continue
+					n = split(fw_net[sec], arr, /[ \t]+/)
+					for (j = 1; j <= n; j++) {
+						if (arr[j] == target) { zone = fw_name[sec]; break }
+					}
+					if (zone != "") break
+				}
+			}
+			printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", \
+				proto, enabled, net["ipaddr"], net["netmask"], net["gateway"], net["broadcast"], \
+				dns, zone, net["mtu"], net["metric"], net["macaddr"], net["mssfix"], \
+				net["reqprefix"], net["ip6addr"], net["ip6gw"], net["ip6prefix"], net["username"]
+		}
+	')
+	_sep=$(printf '\037')
+	IFS=$_sep read -r _proto _enabled _ipaddr _netmask _gateway _broadcast _dns _zone _mtu _metric _macaddr _mssfix _reqprefix _ip6addr _ip6gw _ip6prefix _username <<EOF
+$_parsed
+EOF
+	[ -n "$_proto" ] || _proto=none
+	[ -n "$_enabled" ] || _enabled=1
+}
+
+iface_state_assign() {
+	case "$2" in
+		*"$(printf '\t')"*) echo "bad value" >&2; return 1 ;;
+	esac
+	case "$1" in
+		proto|enabled|ipaddr|netmask|gateway|broadcast|dns|zone|mtu|metric|macaddr|mssfix|reqprefix|ip6addr|ip6gw|ip6prefix|username) ;;
+		*) echo "bad key: $1" >&2; return 1 ;;
+	esac
+	case "$1" in
+		enabled)
+			case "$2" in
+				""|0|1) ;;
+				*) echo "bad enabled: $2" >&2; return 1 ;;
+			esac
+			;;
+	esac
+	case "$1" in
+		proto) _proto=$2 ;;
+		enabled) _enabled=$2 ;;
+		ipaddr) _ipaddr=$2 ;;
+		netmask) _netmask=$2 ;;
+		gateway) _gateway=$2 ;;
+		broadcast) _broadcast=$2 ;;
+		dns) _dns=$(printf '%s' "$2" | tr ' ' ',') ;;
+		zone) _zone=$2 ;;
+		mtu) _mtu=$2 ;;
+		metric) _metric=$2 ;;
+		macaddr) _macaddr=$2 ;;
+		mssfix) _mssfix=$2 ;;
+		reqprefix) _reqprefix=$2 ;;
+		ip6addr) _ip6addr=$2 ;;
+		ip6gw) _ip6gw=$2 ;;
+		ip6prefix) _ip6prefix=$2 ;;
+		username) _username=$2 ;;
+	esac
+}
+
+# Replace one port's row in IFACE_FILE. Other rows are copied through.
+# A failed write leaves the previous file in place.
+iface_state_replace() {
+	_router=$1
+	_name=$2
+	case "$_router" in
+		""|*[[:space:]]*) echo "bad router" >&2; return 1 ;;
+	esac
+	if ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		return 1
+	fi
+	_proto=""; _enabled=""; _ipaddr=""; _netmask=""; _gateway=""; _broadcast=""
+	_dns=""; _zone=""; _mtu=""; _metric=""; _macaddr=""; _mssfix=""
+	_reqprefix=""; _ip6addr=""; _ip6gw=""; _ip6prefix=""; _username=""
+	_got=0
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line=$(printf '%s' "$_line" | tr -d '\r')
+		[ -z "$_line" ] && continue
+		_got=1
+		case "$_line" in
+			*=*) ;;
+			*) echo "bad input" >&2; return 1 ;;
+		esac
+		_k=${_line%%=*}
+		_v=${_line#*=}
+		# The port comes from the command, not from the row body.
+		case "$_k" in
+			name|ts|password) continue ;;
+		esac
+		iface_state_assign "$_k" "$_v" || return 1
+	done
+	if [ "$_got" -eq 0 ]; then
+		iface_state_load_uci
+	fi
+	unset IFACE_TS
+	_line_out=$(iface_state_line)
+	if [ -f "$IFACE_FILE" ] && [ ! -r "$IFACE_FILE" ]; then
+		echo "state file unreadable" >&2
+		return 1
+	fi
+	_tmp="${IFACE_FILE}.$$"
+	_tab=$(printf '\t')
+	{
+		if [ -f "$IFACE_FILE" ]; then
+			while IFS= read -r _row || [ -n "$_row" ]; do
+				[ -z "$_row" ] && continue
+				case "$_row" in
+					"name=${_name}"|"name=${_name}${_tab}"*) continue ;;
+				esac
+				printf '%s\n' "$_row"
+			done < "$IFACE_FILE"
+		fi
+		printf '%s\n' "$_line_out"
+	} > "$_tmp" && mv "$_tmp" "$IFACE_FILE" || { rm -f "$_tmp"; return 1; }
+}
+
+# Refresh IFACE_FILE for all UCI network interfaces with the current timestamp.
+iface_state_refresh_all() {
+	_ifaces=""
+	for _line in $(uci -q show network 2>/dev/null | tr -d "'" | grep '=interface$' | cut -d. -f2 | cut -d= -f1); do
+		valid_ifname "$_line" || continue
+		case " $_ifaces " in *" $_line "*) ;; *) _ifaces="${_ifaces:+$_ifaces }$_line" ;; esac
+	done
+	[ -z "$_ifaces" ] && return 0
+	_tmp="${IFACE_FILE}.$$"
+	unset IFACE_TS
+	: > "$_tmp" 2>/dev/null || return 0
+	for _name in $_ifaces; do
+		iface_state_load_uci
+		iface_state_line >> "$_tmp"
+	done
+	mv -f "$_tmp" "$IFACE_FILE" 2>/dev/null || rm -f "$_tmp"
 }
 
 case "$CMD" in
@@ -1710,57 +2330,116 @@ stats)
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "conns=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null)"
 	# The default route is the tunnel while the house is on VPN. "Direct"
-	# speed is the ISP interface in table main, never a tunnel. vnstat
-	# keeps that traffic under the name "wan".
-	tuns=$(list_tunnels)
-	wan_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
-		$1=="default" {
+	# speed is the ISP interface in table main, never a tunnel.
+	tuns=$(list_tunnels_cached)
+	_route_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
+		$1=="default" || $1=="0.0.0.0/0" {
 			dev=""
 			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
 			if (dev != "" && index(tuns, " " dev " ") == 0) { print dev; exit }
 		}')
+	wan_dev=""
+	if valid_ifname "$_route_dev"; then
+		case " $tuns " in
+			*" $_route_dev "*) ;;
+			*) wan_dev=$_route_dev ;;
+		esac
+	fi
+	if [ -z "$wan_dev" ] && [ -f "$PROBE_FILE" ]; then
+		_probe_dev=$(awk -F= '$1=="wan_dev" && $2!="" { print $2; exit }' "$PROBE_FILE" 2>/dev/null | tr -d '\r')
+		if valid_ifname "$_probe_dev"; then
+			case " $tuns " in
+				*" $_probe_dev "*) ;;
+				*) wan_dev=$_probe_dev ;;
+			esac
+		fi
+	fi
 	[ -n "$wan_dev" ] || wan_dev=wan
 	echo "wan_dev=$wan_dev"
 	extra_wan=""
 	[ "$wan_dev" != "wan" ] && extra_wan="$wan_dev"
-	seen_if=""
-	for i in wan br-lan $tuns $extra_wan; do
+	want_ifs=""
+	for i in wan $tuns $extra_wan; do
 		[ -n "$i" ] || continue
-		case " $seen_if " in *" $i "*) continue ;; esac
-		seen_if="$seen_if $i"
+		case " $want_ifs " in *" $i "*) continue ;; esac
+		want_ifs="${want_ifs:+$want_ifs }$i"
+	done
+	# Sample /proc/uptime and /proc/net/dev together in one awk pass so dt matches counter read instant.
+	_emitted_ifs=""
+	if [ -r /proc/uptime ] && [ -r /proc/net/dev ]; then
+		_snap=$(awk -v want=" $want_ifs " '
+			NR==FNR {
+				if (FNR==1 && $1 != "") print "uptime_s=" $1
+				next
+			}
+			FNR>2 {
+				gsub(/:/, " ", $0)
+				dev=$1
+				if (index(want, " " dev " ") > 0) {
+					printf "if_%s_rx=%.0f\nif_%s_tx=%.0f\n", dev, $2+0, dev, $10+0
+				}
+			}
+		' /proc/uptime /proc/net/dev 2>/dev/null)
+		if [ -n "$_snap" ]; then
+			printf '%s\n' "$_snap"
+			_emitted_ifs=$(printf '%s\n' "$_snap" | awk '/^if_.*_rx=/ { sub(/^if_/, ""); sub(/_rx=.*$/, ""); print }')
+		fi
+	else
+		uptime_s=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+		[ -n "$uptime_s" ] && echo "uptime_s=$uptime_s"
+	fi
+	# Fallback to sysfs for any interface not present in /proc/net/dev (e.g. test fixtures).
+	for i in $want_ifs; do
+		case " $_emitted_ifs " in *" $i "*) continue ;; esac
 		[ -d "/sys/class/net/$i" ] || continue
-		echo "if_${i}_rx=$(cat "/sys/class/net/$i/statistics/rx_bytes")"
-		echo "if_${i}_tx=$(cat "/sys/class/net/$i/statistics/tx_bytes")"
+		echo "if_${i}_rx=$(cat "/sys/class/net/$i/statistics/rx_bytes" 2>/dev/null)"
+		echo "if_${i}_tx=$(cat "/sys/class/net/$i/statistics/tx_bytes" 2>/dev/null)"
 	done
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
 	# Wi‑Fi station whose byte increase since the previous stats is strictly
 	# ahead of the next station. Cable has no per-device counter here.
 	prev=/tmp/pilot-wifi-prev
-	cur=/tmp/pilot-wifi-cur
-	: > $cur
+	cur=/tmp/pilot-wifi-cur.$$
+	: > "$cur"
 	for d in /sys/class/net/phy*-ap* /sys/class/net/wlan*; do
 		[ -d "$d" ] || continue
 		iw dev "${d##*/}" station dump 2>/dev/null | awk '
 			/^Station/ { mac=tolower($2); rx=""; tx="" }
 			/rx bytes:/ { rx=$3 }
-			/tx bytes:/ { tx=$3; if (mac != "") printf "%s %s %s\n", mac, rx+0, tx+0 }
-		' >> $cur
+			/tx bytes:/ { tx=$3; if (mac != "") printf "%s %.0f %.0f\n", mac, rx+0, tx+0 }
+		' >> "$cur"
 	done
-	if [ -s "$prev" ] && [ -s "$cur" ]; then
-		awk '
-			NR==FNR { prx[$1]=$2+0; ptx[$1]=$3+0; next }
-			{
-				drx=$2+0-prx[$1]; dtx=$3+0-ptx[$1]
-				if (drx<0) drx=0
-				if (dtx<0) dtx=0
-				sum=drx+dtx
-				if (sum > best) { second=best; best=sum; bmac=$1; brx=drx; btx=dtx }
-				else if (sum > second) second=sum
+	# Single-pass aggregation + emission + busy-station diff (avoids 3 consecutive awk forks every 3 s).
+	awk -v prev_file="$prev" -v out_file="${cur}.agg" '
+		BEGIN {
+			while ((getline line < prev_file) > 0) {
+				split(line, f, /[ \t]+/)
+				if (f[1] != "") { prx[f[1]] = f[2] + 0; ptx[f[1]] = f[3] + 0; has_prev = 1 }
 			}
-			END { if (best > 0 && best > second) printf "wifi_busy_mac=%s\nwifi_busy_rx=%d\nwifi_busy_tx=%d\n", bmac, brx, btx }
-		' "$prev" "$cur"
-	fi
-	mv -f "$cur" "$prev" 2>/dev/null
+			close(prev_file)
+		}
+		{ rx[$1] += $2 + 0; tx[$1] += $3 + 0 }
+		END {
+			for (m in rx) {
+				printf "%s %.0f %.0f\n", m, rx[m], tx[m] > out_file
+				printf "dev_counter=%s|%.0f|%.0f\n", m, rx[m], tx[m]
+				if (has_prev) {
+					drx = rx[m] - prx[m]; dtx = tx[m] - ptx[m]
+					if (drx < 0) drx = 0
+					if (dtx < 0) dtx = 0
+					sum = drx + dtx
+					if (sum > best) { second = best; best = sum; bmac = m; brx = drx; btx = dtx }
+					else if (sum > second) second = sum
+				}
+			}
+			close(out_file)
+			if (has_prev && best > 0 && best > second) {
+				printf "wifi_busy_mac=%s\nwifi_busy_rx=%.0f\nwifi_busy_tx=%.0f\n", bmac, brx, btx
+			}
+		}
+	' "$cur" 2>/dev/null
+	rm -f "$cur"
+	mv -f "${cur}.agg" "$prev" 2>/dev/null || rm -f "${cur}.agg"
 	;;
 
 health)
@@ -1770,13 +2449,16 @@ health)
 	cron_running && echo "cron=1" || echo "cron=0"
 	echo "hostname=$(uci -q get system.@system[0].hostname)"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
+	migrate_legacy_force
 	echo "force=$(read_ifname_file /etc/vpnsplit/force)"
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
-	echo "watchdog=$(watchdog_count)"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
-	tuns=$(list_tunnels)
+	tuns=$(list_tunnels_cached)
 	echo "tunnels=$tuns"
 	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
 	for d in $tuns; do
@@ -1820,14 +2502,17 @@ status)
 	echo "mem_avail_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo)"
 	echo "temp_mc=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
+	migrate_legacy_force
 	echo "force=$(read_ifname_file /etc/vpnsplit/force)"
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1" || echo "full=0"
 	echo "default_dev=$(ip route show default | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
-	echo "watchdog=$(watchdog_count)"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
-	tuns=$(list_tunnels)
+	tuns=$(list_tunnels_cached)
 	echo "tunnels=$tuns"
 	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
 	for d in $tuns; do
@@ -1835,6 +2520,7 @@ status)
 			echo "${d}_present=1"
 			echo "${d}_endpoint=$(uci -q get "network.${d}_peer.endpoint_host"):$(uci -q get "network.${d}_peer.endpoint_port")"
 			echo "${d}_addr=$(uci -q get "network.$d.addresses")"
+			echo "${d}_peer_pk=$(uci -q get "network.${d}_peer.public_key")"
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -1877,13 +2563,15 @@ ${d}_probe=unknown
 		fi
 		p_ok=0
 		t_out=""
-		for t_target in $t_targets; do
-			t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
-			if echo "$t_out" | grep -q 'time='; then
-				p_ok=1
-				break
-			fi
-		done
+		if [ -d "/sys/class/net/$d" ]; then
+			for t_target in $t_targets; do
+				t_out=$(ping -c 1 -W 2 -I "$d" "$t_target" 2>/dev/null)
+				if echo "$t_out" | grep -q 'time='; then
+					p_ok=1
+					break
+				fi
+			done
+		fi
 		if [ "$p_ok" -eq 1 ]; then
 			echo "${d}_probe=1"
 			echo "${d}_ping_ms=$(echo "$t_out" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -1)"
@@ -1924,7 +2612,7 @@ probe_${d}_ok=${p_ok}
 	echo "probe_age=0"
 	echo "probe_mtime=$now"
 	cat "$PROBE_FILE"
-	# An empty watchdog file is an unknown path. Do not pretend it is awg0.
+	# An empty active path file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
 	else
@@ -1932,16 +2620,36 @@ probe_${d}_ok=${p_ok}
 	# polling ifconfig.me every 20 s would cost a second on each status.
 	key="$dev|$(uci -q get "network.${dev}_peer.endpoint_host")"
 	eip=""
+	_eip_cached=0
 	if [ -f /tmp/pilot-exitip ]; then
 		read -r ekey ets eip < /tmp/pilot-exitip
-		{ [ "$ekey" = "$key" ] && [ $((now - ets)) -lt 300 ]; } || eip=""
+		if [ "$ekey" = "$key" ]; then
+			if [ "$eip" = "fail" ] && [ $((now - ets)) -lt 60 ]; then
+				eip=""
+				_eip_cached=1
+			elif [ "$eip" != "fail" ] && [ $((now - ets)) -lt 300 ]; then
+				_eip_cached=1
+			else
+				eip=""
+			fi
+		else
+			eip=""
+		fi
 	fi
-	if [ -z "$eip" ]; then
+	if [ "$_eip_cached" -eq 0 ] && [ -z "$eip" ]; then
 		case "$dev" in
-			wan|direct) eip=$(curl -s -m 5 https://ifconfig.me) ;;
-			*) eip=$(curl -s -m 5 --interface "$dev" https://ifconfig.me) ;;
+			wan|direct) eip=$(curl -s -m 3 https://ifconfig.me) ;;
+			*) eip=$(curl -s -m 3 --interface "$dev" https://ifconfig.me) ;;
 		esac
-		case "$eip" in *[!0-9a-f.:]*|"") eip="" ;; *) echo "$key $now $eip" > /tmp/pilot-exitip ;; esac
+		case "$eip" in
+			*[!0-9a-f.:]*|"")
+				eip=""
+				echo "$key $now fail" > /tmp/pilot-exitip
+				;;
+			*)
+				echo "$key $now $eip" > /tmp/pilot-exitip
+				;;
+		esac
 	fi
 	echo "exit_ip=$eip"
 	fi
@@ -2166,14 +2874,21 @@ clients-json)
 				if (model == "" && (m in self)) model = self[m]
 				printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", nz(m), nz(ip[m]), (laa(m) ? 1 : 0), nz(host[m]), nz(model), nz(dhcp_v[m]), nz(dhcp_fp[m]), nz(upnp_model[m]), nz(upnp_icon[m])
 			}
-		}' | while IFS=$(printf '\t') read -r mac ip laa host model vendor fp upnp icon; do
-		[ -n "$mac" ] || continue
-		[ "$icon" = "$(printf '\034')" ] && icon=""
-		[ "$ip" = "$(printf '\034')" ] && ip=""
-		safe=$(same_device_http "$icon" "$ip")
-		[ -n "$safe" ] || safe=$(printf '\034')
-		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$ip" "$laa" "$host" "$model" "$vendor" "$fp" "$upnp" "$safe"
-	done | awk -F'\t' '
+		}' | {
+		_tab=$(printf '\t')
+		_sep=$(printf '\034')
+		while IFS="$_tab" read -r mac ip laa host model vendor fp upnp icon; do
+			[ -n "$mac" ] || continue
+			[ "$icon" = "$_sep" ] && icon=""
+			[ "$ip" = "$_sep" ] && ip=""
+			safe=""
+			if [ -n "$icon" ] && [ -n "$ip" ]; then
+				safe=$(same_device_http "$icon" "$ip")
+			fi
+			[ -n "$safe" ] || safe="$_sep"
+			printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$ip" "$laa" "$host" "$model" "$vendor" "$fp" "$upnp" "$safe"
+		done
+	} | awk -F'\t' '
 		function un(s) { return s == "\034" ? "" : s }
 		function jesc(s, t) {
 			s = un(s)
@@ -2192,6 +2907,108 @@ clients-json)
 		}
 		END { print "]}" }
 	'
+	;;
+
+client-rates)
+	# Per-device rx/tx traffic counters and computed rates (B/s).
+	# Safe, read-only: does not alter routing, bypass, or limits.
+	now=$(date +%s)
+	prev=/tmp/pilot-client-rates-prev
+	cur=/tmp/pilot-client-rates-cur.$$
+	: > "$cur"
+	for d in /sys/class/net/phy*-ap* /sys/class/net/wlan*; do
+		[ -d "$d" ] || continue
+		iw dev "${d##*/}" station dump 2>/dev/null | awk '
+			/^Station/ { mac=tolower($2); rx=""; tx="" }
+			/rx bytes:/ { rx=$3 }
+			/tx bytes:/ { tx=$3; if (mac != "") printf "W\t%s\t%s\t%s\n", mac, rx+0, tx+0 }
+		' >> "$cur"
+	done
+	{
+		awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null
+		awk 'NR>1 && $6=="br-lan" && $4!="00:00:00:00:00:00" { print "A\t" tolower($4) "\t" $1 }' /proc/net/arp 2>/dev/null
+		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" { print "N\t" tolower($3) "\t" $1 }'
+	} >> "$cur"
+	prev_ts=0
+	if [ -s "$prev" ]; then
+		read -r pheader < "$prev"
+		case "$pheader" in
+			"#"*) prev_ts=$(echo "$pheader" | awk '{print $2}') ;;
+		esac
+	fi
+	awk -F'\t' -v now="$now" -v prev_ts="$prev_ts" -v prev_file="$prev" '
+		BEGIN {
+			dt = (prev_ts > 0 && now > prev_ts && (now - prev_ts) <= 120) ? (now - prev_ts) : 0
+			if (prev_file != "" && dt > 0) {
+				while ((getline line < prev_file) > 0) {
+					if (line ~ /^#/) continue
+					split(line, a, "\t")
+					if (a[1] != "") {
+						prx[a[1]] = a[2] + 0
+						ptx[a[1]] = a[3] + 0
+						has_p[a[1]] = 1
+					}
+				}
+				close(prev_file)
+			}
+		}
+		function add_mac(m) {
+			if (m != "" && !(m in seen_mac)) {
+				seen_mac[m] = 1
+				mac_list[++num_mac] = m
+			}
+		}
+		$1=="W" {
+			m = $2
+			add_mac(m)
+			cur_rx[m] += $3 + 0
+			cur_tx[m] += $4 + 0
+			has_counters[m] = 1
+			next
+		}
+		$1=="L" || $1=="A" || $1=="N" {
+			m = $2
+			add_mac(m)
+			if (ip[m] == "" && $3 != "") ip[m] = $3
+			next
+		}
+		END {
+			printf "{\"timestamp\":%d,\"rates\":[", now
+			for (i = 1; i <= num_mac; i++) {
+				m = mac_list[i]
+				dev_ip = (m in ip) ? ip[m] : ""
+				if (has_counters[m]) {
+					rx_b = cur_rx[m]
+					tx_b = cur_tx[m]
+					if (dt > 0 && has_p[m]) {
+						drx = rx_b - prx[m]
+						dtx = tx_b - ptx[m]
+						if (drx < 0) drx = 0
+						if (dtx < 0) dtx = 0
+						rx_r = sprintf("%.1f", drx / dt)
+						tx_r = sprintf("%.1f", dtx / dt)
+					} else if (dt > 0) {
+						rx_r = "0.0"
+						tx_r = "0.0"
+					} else {
+						rx_r = "null"
+						tx_r = "null"
+					}
+					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"rx_rate\":%s,\"tx_rate\":%s}",
+						(i > 1 ? "," : ""), m, dev_ip, rx_b, tx_b, rx_r, tx_r
+				} else {
+					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":null,\"tx_bytes\":null,\"rx_rate\":null,\"tx_rate\":null}",
+						(i > 1 ? "," : ""), m, dev_ip
+				}
+			}
+			print "]}"
+		}
+	' "$cur"
+	{
+		echo "# $now"
+		awk -F'\t' '$1=="W" { printf "%s\t%s\t%s\n", $2, $3, $4 }' "$cur"
+	} > "$prev.tmp" 2>/dev/null && mv "$prev.tmp" "$prev" 2>/dev/null
+	rm -f "$cur" 2>/dev/null
 	;;
 
 set-self-model)
@@ -2344,6 +3161,11 @@ ctl-set)
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mac" "$C_DOWN" "$C_UP" "$C_DAILY" "$C_CUT" "$C_SCH" "$C_ZONE" "$C_LABEL" >> $CTL_RULES.tmp
 	fi
 	mv $CTL_RULES.tmp $CTL_RULES
+	if [ -s $CTL_RULES ]; then
+		ctl_nft > /tmp/pilot_ctl_test.nft
+		nft -c -f /tmp/pilot_ctl_test.nft 2>/dev/null || { rm -f /tmp/pilot_ctl_test.nft; mv -f $CTL_RULES.bak $CTL_RULES 2>/dev/null; echo "invalid nftables syntax" >&2; exit 1; }
+		rm -f /tmp/pilot_ctl_test.nft
+	fi
 	if ! ctl_apply; then
 		mv -f $CTL_RULES.bak $CTL_RULES 2>/dev/null
 		ctl_apply >/dev/null 2>&1 || true
@@ -2502,9 +3324,10 @@ forget-device)
 		done
 		[ $dirty = 1 ] && uci commit dhcp
 		# dnsmasq keeps leases in memory and only reads the file on start.
-		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' /tmp/dhcp.leases 2>/dev/null; then
+		_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+		if awk -v m="$mac" 'tolower($2)==m {f=1} END {exit !f}' "$_LEASES" 2>/dev/null; then
 			/etc/init.d/dnsmasq stop >/dev/null 2>&1
-			awk -v m="$mac" 'tolower($2)!=m' /tmp/dhcp.leases > /tmp/dhcp.leases.tmp && mv /tmp/dhcp.leases.tmp /tmp/dhcp.leases
+			awk -v m="$mac" 'tolower($2)!=m' "$_LEASES" > "${_LEASES}.tmp" && mv "${_LEASES}.tmp" "$_LEASES"
 			/etc/init.d/dnsmasq start >/dev/null 2>&1
 			removed="$removed lease"
 		elif [ $dirty = 1 ]; then
@@ -2634,7 +3457,7 @@ set-domains)
 	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	ru1=${RU_DNS%% *}
 	gl1=${GLOBAL_DNS%% *}
-	mkdir -p /root/pilot-backups
+	ensure_backup_dir
 	DL=""; VL=""
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d ' \r\t')
@@ -2651,7 +3474,7 @@ set-domains)
 	F=/etc/dnsmasq.d/user-direct.conf
 	{
 		echo "# Managed by RouterPilot. These names bypass the tunnel."
-		echo "# Resolved through the RU resolver so the answer comes from a Russian vantage point."
+		echo "# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point."
 		list=""
 		for d in $DL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "${pfx}nftset=$list/inet#fw4#direct4"
@@ -2659,12 +3482,12 @@ set-domains)
 	F=/etc/dnsmasq.d/user-vpn.conf
 	{
 		echo "# Managed by RouterPilot. These names are forced through the tunnel"
-		echo "# even if they resolve into Russian / direct ranges."
+		echo "# even if they resolve into local / direct ranges."
 		list=""
 		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
 		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"
 	} > $F.tmp && mv $F.tmp $F
-	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null
+	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null && chmod 600 /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null || true
 	nft list set inet fw4 vpn4 >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1
 	# Drop cached answers so the new policy applies to the next lookup.
 	nft flush set inet fw4 direct4 2>/dev/null
@@ -2681,38 +3504,63 @@ dns)
 	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
 	echo "ru=$RU_DNS"
 	echo "global=$GLOBAL_DNS"
+	echo "redirect53=$(dns53_active)"
 	echo "mode=$(cat /tmp/vpnsplit.dns-mode 2>/dev/null)"
 	echo "active=$(uci -q get dhcp.@dnsmasq[0].server)"
 	;;
 
 set-dns)
-	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>
-	RU=""; GL=""
+	# set-dns; stdin: ru=<ip ip ...>  global=<ip ip ...>  [redirect53=0|1]
+	# When redirect53 is present, enable or disable the LAN hijack in
+	# /etc/config/firewall and drop /etc/nftables.d/34-pilot-dns53.nft.
+	RU=""; GL=""; REDIRECT=""
+	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
+	REDIRECT_SET=0
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d '\r')
 		k=${line%%=*}; v=${line#*=}
 		v=$(echo "$v" | tr -s ' ,' '  ' | sed 's/^ *//; s/ *$//')
-		for ip in $v; do
-			valid_ipv4 "$ip" || { echo "bad address: $ip" >&2; exit 1; }
-		done
-		case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
+		case "$k" in
+		redirect53|redirect)
+			REDIRECT_SET=1
+			case "$v" in 1|true|on) REDIRECT=1 ;; *) REDIRECT=0 ;; esac
+			;;
+		ru|global)
+			for ip in $v; do
+				valid_ipv4 "$ip" || { echo "bad address: $ip" >&2; exit 1; }
+			done
+			case "$k" in ru) RU=$v ;; global) GL=$v ;; esac
+			;;
+		esac
 	done
 	[ -n "$RU" ] || RU=$(wan_dns)
 	[ -n "$GL" ] || GL=$(tunnel_dns)
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	[ -f /etc/vpnsplit/dns.conf ] && cp /etc/vpnsplit/dns.conf /root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)
+	ensure_backup_dir
+	if [ -f /etc/vpnsplit/dns.conf ]; then
+		_dns_bak="/root/pilot-backups/dns.conf.$(date +%Y%m%d-%H%M%S)"
+		cp /etc/vpnsplit/dns.conf "$_dns_bak"
+		chmod 600 "$_dns_bak"
+	fi
 	printf 'RU_DNS="%s"\nGLOBAL_DNS="%s"\n' "$RU" "$GL" > /etc/vpnsplit/dns.conf
+	if [ "$REDIRECT_SET" = 1 ]; then
+		if [ "$REDIRECT" = 1 ]; then
+			dns53_ensure || { echo "could not enable DNS intercept" >&2; exit 1; }
+		else
+			dns53_disable || { echo "could not disable DNS intercept" >&2; exit 1; }
+		fi
+		dns53_apply || exit 1
+	fi
 	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	/etc/vpnsplit/tunnel-routes.sh </dev/null >/dev/null 2>&1
 	st=$(read_ifname_file /tmp/vpnsplit.active)
 	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
-	/etc/vpnsplit/dns-mode.sh $mode force >/dev/null 2>&1
+	/etc/vpnsplit/dns-mode.sh $mode force </dev/null >/dev/null 2>&1
 	# User domain lists reference the first resolver of each list; refresh them.
 	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
 	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1
 	echo ok
 	;;
 
@@ -2736,7 +3584,7 @@ set-password)
 apply-key)
 	IF=$1
 	CONF=$2
-	case "$IF" in awg0|awg1) ;; *) echo "iface must be awg0 or awg1" >&2; exit 1 ;; esac
+	valid_ifname "$IF" || { echo "bad interface name: $IF" >&2; exit 1; }
 	case "$CONF" in /etc/vpnsplit/secrets/*) ;; *) echo "config must be in /etc/vpnsplit/secrets" >&2; exit 1 ;; esac
 	case "$CONF" in *..*) echo "path traversal detected" >&2; exit 1 ;; esac
 	[ -f "$CONF" ] || { echo "config not found" >&2; exit 1; }
@@ -2749,7 +3597,14 @@ apply-key)
 	for item in "$ADDR" "$EP_HOST" "$EP_PORT" "$(kv PrivateKey)" "$(kv PublicKey)" "$(kv Jc)"; do
 		[ -n "$item" ] || { echo "config is missing a required field" >&2; exit 1; }
 	done
-	if [ "$IF" = awg0 ]; then VAR=PRIMARY_EP; else VAR=BACKUP_EP; fi
+	if [ "$IF" = awg0 ]; then
+		VAR=PRIMARY_EP
+	elif [ "$IF" = awg1 ]; then
+		VAR=BACKUP_EP
+	else
+		_clean_var=$(printf '%s' "$IF" | tr '[:lower:]' '[:upper:]' | tr '.-' '__')
+		VAR="${_clean_var}_EP"
+	fi
 	ROUTES=/etc/vpnsplit/tunnel-routes.sh
 	[ -f "$ROUTES" ] || { echo "tunnel-routes.sh not found" >&2; exit 1; }
 	ROUTES_TMP=$(mktemp "$ROUTES.XXXXXX") || exit 1
@@ -2758,10 +3613,9 @@ apply-key)
 	# interpretation. Require an actual assignment before committing network state.
 	awk -v name="$VAR" -v host="$EP_HOST" '
 		index($0,name "=")==1 {printf "%s=\047%s\047\n", name, host; found=1; next}
-		{print} END {if(!found) exit 1}
+		{print} END {if(!found) printf "%s=\047%s\047\n", name, host}
 	' "$ROUTES" > "$ROUTES_TMP" || { echo "endpoint assignment not found" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	uci export network > /root/pilot-backups/network-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci network
 	uci set "network.$IF=interface"
 	uci set "network.$IF.proto=amneziawg"
 	uci_set_safe "network.$IF.private_key" "$(kv PrivateKey)"
@@ -2779,8 +3633,14 @@ apply-key)
 	uci_set_safe "network.$IF.awg_h2" "$(kv H2)"
 	uci_set_safe "network.$IF.awg_h3" "$(kv H3)"
 	uci_set_safe "network.$IF.awg_h4" "$(kv H4)"
-	I1=$(kv I1)
-	if [ -n "$I1" ]; then uci_set_safe "network.$IF.awg_i1" "$I1"; else uci -q delete "network.$IF.awg_i1"; fi
+	for n in 1 2 3 4 5; do
+		_val=$(kv "I$n")
+		if [ -n "$_val" ]; then
+			uci_set_safe "network.$IF.awg_i$n" "$_val"
+		else
+			uci -q delete "network.$IF.awg_i$n"
+		fi
+	done
 	HPK=$(kv HeaderProtectionKey)
 	if [ -n "$HPK" ]; then uci_set_safe "network.$IF.awg_header_protection_key" "$HPK"; else uci -q delete "network.$IF.awg_header_protection_key"; fi
 	uci_set_safe "network.$IF.awg_content_padding_addition" "$(kv ContentPaddingAddition)"
@@ -2802,14 +3662,26 @@ apply-key)
 	chmod 755 "$ROUTES_TMP" && mv "$ROUTES_TMP" "$ROUTES" || exit 1
 	EXCL=/opt/zapret2/ipset/zapret-hosts-user-exclude.txt
 	[ -f "$EXCL" ] && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
-	GW=$(ip route show table main | awk '/via/ && /wan/ {print $3; exit}')
-	[ -n "$GW" ] && ip route replace "$EP_HOST/32" via "$GW" dev wan
-	ifdown $IF
-	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	_w_info=$(wan_ifstatus 2>/dev/null || true)
+	_w_rest=${_w_info#*|}
+	_w_dev=${_w_rest%%|*}; _w_rest=${_w_rest#*|}
+	_w_gw=${_w_rest%%|*}
+	if [ -z "$_w_dev" ] || [ -z "$_w_gw" ]; then
+		_w_line=$(ip route show table main 2>/dev/null | awk '$1=="default" && /via/ {gw=""; dv=""; for(i=1;i<=NF;i++){if($i=="via")gw=$(i+1); if($i=="dev")dv=$(i+1)} if(gw!="" && dv!=""){print dv "|" gw; exit}}')
+		[ -n "$_w_line" ] && { _w_dev=${_w_line%%|*}; _w_gw=${_w_line#*|}; }
+	fi
+	if valid_ifname "$_w_dev" && valid_ipv4 "$_w_gw"; then
+		ip route replace "$EP_HOST/32" via "$_w_gw" dev "$_w_dev"
+	fi
+	ifdown "$IF"
+	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
 	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
+		hs=$(wg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+	fi
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
 	echo "hs_age=$age"
 	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
@@ -2818,21 +3690,25 @@ apply-key)
 	;;
 
 keys)
-	# One line per saved config: file|endpoint|address|active_iface|mtime
-	# A config is "active" on awg0/awg1 when its private key is the one in uci.
-	k0=$(uci -q get network.awg0.private_key)
-	k1=$(uci -q get network.awg1.private_key)
+	# One line per saved config: file|endpoint|address|active_iface|mtime|peer_public_key
+	# A config is "active" on a tunnel interface when its private key matches uci.
 	for f in $SECRETS/*.conf; do
 		[ -f "$f" ] || continue
 		CFG=$(parse_awg "$f") || continue
 		pk=$(kv PrivateKey)
 		ep=$(kv Endpoint)
 		ad=$(kv Address | tr -d '|')
+		pub=$(kv PublicKey)
 		valid_endpoint "$ep" || ep="invalid Endpoint"
 		act=""
-		[ -n "$pk" ] && [ "$pk" = "$k0" ] && act="awg0"
-		[ -n "$pk" ] && [ "$pk" = "$k1" ] && act="${act:+$act,}awg1"
-		echo "$(basename "$f")|$ep|$ad|$act|$(date -r "$f" +%s 2>/dev/null)"
+		if [ -n "$pk" ]; then
+			for _tun in $(list_tunnels); do
+				if [ "$pk" = "$(uci -q get "network.$_tun.private_key")" ]; then
+					act="${act:+$act,}$_tun"
+				fi
+			done
+		fi
+		echo "$(basename "$f")|$ep|$ad|$act|$(date -r "$f" +%s 2>/dev/null)|$pub"
 	done
 	;;
 
@@ -2870,7 +3746,10 @@ export-key)
 		v=$(uci -q get "network.$IF.awg_jmax"); [ -n "$v" ] && echo "Jmax = $v"
 		for n in 1 2 3 4; do v=$(uci -q get "network.$IF.awg_s$n"); [ -n "$v" ] && echo "S$n = $v"; done
 		for n in 1 2 3 4; do v=$(uci -q get "network.$IF.awg_h$n"); [ -n "$v" ] && echo "H$n = $v"; done
-		i1=$(uci -q get "network.$IF.awg_i1"); [ -n "$i1" ] && echo "I1 = $i1"
+		for n in 1 2 3 4 5; do
+			v=$(uci -q get "network.$IF.awg_i$n")
+			[ -n "$v" ] && echo "I$n = $v"
+		done
 		hp=$(uci -q get "network.$IF.awg_header_protection_key"); [ -n "$hp" ] && echo "HeaderProtectionKey = $hp"
 		for field in ContentPaddingAddition:content_padding_addition RekeyAfterTime:rekey_after_time RekeyTimeout:rekey_timeout RejectAfterTime:reject_after_time KeepaliveTimeout:keepalive_timeout MaxHandshakeAttempts:max_handshake_attempts; do
 			value=$(uci -q get "network.$IF.awg_${field#*:}")
@@ -2901,10 +3780,10 @@ delete-key)
 
 restart-tunnel)
 	IF=$1
-	case "$IF" in *[!A-Za-z0-9_-]*|"") echo "bad interface" >&2; exit 1 ;; esac
-	ifdown $IF
+	valid_ifname "$IF" || { echo "bad interface" >&2; exit 1; }
+	ifdown "$IF"
 	sleep 1
-	ifup $IF || { echo "ifup $IF failed" >&2; exit 1; }
+	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
 	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
@@ -2930,16 +3809,12 @@ journal)
 	tail -n 300 /overlay/persistlog/failover.log 2>/dev/null
 	;;
 
-restart-watchdog)
-	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-	n=$(watchdog_count)
-	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-	echo "watchdog=$n"
-	;;
-
 # ---- settings -------------------------------------------------------------
 
 settings)
+	migrate_legacy_force
+	_mf=$(get_migrated_from)
+	[ -n "$_mf" ] && echo "migrated_from=$_mf"
 	f=$(read_ifname_file /etc/vpnsplit/force)
 	_mode=""
 	case "$f" in
@@ -2968,11 +3843,9 @@ settings)
 	echo "dhcp_start=$(uci -q get dhcp.lan.start)"
 	echo "dhcp_limit=$(uci -q get dhcp.lan.limit)"
 	echo "dhcp_lease=$(uci -q get dhcp.lan.leasetime)"
-	if /etc/init.d/vpnfailover enabled 2>/dev/null; then echo "watchdog_enabled=1"; else echo "watchdog_enabled=0"; fi
 	if [ -n "$(awk -F: '$1=="root"{print $2}' /etc/shadow)" ]; then echo "password=1"; else echo "password=0"; fi
 	echo "ssh_port=$(uci -q get dropbear.@dropbear[0].Port)"
 	echo "ssh_wan=$(uci -q get dropbear.@dropbear[0].Interface | grep -c wan)"
-	echo "watchdog_running=$(ps w | grep -c '[f]ailover.sh')"
 	echo "caps_key=$(caps_key)"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
@@ -2991,7 +3864,7 @@ settings)
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
-	sed -n 's/^\(INTERVAL\|FAILS_NEEDED\|OK_NEEDED\)=\([0-9]*\).*/wd_\1=\2/p' /etc/vpnsplit/failover.sh
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	echo "reboot_cron=$(grep '# pilot-reboot' /etc/crontabs/root 2>/dev/null | head -1 | awk '{print $1, $2, $5}')"
 	df -k /overlay 2>/dev/null | awk 'NR==2{print "overlay_kb=" $2 " " $3}'
 	;;
@@ -3004,7 +3877,7 @@ caps)
 	echo "firmware=$(sed -n "s/^DISTRIB_DESCRIPTION='\(.*\)'/\1/p" /etc/openwrt_release)"
 	echo "kernel=$(uname -r)"
 	awk '/MemTotal/{print "mem_total_kb=" $2}' /proc/meminfo
-	[ -x /etc/init.d/zapret2 ] && echo "zapret_installed=1" || echo "zapret_installed=0"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
@@ -3139,8 +4012,7 @@ set-dhcp)
 	[ "$s" -ge 2 ] && [ "$s" -le 254 ] || { echo "start must be 2..254" >&2; exit 1; }
 	[ "$l" -ge 1 ] && [ $((s + l - 1)) -le 254 ] || { echo "pool goes past .254" >&2; exit 1; }
 	echo "$t" | grep -qE '^([0-9]+[mhd]|infinite)$' || { echo "bad lease time" >&2; exit 1; }
-	mkdir -p /root/pilot-backups
-	uci export dhcp > /root/pilot-backups/dhcp-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci dhcp
 	uci set dhcp.lan.start="$s"
 	uci set dhcp.lan.limit="$l"
 	uci set dhcp.lan.leasetime="$t"
@@ -3188,23 +4060,6 @@ EOS
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
 	echo ok
-	;;
-
-set-watchdog-params)
-	# set-watchdog-params <interval s> <misses before switching> <successes before returning>
-	iv=$1; fl=$2; ok=$3
-	case "$iv$fl$ok" in *[!0-9]*|"") echo "numbers only" >&2; exit 1 ;; esac
-	[ "$iv" -ge 10 ] && [ "$iv" -le 60 ] || { echo "interval must be 10..60 s" >&2; exit 1; }
-	[ "$fl" -ge 2 ] && [ "$fl" -le 6 ] || { echo "misses must be 2..6" >&2; exit 1; }
-	[ "$ok" -ge 2 ] && [ "$ok" -le 6 ] || { echo "successes must be 2..6" >&2; exit 1; }
-	F=/etc/vpnsplit/failover.sh
-	mkdir -p /root/pilot-backups
-	cp $F /root/pilot-backups/failover.sh.$(date +%Y%m%d-%H%M%S)
-	sed -i "s/^INTERVAL=[0-9]*/INTERVAL=$iv/; s/^FAILS_NEEDED=[0-9]*/FAILS_NEEDED=$fl/; s/^OK_NEEDED=[0-9]*/OK_NEEDED=$ok/" $F
-	/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-	n=$(watchdog_count)
-	[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-	echo "watchdog=$n"
 	;;
 
 set-reboot-schedule)
@@ -3305,6 +4160,7 @@ backup)
 		echo "failed to create temporary file" >&2
 		exit 1
 	fi
+	trap 'rm -f "$f"' EXIT INT TERM
 	if ! sysupgrade -b "$f" >/dev/null 2>&1; then
 		rm -f "$f"
 		umask "$old_umask"
@@ -3313,16 +4169,20 @@ backup)
 	fi
 	base64 < "$f" 2>/dev/null || base64 "$f"
 	rm -f "$f"
+	trap - EXIT INT TERM
 	umask "$old_umask"
 	;;
 
 update-zapret)
 	# Safely download and update zapret2 to specified version (default v1.0.6)
 	VER="${1:-v1.0.6}"
+	case "$VER" in ""|*[!A-Za-z0-9._-]*|*..*) echo "invalid_version=1" >&2; exit 1 ;; esac
 	ARCH="linux-arm64"
-	TAR="/tmp/zapret2-${VER}-openwrt-embedded.tar.gz"
+	TAR="/tmp/zapret2-${VER}-openwrt-embedded.$$.tar.gz"
 	URL="https://github.com/bol-van/zapret2/releases/download/${VER}/zapret2-${VER}-openwrt-embedded.tar.gz"
 	WORK="/tmp/zapret-update-$$"
+	BACKUP="/tmp/zapret-backup-$$"
+	trap 'rm -rf "$WORK" "$BACKUP" "$TAR"' EXIT INT TERM
 
 	echo "downloading=$VER"
 	if [ ! -f "$TAR" ] || [ $(wc -c < "$TAR" 2>/dev/null || echo 0) -lt 1000000 ]; then
@@ -3411,13 +4271,12 @@ update-zapret)
 	;;
 
 set-mode)
-	# Routing policy (not the watchdog program itself):
+	# Routing policy:
 	# auto  split tunneling: VPN plus the saved direct list; clears force pin
 	# full  split tunneling off (RU and the saved list via VPN); list files stay; clears force pin
-	# <tunnel> | wan | direct  path pinned by hand; watchdog will not switch while pinned
+	# <tunnel> | wan | direct  path pinned by hand; auto routing will not switch while pinned
 	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
 	# is still honoured until another mode is picked.)
-	# Failover between tunnels is the separate custom watchdog (failover.sh).
 	m=$1
 	case "$m" in
 		auto|full|wan|direct) ;;
@@ -3450,7 +4309,8 @@ set-mode)
 		*) echo "$m" > /etc/vpnsplit/force || exit 1 ;;
 	esac
 	after=$(read_ifname_file /etc/vpnsplit/force)
-	# Apply the chosen path immediately instead of waiting up to 60s for failover.sh.
+	rm -f "$MIGRATED_FILE" 2>/dev/null || true
+	# Apply the chosen path and routing state immediately.
 	cur_state=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)
 	target_state="$cur_state"
@@ -3458,30 +4318,68 @@ set-mode)
 		wan|direct) target_state="$m" ;;
 		auto|full)
 			all_tuns=$(list_tunnels)
-			case " $all_tuns " in
-				*" $cur_state "*) target_state="$cur_state" ;;
-				*)
+			if [ -z "$all_tuns" ]; then
+				if [ "$m" = "auto" ]; then
+					target_state="direct"
+				else
 					target_state=""
+				fi
+			else
+				chosen=""
+				if [ -n "$cur_state" ]; then
+					case " $all_tuns " in
+						*" $cur_state "*)
+							_hs=$(awg show "$cur_state" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+							if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
+								_hs=$(wg show "$cur_state" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+							fi
+							if [ -n "$_hs" ] && [ "$_hs" -gt 0 ] && [ $((now - _hs)) -lt 180 ]; then
+								chosen="$cur_state"
+							fi
+							;;
+					esac
+				fi
+				if [ -z "$chosen" ]; then
 					for _t in $all_tuns; do
 						_hs=$(awg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 						if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
 							_hs=$(wg show "$_t" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 						fi
 						if [ -n "$_hs" ] && [ "$_hs" -gt 0 ] && [ $((now - _hs)) -lt 180 ]; then
-							target_state="$_t"
+							chosen="$_t"
 							break
 						fi
 					done
-					if [ -z "$target_state" ]; then
-						for _t in $all_tuns; do
-							if [ -d "/sys/class/net/$_t" ]; then
-								target_state="$_t"
-								break
-							fi
-						done
+				fi
+				if [ -z "$chosen" ]; then
+					if [ -n "$cur_state" ] && [ -d "/sys/class/net/$cur_state" ]; then
+						case " $all_tuns " in *" $cur_state "*) chosen="$cur_state" ;; esac
 					fi
-					;;
-			esac
+				fi
+				if [ -z "$chosen" ]; then
+					for _t in $all_tuns; do
+						if [ -d "/sys/class/net/$_t" ]; then
+							chosen="$_t"
+							break
+						fi
+					done
+				fi
+				if [ -n "$chosen" ]; then
+					target_state="$chosen"
+				else
+					# If all tunnels are stopped or inactive:
+					# in full mode, keep first tunnel (or cur_state);
+					# in auto mode, failover directly to provider (direct)
+					if [ "$m" = "auto" ]; then
+						target_state="direct"
+					else
+						case " $all_tuns " in
+							*" $cur_state "*) target_state="$cur_state" ;;
+							*) target_state="${all_tuns%% *}" ;;
+						esac
+					fi
+				fi
+			fi
 			;;
 		*) target_state="$m" ;;
 	esac
@@ -3518,20 +4416,13 @@ set-mode)
 	fi
 	sync_zapret "$target_state"
 	drop_lan_flows
-	if [ "$before" != "$after" ] || [ "$cur_state" != "$target_state" ]; then
-		if [ -x /etc/init.d/vpnfailover ]; then
-			/etc/init.d/vpnfailover restart || { echo "watchdog restart failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-		fi
-	fi
 	if [ "$m" = full ]; then
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 || { echo "full vpn chain missing" >&2; exit 1; }
 		[ -f "$FULL_NFT" ] || { echo "full vpn config missing" >&2; exit 1; }
 	fi
 	echo "mode=$m"
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
-	echo "watchdog=$(watchdog_count)"
+	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	;;
 
@@ -3585,12 +4476,10 @@ set-wifi)
 		0) uci set wireless.radio$r.disabled=1 ;;
 	esac
 	if [ "$HAS_SSID" = 1 ]; then
-		esc_ssid=$(printf '%s' "$W_SSID" | sed "s/'/'\\\\''/g")
-		eval "uci set wireless.default_radio$r.ssid='$esc_ssid'"
+		uci set "wireless.default_radio$r.ssid=$W_SSID"
 	fi
 	if [ "$HAS_KEY" = 1 ]; then
-		esc_key=$(printf '%s' "$W_KEY" | sed "s/'/'\\\\''/g")
-		eval "uci set wireless.default_radio$r.key='$esc_key'"
+		uci set "wireless.default_radio$r.key=$W_KEY"
 	fi
 	[ -n "$W_CH" ] && uci set wireless.radio$r.channel="$W_CH"
 	[ -n "$W_HT" ] && uci set wireless.radio$r.htmode="$W_HT"
@@ -3599,8 +4488,7 @@ set-wifi)
 	if [ "$HAS_TX" = 1 ]; then
 		if [ -n "$W_TX" ]; then uci set wireless.radio$r.txpower="$W_TX"; else uci -q delete wireless.radio$r.txpower; fi
 	fi
-	mkdir -p /root/pilot-backups
-	uci export wireless > /root/pilot-backups/wireless-$(date +%Y%m%d-%H%M%S).uci
+	save_backup_uci wireless
 	uci commit wireless
 	wifi reload >/dev/null 2>&1
 	echo ok
@@ -3632,26 +4520,6 @@ set-timezone)
 	echo "router_time=$(date '+%H:%M %d.%m.%Y')"
 	;;
 
-set-watchdog)
-	case "$1" in
-		on)
-			/etc/init.d/vpnfailover enable || { echo "watchdog enable failed" >&2; exit 1; }
-			/etc/init.d/vpnfailover start || { echo "watchdog start failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -gt 0 ] || { echo "watchdog is not running" >&2; exit 1; }
-			echo "watchdog=1"
-			;;
-		off)
-			/etc/init.d/vpnfailover stop || { echo "watchdog stop failed" >&2; exit 1; }
-			/etc/init.d/vpnfailover disable || { echo "watchdog disable failed" >&2; exit 1; }
-			n=$(watchdog_count)
-			[ "${n:-0}" -eq 0 ] || { echo "watchdog still running" >&2; exit 1; }
-			echo "watchdog=0"
-			;;
-		*) echo "on or off" >&2; exit 1 ;;
-	esac
-	;;
-
 restart-wifi)
 	wifi reload >/dev/null 2>&1
 	echo ok
@@ -3665,6 +4533,15 @@ reboot)
 safe-arm)
 	# safe-arm <seconds> <config>...; stdin: one line describing the change.
 	# Snapshots the configs and rolls them back unless safe-confirm comes in time.
+	# Uses monotonic /proc/uptime when available so NTP clock jumps never trigger premature rollback.
+	_mono_now() {
+		if [ -r /proc/uptime ]; then
+			IFS=. read -r _up _rest < /proc/uptime
+			echo "${_up:-0}"
+		else
+			date +%s
+		fi
+	}
 	s=$1
 	[ -n "$s" ] && shift
 	case "$s" in ""|*[!0-9]*) echo "seconds must be a number" >&2; exit 1 ;; esac
@@ -3673,27 +4550,72 @@ safe-arm)
 	for c in "$@"; do
 		case "$c" in network|wireless|dhcp|system|upnpd|firewall) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
-	mkdir -p $SAFE_DIR
+	umask 077
+	mkdir -p "$SAFE_DIR"
+	chmod 700 "$SAFE_DIR"
 	# The first snapshot wins: several changes in a row roll back to where they started.
 	for c in "$@"; do
-		[ -f $SAFE_DIR/$c.cfg ] || cp /etc/config/$c $SAFE_DIR/$c.cfg
+		if [ ! -f "$SAFE_DIR/$c.cfg" ]; then
+			cp "/etc/config/$c" "$SAFE_DIR/$c.cfg"
+			chmod 600 "$SAFE_DIR/$c.cfg"
+		fi
+		if [ "$c" = dhcp ]; then
+			_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+			if [ ! -f "$SAFE_DIR/side.names" ] && [ ! -f "$SAFE_DIR/side.names.absent" ]; then
+				[ -f "$NAMES" ] && cp "$NAMES" "$SAFE_DIR/side.names" || : > "$SAFE_DIR/side.names.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.mdns" ] && [ ! -f "$SAFE_DIR/side.mdns.absent" ]; then
+				[ -f "$MDNS_CACHE" ] && cp "$MDNS_CACHE" "$SAFE_DIR/side.mdns" || : > "$SAFE_DIR/side.mdns.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.leases" ] && [ ! -f "$SAFE_DIR/side.leases.absent" ]; then
+				[ -f "$_LEASES" ] && cp "$_LEASES" "$SAFE_DIR/side.leases" || : > "$SAFE_DIR/side.leases.absent"
+			fi
+			if [ ! -f "$SAFE_DIR/side.bypass" ] && [ ! -f "$SAFE_DIR/side.bypass.absent" ]; then
+				_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
+				[ -f "$_BYPASS_F" ] && cp "$_BYPASS_F" "$SAFE_DIR/side.bypass" || : > "$SAFE_DIR/side.bypass.absent"
+			fi
+		fi
 	done
 	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
-	echo $(( $(date +%s) + s )) > $SAFE_DIR/deadline
+	chmod 600 "$SAFE_DIR"/* 2>/dev/null || true
+	# Migrate an active legacy epoch-based timer before switching to monotonic uptime.
+	if [ -f "$SAFE_DIR/deadline" ] && [ ! -f "$SAFE_DIR/deadline_mono" ]; then
+		rm -f "$SAFE_DIR/deadline" "$SAFE_DIR/timer"
+	fi
+	if [ ! -f "$SAFE_DIR/token" ]; then
+		_tok=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo "$$-$(_mono_now)-$(date +%s)")
+		printf '%s\n' "$_tok" > "$SAFE_DIR/token"
+		chmod 600 "$SAFE_DIR/token"
+	else
+		_tok=$(cat "$SAFE_DIR/token" 2>/dev/null)
+	fi
+	echo $(( $(_mono_now) + s )) > "$SAFE_DIR/deadline_mono"
+	chmod 600 "$SAFE_DIR/deadline_mono"
 	pid=$(cat $SAFE_DIR/timer 2>/dev/null)
 	if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-		PILOT_CLIENT=router setsid sh "$0" safe-timer </dev/null >/dev/null 2>&1 &
+		PILOT_CLIENT=router setsid sh "$0" safe-timer "$_tok" </dev/null >/dev/null 2>&1 &
 	fi
 	echo "remaining=$s"
 	;;
 
 safe-timer)
-	echo $$ > $SAFE_DIR/timer
-	# A timer left over from an earlier round sees someone else's pid and leaves.
-	while [ "$(cat $SAFE_DIR/timer 2>/dev/null)" = "$$" ]; do
-		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
-		if [ -n "$d" ] && [ "$(date +%s)" -ge "$d" ]; then
-			sh "$0" safe-rollback timer >/dev/null 2>&1
+	_mono_now() {
+		if [ -r /proc/uptime ]; then
+			IFS=. read -r _up _rest < /proc/uptime
+			echo "${_up:-0}"
+		else
+			date +%s
+		fi
+	}
+	_tok=$1
+	[ -n "$_tok" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" = "$_tok" ] || exit 0
+	echo $$ > "$SAFE_DIR/timer"
+	chmod 600 "$SAFE_DIR/timer" 2>/dev/null || true
+	# A timer left over from an earlier round sees someone else's pid or token and leaves.
+	while [ "$(cat "$SAFE_DIR/timer" 2>/dev/null)" = "$$" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" = "$_tok" ]; do
+		d=$(cat "$SAFE_DIR/deadline_mono" 2>/dev/null)
+		if [ -n "$d" ] && [ "$(_mono_now)" -ge "$d" ]; then
+			sh "$0" safe-rollback timer "$_tok" >/dev/null 2>&1
 			exit 0
 		fi
 		sleep 1
@@ -3702,27 +4624,69 @@ safe-timer)
 
 safe-confirm)
 	# Racing a rollback: whoever renames the directory first wins.
-	mv $SAFE_DIR $SAFE_DIR.done 2>/dev/null || { echo "nothing pending"; exit 0; }
-	rm -rf $SAFE_DIR.done
+	_done="$SAFE_DIR.done.$$"
+	mv $SAFE_DIR "$_done" 2>/dev/null || { echo "nothing pending"; exit 0; }
+	rm -rf "$_done"
 	logger -t pilot "changes confirmed"
 	echo ok
 	;;
 
 safe-rollback)
-	R=$SAFE_DIR.run
-	mv $SAFE_DIR $R 2>/dev/null || { echo "nothing pending"; exit 0; }
+	if [ "$1" = timer ] && [ -f "$SAFE_DIR/token" ] && [ "$(cat "$SAFE_DIR/token" 2>/dev/null)" != "$2" ]; then
+		echo "nothing pending"
+		exit 0
+	fi
+	R="$SAFE_DIR.run.$$"
+	mv $SAFE_DIR "$R" 2>/dev/null || { echo "nothing pending"; exit 0; }
 	changed=""
-	for f in $R/*.cfg; do
+	for f in "$R"/*.cfg; do
 		[ -f "$f" ] || continue
 		c=${f##*/}; c=${c%.cfg}
+		uci -q revert "$c"
 		if [ "$(md5sum < "$f")" != "$(md5sum < /etc/config/$c)" ]; then
-			uci -q revert $c
 			cp "$f" /etc/config/$c
 			changed="$changed $c"
 		fi
 	done
-	rm -rf $R
-	for c in $changed; do
+	if [ -f "$R/side.names" ]; then
+		cp "$R/side.names" "$NAMES"
+	elif [ -f "$R/side.names.absent" ]; then
+		rm -f "$NAMES"
+	fi
+	if [ -f "$R/side.mdns" ]; then
+		cp "$R/side.mdns" "$MDNS_CACHE"
+	elif [ -f "$R/side.mdns.absent" ]; then
+		rm -f "$MDNS_CACHE"
+	fi
+	_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
+	if [ -f "$R/side.leases" ]; then
+		if [ ! -f "$_LEASES" ] || [ "$(md5sum < "$R/side.leases")" != "$(md5sum < "$_LEASES")" ]; then
+			/etc/init.d/dnsmasq stop >/dev/null 2>&1
+			cp "$R/side.leases" "$_LEASES"
+			/etc/init.d/dnsmasq start >/dev/null 2>&1
+		fi
+	elif [ -f "$R/side.leases.absent" ]; then
+		rm -f "$_LEASES"
+	fi
+	_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
+	if [ -f "$R/side.bypass" ]; then
+		if [ ! -f "$_BYPASS_F" ] || [ "$(md5sum < "$R/side.bypass")" != "$(md5sum < "$_BYPASS_F")" ]; then
+			_CUR_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_BYPASS_F" 2>/dev/null)
+			_RESTORE_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$R/side.bypass" 2>/dev/null)
+			cp "$R/side.bypass" "$_BYPASS_F"
+			for _bip in $_RESTORE_BY; do
+				case " $_CUR_BY " in *" $_bip "*) continue ;; esac
+				valid_ipv4 "$_bip" && ip rule add from "$_bip/32" table 200 >/dev/null 2>&1
+			done
+		fi
+	elif [ -f "$R/side.bypass.absent" ]; then
+		rm -f "$_BYPASS_F"
+	fi
+	rm -rf "$R"
+	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
+	# Reload services in dependency order (network before firewall/dhcp).
+	for c in network firewall wireless dhcp system upnpd; do
+		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
 			wireless) wifi reload ;;
 			network) /etc/init.d/network reload ;;
@@ -3748,14 +4712,943 @@ safe-rollback)
 	;;
 
 safe-status)
+	_mono_now() {
+		if [ -r /proc/uptime ]; then
+			IFS=. read -r _up _rest < /proc/uptime
+			echo "${_up:-0}"
+		else
+			date +%s
+		fi
+	}
 	if [ -d $SAFE_DIR ]; then
-		d=$(cat $SAFE_DIR/deadline 2>/dev/null)
-		echo "armed=1"
-		echo "remaining=$(( ${d:-0} - $(date +%s) ))"
+		if [ -f "$SAFE_DIR/deadline_mono" ]; then
+			d=$(cat "$SAFE_DIR/deadline_mono" 2>/dev/null)
+			echo "armed=1"
+			echo "remaining=$(( ${d:-0} - $(_mono_now) ))"
+		elif [ -f "$SAFE_DIR/deadline" ]; then
+			d=$(cat "$SAFE_DIR/deadline" 2>/dev/null)
+			echo "armed=1"
+			echo "remaining=$(( ${d:-0} - $(date +%s) ))"
+		else
+			echo "armed=1"
+			echo "remaining=0"
+		fi
 		sed 's/^/title=/' $SAFE_DIR/titles 2>/dev/null
 	else
 		echo "armed=0"
 	fi
+	;;
+
+iface-state)
+	# No arguments: read the one shared file. Nothing is rewritten.
+	if [ -z "$1" ]; then
+		[ -f "$IFACE_FILE" ] && cat "$IFACE_FILE"
+		exit 0
+	fi
+	# The rewrite names the router and exactly one port.
+	if [ -z "$2" ] || [ -n "$3" ]; then
+		echo "router and one port" >&2
+		exit 1
+	fi
+	iface_state_replace "$1" "$2" || exit 1
+	echo ok
+	;;
+
+iface-live)
+	if [ -z "$1" ] || [ -n "$2" ]; then
+		echo "one port" >&2
+		exit 1
+	fi
+	_name=$1
+	if ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	iface_state_load_uci
+	unset IFACE_TS
+	iface_state_line
+	;;
+
+iface-list)
+	# Fetch UCI configs and tunnel list ONCE (avoids ~1500+ per-interface forks on OpenWrt).
+	_uci_net=$(uci -q show network 2>/dev/null)
+	_uci_fw=$(uci -q show firewall 2>/dev/null)
+	_uci_dhcp=$(uci -q show dhcp 2>/dev/null)
+	_now_ts=$(date +%s 2>/dev/null || echo 0)
+	_tuns=$(_UCI_NET_PRELOADED="$_uci_net" list_tunnels)
+	_tc_fp=$(tunnel_cache_fingerprint)
+	printf '%s|%s|%s\n' "$_now_ts" "$_tc_fp" "$_tuns" > "/tmp/pilot-tuns.cache.$$" 2>/dev/null && mv -f "/tmp/pilot-tuns.cache.$$" "/tmp/pilot-tuns.cache" 2>/dev/null || rm -f "/tmp/pilot-tuns.cache.$$" 2>/dev/null
+
+	# Fetch ubus interface dump ONCE when available; otherwise fall back per-interface to ifstatus.
+	_ubus_dump=""
+	if command -v ubus >/dev/null 2>&1; then
+		_ubus_dump=$(ubus call network.interface dump 2>/dev/null)
+	fi
+
+	_act_iface=""
+	_cip="${SSH_CLIENT%% *}"
+	[ -z "$_cip" ] && _cip="${SSH_CONNECTION%% *}"
+	if [ -n "$_cip" ]; then
+		_act_dev=$(ip route get "$_cip" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1)
+		if [ -n "$_act_dev" ]; then
+			if [ -n "$_ubus_dump" ] && command -v jsonfilter >/dev/null 2>&1; then
+				_act_iface=$(printf '%s\n' "$_ubus_dump" | jsonfilter -e "@.interface[@.l3_device='$_act_dev'].interface" 2>/dev/null | head -n1)
+				[ -z "$_act_iface" ] && _act_iface=$(printf '%s\n' "$_ubus_dump" | jsonfilter -e "@.interface[@.device='$_act_dev'].interface" 2>/dev/null | head -n1)
+			fi
+			if [ -z "$_act_iface" ]; then
+				_act_iface=$(printf '%s\n' "$_uci_net" | awk -v want="$_act_dev" '
+					function clean(s) { gsub(/\r|\t|\037/, "", s); gsub(/\047 \047/, " ", s); if (substr(s,1,1)=="\047") s=substr(s,2); if (substr(s,length(s),1)=="\047") s=substr(s,1,length(s)-1); return s }
+					{
+						eq = index($0, "="); if (eq == 0) next
+						k = substr($0, 1, eq - 1); v = clean(substr($0, eq + 1))
+						if (index(k, "network.") != 1) next
+						rest = substr(k, 9); dot = index(rest, ".")
+						if (dot == 0 && v == "interface") { if (!(rest in seen)) { seen[rest]=1; order[++n]=rest } }
+						else if (dot > 0) {
+							s = substr(rest, 1, dot - 1); o = substr(rest, dot + 1)
+							if (o == "device" || (o == "ifname" && !(s in dev))) dev[s] = v
+						}
+					}
+					END {
+						for (i = 1; i <= n; i++) {
+							s = order[i]; d = (s in dev && dev[s] != "") ? dev[s] : s
+							if (d == want) { print s; exit }
+						}
+					}
+				')
+			fi
+		fi
+	fi
+
+	_rt_all=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) )
+	_def_dev=$(printf '%s\n' "$_rt_all" | awk '$1=="default" || $1=="0.0.0.0/0" { for (i=1; i<=NF; i++) if ($i=="dev") { print $(i+1); exit } }')
+	_rt_gw=$(printf '%s\n' "$_rt_all" | awk '$1=="default" || $1=="0.0.0.0/0" { for (i=1; i<=NF; i++) if ($i=="via") { print $(i+1); exit } }')
+
+	# Single awk pass over network/firewall/dhcp UCI:
+	# 1) Atomically refreshes IFACE_FILE for all UCI interfaces with current timestamp.
+	# 2) Emits one unit-separated metadata row per interface (UCI interfaces + dynamic tunnels).
+	_state_tmp="${IFACE_FILE}.$$"
+	_meta_tmp="/tmp/pilot-ifmeta.$$"
+	printf '%s\n' "$_uci_net" "$_uci_fw" "$_uci_dhcp" | awk \
+		-v now_ts="$_now_ts" \
+		-v tuns="$_tuns" \
+		-v state_out="$_state_tmp" '
+		function clean(s) {
+			gsub(/\r|\t|\037/, "", s)
+			gsub(/\047 \047/, " ", s)
+			if (substr(s, 1, 1) == "\047") s = substr(s, 2)
+			if (substr(s, length(s), 1) == "\047") s = substr(s, 1, length(s) - 1)
+			return s
+		}
+		function valid_name(s) {
+			return (length(s) >= 1 && length(s) <= 15 && s ~ /^[A-Za-z0-9_.-]+$/)
+		}
+		{
+			eq = index($0, "=")
+			if (eq == 0) next
+			k = substr($0, 1, eq - 1)
+			v = clean(substr($0, eq + 1))
+			if (index(k, "network.") == 1) {
+				rest = substr(k, 9)
+				dot = index(rest, ".")
+				if (dot == 0) {
+					if (v == "interface" && !(rest in uci_seen)) {
+						uci_seen[rest] = 1
+						uci_order[++uci_n] = rest
+					}
+				} else {
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					pk = sec SUBSEP opt
+					if (pk in net && net[pk] != "") net[pk] = net[pk] " " v
+					else net[pk] = v
+				}
+			} else if (index(k, "firewall.") == 1) {
+				rest = substr(k, 10)
+				dot = index(rest, ".")
+				if (dot > 0) {
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					if (!(sec in fw_seen)) { fw_seen[sec] = 1; fw_order[++fw_n] = sec }
+					if (opt == "name") fw_name[sec] = v
+					else if (opt == "network") fw_net[sec] = (fw_net[sec] != "" ? fw_net[sec] " " v : v)
+				}
+			} else if (index(k, "dhcp.") == 1) {
+				rest = substr(k, 6)
+				dot = index(rest, ".")
+				if (dot > 0) {
+					sec = substr(rest, 1, dot - 1)
+					opt = substr(rest, dot + 1)
+					dhcp[sec SUBSEP opt] = v
+				}
+			}
+		}
+		END {
+			# Build firewall zone map (first zone matching interface wins).
+			for (i = 1; i <= fw_n; i++) {
+				sec = fw_order[i]
+				if (fw_name[sec] == "") continue
+				n = split(fw_net[sec], arr, /[ \t]+/)
+				for (j = 1; j <= n; j++) {
+					if (arr[j] != "" && !(arr[j] in fw_zone)) fw_zone[arr[j]] = fw_name[sec]
+				}
+			}
+			# Write IFACE_FILE snapshot for all valid UCI network interfaces.
+			if (uci_n > 0) {
+				for (i = 1; i <= uci_n; i++) {
+					nm = uci_order[i]
+					if (!valid_name(nm)) continue
+					pr = (net[nm SUBSEP "proto"] != "") ? net[nm SUBSEP "proto"] : "none"
+					en = (net[nm SUBSEP "disabled"] == "1" || net[nm SUBSEP "enabled"] == "0") ? "0" : "1"
+					dn = net[nm SUBSEP "dns"]; gsub(/[ \t]+/, ",", dn)
+					zn = (net[nm SUBSEP "zone"] != "") ? net[nm SUBSEP "zone"] : fw_zone[nm]
+					printf "name=%s\tts=%s\tproto=%s\tenabled=%s\tipaddr=%s\tnetmask=%s\tgateway=%s\tbroadcast=%s\tdns=%s\tzone=%s\tmtu=%s\tmetric=%s\tmacaddr=%s\tmssfix=%s\treqprefix=%s\tip6addr=%s\tip6gw=%s\tip6prefix=%s\tusername=%s\n", \
+						nm, now_ts, pr, en, net[nm SUBSEP "ipaddr"], net[nm SUBSEP "netmask"], net[nm SUBSEP "gateway"], \
+						net[nm SUBSEP "broadcast"], dn, zn, net[nm SUBSEP "mtu"], net[nm SUBSEP "metric"], \
+						net[nm SUBSEP "macaddr"], net[nm SUBSEP "mssfix"], net[nm SUBSEP "reqprefix"], \
+						net[nm SUBSEP "ip6addr"], net[nm SUBSEP "ip6gw"], net[nm SUBSEP "ip6prefix"], net[nm SUBSEP "username"] > state_out
+				}
+				close(state_out)
+			}
+			# Build full interface list: UCI interfaces + dynamic tunnels.
+			for (i = 1; i <= uci_n; i++) {
+				nm = uci_order[i]
+				if (!(nm in all_seen)) { all_seen[nm] = 1; all_order[++all_n] = nm }
+			}
+			tn = split(tuns, tarr, /[ \t]+/)
+			for (i = 1; i <= tn; i++) {
+				nm = tarr[i]
+				if (nm != "" && !(nm in all_seen)) { all_seen[nm] = 1; all_order[++all_n] = nm }
+			}
+			for (i = 1; i <= all_n; i++) {
+				nm = all_order[i]
+				dev = (net[nm SUBSEP "device"] != "") ? net[nm SUBSEP "device"] : net[nm SUBSEP "ifname"]
+				zn = (fw_zone[nm] != "") ? fw_zone[nm] : net[nm SUBSEP "zone"]
+				is_dhcp = (dhcp[nm SUBSEP "interface"] == nm || (dhcp[nm SUBSEP "start"] != "" && dhcp[nm SUBSEP "ignore"] != "1")) ? "1" : "0"
+				printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", \
+					nm, dev, net[nm SUBSEP "proto"], net[nm SUBSEP "ipaddr"], net[nm SUBSEP "netmask"], \
+					net[nm SUBSEP "gateway"], net[nm SUBSEP "broadcast"], net[nm SUBSEP "dns"], \
+					net[nm SUBSEP "reqprefix"], net[nm SUBSEP "ip6addr"], net[nm SUBSEP "ip6gw"], \
+					net[nm SUBSEP "ip6prefix"], net[nm SUBSEP "disabled"], net[nm SUBSEP "enabled"], zn, is_dhcp
+			}
+		}
+	' > "$_meta_tmp"
+	if [ -s "$_state_tmp" ]; then
+		mv -f "$_state_tmp" "$IFACE_FILE" 2>/dev/null || rm -f "$_state_tmp"
+	else
+		rm -f "$_state_tmp" 2>/dev/null
+	fi
+
+	# Parse ubus dump into per-interface runtime unit-separated rows once when ubus succeeded.
+	_rt_tmp="/tmp/pilot-ifrt.$$"
+	: > "$_rt_tmp"
+	if [ -n "$_ubus_dump" ]; then
+		printf '%s\n' "$_ubus_dump" | awk '
+			function flush_cur() {
+				if (cur != "") {
+					printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime
+				}
+			}
+			/"interface"[[:space:]]*:/ {
+				flush_cur()
+				line = $0; sub(/.*"interface"[[:space:]]*:[[:space:]]*"/, "", line); sub(/".*/, "", line)
+				cur = line; up = ""; ip4 = ""; mask4 = ""; gw4 = ""; bcast = ""; ip6 = ""; gw6 = ""; uptime = ""
+				next
+			}
+			cur == "" { next }
+			up == "" && /"up"[[:space:]]*:[[:space:]]*(true|false)/ {
+				if ($0 ~ /"up"[[:space:]]*:[[:space:]]*false/) up = "false"
+				else if ($0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up = "true"
+			}
+			ip4 == "" && /"address"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+				s = $0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); ip4 = s
+			}
+			mask4 == "" && /"mask"[[:space:]]*:[[:space:]]*[0-9]+/ {
+				s = $0; sub(/.*"mask"[[:space:]]*:[[:space:]]*/, "", s); sub(/[^0-9].*/, "", s); mask4 = s
+			}
+			gw4 == "" && /"nexthop"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+				s = $0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); gw4 = s
+			}
+			bcast == "" && /"broadcast"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+				s = $0; sub(/.*"broadcast"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); bcast = s
+			}
+			ip6 == "" && /"address"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*:[0-9a-fA-F:]*"/ {
+				s = $0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); ip6 = s
+			}
+			gw6 == "" && /"nexthop6"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*:[0-9a-fA-F:]*"/ {
+				s = $0; sub(/.*"nexthop6"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); gw6 = s
+			}
+			uptime == "" && /"uptime"[[:space:]]*:[[:space:]]*[0-9]+/ {
+				s = $0; sub(/.*"uptime"[[:space:]]*:[[:space:]]*/, "", s); sub(/[^0-9].*/, "", s); uptime = s
+			}
+			END { flush_cur() }
+		' > "$_rt_tmp"
+	fi
+
+	_first_iface=1
+	_sep=$(printf '\037')
+	printf '['
+	while IFS=$_sep read -r _name _dev _proto _ip _mask _gw _bcast _dns_list _reqprefix _ip6addr _ip6gw _ip6prefix _disabled _enabled _zone _is_dhcp; do
+		[ -n "$_name" ] || continue
+		if [ -z "$_dev" ]; then
+			if [ "$_name" = "loopback" ]; then _dev="lo"
+			elif [ -d "/sys/class/net/$_name" ]; then _dev="$_name"
+			fi
+		fi
+
+		if [ -z "$_proto" ]; then
+			case " $_tuns " in
+				*" $_name "*)
+					if awg show "$_name" >/dev/null 2>&1; then _proto="amneziawg"
+					else _proto="wireguard"
+					fi
+					;;
+				*) _proto="none" ;;
+			esac
+		fi
+
+		if [ -n "$_ip" ]; then
+			_first_ip="${_ip%% *}"
+			case "$_first_ip" in
+				*/*)
+					_ip_part="${_first_ip%%/*}"
+					_mask_part="${_first_ip#*/}"
+					if valid_ipv4 "$_ip_part"; then
+						_ip="$_ip_part"
+						if [ -z "$_mask" ]; then
+							if valid_ipv4 "$_mask_part"; then
+								_mask="$_mask_part"
+							else
+								_calc_mask=$(cidr_to_netmask "$_mask_part")
+								[ -n "$_calc_mask" ] && _mask="$_calc_mask"
+							fi
+						fi
+					fi
+					;;
+				*)
+					valid_ipv4 "$_first_ip" && _ip="$_first_ip"
+					;;
+			esac
+		fi
+		_uptime="null"
+		_is_up="true"
+		if [ "$_disabled" = "1" ] || [ "$_enabled" = "0" ]; then
+			_is_up="false"
+		fi
+
+		# Runtime fields from single ubus dump, or single-awk ifstatus fallback when ubus is absent.
+		_rt_line=""
+		if [ -s "$_rt_tmp" ]; then
+			_rt_line=$(awk -F'\037' -v target="$_name" '$1==target { print; exit }' "$_rt_tmp")
+		fi
+		if [ -z "$_rt_line" ] && [ -z "$_ubus_dump" ]; then
+			_ifstat=$(ifstatus "$_name" 2>/dev/null)
+			if [ -n "$_ifstat" ]; then
+				_rt_line=$(printf '%s\n' "$_ifstat" | awk -v cur="$_name" '
+					up == "" && /"up"[[:space:]]*:[[:space:]]*(true|false)/ {
+						if ($0 ~ /"up"[[:space:]]*:[[:space:]]*false/) up = "false"
+						else if ($0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up = "true"
+					}
+					ip4 == "" && /"address"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+						s = $0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); ip4 = s
+					}
+					mask4 == "" && /"mask"[[:space:]]*:[[:space:]]*[0-9]+/ {
+						s = $0; sub(/.*"mask"[[:space:]]*:[[:space:]]*/, "", s); sub(/[^0-9].*/, "", s); mask4 = s
+					}
+					gw4 == "" && /"nexthop"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+						s = $0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); gw4 = s
+					}
+					bcast == "" && /"broadcast"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ {
+						s = $0; sub(/.*"broadcast"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); bcast = s
+					}
+					ip6 == "" && /"address"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*:[0-9a-fA-F:]*"/ {
+						s = $0; sub(/.*"address"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); ip6 = s
+					}
+					gw6 == "" && /"nexthop6"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]*:[0-9a-fA-F:]*"/ {
+						s = $0; sub(/.*"nexthop6"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); gw6 = s
+					}
+					uptime == "" && /"uptime"[[:space:]]*:[[:space:]]*[0-9]+/ {
+						s = $0; sub(/.*"uptime"[[:space:]]*:[[:space:]]*/, "", s); sub(/[^0-9].*/, "", s); uptime = s
+					}
+					END { printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime }
+				')
+			fi
+		fi
+		if [ -n "$_rt_line" ]; then
+			IFS=$_sep read -r _rt_n _rt_up _stat_ip _stat_mask _stat_gw _stat_bcast _stat_ip6 _stat_ip6gw _stat_uptime <<EOF
+$_rt_line
+EOF
+			[ -n "$_rt_up" ] && _is_up="$_rt_up"
+			if [ -z "$_ip" ] && [ -n "$_stat_ip" ]; then valid_ipv4 "$_stat_ip" && _ip="$_stat_ip"; fi
+			if [ -z "$_mask" ] && [ -n "$_stat_mask" ]; then _mask=$(cidr_to_netmask "$_stat_mask"); fi
+			if [ -z "$_gw" ] && [ -n "$_stat_gw" ]; then valid_ipv4 "$_stat_gw" && _gw="$_stat_gw"; fi
+			if [ -z "$_bcast" ] && [ -n "$_stat_bcast" ]; then valid_ipv4 "$_stat_bcast" && _bcast="$_stat_bcast"; fi
+			if [ -z "$_ip6addr" ] && [ -n "$_stat_ip6" ]; then valid_ipv6 "$_stat_ip6" && _ip6addr="$_stat_ip6"; fi
+			if [ -z "$_ip6gw" ] && [ -n "$_stat_ip6gw" ]; then valid_ipv6 "$_stat_ip6gw" && _ip6gw="$_stat_ip6gw"; fi
+			# Interface DNS is only network.<iface>.dns. DNS learned from the
+			# provider (ifstatus dns-server) is not the interface's setting.
+			[ -n "$_stat_uptime" ] && _uptime="$_stat_uptime"
+		fi
+
+		_sys_dev="${_dev:-$_name}"
+		if [ -n "$_sys_dev" ] && [ -d "/sys/class/net/$_sys_dev" ]; then
+			_opstate=$(cat "/sys/class/net/$_sys_dev/operstate" 2>/dev/null)
+			if [ "$_opstate" = "down" ]; then
+				_is_up="false"
+			fi
+		fi
+
+		valid_ipv4 "$_ip" || _ip=""
+		valid_ipv4 "$_mask" || _mask=""
+		valid_ipv4 "$_gw" || _gw=""
+		valid_ipv4 "$_bcast" || _bcast=""
+
+		_ip6_clean="${_ip6addr%%/*}"
+		valid_ipv6 "$_ip6_clean" || _ip6addr=""
+
+		valid_ipv6 "$_ip6gw" || _ip6gw=""
+
+		_ip6p_clean="${_ip6prefix%%/*}"
+		valid_ipv6 "$_ip6p_clean" || _ip6prefix=""
+
+		if [ -z "$_gw" ] && [ -n "$_def_dev" ] && { [ "$_name" = "$_def_dev" ] || [ "$_dev" = "$_def_dev" ]; }; then
+			valid_ipv4 "$_rt_gw" && _gw="$_rt_gw"
+		fi
+
+		_is_vpn="false"
+		case "$_proto" in
+			amneziawg|wireguard|openvpn|AMNEZIAWG|WIREGUARD|OPENVPN) _is_vpn="true" ;;
+		esac
+		case "$_zone" in
+			vpn|VPN) _is_vpn="true" ;;
+		esac
+		case " $_tuns " in *" $_name "*) _is_vpn="true" ;; esac
+
+		if [ "$_is_vpn" = "true" ] && [ ! -d "/sys/class/net/$_name" ]; then
+			_is_up="false"
+		fi
+
+		_rx_bytes="null"
+		_tx_bytes="null"
+		if [ -n "$_sys_dev" ] && [ -d "/sys/class/net/$_sys_dev/statistics" ]; then
+			_rx=$(cat "/sys/class/net/$_sys_dev/statistics/rx_bytes" 2>/dev/null)
+			_tx=$(cat "/sys/class/net/$_sys_dev/statistics/tx_bytes" 2>/dev/null)
+			case "$_rx" in ""|*[!0-9]*) ;; *) _rx_bytes="$_rx" ;; esac
+			case "$_tx" in ""|*[!0-9]*) ;; *) _tx_bytes="$_tx" ;; esac
+		fi
+
+		_p_active="false"
+		_p_def_gw="false"
+		_p_sys_core="false"
+		_p_can_down="true"
+		_p_can_del="true"
+		_p_reasons=""
+
+		if [ -n "$_act_iface" ] && [ "$_name" = "$_act_iface" ]; then
+			_p_active="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"active_ssh_session\""
+		fi
+
+		if [ -n "$_def_dev" ] && { [ "$_name" = "$_def_dev" ] || [ "$_dev" = "$_def_dev" ]; }; then
+			_p_def_gw="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"default_gateway\""
+		fi
+
+		if [ "$_name" = "loopback" ] || [ "$_name" = "lo" ] || [ "$_name" = "lan" ] || [ "$_dev" = "br-lan" ]; then
+			_p_sys_core="true"
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"system_core\""
+		fi
+
+		if [ "${_is_dhcp:-0}" -eq 1 ]; then
+			_p_reasons="${_p_reasons:+$_p_reasons,}\"dhcp_server\""
+		fi
+
+		if [ "$_p_active" = "true" ] || [ "$_name" = "loopback" ] || [ "$_name" = "lo" ]; then
+			_p_can_down="false"
+		fi
+
+		if [ "$_p_active" = "true" ] || [ "$_p_sys_core" = "true" ] || [ "$_p_def_gw" = "true" ] || [ "${_is_dhcp:-0}" -eq 1 ]; then
+			_p_can_del="false"
+		fi
+
+		_dns_json="[]"
+		if [ -n "$_dns_list" ]; then
+			_dj=""
+			for _d in $_dns_list; do
+				if valid_ipv4 "$_d" || valid_ipv6 "$_d"; then
+					_dj="${_dj:+$_dj,}\"$_d\""
+				fi
+			done
+			[ -n "$_dj" ] && _dns_json="[$_dj]"
+		fi
+
+		_jesc() {
+			case "$1" in
+				*\"*|*\\*) printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' ;;
+				*) printf '%s' "$1" ;;
+			esac
+		}
+		_name_esc=$(_jesc "$_name")
+		_proto_esc=$(_jesc "$_proto")
+		[ -n "$_dev" ] && _dev_json="\"$(_jesc "$_dev")\"" || _dev_json="null"
+		[ -n "$_ip" ] && _ip_json="\"$_ip\"" || _ip_json="null"
+		[ -n "$_mask" ] && _mask_json="\"$_mask\"" || _mask_json="null"
+		[ -n "$_gw" ] && _gw_json="\"$_gw\"" || _gw_json="null"
+		[ -n "$_bcast" ] && _bcast_json="\"$_bcast\"" || _bcast_json="null"
+		[ -n "$_zone" ] && _zone_json="\"$(_jesc "$_zone")\"" || _zone_json="null"
+		[ -n "$_reqprefix" ] && _reqprefix_json="\"$(_jesc "$_reqprefix")\"" || _reqprefix_json="null"
+		[ -n "$_ip6addr" ] && _ip6addr_json="\"$_ip6addr\"" || _ip6addr_json="null"
+		[ -n "$_ip6gw" ] && _ip6gw_json="\"$_ip6gw\"" || _ip6gw_json="null"
+		[ -n "$_ip6prefix" ] && _ip6prefix_json="\"$_ip6prefix\"" || _ip6prefix_json="null"
+
+		[ "$_first_iface" -eq 0 ] && printf ','
+		_first_iface=0
+
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" \
+			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
+	done < "$_meta_tmp"
+	rm -f "$_meta_tmp" "$_rt_tmp" 2>/dev/null
+	printf ']\n'
+	;;
+
+iface-up)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	ifup "$_name" || { echo "ifup failed" >&2; exit 1; }
+	echo "ok"
+	;;
+
+iface-down)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	_act=$(active_logical_interface)
+	if [ -n "$_act" ] && [ "$_name" = "$_act" ]; then
+		echo "error: cannot disable active connection interface ($_name)" >&2
+		exit 2
+	fi
+	if [ "$_name" = "loopback" ]; then
+		echo "error: cannot disable system interface ($_name)" >&2
+		exit 2
+	fi
+	ifdown "$_name" || { echo "ifdown failed" >&2; exit 1; }
+	echo "ok"
+	;;
+
+iface-delete)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+	_act=$(active_logical_interface)
+	if [ -n "$_act" ] && [ "$_name" = "$_act" ]; then
+		echo "error: cannot delete active connection interface ($_name)" >&2
+		exit 2
+	fi
+	if [ "$_name" = "loopback" ] || [ "$_name" = "lan" ]; then
+		echo "error: cannot delete system interface ($_name)" >&2
+		exit 2
+	fi
+	uci -q delete "network.$_name"
+	_zi=0
+	while :; do
+		_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+		[ -z "$_zname" ] && break
+		_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+		case " $_nets " in
+			*" $_name "*)
+				_nnets=""
+				for _n in $_nets; do
+					[ "$_n" != "$_name" ] && _nnets="${_nnets:+$_nnets }$_n"
+				done
+				uci -q set "firewall.@zone[$_zi].network=$_nnets"
+				;;
+		esac
+		_zi=$((_zi + 1))
+	done
+	uci commit network >/dev/null 2>&1 || true
+	uci commit firewall >/dev/null 2>&1 || true
+	/etc/init.d/network reload >/dev/null 2>&1 || true
+	fw4 reload >/dev/null 2>&1 || true
+	echo "ok"
+	;;
+
+iface-set)
+	_name="$1"
+	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
+		echo "bad interface name" >&2
+		exit 1
+	fi
+
+	_pairs=""
+	while IFS= read -r _line || [ -n "$_line" ]; do
+		_line=$(printf '%s' "$_line" | tr -d '\r')
+		[ -z "$_line" ] && continue
+		case "$_line" in
+			*=*) ;;
+			*) echo "bad input" >&2; exit 1 ;;
+		esac
+		_k="${_line%%=*}"
+		_v="${_line#*=}"
+
+		case "$_k" in
+			proto|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix) ;;
+			*) echo "bad key: $_k" >&2; exit 1 ;;
+		esac
+
+		case "$_k" in
+			ip6Address) _k="ip6addr" ;;
+			ip6Gateway) _k="ip6gw" ;;
+			ip6Prefix) _k="ip6prefix" ;;
+		esac
+
+		case "$_k" in
+			proto)
+				case "$_v" in
+					dhcp|dhcpv6|static|pppoe|amneziawg|wireguard) ;;
+					*)
+						_cur_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+						if [ "$_v" != "$_cur_proto" ]; then
+							echo "bad proto: $_v" >&2; exit 1
+						fi
+						;;
+				esac
+				;;
+			ipaddr)
+				if [ -n "$_v" ]; then
+					_ip_clean="${_v%%/*}"
+					valid_ipv4 "$_ip_clean" || { echo "bad ipaddr: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip_clean" ]; then
+						_mask_clean="${_v#*/}"
+						if ! valid_ipv4 "$_mask_clean"; then
+							case "$_mask_clean" in ""|*[!0-9]*) echo "bad ipaddr mask: $_v" >&2; exit 1 ;; esac
+							if [ "$_mask_clean" -lt 1 ] 2>/dev/null || [ "$_mask_clean" -gt 32 ] 2>/dev/null; then
+								echo "bad ipaddr mask: $_v" >&2; exit 1
+							fi
+						fi
+					fi
+				fi
+				;;
+			netmask)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad netmask: $_v" >&2; exit 1; }
+				fi
+				;;
+			gateway)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad gateway: $_v" >&2; exit 1; }
+				fi
+				;;
+			broadcast)
+				if [ -n "$_v" ]; then
+					valid_ipv4 "$_v" || { echo "bad broadcast: $_v" >&2; exit 1; }
+				fi
+				;;
+			ip6addr)
+				if [ -n "$_v" ]; then
+					_ip6_clean="${_v%%/*}"
+					valid_ipv6 "$_ip6_clean" || { echo "bad ip6addr: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip6_clean" ]; then
+						_p_clean="${_v#*/}"
+						case "$_p_clean" in ""|*[!0-9]*) echo "bad ip6addr prefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_p_clean" -lt 1 ] 2>/dev/null || [ "$_p_clean" -gt 128 ] 2>/dev/null; then
+							echo "bad ip6addr prefix: $_v" >&2; exit 1
+						fi
+					fi
+				fi
+				;;
+			ip6gw)
+				if [ -n "$_v" ]; then
+					valid_ipv6 "$_v" || { echo "bad ip6gw: $_v" >&2; exit 1; }
+				fi
+				;;
+			ip6prefix)
+				if [ -n "$_v" ]; then
+					_ip6p_clean="${_v%%/*}"
+					valid_ipv6 "$_ip6p_clean" || { echo "bad ip6prefix: $_v" >&2; exit 1; }
+					if [ "$_v" != "$_ip6p_clean" ]; then
+						_p_clean="${_v#*/}"
+						case "$_p_clean" in ""|*[!0-9]*) echo "bad ip6prefix prefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_p_clean" -lt 1 ] 2>/dev/null || [ "$_p_clean" -gt 128 ] 2>/dev/null; then
+							echo "bad ip6prefix prefix: $_v" >&2; exit 1
+						fi
+					fi
+				fi
+				;;
+			metric)
+				case "$_v" in ""|*[!0-9]*) echo "bad metric: $_v" >&2; exit 1 ;; esac
+				if [ "$_v" -lt 0 ] 2>/dev/null || [ "$_v" -gt 65535 ] 2>/dev/null; then
+					echo "bad metric: $_v" >&2; exit 1
+				fi
+				;;
+			mtu)
+				case "$_v" in ""|*[!0-9]*) echo "bad mtu: $_v" >&2; exit 1 ;; esac
+				if [ "$_v" -lt 576 ] 2>/dev/null || [ "$_v" -gt 9200 ] 2>/dev/null; then
+					echo "bad mtu: $_v" >&2; exit 1
+				fi
+				;;
+			enabled)
+				case "$_v" in
+					0|1) ;;
+					*) echo "bad enabled: $_v" >&2; exit 1 ;;
+				esac
+				;;
+			mssfix)
+				case "$_v" in
+					0|1) ;;
+					*) echo "bad mssfix: $_v" >&2; exit 1 ;;
+				esac
+				;;
+			username)
+				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_.@-]{1,64}$' || { echo "bad username" >&2; exit 1; }
+				;;
+			password)
+				_cr=$(printf '\r')
+				_lf='
+'
+				case "$_v" in
+					*"$_cr"*|*"$_lf"*) echo "bad password" >&2; exit 1 ;;
+				esac
+				;;
+			macaddr)
+				valid_mac "$_v" || { echo "bad mac: $_v" >&2; exit 1; }
+				;;
+			zone)
+				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_]{1,16}$' || { echo "bad zone" >&2; exit 1; }
+				;;
+			reqprefix)
+				case "$_v" in
+					auto|no) ;;
+					*)
+						case "$_v" in ""|*[!0-9]*) echo "bad reqprefix: $_v" >&2; exit 1 ;; esac
+						if [ "$_v" -lt 1 ] 2>/dev/null || [ "$_v" -gt 64 ] 2>/dev/null; then
+							echo "bad reqprefix: $_v" >&2; exit 1
+						fi
+						;;
+				esac
+				;;
+			dns)
+				if [ -n "$_v" ]; then
+					for _dip in $_v; do
+						if ! valid_ipv4 "$_dip" && ! valid_ipv6 "$_dip"; then
+							echo "invalid dns" >&2; exit 1
+						fi
+					done
+				fi
+				;;
+		esac
+
+		_pairs="${_pairs}${_k}=${_v}
+"
+	done
+
+	uci -q get "network.$_name" >/dev/null 2>&1 || uci -q set "network.$_name=interface"
+
+	_zone_val=""
+	_mssfix_val=""
+
+	_saved_ifs=$IFS
+	IFS='
+'
+	set -f
+	for _p in $_pairs; do
+		[ -z "$_p" ] && continue
+		_k="${_p%%=*}"
+		_v="${_p#*=}"
+		case "$_k" in
+			proto)
+				uci -q set "network.$_name.proto=$_v"
+				;;
+			ipaddr)
+				if [ -n "$_v" ]; then
+					case "$_v" in
+						*/*)
+							_ip_clean="${_v%%/*}"
+							_mask_clean="${_v#*/}"
+							uci -q set "network.$_name.ipaddr=$_v"
+							if ! valid_ipv4 "$_mask_clean"; then
+								_calc_mask=$(cidr_to_netmask "$_mask_clean")
+								[ -n "$_calc_mask" ] && uci -q set "network.$_name.netmask=$_calc_mask"
+							else
+								uci -q set "network.$_name.netmask=$_mask_clean"
+							fi
+							;;
+						*)
+							uci -q set "network.$_name.ipaddr=$_v"
+							;;
+					esac
+				else
+					uci -q delete "network.$_name.ipaddr"
+				fi
+				;;
+			netmask)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.netmask=$_v"
+				else
+					uci -q delete "network.$_name.netmask"
+				fi
+				;;
+			gateway)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.gateway=$_v"
+				else
+					uci -q delete "network.$_name.gateway"
+				fi
+				;;
+			broadcast)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.broadcast=$_v"
+				else
+					uci -q delete "network.$_name.broadcast"
+				fi
+				;;
+			ip6addr)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6addr=$_v"
+				else
+					uci -q delete "network.$_name.ip6addr"
+				fi
+				;;
+			ip6gw)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6gw=$_v"
+				else
+					uci -q delete "network.$_name.ip6gw"
+				fi
+				;;
+			ip6prefix)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.ip6prefix=$_v"
+				else
+					uci -q delete "network.$_name.ip6prefix"
+				fi
+				;;
+			metric)
+				uci -q set "network.$_name.metric=$_v"
+				;;
+			mtu)
+				uci -q set "network.$_name.mtu=$_v"
+				;;
+			enabled)
+				if [ "$_v" = "1" ]; then
+					uci -q delete "network.$_name.disabled"
+					uci -q set "network.$_name.enabled=1"
+				else
+					uci -q set "network.$_name.disabled=1"
+					uci -q set "network.$_name.enabled=0"
+				fi
+				;;
+			username)
+				uci -q set "network.$_name.username=$_v"
+				;;
+			password)
+				uci -q set "network.$_name.password=$_v"
+				;;
+			macaddr)
+				uci -q set "network.$_name.macaddr=$_v"
+				;;
+			dns)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.dns=$_v"
+				else
+					uci -q delete "network.$_name.dns"
+				fi
+				;;
+			reqprefix)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.reqprefix=$_v"
+				else
+					uci -q delete "network.$_name.reqprefix"
+				fi
+				;;
+			zone)
+				_zone_val="$_v"
+				;;
+			mssfix)
+				_mssfix_val="$_v"
+				uci -q set "network.$_name.mssfix=$_v"
+				;;
+		esac
+	done
+	set +f
+	IFS=$_saved_ifs
+
+	if [ -n "$_zone_val" ]; then
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*)
+					_nnets=""
+					for _n in $_nets; do
+						[ "$_n" != "$_name" ] && _nnets="${_nnets:+$_nnets }$_n"
+					done
+					uci -q set "firewall.@zone[$_zi].network=$_nnets"
+					;;
+			esac
+			_zi=$((_zi + 1))
+		done
+
+		_zi=0
+		_target_zi=""
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			if [ "$_zname" = "$_zone_val" ]; then
+				_target_zi="$_zi"
+				break
+			fi
+			_zi=$((_zi + 1))
+		done
+		if [ -n "$_target_zi" ]; then
+			_nets=$(uci -q get "firewall.@zone[$_target_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*) ;;
+				*)
+					_nets="${_nets:+$_nets }$_name"
+					uci -q set "firewall.@zone[$_target_zi].network=$_nets"
+					;;
+			esac
+			if [ -n "$_mssfix_val" ]; then
+				uci -q set "firewall.@zone[$_target_zi].mtu_fix=$_mssfix_val"
+			fi
+		fi
+		uci -q set "network.$_name.zone=$_zone_val"
+	elif [ -n "$_mssfix_val" ]; then
+		_zi=0
+		while :; do
+			_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+			[ -z "$_zname" ] && break
+			_nets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+			case " $_nets " in
+				*" $_name "*)
+					uci -q set "firewall.@zone[$_zi].mtu_fix=$_mssfix_val"
+					break
+					;;
+			esac
+			_zi=$((_zi + 1))
+		done
+	fi
+
+	uci commit network >/dev/null 2>&1 || true
+	uci commit firewall >/dev/null 2>&1 || true
+	# The app reloads in the background and rewrites one port only when the file differs.
+	# Skipping here keeps the apply from waiting on netifd.
+	if [ "$PILOT_SKIP_RELOAD" != 1 ]; then
+		# Committed UCI that did not reload is not a successful apply.
+		/etc/init.d/network reload >/dev/null 2>&1 || { echo "network reload failed" >&2; exit 1; }
+		fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; exit 1; }
+	fi
+	echo "ok"
 	;;
 
 *)

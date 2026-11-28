@@ -4,10 +4,12 @@ import SwiftUI
 struct InfoRow: View {
     let key: String
     let value: String
+    var monospaced: Bool = false
 
-    init(_ key: String, _ value: String) {
+    init(_ key: String, _ value: String, monospaced: Bool = false) {
         self.key = key
         self.value = value
+        self.monospaced = monospaced
     }
 
     var body: some View {
@@ -15,10 +17,18 @@ struct InfoRow: View {
             Text(key).foregroundStyle(.secondary)
             Spacer()
             // Wraps instead of truncating when a live value grows longer.
-            Text(value.isEmpty ? "—" : value).textSelection(.enabled).multilineTextAlignment(.trailing)
+            let text = Text(value.isEmpty ? "—" : value)
+                .textSelection(.enabled)
+                .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
+            if monospaced {
+                text.monospacedDigit()
+            } else {
+                text
+            }
         }
         .font(.callout)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -82,7 +92,7 @@ struct PagePlaceholder: View {
 
     var body: some View {
         ContentUnavailableView(
-            service.connection == .connected ? "Загружаю…" : "Нет данных",
+            service.connection == .connected ? L("Загружаю…") : L("Нет данных"),
             systemImage: icon,
             description: Text(service.connection == .connected ? "" : PagePlaceholder.connectHint)
         )
@@ -90,13 +100,45 @@ struct PagePlaceholder: View {
     }
 
     #if os(iOS)
-    static let connectHint = "Подключитесь к роутеру: кнопка состояния вверху справа."
+    static var connectHint: String { L("Подключитесь к Wi‑Fi роутеру: кнопка состояния вверху справа.") }
     #else
-    static let connectHint = "Подключитесь к роутеру в разделе «Подключение»."
+    static var connectHint: String { L("Подключитесь к Wi‑Fi роутеру в разделе «Подключение».") }
     #endif
 }
 
+private struct ScreenRefreshKey: EnvironmentKey {
+    static let defaultValue: (@Sendable @MainActor () async -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var screenRefresh: (@Sendable @MainActor () async -> Void)? {
+        get { self[ScreenRefreshKey.self] }
+        set { self[ScreenRefreshKey.self] = newValue }
+    }
+}
+
+private struct ScrollRefreshableModifier: ViewModifier {
+    @Environment(\.screenRefresh) private var action
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let action {
+            content.refreshable {
+                await action()
+            }
+        } else {
+            content
+        }
+    }
+}
+
 extension View {
+    /// Attaches `.refreshable` directly to a scrollable container (`ScrollView` / `List`)
+    /// using the enclosing screen's `screenRefresh` action.
+    func screenRefreshable() -> some View {
+        modifier(ScrollRefreshableModifier())
+    }
+
     /// Runs `load` when the page appears connected, and once more the first
     /// time the connection comes up if it was down when the page opened.
     func loadWhenConnected(_ load: @escaping () async -> Void) -> some View {
@@ -111,11 +153,11 @@ private struct LoadWhenConnected: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task {
-                if service.connection == .connected { await load(); loaded = true }
-            }
-            .onChange(of: service.connection) { _, new in
-                if new == .connected, !loaded { Task { await load(); loaded = true } }
+            .task(id: service.connection) {
+                if service.connection == .connected && !loaded {
+                    await load()
+                    loaded = true
+                }
             }
     }
 }

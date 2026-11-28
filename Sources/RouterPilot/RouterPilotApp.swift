@@ -14,7 +14,6 @@ struct RouterPilotApp: App {
             ContentView()
                 .environment(service)
                 .frame(minWidth: 980, minHeight: 560)
-                .task { await service.start() }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     Task { await service.didWake() }
                 }
@@ -26,8 +25,8 @@ struct RouterPilotApp: App {
         .defaultSize(width: 1100, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
-            CommandMenu("Вид") {
-                Picker("Прозрачность", selection: $glassRaw) {
+            CommandMenu(L("Вид")) {
+                Picker(L("Прозрачность"), selection: $glassRaw) {
                     ForEach(GlassLevel.allCases) { l in
                         Text(l.title).tag(l.rawValue)
                     }
@@ -38,7 +37,6 @@ struct RouterPilotApp: App {
         MenuBarExtra("RouterPilot", systemImage: "wifi.router") {
             MenuBarStatus(loginNote: LoginItem.note)
                 .environment(service)
-                .task { await service.start() }
         }
         .menuBarExtraStyle(.window)
     }
@@ -46,6 +44,7 @@ struct RouterPilotApp: App {
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 }
 
+@MainActor
 enum LoginItem {
     static var note: String?
 }
@@ -54,13 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Keychain.migrateAndPurgeLegacyFiles()
         NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         Task { @MainActor in
             await RouterService.shared.start()
         }
         let path = Bundle.main.bundleURL.path
         guard path.hasPrefix("/Applications/") else {
-            LoginItem.note = "Автозапуск доступен, когда приложение лежит в /Applications."
+            LoginItem.note = L("Автозапуск доступен, когда приложение лежит в /Applications.")
             return
         }
         do {
@@ -68,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try SMAppService.mainApp.register()
             }
         } catch {
-            LoginItem.note = "Автозапуск не включился. Положите приложение в /Applications."
+            LoginItem.note = L("Автозапуск не включился. Положите приложение в /Applications.")
         }
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 enum Page: String, CaseIterable, Identifiable {
     case status = "Статус"
     case traffic = "Трафик"
+    case interfaces = "Интерфейсы"
     case mode = "Режим работы"
     case tunnels = "Туннели"
     case rules = "Сайты и правила"
@@ -17,10 +18,30 @@ enum Page: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var title: String {
+        switch self {
+        case .status: return L("Статус")
+        case .traffic: return L("Трафик")
+        case .interfaces: return L("Интерфейсы")
+        case .mode: return L("Режим работы")
+        case .tunnels: return L("Туннели")
+        case .rules: return L("Сайты и правила")
+        case .dns: return L("DNS и реклама")
+        case .devices: return L("Устройства")
+        case .wifi: return "Wi‑Fi"
+        case .lan: return L("Локальная сеть")
+        case .system: return L("Система")
+        case .diagnostics: return L("Диагностика")
+        case .journal: return L("Журналы")
+        case .connection: return L("Подключение")
+        }
+    }
+
     var icon: String {
         switch self {
         case .status: return "gauge.with.dots.needle.33percent"
         case .traffic: return "chart.xyaxis.line"
+        case .interfaces: return "rectangle.stack"
         case .mode: return "point.3.connected.trianglepath.dotted"
         case .tunnels: return "lock.shield"
         case .rules: return "arrow.triangle.branch"
@@ -40,17 +61,50 @@ enum Page: String, CaseIterable, Identifiable {
     func reload(_ service: RouterService) async {
         switch self {
         case .status: await service.refresh()
-        case .traffic: await service.loadUsage()
-        case .mode: await service.loadSettings(); await service.refresh()
-        case .tunnels: await service.loadKeys(); await service.refresh()
-        case .rules: await service.loadSplit()
-        case .dns: await service.loadDNS(); await service.loadAdblock()
-        case .devices: await service.loadSplit(); await service.loadLimits()
-        case .wifi: await service.loadSettings(); await service.loadAir()
-        case .system: await service.loadSettings()
-        case .lan: await service.loadSettings(); await service.loadLeases()
-        case .diagnostics, .connection: break
+        case .traffic:
+            async let s: Void = service.sampleStats()
+            async let u: Void = service.loadUsage()
+            async let c: Void = service.loadClientRates()
+            async let r: Void = service.refresh()
+            _ = await (s, u, c, r)
+        case .interfaces: await service.loadInterfaces()
+        case .mode:
+            async let s: Void = service.loadSettings(force: true)
+            async let r: Void = service.refresh()
+            _ = await (s, r)
+        case .tunnels:
+            async let k: Void = service.loadKeys()
+            async let r: Void = service.refresh()
+            _ = await (k, r)
+        case .rules: await service.loadSplit(force: true)
+        case .dns:
+            async let d: Void = service.loadDNS()
+            async let a: Void = service.loadAdblock()
+            async let r: Void = service.refresh()
+            _ = await (d, a, r)
+        case .devices:
+            async let s: Void = service.loadSplit(force: true)
+            async let l: Void = service.loadLimits()
+            _ = await (s, l)
+        case .wifi:
+            async let s: Void = service.loadSettings(force: true)
+            async let a: Void = service.loadAir()
+            _ = await (s, a)
+        case .system: await service.loadSettings(force: true)
+        case .lan:
+            async let s: Void = service.loadSettings(force: true)
+            async let l: Void = service.loadLeases()
+            _ = await (s, l)
+        case .diagnostics:
+            async let r: Void = service.refresh()
+            async let s: Void = service.loadSettings(force: true)
+            _ = await (r, s)
         case .journal: await service.loadJournal()
+        case .connection:
+            await service.scan()
+            if service.connection == .connected {
+                await service.refresh()
+            }
         }
     }
 }
@@ -59,15 +113,24 @@ enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
     case internet = "Интернет и туннели"
     case home = "Домашняя сеть"
-    case router = "Роутер"
+    case router = "Wi‑Fi Роутер"
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .overview: return L("Обзор")
+        case .internet: return L("Интернет и туннели")
+        case .home: return L("Домашняя сеть")
+        case .router: return L("Wi‑Fi Роутер")
+        }
+    }
 
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.mode, .tunnels, .rules, .dns]
-        case .home: return [.devices, .wifi, .lan]
+        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns, .lan]
+        case .home: return [.devices, .wifi]
         case .router: return [.system, .diagnostics, .journal]
         }
     }
@@ -81,6 +144,156 @@ public struct ContentView: View {
         MobileRoot()
         #else
         DesktopRoot()
+        #endif
+    }
+}
+
+struct AutoConnectConnectingView: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Spacer()
+
+            VStack(spacing: 16) {
+                ThinkingOrb(state: .connecting, size: .px64, displaySize: 128, hdr: true)
+                    .accessibilityLabel(L("Подключение к Wi‑Fi роутеру"))
+
+                VStack(spacing: 6) {
+                    Text(L("Подключение к \(service.host)…"))
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    Text(service.hasAuthorizedConnection(for: service.host)
+                        ? L("Восстановление сохранённого подключения")
+                        : L("Подключение к Wi‑Fi роутеру…"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            #if os(macOS)
+            .frame(maxWidth: 400)
+            .glassCard()
+            #endif
+
+            Button(role: .cancel) {
+                service.disconnect()
+            } label: {
+                Text(L("Отмена"))
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .controlSize(.regular)
+            .accessibilityIdentifier("autoConnect.cancel")
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+    }
+}
+
+struct AutoConnectFailedView: View {
+    @Environment(RouterService.self) private var service
+    let message: String
+    var onOpenConnectSheet: ((String) -> Void)? = nil
+    #if os(iOS)
+    @State private var showConnectSheet = false
+    #endif
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Spacer()
+
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.orange)
+
+                VStack(spacing: 6) {
+                    Text(L("Не удалось подключиться к \(service.host)"))
+                        .font(.title3.weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.primary)
+
+                    if !message.isEmpty {
+                        Text(message)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 2)
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    Button(L("Выбрать Wi‑Fi роутер")) {
+                        service.disconnect()
+                    }
+                    #if os(iOS)
+                    .font(.headline)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    #else
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    #endif
+                    .accessibilityIdentifier("autoConnect.selectRouter")
+
+                    Button(L("Повторить")) {
+                        #if os(iOS)
+                        if service.needsPassword || service.password == nil || message.lowercased().contains("пароль") || message.lowercased().contains("password") {
+                            if let onOpenConnectSheet {
+                                onOpenConnectSheet(service.host)
+                            } else {
+                                showConnectSheet = true
+                            }
+                        } else {
+                            Task {
+                                await service.connect()
+                            }
+                        }
+                        #else
+                        if service.needsPassword || service.password == nil || message.lowercased().contains("пароль") || message.lowercased().contains("password") {
+                            service.disconnect()
+                        } else {
+                            Task {
+                                await service.connect()
+                            }
+                        }
+                        #endif
+                    }
+                    #if os(iOS)
+                    .font(.headline)
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    #else
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    #endif
+                    .accessibilityIdentifier("autoConnect.retry")
+                }
+                .padding(.top, 8)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 32)
+            #if os(macOS)
+            .frame(maxWidth: 440)
+            .glassCard()
+            #endif
+
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding()
+        #if os(iOS)
+        .sheet(isPresented: $showConnectSheet) {
+            RouterConnectSheet(host: service.host)
+        }
         #endif
     }
 }
@@ -106,23 +319,50 @@ private struct DesktopRoot: View {
         Binding(get: { page }, set: { page = $0 })
     }
 
-    private var isConnected: Bool {
-        service.connection == .connected
+    private var showWorkspace: Bool {
+        if service.isConnectingInSheet {
+            return false
+        }
+        if service.isInitialStatusLoading {
+            return false
+        }
+        return service.connection == .connected
+    }
+
+    private var isAutoConnecting: Bool {
+        !service.isConnectingInSheet
+            && service.canAutoConnect
+            && (service.connection == .connecting || !service.didStart || service.isInitialStatusLoading)
+    }
+
+    private var isAutoConnectFailed: Bool {
+        if !service.isConnectingInSheet,
+           (service.canAutoConnect || service.hasAuthorizedConnection(for: service.host)),
+           case .failed = service.connection,
+           !service.hostKeyChanged {
+            return true
+        }
+        return false
     }
 
     var body: some View {
         Group {
-            if isConnected {
+            if showWorkspace {
                 connectedWorkspace
+            } else if isAutoConnecting {
+                AutoConnectConnectingView()
+                    .task { await service.start() }
+            } else if isAutoConnectFailed, case .failed(let why) = service.connection {
+                AutoConnectFailedView(message: why)
             } else {
                 NavigationStack {
                     RouterSelectionView()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .overlay(alignment: .bottom) { BusyBanner() }
             }
         }
+        .commandStatusAlerts()
         .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
         .background(WindowChrome())
         .onAppear {
@@ -144,6 +384,7 @@ private struct DesktopRoot: View {
                 switch page {
                 case .status: DesktopOverview(page: pageBinding)
                 case .traffic: TrafficView()
+                case .interfaces: InterfacesListView()
                 case .mode: ModeView()
                 case .tunnels: KeysView()
                 case .rules: RulesView()
@@ -160,7 +401,6 @@ private struct DesktopRoot: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scrollContentBackground(.hidden)
             .overlay(alignment: .topTrailing) { PageRefresh(page: page) }
-            .overlay(alignment: .bottom) { BusyBanner() }
         }
     }
 }
@@ -176,7 +416,7 @@ private struct Sidebar: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(PageGroup.allCases) { g in
-                        Text(g.rawValue)
+                        Text(g.title)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 18)
@@ -206,7 +446,7 @@ private struct Sidebar: View {
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18)
                     .foregroundStyle(page == p ? Color.accentColor : .secondary)
-                Text(p.rawValue)
+                Text(p.title)
                     .font(.system(size: 13, weight: page == p ? .medium : .regular))
                 Spacer(minLength: 0)
             }
@@ -232,7 +472,7 @@ private struct PageRefresh: View {
     var body: some View {
         if page != .connection {
             Button {
-                Task { await page.reload(service) }
+                Task { await service.manualRefresh { await page.reload(service) } }
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .medium))
@@ -242,7 +482,7 @@ private struct PageRefresh: View {
             }
             .buttonStyle(.plain)
             .disabled(service.connection != .connected)
-            .help("Обновить")
+            .help(L("Обновить"))
             .keyboardShortcut("r", modifiers: .command)
             .padding(.top, 6)
             .padding(.trailing, 14)
@@ -270,7 +510,7 @@ struct ConnectionBadge: View {
         HStack(spacing: 8) {
             Circle().fill(service.connection.color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(service.host.isEmpty ? "Роутер" : service.host)
+                Text(service.host.isEmpty ? L("Wi‑Fi Роутер") : service.host)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                 Text(service.connection.title)
@@ -293,64 +533,8 @@ struct ConnectionBadge: View {
             }
             .buttonStyle(.plain)
             .onHover { hoveringDisconnect = $0 }
-            .help("Завершить сессию")
+            .help(L("Завершить сессию"))
             .accessibilityIdentifier("router.disconnect")
-        }
-    }
-}
-
-struct BusyBanner: View {
-    @Environment(RouterService.self) private var service
-
-    private var hasContent: Bool {
-        service.pendingConfirm != nil || service.isBusy || service.lastSuccess != nil || service.lastError != nil
-    }
-
-    var body: some View {
-        // Empty overlay must not sit over the system tab bar — it blocks
-        // Liquid Glass from sampling the scrolling content underneath.
-        if hasContent {
-            VStack(spacing: 8) {
-                SafeApplyBanner()
-                if service.isBusy {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(service.busyText)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .floatingGlass(in: Capsule())
-                }
-                if let ok = service.lastSuccess, !service.isBusy {
-                    HStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        Text("Готово: \(ok)")
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .floatingGlass(in: Capsule())
-                    .frame(maxWidth: 560)
-                }
-                if let err = service.lastError {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        Text(err).textSelection(.enabled)
-                        Spacer(minLength: 0)
-                        Button {
-                            service.lastError = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .floatingGlass(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .frame(maxWidth: 560)
-                }
-            }
-            .padding(16)
-            .animation(.default, value: service.isBusy)
-            .animation(.default, value: service.lastError)
-            .animation(.default, value: service.lastSuccess)
-            .animation(.default, value: service.pendingConfirm)
         }
     }
 }
@@ -367,9 +551,9 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline) {
-                    titleText
-                    Spacer()
-                    trailingText
+                    titleText.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    trailingText.fixedSize(horizontal: true, vertical: false)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     titleText
@@ -406,7 +590,7 @@ struct StatusDot: View {
     var neutral = false
     var body: some View {
         Circle()
-            .fill(neutral ? Color.gray : (ok ? Color.green : Color.red))
+            .fill(neutral ? Color.gray : (ok ? Color.green.hdrBoost(0.45) : Color.red.hdrBoost(0.45)))
             .frame(width: 8, height: 8)
     }
 }
