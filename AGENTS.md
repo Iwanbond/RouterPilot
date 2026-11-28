@@ -13,7 +13,7 @@
 - Read `docs/ARCHITECTURE.md` first and go straight to the right file instead of searching.
 - Use subagents for independent items.
 - Do exactly what the task says. No scope creep — note extra findings in the report instead.
-- Finish with `swift build`, `swift test`, `python3 Tests/helper_regressions.py --work-dir <tmp>`, `python3 Tests/test_routing_modes.py` — all green.
+- Finish with `swift build`, `swift test`, `python3 Tests/helper_regressions.py --work-dir <tmp>`, `python3 Tests/test_routing_modes.py` — all green. `.github/workflows/ci.yml` runs the same commands on pull requests and on pushes to `release2` and `release2v2`: Python on `ubuntu-latest`, Swift on the `xcode-27` runner.
 - Never weaken, skip or delete assertions to make tests pass. If a test fails for a real reason, fix the code.
 - Write unit tests only. Do not test on a live router or the test VM — the owner does that.
 - Keep docs current. If the project changes — architecture, data flow, helper subcommands, folder layout, or module ownership — update `docs/ARCHITECTURE.md` in the same commit; if workflow or product rules change, update `AGENTS.md`. Do not leave either stale.

@@ -78,6 +78,7 @@ flowchart LR
 | `scripts/make-icon.swift`, `scripts/export-device-art.swift` | App icon and device artwork generators. |
 | `Tests/RouterPilotKitTests/` | Swift XCTest suite (12 test files). |
 | `Tests/helper_regressions.py`, `Tests/test_routing_modes.py` | Offline Python test suites for the embedded OpenWrt helper script. |
+| `.github/workflows/ci.yml` | GitHub Actions: helper tests on `ubuntu-latest`, `swift build` and `swift test` on the `xcode-27` runner. Runs on pull requests and on pushes to `release2` and `release2v2`. |
 | `docs/` | `ARCHITECTURE.md` (this document: system architecture, module ownership, helper protocol, data flows, and testing architecture), `ACCEPTANCE_MATRIX_PR4.md` (PR4 acceptance matrix and OpenWrt QEMU VM stand verification), `DEVICE_ICONS_SPEC.md` (`clients-json` and local icon spec). |
 | `README.md` | User-facing documentation. |
 
@@ -413,6 +414,9 @@ All automated tests run completely offline without a live router or VM.
 ### Offline Python helper suites
 - **`Tests/helper_regressions.py --work-dir <tmp> [--source-root .]`**: Extracts `RouterHelperScript.text`, rewrites 13 router paths into a temporary fixture directory, runs `/bin/sh -n` syntax validation, and places a Python mock binary on `PATH` for 16 commands (`uci`, `nft`, `ip`, `ifup`, `ifdown`, `sleep`, `awg`, `logger`, `date`, `sysupgrade`, `ifstatus`, `ping`, `pidof`, `ps`, `iw`, `fw4`) plus `/etc/init.d` stubs (`cron`, `system`, `dnsmasq`, `network`). Driven by fixture files and env vars; logs every call to `commands.jsonl`.
 - **`Tests/test_routing_modes.py`**: Extracts `RouterHelperScript.text` with rewritten routing/nft/ctl paths and mock `nft`/`sleep` binaries to verify `set-mode` transactions/rollback, direct-bypass and `DeviceLimits` invariance, `ctl-set` `nft -c -f` dry-run validation, legacy `awg0`/`awg1` force migration, and `auto` failover to `direct`.
+
+### GitHub Actions
+`.github/workflows/ci.yml` is the check that appears on a pull request. The helper job runs both Python suites on `ubuntu-latest`. The Swift job runs `swift build` and `swift test` on the GitHub-hosted `xcode-27` image (macOS 27, Xcode 27). A new push to the same ref cancels the previous run.
 
 ### Release packaging
 - `scripts/build-app.sh`: Builds release binary (`swift build -c release`), bundles `RouterPilot_RouterPilotKit.bundle`, `AppIcon.icns`, and `container-migration.plist` into `dist/RouterPilot.app`, builds and embeds `Mac/RouterPilotWidget` (`RouterPilotWidget.appex`) via `xcodebuild`, and ad-hoc codesigns with `Resources/RouterPilot.entitlements`.
