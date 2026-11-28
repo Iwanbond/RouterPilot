@@ -39,5 +39,9 @@ jobs:
           swift --version
       - name: Build
         run: swift build
+      - name: Install cryptography for backup decrypt tests
+        run: |
+          /usr/bin/python3 -m pip install --user cryptography
+          /usr/bin/python3 -c "import cryptography"
       - name: Test
         run: swift test
