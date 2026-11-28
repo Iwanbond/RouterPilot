@@ -243,14 +243,24 @@ public enum WidgetSnapshotStore {
             fromCache: fromCache,
             todayTraffic: todayTraffic
         )
+        let token = bumpWriteToken()
         Task.detached(priority: .utility) {
-            await CachePersistence.shared.writeWidgetSnapshot(snapshot)
+            await CachePersistence.shared.writeWidgetSnapshot(snapshot, token: token)
         }
     }
 
     static func clear() {
+        _ = bumpWriteToken()
         lock.withLock { inMemoryFallback = nil }
         save(.empty)
+    }
+
+    static func writeToken() -> Int {
+        WriteGuard.token(for: "widget:snapshot")
+    }
+
+    static func bumpWriteToken() -> Int {
+        WriteGuard.bump("widget:snapshot")
     }
 
     private static func reloadTimelines() {

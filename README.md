@@ -75,7 +75,7 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 
 Before a pull request, run all three test suites.
 
-For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md).
+For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md). Release notes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Project layout
 

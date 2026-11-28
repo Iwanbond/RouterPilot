@@ -156,7 +156,7 @@ flowchart TD
 ```
 
 ### Connection & polling lifecycle (`RouterService.swift`)
-1. **Connect**: Resets `explicitlyDisconnected`, restores disk cache if switching hosts, verifies host-key pin via `admitHostKeyBeforeSession()`, checks `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version` (uploading atomically via `pilot.sh.tmp.$$` only on mismatch), persists password if requested, and transitions to `.connected`.
+1. **Connect**: Resets `explicitlyDisconnected`, restores disk cache if switching hosts, verifies host-key pin via `admitHostKeyBeforeSession()`, checks `-x /etc/vpnsplit/pilot.sh`, `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version`, and `md5sum /etc/vpnsplit/pilot.sh` against `RouterHelperScript.md5` in a single SSH check (uploading atomically via `pilot.sh.tmp.$$` only when missing, stale, or damaged), persists password if requested, and transitions to `.connected`.
 2. **Startup sync**: Runs `syncPending(attempts: 1)` and `refresh()` concurrently, reports client model (`reportSelfModel()`), then starts polling loops.
 3. **Polling cadences**:
    - `stats` (`lane: "stats"`, 4 s timeout) every **3 s**: feeds live `rates` (up to 240 `RatePoint` samples, ~12 min; `SpeedChart` and `LoadChart` display a sliding 60 s window via `ChartTimeAxisConfig.liveWindowSeconds`), anchoring each continuous segment to the device's local clock (`receivedAt`) and stepping by monotonic `uptime_s` across NTP jumps, plus per-device `deviceRates`/`deviceRateHistory` (60 samples).
@@ -183,12 +183,13 @@ flowchart TD
 ### `Sources/RouterPilotKit/SSH/`
 - `SSHClient.swift`: Nonisolated retry/quoting/allowlist transport over `SSHSessionPool`, `SSHResult`, `SSHError`, `@MainActor` test/session hooks. Implements strict lane command allowlists, newline-safe POSIX shell argument escaping, idempotency checks before retry (mutating commands are rejected from retries after start), and error message secret sanitization.
 
-### `Sources/RouterPilotKit/Model/` (22 files)
+### `Sources/RouterPilotKit/Model/` (23 files)
 - `RouterService.swift`: `@Observable` app coordinator (sessions, host-key gate, helper deployment, polling, probe streaks & alerts, live stats, interfaces & apply-watch, all mutating actions, Safe Apply & `commandDialog`, error journal & `generateDiagnosticReport`, caches, widget snapshots).
 - `TelemetryCoordinator.swift`: Telemetry rate calculation engine, 32-bit counter rollover handling, NTP jump smoothing, and per-device rate history buffer.
 - `Models.swift`: Pure domain models and parsers with synthesized/custom `Equatable` implementations (`RouterStatus`, `UsageReport`, `DNSSettings`, `RouterSettings`, `TunnelStatus`, `NetworkInterfaceInfo`) — `InternetState`, `TunnelStatus`, `CapabilityState`, `HousePath`, `ModeApply`, `PathMode`, `ChartSeriesMode`, `TunnelCardMode`, `NetworkInterfaceInfo` (`InterfaceKind`, `InterfaceProtection`, `ProtectionReason`, `InterfaceOperationalState`, `InterfaceAction`), `DeviceRate`/`DeviceRatePoint`/`ClientRatesResponse`, `PendingChange`, `CommandExecutionStage`, `RouterStatus.parse`.
 - `RouterHelperScript.swift`: Embedded BusyBox `ash` script (`text`), `path` (`/etc/vpnsplit/pilot.sh`), and 64-bit FNV-1a `version`.
-- `LocalAlerts.swift`: Notification state machine (`consider`) and iOS `HealthRefresh` background task identifier.
+- `LocalAlerts.swift`: Notification state machine (`consider`, `considerDevices`), muted-MAC preferences, and iOS `HealthRefresh` background task identifier.
+- `DevicePresenceTracker.swift`: MAC-keyed per-router device presence tracker with silent initial baseline and 3-poll departure debounce.
 - `WidgetSnapshot.swift`: `WidgetSnapshot` Codable payload and `WidgetSnapshotStore` container-first reader/writer (`completeFileProtectionUntilFirstUserAuthentication` file protection, purging `UserDefaults` duplicates when `fileURL` exists).
 - `RouterCache.swift`: Versioned per-host raw helper cache (excludes Wi-Fi keys), async write offloading via `CachePersistence`.
 - `InterfaceCache.swift`: Fingerprint-keyed interface snapshot cache.
@@ -228,8 +229,8 @@ flowchart TD
 ## 6. Router-Side Architecture (`/etc/vpnsplit/pilot.sh`)
 
 ### Deployment & versioning
-- `RouterHelperScript.version` computes a 64-bit FNV-1a hash (`0xcbf29ce484222325` / `0x100000001b3`) of `RouterHelperScript.text` as lowercase hex.
-- On connect, `RouterService` compares `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version` and uploads via `stdin` to `/etc/vpnsplit/pilot.sh.tmp.$$` → `chmod 755` → atomic `mv -f` only when missing or stale.
+- `RouterHelperScript.version` computes a 64-bit FNV-1a hash (`0xcbf29ce484222325` / `0x100000001b3`) of `RouterHelperScript.text` as lowercase hex; `RouterHelperScript.md5` computes its lowercase 32-hex MD5 digest.
+- On connect, `RouterService` verifies `-x /etc/vpnsplit/pilot.sh`, `/etc/vpnsplit/pilot.sh.ver` against `RouterHelperScript.version`, and `md5sum /etc/vpnsplit/pilot.sh` against `RouterHelperScript.md5` in one SSH check, uploading via `stdin` to `/etc/vpnsplit/pilot.sh.tmp.$$` → `chmod 755` → atomic `mv -f` only when missing, stale, or damaged.
 
 ### Subcommand reference (67 subcommands)
 - **Read-only polls skipped from `/tmp/pilot-cmdlog`** (24 commands + `cmdlog` + 0-arg `iface-state`):
@@ -350,16 +351,18 @@ iOS deep-link routes (`MobileRoute`): `.page(Page)`, `.wifiBand(Int)`, `.wifiSet
 iOS login (`RouterConnectSheet`) verifies the SSH host key before the password field. A matching key uses the green flood and checkmark. A different key uses the same flood in red with a cross, then «Показать SSH‑ключ» reveals the key on the device and the new key. «Сохранить» plays the green flood with «SSH ключ обновлён» and continues to the password. «Отмена» dismisses the sheet and asks whether to delete that router. A wrong password is shown on the password step; closing the sheet clears that failure so the router list does not open a second retry screen. Auto-connect waits for the SSH attempt itself and does not fail the session on a fixed 3-second UI timer.
 
 ### Command & Safe Apply alert state machine (`SafeApplyBanner.swift`)
-- All user commands and Safe Apply confirmations flow through a single native system `.alert` modifier (`commandStatusAlerts(inSheet:deferConfirm:)`), coordinated by `CommandAlertCoordinator` with an `alertScopes` stack so modal sheets own alerts while open and the window root owns them otherwise.
+- User commands and Safe Apply flow through `commandStatusAlerts(inSheet:deferConfirm:)`, coordinated by `CommandAlertCoordinator` with an `alertScopes` stack so modal sheets own dialogs while open and the window root owns them otherwise:
+  - Native system `.alert` presents `.ask`, `.progress`, `.success`, `.error`, and `.failureReport`.
+  - Compact non-fullscreen modal `.sheet` (`SafeApplyConfirmSheet`, `.interactiveDismissDisabled(true)`) presents `.confirm` and `.routerWillRevert` with `ThinkingOrb(state: .working, size: .px64, displaySize: 72, hdr: true)` and a live 1-second `TimelineView` countdown (since iOS freezes `TimelineView` inside `.alert` messages).
 - **`CommandDialog.current(...)` priority order**:
-  1. `.routerWillRevert` (`pending != nil && !connected` — confirmation disabled, informs that router will roll back on timer)
+  1. `.routerWillRevert` (`pending != nil && !connected` — confirmation disabled, «Понятно» only, informs that router will roll back on timer)
   2. `.progress` (`isBusy` — «Проверка» / «Выполняю…»)
   3. `.error` (when `pending != nil && stage == .error && lastError != nil`, so confirm/rollback errors are never shadowed)
   4. `.confirm` (`pending != nil && !isBusy` — live 1 s countdown, «Отменить» / «Продолжить»)
   5. `.ask` (`ask != nil` — «Отменить» / «Применить»)
   6. `.error` (`lastError != nil && !hasFailureReport`)
   7. `.success` (`lastSuccess != nil && pending == nil`)
-- `CommandAlertCoordinator` enforces `switchGap = 550 ms` and `minimumPresentDuration = 350 ms` to avoid UIKit dropping rapid alert transitions, and retries dropped presentations for critical states. System dismissal never confirms or answers.
+- `CommandAlertCoordinator` enforces `switchGap = 550 ms` and `minimumPresentDuration = 350 ms` across both `.alert` and `SafeApplyConfirmSheet` transitions so UIKit never drops rapid alert/sheet swaps, and retries dropped presentations for critical states (`.ask`, `.confirm`, `.progress`, `.failureReport`). System dismissal never confirms or answers.
 
 ---
 
@@ -390,8 +393,9 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
 
 All automated tests run completely offline without a live router or VM.
 
-### Swift XCTest suite (`swift test`, 17 files in `Tests/RouterPilotKitTests/`)
+### Swift XCTest suite (`swift test`, 18 files in `Tests/RouterPilotKitTests/`)
 - `AppIntentsTests.swift`: Safe informational shortcuts, `RebootRouterIntent.authenticationPolicy == .requiresLocalDeviceAuthentication`, awaited reboot command execution and error propagation.
+- `DevicePresenceTests.swift`: `DevicePresenceTracker` baseline, join/leave debounce (3 polls), rename, IP change, flapping, muted MACs, router-scope isolation, and `RouterService` integration.
 - `TransportAndSecurityTests.swift`: `SSHClient` lane allowlist/quoting/retry guards, `SSHSessionPool` timeout handling, `ErrorSanitizer` + `DiagnosticReport`/activity/connection redaction, `RulesImporter` SSRF/userinfo blocking, `WidgetSnapshotStore` file protection & `UserDefaults` deduplication.
 - `ModelRegressionTests.swift`: `RouterStatus.parse`, tunnel validation, `AWGConfig` & Curve25519, schedules/timezones, `UsageReport`, `WidgetSnapshot`, `Keychain.legacyURL`, `HostKeyPin`, `parseDefaultGateway`.
 - `InterfacesAndNavigationTests.swift`: `iface-list` JSON decoding, fallbacks, operational/tunnel states, fingerprint-keyed `InterfaceCache`, coalesced `loadInterfaces`, `Page`/`MobileTab` mapping.

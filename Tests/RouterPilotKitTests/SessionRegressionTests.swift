@@ -4087,6 +4087,79 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testHelperFreshnessCheckReinstallsDamagedScriptWithMatchingVersionAndSkipsHealthyScript() async {
+        let testHost = "192.0.2.79"
+        let defaultsSuite = "helper-md5-check-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: defaultsSuite)!
+        defer {
+            SSHSessionPool.forgetHostKey(host: testHost)
+            Keychain.delete(for: testHost)
+            customDefaults.removePersistentDomain(forName: defaultsSuite)
+            UserDefaults.standard.removeObject(forKey: "explicitlyDisconnected.\(testHost)")
+        }
+
+        let sampleKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHelperMD5CheckSampleHostKey00000000000 root@openwrt"
+        SSHSessionPool.recordPresentedHostKey(sampleKey, host: testHost)
+        XCTAssertTrue(SSHSessionPool.pinPresented(host: testHost))
+
+        var installedExecutable = true
+        var installedVersion = RouterHelperScript.version
+        var installedMD5 = RouterHelperScript.md5
+        var checkCommands: [String] = []
+        var uploadCount = 0
+
+        let service = RouterService(defaults: customDefaults)
+        service.host = testHost
+        service.commandRunner = { _, cmd, stdin in
+            if cmd.contains("helper-current") {
+                checkCommands.append(cmd)
+                let matches = installedExecutable
+                    && installedVersion == RouterHelperScript.version
+                    && installedMD5 == RouterHelperScript.md5
+                return SSHResult(code: 0, out: matches ? "helper-current\n" : "", err: "")
+            }
+            if cmd.contains("cat >") {
+                uploadCount += 1
+                installedExecutable = true
+                installedVersion = RouterHelperScript.version
+                installedMD5 = RouterHelperScript.md5
+                XCTAssertEqual(stdin, Data(RouterHelperScript.text.utf8))
+                return SSHResult(code: 0, out: "installed\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok=1\n", err: "")
+        }
+
+        // 1. Healthy script: skipped with one check call and no upload.
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 0)
+        XCTAssertEqual(checkCommands.count, 1)
+        XCTAssertTrue(checkCommands[0].contains(RouterHelperScript.version))
+        XCTAssertTrue(checkCommands[0].contains(RouterHelperScript.md5))
+        XCTAssertTrue(checkCommands[0].contains("md5sum"))
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("помощник pilot.sh актуален") })
+
+        // 2. Damaged script with matching .ver: MD5 mismatch forces reinstall.
+        service.disconnect()
+        installedMD5 = "00000000000000000000000000000000"
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 1)
+        XCTAssertEqual(checkCommands.count, 2)
+        XCTAssertTrue(service.activity.contains { $0.detail.contains("помощник pilot.sh обновлён") })
+
+        // 3. Wrong version: reinstalls.
+        service.disconnect()
+        installedVersion = "stale-ver"
+        await service.connect(with: "router-pass")
+        XCTAssertEqual(service.connection, .connected)
+        XCTAssertEqual(uploadCount, 2)
+    }
+
+    @MainActor
     func testSampleStatsDoesNotResetHealthFailureCounter() async {
         let service = RouterService()
         service.host = "192.0.2.78"

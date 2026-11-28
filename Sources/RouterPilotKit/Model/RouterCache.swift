@@ -24,8 +24,12 @@ actor CachePersistence {
         }
     }
 
-    func writeWidgetSnapshot(_ snapshot: WidgetSnapshot) {
+    func writeWidgetSnapshot(_ snapshot: WidgetSnapshot, token: Int) {
+        guard WidgetSnapshotStore.writeToken() == token else { return }
         WidgetSnapshotStore.save(snapshot)
+        if WidgetSnapshotStore.writeToken() != token {
+            WidgetSnapshotStore.save(.empty)
+        }
     }
 }
 

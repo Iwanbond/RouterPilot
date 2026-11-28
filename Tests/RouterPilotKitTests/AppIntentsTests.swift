@@ -44,13 +44,31 @@ final class AppIntentsTests: XCTestCase {
             todayTraffic: nil
         ))
         let unknown = try await GetConnectedDevicesCountIntent().perform()
-        XCTAssertNil(unknown.value)
+        XCTAssertEqual(unknown.value, .some(nil))
     }
 
     func testGetTodayTrafficIntent() async throws {
         let intent = GetTodayTrafficIntent()
         let result = try await intent.perform()
         XCTAssertEqual(result.value, "2.1 ГБ")
+    }
+
+    @MainActor
+    func testTodayTrafficTextPreservesConfirmedZeroAndReturnsNilWhenMissing() {
+        let service = RouterService()
+        service.providerInterface = "wan"
+
+        var zeroReport = UsageReport()
+        let today = Date()
+        zeroReport.daily["wan"] = [UsagePeriod(date: today, rx: 0, tx: 0)]
+        service.usage = zeroReport
+        XCTAssertEqual(service.todayTrafficText, Format.bytes(0))
+
+        var yesterdayReport = UsageReport()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
+        yesterdayReport.daily["wan"] = [UsagePeriod(date: yesterday, rx: 500, tx: 500)]
+        service.usage = yesterdayReport
+        XCTAssertNil(service.todayTrafficText)
     }
 
     func testGetTunnelStatusIntent() async throws {

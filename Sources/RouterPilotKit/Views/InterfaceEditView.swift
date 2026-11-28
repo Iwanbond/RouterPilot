@@ -67,6 +67,7 @@ public struct InterfaceEditView: View {
 
     @State private var validationError: String?
     @State private var isSaving = false
+    @State private var isClosing = false
     @State private var liveLoaded: Bool
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
@@ -431,10 +432,12 @@ public struct InterfaceEditView: View {
             if case .connected = newValue { return }
             closeEditor()
         }
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
+        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
     }
 
     private func closeEditor() {
+        isClosing = true
+        isSaving = false
         onDismiss()
         dismiss()
     }

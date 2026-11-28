@@ -422,4 +422,64 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertTrue(service.isAlertScopeActive(nil))
         XCTAssertEqual(service.commandDialog()?.kind, .confirm)
     }
+
+    func testConfirmAndOfflineUseCompactSafeApplySheetAndLiveCountdownTicks() async {
+        let (service, log) = makeService(pendingAfterArm: true)
+        let askTask = Task { @MainActor in
+            guard await service.askToApply(description: "Интерфейс wan: новые параметры.") else { return false }
+            return await service.ifaceSet("wan", params: ["proto": "dhcp"])
+        }
+        await waitUntil { service.applyRequest != nil }
+        let askDialog = service.commandDialog()!
+        XCTAssertEqual(askDialog.kind, .ask)
+        XCTAssertFalse(askDialog.usesSafeApplySheet)
+        XCTAssertFalse(PresentedAlertKind.command(.ask).isSafeApplySheet)
+        XCTAssertFalse(PresentedAlertKind.command(.progress).isSafeApplySheet)
+        XCTAssertFalse(PresentedAlertKind.command(.success).isSafeApplySheet)
+        XCTAssertFalse(PresentedAlertKind.command(.error).isSafeApplySheet)
+
+        service.answerApply(true, id: askDialog.requestID)
+        let ok = await askTask.value
+        XCTAssertTrue(ok)
+        XCTAssertEqual(log.kinds["iface-set"], .some(.progress))
+
+        // Confirm uses the compact Safe Apply sheet and ticks countdown seconds.
+        let t0 = Date()
+        let pending = PendingChange(
+            id: service.pendingConfirm?.id ?? UUID(),
+            titles: ["Настройка интерфейса wan"],
+            deadline: t0.addingTimeInterval(42)
+        )
+        service.pendingConfirm = pending
+        let confirmDialog = service.commandDialog(at: t0)!
+        XCTAssertEqual(confirmDialog.kind, .confirm)
+        XCTAssertTrue(confirmDialog.usesSafeApplySheet)
+        XCTAssertTrue(confirmDialog.allowsConfirm)
+        XCTAssertTrue(PresentedAlertKind.command(.confirm).isSafeApplySheet)
+
+        let details42 = SafeApplyConfirmSheet.countdownDetails(pending: pending, dialog: confirmDialog, at: t0)
+        XCTAssertEqual(details42.titles, ["Настройка интерфейса wan"])
+        XCTAssertTrue(details42.statusText.contains("через 42 с."))
+
+        let details10 = SafeApplyConfirmSheet.countdownDetails(pending: pending, dialog: confirmDialog, at: t0.addingTimeInterval(32))
+        XCTAssertTrue(details10.statusText.contains("через 10 с."))
+
+        // Confirm transitions through progress -> success alert.
+        await service.confirmPending(id: pending.id)
+        XCTAssertEqual(log.kinds["safe-confirm"], .some(.progress))
+        XCTAssertEqual(service.commandDialog()?.kind, .success)
+        XCTAssertFalse(service.commandDialog()?.usesSafeApplySheet ?? true)
+
+        // Offline pending uses routerWillRevert sheet with confirm disabled.
+        service.connection = .disconnected
+        service.pendingConfirm = pending
+        let offlineDialog = service.commandDialog(at: t0)!
+        XCTAssertEqual(offlineDialog.kind, .routerWillRevert)
+        XCTAssertTrue(offlineDialog.usesSafeApplySheet)
+        XCTAssertTrue(PresentedAlertKind.command(.routerWillRevert).isSafeApplySheet)
+        XCTAssertFalse(offlineDialog.allowsConfirm)
+        let offlineDetails = SafeApplyConfirmSheet.countdownDetails(pending: pending, dialog: offlineDialog, at: t0)
+        XCTAssertTrue(offlineDetails.statusText.contains("через 42 с."))
+        XCTAssertTrue(offlineDetails.statusText.contains("Подтвердить без связи нельзя"))
+    }
 }

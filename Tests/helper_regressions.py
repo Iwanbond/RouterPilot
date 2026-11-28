@@ -2852,6 +2852,31 @@ echo "cands=$cands"
         self.assertIn('glob_restored=1\n', res.stdout)
         self.assertIn('cands=198.51.100.53\n', res.stdout)
 
+    def test_wan_if_name_firewall_zone_does_not_expand_globs(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': '*',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+        }))
+        decoy_dir = self.root / 'glob_zone_cwd'
+        decoy_dir.mkdir()
+        (decoy_dir / 'eth9').write_text('x')
+
+        helper_text = self.helper.read_text()
+        prelude = helper_text.split('\ncase "$CMD" in\n', 1)[0]
+        probe_script = f'''{prelude}
+cd "{decoy_dir}"
+set +f
+w=$(wan_if_name)
+case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
+echo "wan=$w"
+'''
+        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        self.assertIn('wan=wan\n', res.stdout)
+        self.assertIn('glob_restored=1\n', res.stdout)
+
     def test_safe_arm_and_backups_enforce_0700_and_0600_permissions(self):
         cfg_file = self.root / 'config' / 'wireless'
         cfg_file.write_text('config wifi-device "radio0"\n')

@@ -1,13 +1,9 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
-/// Native sheet displaying a preview of a diagnostic report, with Share and File Export actions.
+/// Native sheet displaying a preview of a diagnostic report with a toolbar Share action.
 public struct DiagnosticReportSheet: View {
     @Environment(\.dismiss) private var dismiss
     public let report: DiagnosticReport
-
-    @State private var isExporting = false
-    @State private var copied = false
 
     public init(report: DiagnosticReport) {
         self.report = report
@@ -106,40 +102,12 @@ public struct DiagnosticReportSheet: View {
 
                     // 4. Report Text Preview
                     Card(title: L("Полный текст отчёта (все пароли и ключи замаскированы)")) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Button {
-                                    copyReport()
-                                } label: {
-                                    Label(copied ? L("Скопировано") : L("Копировать текст"), systemImage: copied ? "checkmark" : "doc.on.doc")
-                                }
-                                .buttonStyle(.bordered)
-
-                                Button {
-                                    isExporting = true
-                                } label: {
-                                    Label(L("Экспортировать в файл"), systemImage: "arrow.down.doc")
-                                }
-                                .buttonStyle(.bordered)
-
-                                Spacer()
-
-                                ShareLink(
-                                    item: report.exportableText,
-                                    preview: SharePreview(L("Диагностический отчёт RouterPilot"), image: Image(systemName: "doc.text"))
-                                ) {
-                                    Label(L("Поделиться"), systemImage: "square.and.arrow.up")
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
-
-                            ScrollView(.horizontal) {
-                                Text(report.exportableText)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .textSelection(.enabled)
-                                    .padding(8)
-                                    .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                            }
+                        ScrollView(.horizontal) {
+                            Text(report.exportableText)
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(8)
+                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
@@ -164,26 +132,6 @@ public struct DiagnosticReportSheet: View {
                     }
                 }
             }
-            .fileExporter(
-                isPresented: $isExporting,
-                document: DiagnosticReportDocument(text: report.exportableText),
-                contentType: .plainText,
-                defaultFilename: "RouterPilot-Report-\(report.formattedDate).txt"
-            ) { _ in }
-        }
-    }
-
-    private func copyReport() {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(report.exportableText, forType: .string)
-        #else
-        UIPasteboard.general.string = report.exportableText
-        #endif
-        copied = true
-        Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            copied = false
         }
     }
 }

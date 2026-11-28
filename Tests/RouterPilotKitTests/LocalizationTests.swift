@@ -44,6 +44,26 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(L("Ключ на устройстве"), "Key on this device")
             XCTAssertEqual(L("Оставить"), "Keep")
             XCTAssertEqual(L("Удалить Wi‑Fi роутер \("192.168.1.1")?"), "Remove Wi‑Fi router 192.168.1.1?")
+
+            // Device presence notifications (#40)
+            XCTAssertEqual(L("Без имени"), "Unnamed")
+            XCTAssertEqual(L("Подключилось устройство: \("iPhone") (\("192.168.1.42"))"), "Device connected: iPhone (192.168.1.42)")
+            XCTAssertEqual(L("Подключилось устройство: \("iPhone")"), "Device connected: iPhone")
+            XCTAssertEqual(L("Отключилось устройство: \("iPhone") (\("192.168.1.42"))"), "Device disconnected: iPhone (192.168.1.42)")
+            XCTAssertEqual(L("Отключилось устройство: \("iPhone")"), "Device disconnected: iPhone")
+            XCTAssertEqual(L("Сообщать о подключении и отключении устройств"), "Notify when devices join or leave")
+            XCTAssertEqual(
+                L("Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд."),
+                "You'll receive a notification when a device joins or leaves the network for several consecutive checks."
+            )
+            XCTAssertEqual(L("Уведомления выключены для \(1) устр."), "Notifications disabled for 1 device")
+            XCTAssertEqual(L("Уведомления выключены для \(3) устр."), "Notifications disabled for 3 devices")
+            XCTAssertEqual(L("Включить для всех"), "Enable for all")
+            XCTAssertEqual(L("Сообщать о подключении и отключении"), "Notify on join and leave")
+            XCTAssertEqual(
+                L("Если выключить, уведомления для этого устройства не будут приходить."),
+                "When off, notifications for this device will not be sent."
+            )
         }
     }
 

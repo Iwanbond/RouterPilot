@@ -1648,4 +1648,88 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: 235), 235)
         XCTAssertNil(SpeedChartHeightInterpolator.displayedCardHeight(fullHeight: nil, slotHeight: nil))
     }
+
+    func testUsageBarSkeletonFractionsAndAngularPolylinePoints() {
+        let fractions = UsageBarChartSkeleton.barFractions
+        XCTAssertEqual(fractions.count, 12)
+        XCTAssertGreaterThan(Set(fractions).count, 4, "Bar skeleton must have varied realistic heights")
+        for h in fractions {
+            XCTAssertGreaterThan(h, 0)
+            XCTAssertLessThanOrEqual(h, 1)
+        }
+
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 160)
+        let pointsA = ChartSkeletonWave.polylinePoints(in: rect, phase: 0.4)
+        let pointsB = ChartSkeletonWave.polylinePoints(in: rect, phase: 2.0)
+
+        XCTAssertEqual(pointsA.count, 12)
+        XCTAssertEqual(pointsB.count, 12)
+        XCTAssertNotEqual(pointsA, pointsB, "Different phases should yield distinct deterministic polylines")
+        XCTAssertEqual(pointsA, ChartSkeletonWave.polylinePoints(in: rect, phase: 0.4))
+
+        for (i, point) in pointsA.enumerated() {
+            XCTAssertGreaterThanOrEqual(point.x, rect.minX)
+            XCTAssertLessThanOrEqual(point.x, rect.maxX)
+            XCTAssertGreaterThanOrEqual(point.y, rect.minY)
+            XCTAssertLessThanOrEqual(point.y, rect.maxY)
+            if i > 0 {
+                XCTAssertGreaterThan(point.x, pointsA[i - 1].x)
+            }
+        }
+        // Verify sharp non-flat angular segments (direction reversals present)
+        let deltas = zip(pointsA, pointsA.dropFirst()).map { $1.y - $0.y }
+        XCTAssertTrue(deltas.contains(where: { $0 > 0 }) && deltas.contains(where: { $0 < 0 }))
+
+        XCTAssertTrue(ChartSkeletonWave.polylinePoints(in: .zero, phase: 0).isEmpty)
+    }
+
+    func testChartTimeAxisFormatIncludesHourForShortWindows() {
+        var cal = Calendar(identifier: .gregorian)
+        let tz = TimeZone(secondsFromGMT: 3 * 3600)!
+        cal.timeZone = tz
+        let date = cal.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 9, minute: 30, second: 0))!
+        let ru = Locale(identifier: "ru_RU")
+
+        let shortConfig = ChartTimeAxisConfig.configuration(for: 60)
+        XCTAssertTrue(shortConfig.showsSeconds)
+        let shortLabel = shortConfig.formatLabel(date, locale: ru, timeZone: tz)
+        XCTAssertEqual(shortLabel, "09:30:00")
+        XCTAssertNotEqual(shortLabel, "30:00")
+
+        let mediumConfig = ChartTimeAxisConfig.configuration(for: 5 * 60)
+        XCTAssertFalse(mediumConfig.showsSeconds)
+        XCTAssertEqual(mediumConfig.formatLabel(date, locale: ru, timeZone: tz), "09:30")
+    }
+
+    @MainActor
+    func testTrafficPageReloadRefreshesStatsUsageClientRatesAndStatus() async {
+        let service = RouterService()
+        service.host = "192.0.2.88"
+        service.connection = .connected
+
+        var commands: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("stats") {
+                return SSHResult(code: 0, out: "ts=100\nuptime_s=100\nstate=auto\nwan_dev=eth0\nrx_eth0=100\ntx_eth0=50\ncpu_busy=10\ncpu_idle=90\n", err: "")
+            }
+            if cmd.contains("usage") {
+                return SSHResult(code: 0, out: "{}\n---\n{}", err: "")
+            }
+            if cmd.contains("client-rates") {
+                return SSHResult(code: 0, out: "ts=100\n", err: "")
+            }
+            if cmd.contains("status") {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await Page.traffic.reload(service)
+
+        XCTAssertTrue(commands.contains { $0.contains("stats") }, "Traffic reload must refresh live stats")
+        XCTAssertTrue(commands.contains { $0.contains("usage") }, "Traffic reload must refresh vnStat usage")
+        XCTAssertTrue(commands.contains { $0.contains("client-rates") }, "Traffic reload must refresh client rates")
+        XCTAssertTrue(commands.contains { $0.contains("status") }, "Traffic reload must refresh router status")
+    }
 }

@@ -1479,7 +1479,8 @@ public final class RouterService {
             }
             let versionPath = RouterHelperScript.path + ".ver"
             let expectedVer = String(RouterHelperScript.version)
-            let checkCmd = "if [ -x \(RouterHelperScript.path) ] && [ \"$(cat \(versionPath) 2>/dev/null)\" = \"\(expectedVer)\" ]; then echo helper-current; fi"
+            let expectedMD5 = RouterHelperScript.md5
+            let checkCmd = "if [ -x \(RouterHelperScript.path) ] && [ \"$(cat \(versionPath) 2>/dev/null)\" = \"\(expectedVer)\" ] && [ \"$(md5sum \(RouterHelperScript.path) 2>/dev/null | awk '{print $1}')\" = \"\(expectedMD5)\" ]; then echo helper-current; fi"
             var r = try await ssh.run(checkCmd)
             if stopForCredentialOrKey(r) { return }
             let usedCachedHelper = r.ok && r.out.contains("helper-current")
@@ -1656,7 +1657,6 @@ public final class RouterService {
         let cal = Calendar.current
         guard let today = periods.first(where: { cal.isDateInToday($0.date) }) else { return nil }
         let total = today.rx + today.tx
-        guard total > 0 else { return nil }
         return Format.bytes(total)
     }
 
@@ -2526,6 +2526,13 @@ public final class RouterService {
             lanPorts = LANPort.parse(devText)
             devicesRefreshedAt = Date()
             devicesConfirmed = true
+            LocalAlerts.shared.considerDevices(
+                host: host,
+                hostKey: SSHSessionPool.pinnedHostKey(host: host),
+                devices: devices,
+                fromCache: statusFromCache,
+                confirmed: devicesConfirmed
+            )
             applyDomains(domText)
             remember("devices", devText)
             remember("domains", domText)
@@ -2683,12 +2690,18 @@ public final class RouterService {
     // MARK: DNS
 
     func loadDNS(reportError: Bool = true) async {
+        _ = await reloadDNS(reportError: reportError)
+    }
+
+    private func reloadDNS(reportError: Bool = true) async -> Bool {
         do {
             let out = try await ssh.helper("dns")
             dns = DNSSettings.parse(out)
             remember("dns", out)
+            return true
         } catch {
             if reportError { fail(L("Настройки DNS"), error) }
+            return false
         }
     }
 
@@ -2698,7 +2711,24 @@ public final class RouterService {
             body += "redirect53=\(redirect53 ? "1" : "0")\n"
         }
         _ = await busy(L("DNS: через провайдера \(ru.count), через туннель \(global.count)"), L("Применяю DNS… dnsmasq перезапустится")) {
-            _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
+            do {
+                _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
+            } catch {
+                // On real routers, fw4/dnsmasq reload can stall or drop the SSH channel
+                // right after applying the change. Re-read `dns` to verify actual state
+                // instead of leaving the progress dialog stuck or falsely reporting failure.
+                let reloaded = await reloadDNS(reportError: false)
+                let applied = reloaded && (dns.map { current in
+                    current.ru == ru
+                        && current.global == global
+                        && (redirect53 == nil || current.redirect53 == redirect53)
+                } ?? false)
+                guard applied else {
+                    throw error
+                }
+                await refresh()
+                return
+            }
             await loadDNS()
             await refresh()
         }
@@ -3558,6 +3588,7 @@ public final class RouterService {
                         note(.info, L("Wi‑Fi Роутер больше не ждёт подтверждения"), old.titles.joined(separator: "; "))
                         await reloadAfterRollback()
                     } else {
+                        stopInterfaceApplyWatch()
                         setPending(nil)
                     }
                     return true

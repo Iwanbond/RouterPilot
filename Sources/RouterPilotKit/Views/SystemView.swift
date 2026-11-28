@@ -48,9 +48,11 @@ struct SystemView: View {
     }
 }
 
-/// Local internet and VPN alerts. The iPhone line does not promise background delivery.
+/// Local internet, tunnel, and device presence alerts. The iPhone line does not promise background delivery.
 struct LocalAlertsCard: View {
     @State private var on = LocalAlerts.shared.enabled
+    @State private var devicePresenceOn = LocalAlerts.shared.devicePresenceEnabled
+    @State private var mutedCount = LocalAlerts.shared.mutedDeviceMACs.count
 
     var body: some View {
         Card(title: L("Уведомления")) {
@@ -70,6 +72,42 @@ struct LocalAlertsCard: View {
             Text(L("Мак сообщает, пока приложение запущено, в том числе из строки меню. Если Мак не видит Wi‑Fi роутер, текст будет «Мак не видит Wi‑Fi роутер», а не пропадание интернета."))
                 .font(.caption).foregroundStyle(.secondary)
             #endif
+
+            Divider()
+
+            Toggle(L("Сообщать о подключении и отключении устройств"), isOn: Binding(
+                get: { devicePresenceOn },
+                set: { value in
+                    devicePresenceOn = value
+                    LocalAlerts.shared.devicePresenceEnabled = value
+                    if value { LocalAlerts.shared.requestOnce() }
+                }
+            ))
+            .accessibilityIdentifier("alerts.devicePresence")
+
+            Text(L("Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд."))
+                .font(.caption).foregroundStyle(.secondary)
+
+            if mutedCount > 0 {
+                HStack {
+                    Text(L("Уведомления выключены для \(mutedCount) устр."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("Включить для всех")) {
+                        LocalAlerts.shared.clearMutedDevices()
+                        mutedCount = 0
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("alerts.unmuteAll")
+                }
+            }
+        }
+        .onAppear {
+            on = LocalAlerts.shared.enabled
+            devicePresenceOn = LocalAlerts.shared.devicePresenceEnabled
+            mutedCount = LocalAlerts.shared.mutedDeviceMACs.count
         }
     }
 }

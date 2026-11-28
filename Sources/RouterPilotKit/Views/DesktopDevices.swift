@@ -356,6 +356,7 @@ struct DesktopDeviceDetail: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
+    @State private var presenceMuted = false
     @FocusState private var nameFocused: Bool
 
     private var d: LANDevice { device }
@@ -373,6 +374,7 @@ struct DesktopDeviceDetail: View {
                 connectionCard
                 trafficCard
                 internetCard
+                if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsCard }
                 if !d.mac.isEmpty { limitsCard }
                 if !d.online { forgetCard }
             }
@@ -407,6 +409,7 @@ struct DesktopDeviceDetail: View {
 
     private func syncDraft() {
         let mac = d.mac.lowercased()
+        presenceMuted = LocalAlerts.shared.isDeviceMuted(mac)
         let router = service.limits.limits[mac] ?? DeviceLimits(mac: mac)
         draft = DeviceLimitsEditor.phoneDraft(from: router, service: service)
     }
@@ -611,6 +614,24 @@ struct DesktopDeviceDetail: View {
     }
 
     // MARK: Limits
+
+    private var notificationsCard: some View {
+        Card(title: L("Уведомления")) {
+            switchRow(
+                L("Сообщать о подключении и отключении"),
+                L("Если выключить, уведомления для этого устройства не будут приходить."),
+                tint: .accentColor,
+                id: "device.presenceAlerts",
+                isOn: Binding(
+                    get: { !presenceMuted },
+                    set: { enabled in
+                        presenceMuted = !enabled
+                        LocalAlerts.shared.setDeviceMuted(d.mac, muted: !enabled)
+                    }
+                )
+            )
+        }
+    }
 
     private var limitsCard: some View {
         Card(title: L("Ограничения и расписание")) {

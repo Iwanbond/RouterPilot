@@ -70,6 +70,34 @@ final class ConcurrencyAndCacheTests: XCTestCase {
         RouterCache.remove(host: testHost)
     }
 
+    func testWidgetSnapshotClearWinsOverQueuedPublish() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("rp-widget-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            WidgetSnapshotStore.resetTestingState()
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        WidgetSnapshotStore.fileURLOverride = tempDir.appendingPathComponent("widget-snapshot.json")
+
+        let staleToken = WidgetSnapshotStore.bumpWriteToken()
+        let staleSnapshot = WidgetSnapshot(
+            updatedAt: Date(),
+            hostname: "old-router",
+            vpnHeadline: "туннель работает",
+            model: "AX3000",
+            firmware: "24.10",
+            country: "Нидерланды",
+            onlineText: "4",
+            busyWiFi: nil,
+            fromCache: false,
+            todayTraffic: "1.0 ГБ"
+        )
+        WidgetSnapshotStore.clear()
+        await CachePersistence.shared.writeWidgetSnapshot(staleSnapshot, token: staleToken)
+        let loaded = WidgetSnapshotStore.load()
+        XCTAssertEqual(loaded, .empty)
+    }
+
     func testAsyncInterfaceCachePersistence() async throws {
         let testFP = "concurrency-test-fp-12345"
         let iface = NetworkInterfaceInfo(

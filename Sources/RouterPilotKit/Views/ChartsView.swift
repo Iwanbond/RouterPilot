@@ -29,14 +29,14 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         return max(1, Int((span / stepSeconds).rounded()))
     }
 
-    /// Sliding time span rendered on live speed and load charts so 10s mm:ss ticks fit cleanly.
+    /// Sliding time span rendered on live speed and load charts so 10s HH:mm:ss ticks fit cleanly.
     public static let liveWindowSeconds: TimeInterval = 60
 
     /// Calculates adaptive stride configuration to produce 3 to 6 readable labels.
     public static func configuration(for span: TimeInterval) -> ChartTimeAxisConfig {
         let s = max(0, span)
         if s < 180 {
-            // Short spans (< 3 min): stride by 10, 15, or 30 seconds with mm:ss format.
+            // Short spans (< 3 min): stride by 10, 15, or 30 seconds with HH:mm:ss format.
             if s <= 60 {
                 return ChartTimeAxisConfig(component: .second, count: 10, showsSeconds: true)
             } else if s <= 90 {
@@ -87,13 +87,24 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
         return configuration(for: max(0, last.timeIntervalSince(first)))
     }
 
+    var axisDateFormat: Date.FormatStyle {
+        showsSeconds ? .dateTime.hour().minute().second() : .dateTime.hour().minute()
+    }
+
+    func formatLabel(_ date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        var style = axisDateFormat
+        style.locale = locale
+        style.timeZone = timeZone
+        return date.formatted(style)
+    }
+
     @AxisContentBuilder
     static func axisMarks(for points: [RatePoint]) -> some AxisContent {
         let config = configuration(for: points)
         AxisMarks(values: .stride(by: config.component, count: config.count)) { _ in
             AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
             AxisValueLabel(
-                format: config.showsSeconds ? .dateTime.minute().second() : .dateTime.hour().minute(),
+                format: config.axisDateFormat,
                 centered: false,
                 collisionResolution: .greedy(minimumSpacing: 8)
             )
@@ -104,6 +115,8 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
 
 /// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
+    var isRefreshing: Bool = false
+
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -153,7 +166,8 @@ struct SpeedChart: View {
             typeSize: typeSize,
             knownCount: known.count,
             lastTime: known.last?.time,
-            missing: service.missingInterfaceCounter
+            missing: service.missingInterfaceCounter,
+            isRefreshing: isRefreshing
         )
     }
 
@@ -406,6 +420,7 @@ private struct SpeedCardRevision: Equatable {
     var knownCount: Int
     var lastTime: Date?
     var missing: String?
+    var isRefreshing: Bool = false
 }
 
 #if os(iOS)
@@ -493,7 +508,7 @@ private struct SpeedFilterCardContent: View {
         let allKnown = service.rates.filter(\.speedKnown)
         let known = ChartTimeAxisConfig.window(allKnown)
         let lastKnown = service.isStatsDelayed() ? nil : allKnown.last
-        let ready = revision.missing == nil && allKnown.count >= 2
+        let ready = !revision.isRefreshing && revision.missing == nil && allKnown.count >= 2
         SpeedCardShell(title: L("Скорость")) {
             ZStack(alignment: .topLeading) {
                 if ready {
@@ -503,13 +518,13 @@ private struct SpeedFilterCardContent: View {
                     VStack(alignment: .leading, spacing: 8) {
                         speedSkeleton
                             .overlay {
-                                if let missing = revision.missing {
+                                if !revision.isRefreshing, let missing = revision.missing {
                                     Text(L("нет счётчика интерфейса \(missing)"))
                                         .foregroundStyle(.secondary)
                                         .frame(maxWidth: .infinity)
                                 }
                             }
-                        legendBlock(lastKnown: nil, placeholder: true)
+                        legendBlock(lastKnown: nil, placeholder: true, immediate: revision.isRefreshing)
                     }
                     .transition(.opacity)
                     .accessibilityElement(children: .ignore)
@@ -560,21 +575,21 @@ private struct SpeedFilterCardContent: View {
     private func skeletonPlot(_ title: String, phase: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            ChartSkeleton(height: plotHeight, phase: phase)
+            ChartSkeleton(height: plotHeight, phase: phase, immediate: revision.isRefreshing)
         }
     }
 
-    private func legendBlock(lastKnown: RatePoint?, placeholder: Bool = false) -> some View {
+    private func legendBlock(lastKnown: RatePoint?, placeholder: Bool = false, immediate: Bool = false) -> some View {
         let mode = revision.seriesMode
         let reception = lastKnown.map { point -> Double in
             if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
             return point.vpnDown
         }
-        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—")
+        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
-        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—")
+        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
         let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
-        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—")
+        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—", immediate: immediate)
         let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)."))
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
@@ -723,7 +738,7 @@ private struct SpeedFilterCardContent: View {
         }
     }
 
-    private func legend(_ t: String, _ c: Color, _ v: String?) -> some View {
+    private func legend(_ t: String, _ c: Color, _ v: String?, immediate: Bool = false) -> some View {
         let compact = revision.compact
         let name = Text(t)
             .font(compact ? .subheadline.weight(.medium) : .callout)
@@ -734,11 +749,11 @@ private struct SpeedFilterCardContent: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     name
-                    legendValue(v, compact: compact)
+                    legendValue(v, compact: compact, immediate: immediate)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     name
-                    legendValue(v, compact: compact)
+                    legendValue(v, compact: compact, immediate: immediate)
                 }
             }
         }
@@ -746,7 +761,7 @@ private struct SpeedFilterCardContent: View {
     }
 
     @ViewBuilder
-    private func legendValue(_ v: String?, compact: Bool) -> some View {
+    private func legendValue(_ v: String?, compact: Bool, immediate: Bool = false) -> some View {
         if let v {
             Text(v)
                 .font((compact ? Font.subheadline : .callout).monospacedDigit())
@@ -755,16 +770,17 @@ private struct SpeedFilterCardContent: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .contentTransition(.numericText())
         } else {
-            SkeletonLine(width: 52)
+            SkeletonLine(width: 52, immediate: immediate)
         }
     }
 }
 
-/// Pulsing line and grid that stand in for a chart. The frame stays fixed
+/// Pulsing line and grid that stand in for a line chart. The frame stays fixed
 /// so the traffic list does not jump when the real plot arrives.
 private struct ChartSkeleton: View {
     var height: CGFloat
     var phase: CGFloat = 0
+    var immediate: Bool = false
 
     var body: some View {
         ZStack {
@@ -772,12 +788,43 @@ private struct ChartSkeleton: View {
             ChartSkeletonWave(phase: phase)
                 .stroke(
                     Color.primary.opacity(0.22),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: 2, lineCap: .butt, lineJoin: .miter)
                 )
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
-        .modifier(SkeletonPulse())
+        .modifier(SkeletonPulse(immediate: immediate))
+        .accessibilityHidden(true)
+    }
+}
+
+/// Pulsing vertical bar skeleton for the Usage bar chart (#45).
+struct UsageBarChartSkeleton: View {
+    var height: CGFloat
+    var immediate: Bool = false
+
+    static let barFractions: [CGFloat] = [
+        0.34, 0.58, 0.44, 0.76, 0.52, 0.88, 0.64, 0.42, 0.80, 0.48, 0.68, 0.38,
+    ]
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ChartSkeletonGrid()
+            HStack(alignment: .bottom, spacing: 8) {
+                ForEach(Array(Self.barFractions.enumerated()), id: \.offset) { _, fraction in
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(0.14))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: max(8, (height - 12) * fraction))
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 4)
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .modifier(SkeletonPulse(immediate: immediate))
         .accessibilityHidden(true)
     }
 }
@@ -797,19 +844,35 @@ private struct ChartSkeletonGrid: View {
     }
 }
 
-private struct ChartSkeletonWave: Shape {
+struct ChartSkeletonWave: Shape {
     var phase: CGFloat
 
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let steps = 28
-        for index in 0...steps {
-            let t = CGFloat(index) / CGFloat(steps)
+    private static let baseProfile: [CGFloat] = [
+        0.28, 0.54, 0.36, 0.74, 0.46, 0.86, 0.56, 0.32, 0.68, 0.42, 0.78, 0.48,
+    ]
+
+    static func polylinePoints(in rect: CGRect, phase: CGFloat) -> [CGPoint] {
+        guard rect.width > 0, rect.height > 0 else { return [] }
+        let count = baseProfile.count
+        let shift = Int((abs(phase) * 3).rounded()) % count
+        let insetY = min(4, rect.height * 0.1)
+        let usableHeight = max(0, rect.height - insetY * 2)
+        return (0..<count).map { index in
+            let t = CGFloat(index) / CGFloat(count - 1)
             let x = rect.minX + t * rect.width
-            let wave = sin(t * .pi * 2 + phase) * 0.16 + sin(t * .pi * 5 + phase * 0.6) * 0.06
-            let y = min(rect.maxY - 3, max(rect.minY + 3, rect.midY - wave * rect.height))
-            let point = CGPoint(x: x, y: y)
-            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            let sample = baseProfile[(index + shift) % count]
+            let y = min(rect.maxY - insetY, max(rect.minY + insetY, rect.maxY - insetY - sample * usableHeight))
+            return CGPoint(x: x, y: y)
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let points = Self.polylinePoints(in: rect, phase: phase)
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() {
+            path.addLine(to: point)
         }
         return path
     }
@@ -818,19 +881,26 @@ private struct ChartSkeletonWave: Shape {
 /// A short rounded bar that stands in for a number.
 private struct SkeletonLine: View {
     var width: CGFloat
+    var immediate: Bool = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: 4, style: .continuous)
             .fill(Color.primary.opacity(0.12))
             .frame(width: width, height: 12)
-            .modifier(SkeletonPulse())
+            .modifier(SkeletonPulse(immediate: immediate))
     }
 }
 
 /// Smooth delayed fade-in + opacity pulse so fast transitions never flash a skeleton.
 private struct SkeletonPulse: ViewModifier {
+    var immediate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var revealed = false
+    @State private var revealed: Bool
+
+    init(immediate: Bool = false) {
+        self.immediate = immediate
+        _revealed = State(initialValue: immediate)
+    }
 
     func body(content: Content) -> some View {
         content
@@ -841,6 +911,7 @@ private struct SkeletonPulse: ViewModifier {
                 .easeInOut(duration: 0.9)
             }
             .task {
+                guard !immediate else { return }
                 try? await Task.sleep(for: .milliseconds(160))
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -890,11 +961,13 @@ struct AdaptiveLabelStyle: LabelStyle {
 
 /// CPU, memory, temperature, connection count.
 struct LoadChart: View {
+    var isRefreshing: Bool = false
+
     @Environment(RouterService.self) private var service
 
     var body: some View {
         let last = service.rates.last
-        let ready = service.rates.count >= 2
+        let ready = !isRefreshing && service.rates.count >= 2
         Card(title: L("Нагрузка")) {
             LoadChartLegend()
             ZStack {
@@ -902,7 +975,7 @@ struct LoadChart: View {
                     loadPlot
                         .transition(.opacity)
                 } else {
-                    ChartSkeleton(height: 140, phase: 0.8)
+                    ChartSkeleton(height: 140, phase: 0.8, immediate: isRefreshing)
                         .transition(.opacity)
                         .accessibilityLabel(L("Собираю первые замеры…"))
                 }
@@ -910,10 +983,10 @@ struct LoadChart: View {
             .frame(maxWidth: .infinity)
             .frame(height: 140)
             .animation(.easeInOut(duration: 0.25), value: ready)
-            let load = stat(L("Load avg"), last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready)
-            let temp = stat(L("Температура"), last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready)
-            let conns = stat(L("Соединений"), last.map { "\($0.conns)" } ?? "—", placeholder: !ready)
-            let clients = stat(L("В сети"), service.onlineCountText, placeholder: !ready)
+            let load = stat(L("Load avg"), last.map { String(format: "%.2f", $0.load1) } ?? "—", placeholder: !ready, immediate: isRefreshing)
+            let temp = stat(L("Температура"), last?.tempC.map { "\($0) °C" } ?? "—", placeholder: !ready, immediate: isRefreshing)
+            let conns = stat(L("Соединений"), last.map { "\($0.conns)" } ?? "—", placeholder: !ready, immediate: isRefreshing)
+            let clients = stat(L("В сети"), service.onlineCountText, placeholder: !ready, immediate: isRefreshing)
             HStack(alignment: .bottom, spacing: 8) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 18) { load; temp; conns; clients; Spacer(minLength: 0) }
@@ -992,14 +1065,14 @@ struct LoadChart: View {
         return result
     }
 
-    private func stat(_ k: String, _ v: String, placeholder: Bool = false) -> some View {
+    private func stat(_ k: String, _ v: String, placeholder: Bool = false, immediate: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(k).font(.caption).foregroundStyle(.secondary)
             if placeholder {
                 Text("—")
                     .font(.callout.monospacedDigit())
                     .hidden()
-                    .overlay(alignment: .leading) { SkeletonLine(width: 48) }
+                    .overlay(alignment: .leading) { SkeletonLine(width: 48, immediate: immediate) }
             } else {
                 Text(v).font(.callout.monospacedDigit()).contentTransition(.numericText())
             }
@@ -1031,8 +1104,11 @@ private struct LoadChartLegend: View {
 
 /// Traffic accounting from vnstat: VPN vs. direct per day, plus totals.
 struct UsageChart: View {
+    var isRefreshing: Bool = false
+
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
+    @State private var isReloading = false
     /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
     @State private var page: CGFloat = 0
     /// Finger offset while a swipe is in progress, in points.
@@ -1057,7 +1133,8 @@ struct UsageChart: View {
             loadedAt: service.usageLoadedAt,
             provider: service.providerInterface,
             tunnels: service.status?.tunnels.map(\.id).sorted() ?? [],
-            seriesMode: ChartSeriesMode.current(status: service.status)
+            seriesMode: ChartSeriesMode.current(status: service.status),
+            isRefreshing: isRefreshing || isReloading
         )
     }
 
@@ -1083,12 +1160,16 @@ struct UsageChart: View {
                 .frame(maxWidth: 280)
                 Spacer(minLength: 8)
                 Button {
-                    Task { await service.loadUsage() }
+                    Task {
+                        isReloading = true
+                        defer { isReloading = false }
+                        await service.loadUsage()
+                    }
                 } label: {
                     Label(L("Обновить"), systemImage: "arrow.clockwise")
                 }
                 .labelStyle(AdaptiveLabelStyle())
-                .disabled(service.connection != .connected)
+                .disabled(service.connection != .connected || isReloading)
             }
             cardPager
         }
@@ -1304,7 +1385,7 @@ private struct UsagePeriodCard: View, Equatable {
     var body: some View {
         let selection = period
         Card(title: L("Потребление"), trailing: service.usageLoadedAt.map { L("данные vnstat, обновлено \($0.formatted(date: .omitted, time: .shortened))") }) {
-            if let u = service.usage {
+            if !revision.isRefreshing, let u = service.usage {
                 let items = u.series(
                     provider: accountedProvider(u),
                     byMonth: selection.byMonth,
@@ -1337,8 +1418,8 @@ private struct UsagePeriodCard: View, Equatable {
                     usageBars(rows, items: items, pick: pick, index: index, scrolls: scrolls)
                 }
             } else {
-                placeholderTotals
-                ChartSkeleton(height: 180, phase: 1.4)
+                placeholderTotals(immediate: revision.isRefreshing)
+                UsageBarChartSkeleton(height: 180, immediate: revision.isRefreshing)
                     .accessibilityLabel(L("Загружаю статистику…"))
             }
         }
@@ -1529,21 +1610,21 @@ private struct UsagePeriodCard: View, Equatable {
         )
     }
 
-    private var placeholderTotals: some View {
+    private func placeholderTotals(immediate: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 12) {
             if revision.seriesMode.showsTunnelSeries {
-                skeletonColumn(L("Через туннель"), .green)
+                skeletonColumn(L("Через туннель"), .green, immediate: immediate)
             }
             if revision.seriesMode.showsDirectSeries {
-                skeletonColumn(UsageReport.UsageBarColumn.Kind.direct.label(for: revision.seriesMode), .orange)
+                skeletonColumn(UsageReport.UsageBarColumn.Kind.direct.label(for: revision.seriesMode), .orange, immediate: immediate)
             }
-            skeletonColumn(L("Всего"), .secondary)
+            skeletonColumn(L("Всего"), .secondary, immediate: immediate)
             Spacer(minLength: 0)
         }
     }
 
     /// Title stays, because it is not data. The two number lines match the loaded column.
-    private func skeletonColumn(_ title: String, _ color: Color) -> some View {
+    private func skeletonColumn(_ title: String, _ color: Color, immediate: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 8, height: 8)
@@ -1555,11 +1636,11 @@ private struct UsagePeriodCard: View, Equatable {
             Text("—")
                 .font(.callout)
                 .hidden()
-                .overlay(alignment: .leading) { SkeletonLine(width: 72) }
+                .overlay(alignment: .leading) { SkeletonLine(width: 72, immediate: immediate) }
             Text("—")
                 .font(.callout)
                 .hidden()
-                .overlay(alignment: .leading) { SkeletonLine(width: 56) }
+                .overlay(alignment: .leading) { SkeletonLine(width: 56, immediate: immediate) }
         }
     }
 
@@ -1734,6 +1815,7 @@ private struct UsageCardRevision: Equatable {
     var tunnels: [String]
     /// `.hidden` must redraw the card even when the tunnel names stay the same.
     var seriesMode: ChartSeriesMode
+    var isRefreshing: Bool = false
 }
 
 /// Set while a bar is held and the figures above it are visible.

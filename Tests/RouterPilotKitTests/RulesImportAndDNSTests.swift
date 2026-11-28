@@ -441,6 +441,75 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertEqual(service.dns?.mode, "direct")
     }
 
+    @MainActor
+    func testSaveDNSStopsProgressWithErrorWhenSetDNSFailsAndRouterDidNotApply() async {
+        let suite = "dns-fail-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "dns-fail-\(UUID().uuidString).invalid"
+        service.connection = .connected
+        service.dns = DNSSettings(ru: ["77.88.8.8"], global: ["1.1.1.1"], mode: "tunnel", active: [], redirect53: false)
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-dns") {
+                return SSHResult(code: 255, out: "", err: "Connection timed out", transportKind: .timeout)
+            }
+            if command.split(separator: " ").last == "dns" {
+                return SSHResult(code: 0, out: "ru=77.88.8.8\nglobal=1.1.1.1\nmode=tunnel\nredirect53=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        await service.saveDNS(ru: ["77.88.8.8"], global: ["1.1.1.1"], redirect53: true)
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.dns?.redirect53, false)
+        if case .error = service.commandStage {
+            // expected
+        } else {
+            XCTFail("Expected .error commandStage, got \(service.commandStage)")
+        }
+        XCTAssertNotNil(service.lastError)
+    }
+
+    @MainActor
+    func testSaveDNSRecoversWhenSetDNSDropsSSHAfterRouterApplied() async {
+        let suite = "dns-recover-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "dns-recover-\(UUID().uuidString).invalid"
+        service.connection = .connected
+        service.dns = DNSSettings(ru: ["77.88.8.8"], global: ["1.1.1.1"], mode: "tunnel", active: [], redirect53: false)
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-dns") {
+                return SSHResult(code: 255, out: "", err: "Connection reset by peer", transportKind: .closed)
+            }
+            if command.split(separator: " ").last == "dns" {
+                return SSHResult(code: 0, out: "ru=77.88.8.8\nglobal=1.1.1.1\nmode=tunnel\nredirect53=1\n", err: "")
+            }
+            if command.split(separator: " ").last == "status" {
+                return SSHResult(code: 0, out: "state=auto\nmode=auto\nwan_up=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        await service.saveDNS(ru: ["77.88.8.8"], global: ["1.1.1.1"], redirect53: true)
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.dns?.redirect53, true)
+        if case .success = service.commandStage {
+            // expected
+        } else {
+            XCTFail("Expected .success commandStage after confirmed re-read, got \(service.commandStage)")
+        }
+        XCTAssertNil(service.lastError)
+    }
+
     // MARK: - 10. Unified terminology: no "VPN" in user-facing UI copy
 
     func testUnifiedTerminologyInNewViews() {

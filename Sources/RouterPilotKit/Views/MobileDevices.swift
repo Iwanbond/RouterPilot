@@ -348,6 +348,7 @@ struct DeviceScreen: View {
     @State private var askForget = false
     @State private var askClearLimits = false
     @State private var draft = DeviceLimits(mac: "")
+    @State private var presenceMuted = false
     /// Fit the full silhouette (volume / Action Button and similar) without clipping.
     @ScaledMetric(relativeTo: .largeTitle) private var pictureWidth: CGFloat = 200
     @ScaledMetric(relativeTo: .largeTitle) private var pictureHeight: CGFloat = 148
@@ -369,6 +370,7 @@ struct DeviceScreen: View {
                 connectionSection(d)
                 trafficSection(d)
                 internetSection(d)
+                if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
                 if !d.mac.isEmpty { limitsSection(d) }
                 if !d.online { forgetSection(d) }
             }
@@ -378,7 +380,10 @@ struct DeviceScreen: View {
             .listSectionSpacing(12)
             .disabled(service.isBusy)
             .loadWhenConnected { await service.loadLimits() }
-            .onAppear { syncDraft(from: d) }
+            .onAppear {
+                presenceMuted = LocalAlerts.shared.isDeviceMuted(d.mac)
+                syncDraft(from: d)
+            }
             .onChange(of: saved) { _, new in
                 let phoneSaved = DeviceLimitsEditor.phoneDraft(from: new, service: service)
                 if draft.editable == phoneSaved.editable { draft = phoneSaved }
@@ -599,6 +604,23 @@ struct DeviceScreen: View {
                         .foregroundStyle(.orange)
                 }
             }
+        }
+    }
+
+    private func notificationsSection(_ d: LANDevice) -> some View {
+        Section {
+            Toggle(L("Сообщать о подключении и отключении"), isOn: Binding(
+                get: { !presenceMuted },
+                set: { enabled in
+                    presenceMuted = !enabled
+                    LocalAlerts.shared.setDeviceMuted(d.mac, muted: !enabled)
+                }
+            ))
+            .accessibilityIdentifier("device.presenceAlerts")
+        } header: {
+            Text(L("Уведомления"))
+        } footer: {
+            Text(L("Если выключить, уведомления для этого устройства не будут приходить."))
         }
     }
 

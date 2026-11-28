@@ -14440,6 +14440,118 @@
           }
         }
       }
+    },
+    "Подключилось устройство: %@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device connected: %@ (%@)"
+          }
+        }
+      }
+    },
+    "Подключилось устройство: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device connected: %@"
+          }
+        }
+      }
+    },
+    "Отключилось устройство: %@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device disconnected: %@ (%@)"
+          }
+        }
+      }
+    },
+    "Отключилось устройство: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device disconnected: %@"
+          }
+        }
+      }
+    },
+    "Сообщать о подключении и отключении устройств": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify when devices join or leave"
+          }
+        }
+      }
+    },
+    "Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You'll receive a notification when a device joins or leaves the network for several consecutive checks."
+          }
+        }
+      }
+    },
+    "Уведомления выключены для %lld устр.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Notifications disabled for %lld device"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Notifications disabled for %lld devices"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Включить для всех": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable for all"
+          }
+        }
+      }
+    },
+    "Сообщать о подключении и отключении": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify on join and leave"
+          }
+        }
+      }
+    },
+    "Если выключить, уведомления для этого устройства не будут приходить.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When off, notifications for this device will not be sent."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

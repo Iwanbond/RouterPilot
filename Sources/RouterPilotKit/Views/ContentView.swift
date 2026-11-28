@@ -62,10 +62,11 @@ enum Page: String, CaseIterable, Identifiable {
         switch self {
         case .status: await service.refresh()
         case .traffic:
+            async let s: Void = service.sampleStats()
             async let u: Void = service.loadUsage()
             async let c: Void = service.loadClientRates()
             async let r: Void = service.refresh()
-            _ = await (u, c, r)
+            _ = await (s, u, c, r)
         case .interfaces: await service.loadInterfaces()
         case .mode:
             async let s: Void = service.loadSettings(force: true)

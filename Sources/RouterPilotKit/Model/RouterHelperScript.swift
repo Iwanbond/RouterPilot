@@ -1,8 +1,10 @@
+import CryptoKit
 import Foundation
 
-/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. The app
-/// uploads it on every connect, so the router always runs the version that
-/// matches the app. BusyBox ash only: no bashisms.
+/// Shell helper that lives at /etc/vpnsplit/pilot.sh on the router. On connect,
+/// the app checks `/etc/vpnsplit/pilot.sh` (executable bit, `.ver` file, and
+/// content MD5 digest) and uploads it atomically only when missing, stale, or
+/// damaged. BusyBox ash only: no bashisms.
 enum RouterHelperScript {
     static let path = "/etc/vpnsplit/pilot.sh"
 
@@ -12,6 +14,13 @@ enum RouterHelperScript {
         var h: UInt64 = 0xcbf2_9ce4_8422_2325
         for b in text.utf8 { h = (h ^ UInt64(b)) &* 0x100_0000_01b3 }
         return String(h, radix: 16)
+    }()
+
+    /// Lowercase hex MD5 digest of `text` for verifying `/etc/vpnsplit/pilot.sh`
+    /// contents against OpenWrt BusyBox `md5sum`.
+    static let md5: String = {
+        let digest = Insecure.MD5.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }()
 
     static let text = #"""
@@ -1564,19 +1573,23 @@ ensure_probe_cron() {
 
 # UCI name of the upstream interface. Not the literal string "wan".
 wan_if_name() {
+	_wan_noglob=0
+	case "$-" in *f*) _wan_noglob=1 ;; esac
+	set -f
 	_i=0
 	while uci -q get "firewall.@zone[$_i].name" >/dev/null 2>&1; do
 		if [ "$(uci -q get "firewall.@zone[$_i].name")" = "wan" ]; then
 			for _n in $(uci -q get "firewall.@zone[$_i].network"); do
-				valid_ifname "$_n" && { echo "$_n"; return 0; }
+				if valid_ifname "$_n"; then
+					[ "$_wan_noglob" = 0 ] && set +f
+					echo "$_n"
+					return 0
+				fi
 			done
 		fi
 		_i=$((_i + 1))
 	done
 	_saved_ifs=$IFS
-	_wan_noglob=0
-	case "$-" in *f*) _wan_noglob=1 ;; esac
-	set -f
 	IFS='
 '
 	for _line in $(uci -q show network 2>/dev/null); do
@@ -2083,7 +2096,7 @@ dns53_disable() {
 dns53_apply() {
 	uci commit firewall || { echo "could not commit firewall" >&2; return 1; }
 	rm -f /etc/nftables.d/34-pilot-dns53.nft 2>/dev/null || true
-	fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
+	fw4 reload </dev/null >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; return 1; }
 }
 
 # Drop CR, tab, and newline so a row stays one line.
@@ -3540,14 +3553,14 @@ set-dns)
 		dns53_apply || exit 1
 	fi
 	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	/etc/vpnsplit/tunnel-routes.sh </dev/null >/dev/null 2>&1
 	st=$(read_ifname_file /tmp/vpnsplit.active)
 	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
-	/etc/vpnsplit/dns-mode.sh $mode force >/dev/null 2>&1
+	/etc/vpnsplit/dns-mode.sh $mode force </dev/null >/dev/null 2>&1
 	# User domain lists reference the first resolver of each list; refresh them.
 	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
 	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1
 	echo ok
 	;;
 
