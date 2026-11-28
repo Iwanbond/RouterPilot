@@ -20,6 +20,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public var onlineText: String
     /// Busiest Wi‑Fi station, only when a real leader was measured.
     public var busyWiFi: String?
+    /// Today's total accounted traffic (e.g. "3.4 ГБ"), if available from vnstat.
+    public var todayTraffic: String?
     /// True while the numbers were restored from disk and the router has not confirmed them.
     public var fromCache: Bool
 
@@ -36,7 +38,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         country: String,
         onlineText: String,
         busyWiFi: String?,
-        fromCache: Bool
+        fromCache: Bool,
+        todayTraffic: String? = nil
     ) {
         self.updatedAt = updatedAt
         self.hostname = hostname
@@ -47,6 +50,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         self.onlineText = onlineText
         self.busyWiFi = busyWiFi
         self.fromCache = fromCache
+        self.todayTraffic = todayTraffic
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -59,6 +63,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         case onlineText
         case busyWiFi
         case fromCache
+        case todayTraffic
         // Legacy key from v1 / v2 schemas:
         case vpnPath
     }
@@ -72,14 +77,15 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         } else if let legacyPath = try c.decodeIfPresent(String.self, forKey: .vpnPath), !legacyPath.isEmpty {
             self.vpnHeadline = legacyPath
         } else {
-            self.vpnHeadline = "Нет данных"
+            self.vpnHeadline = L("Нет данных")
         }
         self.model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
         self.firmware = try c.decodeIfPresent(String.self, forKey: .firmware) ?? ""
-        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? "страна неизвестна"
+        self.country = try c.decodeIfPresent(String.self, forKey: .country) ?? L("страна неизвестна")
         self.onlineText = try c.decodeIfPresent(String.self, forKey: .onlineText) ?? "—"
         self.busyWiFi = try c.decodeIfPresent(String.self, forKey: .busyWiFi)
         self.fromCache = try c.decodeIfPresent(Bool.self, forKey: .fromCache) ?? false
+        self.todayTraffic = try c.decodeIfPresent(String.self, forKey: .todayTraffic)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -93,19 +99,21 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         try c.encode(onlineText, forKey: .onlineText)
         try c.encodeIfPresent(busyWiFi, forKey: .busyWiFi)
         try c.encode(fromCache, forKey: .fromCache)
+        try c.encodeIfPresent(todayTraffic, forKey: .todayTraffic)
     }
 
     public static var empty: WidgetSnapshot {
         WidgetSnapshot(
             updatedAt: .distantPast,
             hostname: "",
-            vpnHeadline: "Нет данных",
+            vpnHeadline: L("Нет данных"),
             model: "",
             firmware: "",
-            country: "страна неизвестна",
+            country: L("страна неизвестна"),
             onlineText: "—",
             busyWiFi: nil,
-            fromCache: false
+            fromCache: false,
+            todayTraffic: nil
         )
     }
 
@@ -113,13 +121,14 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         WidgetSnapshot(
             updatedAt: Date(),
             hostname: "home-router",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: L("туннель работает"),
             model: "Router AX6000",
             firmware: "OpenWrt 24.10",
-            country: "Нидерланды",
+            country: L("Нидерланды"),
             onlineText: "12",
-            busyWiFi: "Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с",
-            fromCache: false
+            busyWiFi: L("Телевизор · приём 40 Мбит/с / отдача 2 Мбит/с"),
+            fromCache: false,
+            todayTraffic: L("3.4 ГБ")
         )
     }
 
@@ -133,7 +142,8 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
         country: String,
         onlineText: String,
         busyWiFi: String?,
-        fromCache: Bool
+        fromCache: Bool,
+        todayTraffic: String? = nil
     ) -> WidgetSnapshot {
         guard let status else { return .empty }
         return WidgetSnapshot(
@@ -145,41 +155,70 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
             country: country,
             onlineText: onlineText,
             busyWiFi: busyWiFi,
-            fromCache: fromCache
+            fromCache: fromCache,
+            todayTraffic: todayTraffic
         )
     }
 }
 
 public enum WidgetSnapshotStore {
     private static let defaultsKey = "widgetSnapshot.v1"
+    private static let lock = NSLock()
+    private static var inMemoryFallback: WidgetSnapshot?
+    nonisolated(unsafe) static var fileURLOverride: URL?
+    nonisolated(unsafe) static var defaultsOverride: UserDefaults?
+
+    private static var activeDefaults: UserDefaults? {
+        defaultsOverride ?? UserDefaults(suiteName: WidgetSnapshot.appGroupID)
+    }
 
     private static var fileURL: URL? {
-        FileManager.default
+        if let fileURLOverride { return fileURLOverride }
+        return FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: WidgetSnapshot.appGroupID)?
             .appendingPathComponent("widget-snapshot.json")
     }
 
     public static func load() -> WidgetSnapshot {
+        if let memory = lock.withLock({ inMemoryFallback }) {
+            return memory
+        }
         if let url = fileURL,
            let data = try? Data(contentsOf: url),
            let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
             return snap
         }
-        if let data = UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.data(forKey: defaultsKey),
+        // Fall back to UserDefaults only when containerURL is completely unavailable
+        // to avoid spurious cfprefsd detachment warnings on iOS.
+        if fileURL == nil,
+           let data = activeDefaults?.data(forKey: defaultsKey),
            let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) {
             return snap
         }
         return .empty
     }
 
-    static func save(_ snapshot: WidgetSnapshot) {
+    public static func save(_ snapshot: WidgetSnapshot) {
+        lock.withLock { inMemoryFallback = snapshot }
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         if let url = fileURL {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: [.atomic])
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            activeDefaults?.removeObject(forKey: defaultsKey)
+        } else {
+            activeDefaults?.set(data, forKey: defaultsKey)
         }
-        UserDefaults(suiteName: WidgetSnapshot.appGroupID)?.set(data, forKey: defaultsKey)
         reloadTimelines()
+    }
+
+    static func resetTestingState() {
+        lock.withLock { inMemoryFallback = nil }
+        fileURLOverride = nil
+        defaultsOverride = nil
+    }
+
+    static func resetInMemoryCacheForTesting() {
+        lock.withLock { inMemoryFallback = nil }
     }
 
     static func publish(
@@ -190,9 +229,10 @@ public enum WidgetSnapshotStore {
         country: String,
         onlineText: String,
         busyWiFi: String?,
-        fromCache: Bool
+        fromCache: Bool,
+        todayTraffic: String? = nil
     ) {
-        save(.make(
+        let snapshot = WidgetSnapshot.make(
             status: status,
             updatedAt: updatedAt,
             model: model,
@@ -200,11 +240,16 @@ public enum WidgetSnapshotStore {
             country: country,
             onlineText: onlineText,
             busyWiFi: busyWiFi,
-            fromCache: fromCache
-        ))
+            fromCache: fromCache,
+            todayTraffic: todayTraffic
+        )
+        Task.detached(priority: .utility) {
+            await CachePersistence.shared.writeWidgetSnapshot(snapshot)
+        }
     }
 
     static func clear() {
+        lock.withLock { inMemoryFallback = nil }
         save(.empty)
     }
 

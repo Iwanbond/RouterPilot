@@ -10,6 +10,20 @@ import AppKit
 /// exported by `scripts/export-device-art.swift` into `Resources/DeviceArt/`
 /// so the iPhone build has the same look without a public model-code API.
 enum DeviceArt {
+    #if os(iOS)
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 64
+        return c
+    }()
+    #else
+    private static let imageCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        return c
+    }()
+    #endif
+
     /// Same lookup as `RouterArt`: the Mac app is packaged by hand, so
     /// `Bundle.module` may be missing; prefer the embedded kit bundle.
     private static let bundle: Bundle? = {
@@ -86,13 +100,28 @@ enum DeviceArt {
     }
 
     private static func load(_ name: String) -> Image? {
+        let key = name as NSString
+        #if os(iOS)
+        if let cached = imageCache.object(forKey: key) {
+            return Image(uiImage: cached)
+        }
+        #else
+        if let cached = imageCache.object(forKey: key) {
+            return Image(nsImage: cached)
+        }
+        #endif
+
         // `.process("Resources")` flattens DeviceArt/ into the kit bundle root.
         guard let url = bundle?.url(forResource: name, withExtension: "png")
                 ?? Bundle.module.url(forResource: name, withExtension: "png") else { return nil }
         #if os(iOS)
-        return UIImage(contentsOfFile: url.path).map { Image(uiImage: $0) }
+        guard let ui = UIImage(contentsOfFile: url.path) else { return nil }
+        imageCache.setObject(ui, forKey: key)
+        return Image(uiImage: ui)
         #else
-        return NSImage(contentsOf: url).map { Image(nsImage: $0) }
+        guard let ns = NSImage(contentsOf: url) else { return nil }
+        imageCache.setObject(ns, forKey: key)
+        return Image(nsImage: ns)
         #endif
     }
 }

@@ -21,7 +21,7 @@ struct OverviewSpeedCard: View {
         let points = Array(service.rates.filter(\.speedKnown).suffix(30))
         let lastKnown = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
         let segmentCounts = Dictionary(points.map { ($0.segment, 1) }, uniquingKeysWith: +)
-        let content = Card(title: "Скорость") {
+        let content = Card(title: L("Скорость")) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
                     speedValues(last: lastKnown)
@@ -47,7 +47,7 @@ struct OverviewSpeedCard: View {
             .buttonStyle(.plain)
             #if os(macOS)
             .onHover { isHovering = $0 }
-            .help("Нагрузка и потребление")
+            .help(L("Нагрузка и потребление"))
             #endif
             .accessibilityIdentifier("overview.speedCard")
         } else {
@@ -61,9 +61,9 @@ struct OverviewSpeedCard: View {
         downloadItem(last)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("overview.speed")
-            .accessibilityLabel(last.map {
-                "Приём \(Format.mbit($0.wanDown))"
-            } ?? "Скорость ещё не измерена")
+        .accessibilityLabel(last.map {
+            L("Приём \(Format.mbit($0.wanDown))")
+        } ?? L("Скорость ещё не измерена"))
     }
 
     private func downloadItem(_ last: RatePoint?) -> some View {
@@ -76,7 +76,7 @@ struct OverviewSpeedCard: View {
                     .font(.title2.monospacedDigit().weight(.semibold))
                     .contentTransition(.numericText())
                     .animation(.easeInOut(duration: 0.25), value: last?.id)
-                Text("Приём")
+                Text(L("Приём"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -91,9 +91,9 @@ struct OverviewSpeedCard: View {
             Chart(points) { p in
                 let y = max(0, p.wanDown)
                 AreaMark(
-                    x: .value("Время", p.time),
-                    y: .value("Скорость", y),
-                    series: .value("Сегмент", "area-\(p.segment)")
+                    x: .value(L("Время"), p.time),
+                    y: .value(L("Скорость"), y),
+                    series: .value(L("Сегмент"), "area-\(p.segment)")
                 )
                 .interpolationMethod(.monotone)
                 .foregroundStyle(
@@ -108,9 +108,9 @@ struct OverviewSpeedCard: View {
                 )
 
                 LineMark(
-                    x: .value("Время", p.time),
-                    y: .value("Скорость", y),
-                    series: .value("Сегмент", "line-\(p.segment)")
+                    x: .value(L("Время"), p.time),
+                    y: .value(L("Скорость"), y),
+                    series: .value(L("Сегмент"), "line-\(p.segment)")
                 )
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
@@ -118,8 +118,8 @@ struct OverviewSpeedCard: View {
 
                 if segmentCounts[p.segment] == 1 {
                     PointMark(
-                        x: .value("Время", p.time),
-                        y: .value("Скорость", y)
+                        x: .value(L("Время"), p.time),
+                        y: .value(L("Скорость"), y)
                     )
                     .symbolSize(24)
                     .foregroundStyle(Color.green)
@@ -159,7 +159,7 @@ private struct OverviewDelayBadge: View {
                 let delayed = service.isStatsDelayed(at: context.date)
                 Group {
                     if delayed {
-                        Label("Задержка", systemImage: "clock.badge.exclamationmark")
+                        Label(L("Задержка"), systemImage: "clock.badge.exclamationmark")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 6)

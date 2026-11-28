@@ -111,8 +111,10 @@ public actor SSHSessionPool {
     private var inflight: [Key: Int] = [:]
     private var pathMonitor: NWPathMonitor?
     private var lastPathSignature: String?
+    private var pathDebounceTask: Task<Void, Never>?
 
     deinit {
+        pathDebounceTask?.cancel()
         pathMonitor?.cancel()
     }
 
@@ -174,22 +176,23 @@ public actor SSHSessionPool {
     struct ExecOutcome: Equatable {
         var retireConnection: Bool
         var cancellation: Bool
+        var timeout: Bool = false
     }
 
     static func execOutcome(_ error: Error) -> ExecOutcome {
         if error is CancellationError {
-            return ExecOutcome(retireConnection: true, cancellation: true)
+            return ExecOutcome(retireConnection: true, cancellation: true, timeout: false)
         }
         let mapped = map(error)
         let kind = (error as? SSHTransportError)?.kind ?? mapped.kind
         let retire = kind == .closed || kind == .timeout || kind == .network
-        return ExecOutcome(retireConnection: retire, cancellation: false)
+        return ExecOutcome(retireConnection: retire, cancellation: false, timeout: kind == .timeout)
     }
 
-    /// A cancelled exec must not close a connection another command is still using.
+    /// A cancelled or timed-out exec must not close a live connection another command is still using.
     static func shouldCloseConnection(outcome: ExecOutcome, channelActive: Bool, othersInFlight: Bool) -> Bool {
         if !channelActive { return true }
-        if outcome.cancellation && othersInFlight { return false }
+        if (outcome.cancellation || outcome.timeout) && othersInFlight { return false }
         return outcome.retireConnection
     }
 
@@ -220,7 +223,17 @@ public actor SSHSessionPool {
     public func dropAllAndWait() async {
         let victims = Array(entries.values)
         entries.removeAll()
+        stopPathMonitorIfIdle()
         await evict(victims)
+    }
+
+    private func stopPathMonitorIfIdle() {
+        guard entries.isEmpty else { return }
+        pathDebounceTask?.cancel()
+        pathDebounceTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathSignature = nil
     }
 
     private func evict(_ victims: [Task<Connection, Error>]) async {
@@ -230,6 +243,7 @@ public actor SSHSessionPool {
         }
         let closeTask = Task {
             for t in victims {
+                if Task.isCancelled { break }
                 if let conn = try? await t.value {
                     try? await conn.channel.close().get()
                 }
@@ -240,6 +254,7 @@ public actor SSHSessionPool {
             group.addTask { try? await Task.sleep(for: .milliseconds(300)) }
             await group.next()
             group.cancelAll()
+            closeTask.cancel()
         }
     }
 
@@ -247,7 +262,12 @@ public actor SSHSessionPool {
         guard pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let interfaces = path.availableInterfaces.map { "\($0.name):\($0.type)" }.sorted().joined(separator: ",")
+            let ignoredPrefixes = ["awdl", "llw", "anpi", "utun", "ipsec", "pdp_ip"]
+            let interfaces = path.availableInterfaces
+                .filter { iface in !ignoredPrefixes.contains(where: { iface.name.hasPrefix($0) }) }
+                .map { "\($0.name):\($0.type)" }
+                .sorted()
+                .joined(separator: ",")
             let signature = "\(path.status)|\(interfaces)"
             Task { await self?.handlePathChange(signature: signature, satisfied: path.status == .satisfied) }
         }
@@ -259,7 +279,12 @@ public actor SSHSessionPool {
         let previous = lastPathSignature
         lastPathSignature = signature
         guard let previous, previous != signature || !satisfied else { return }
-        await dropAllAndWait()
+        pathDebounceTask?.cancel()
+        pathDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            await self?.dropAllAndWait()
+        }
     }
 
     /// Forgets the pinned host key, e.g. after the router was reflashed.
@@ -308,7 +333,14 @@ public actor SSHSessionPool {
     /// Pins the presented key and no other. Returns false when there is nothing to pin.
     @discardableResult
     public static func pinPresented(host: String) -> Bool {
-        let pinned = HostKeyPin.pinPresented(host: host)
+        guard let presented = presentedHostKey(host: host), !presented.isEmpty else { return false }
+        return pinHostKey(presented, host: host)
+    }
+
+    /// Pins a specific OpenSSH public key string and records the router fingerprint mapping.
+    @discardableResult
+    public static func pinHostKey(_ expectedKey: String, host: String) -> Bool {
+        let pinned = HostKeyPin.pin(key: expectedKey, for: host)
         if pinned, let fp = pinnedHostKeyFingerprint(host: host) {
             setLastKnownHost(host, forFingerprint: fp)
         }
@@ -376,10 +408,10 @@ public actor SSHSessionPool {
             do {
                 let c = try await task.value
                 let stillPooled = entries[key] == task
-                // An explicit drop removed this slot. Close it and do not open another.
+                // An explicit drop removed this slot; close the orphaned channel and retry once on a fresh slot.
                 guard stillPooled else {
                     c.channel.close(promise: nil)
-                    throw SSHTransportError.closed
+                    continue
                 }
                 if c.channel.isActive {
                     c.channel.closeFuture.whenComplete { [weak self] _ in
@@ -544,6 +576,10 @@ final class Connection: @unchecked Sendable {
                     }
                     handler.createChannel(created, channelType: .session) { child, _ in
                         child.eventLoop.makeCompletedFuture {
+                            // Mark ready on the EventLoop before returning to the Swift executor
+                            // so openTimer cannot race and close a newly opened channel.
+                            attempt.markChannelReady()
+                            openTimer.cancel()
                             try child.pipeline.syncOperations.addHandler(ExecHandler(done: done))
                         }
                     }
@@ -641,6 +677,7 @@ private final class HandshakeWatcher: ChannelInboundHandler {
 private final class ExecHandler: ChannelInboundHandler {
     typealias InboundIn = SSHChannelData
 
+    private static let maxBufferBytes = 64 * 1024 * 1024
     private let done: EventLoopPromise<SSHExecResult>
     private var out = Data()
     private var err = Data()
@@ -668,8 +705,20 @@ private final class ExecHandler: ChannelInboundHandler {
         guard case .byteBuffer(var buffer) = message.data,
               let bytes = buffer.readBytes(length: buffer.readableBytes) else { return }
         switch message.type {
-        case .channel: out.append(contentsOf: bytes)
-        case .stdErr: err.append(contentsOf: bytes)
+        case .channel:
+            if out.count + bytes.count > Self.maxBufferBytes {
+                settle(.failure(SSHTransportError(kind: .rejected, message: "Output exceeded maximum buffer size")))
+                context.close(promise: nil)
+                return
+            }
+            out.append(contentsOf: bytes)
+        case .stdErr:
+            if err.count + bytes.count > Self.maxBufferBytes {
+                settle(.failure(SSHTransportError(kind: .rejected, message: "Stderr exceeded maximum buffer size")))
+                context.close(promise: nil)
+                return
+            }
+            err.append(contentsOf: bytes)
         default: break
         }
     }
@@ -778,6 +827,7 @@ public enum SSHHostKeyVerdict: Sendable, Equatable {
 }
 
 public enum HostKeyPin {
+    public static let presentedKeyDidChangeNotification = Notification.Name("RouterPilot.presentedHostKeyDidChange")
     public static func defaultsKey(_ host: String) -> String { "sshHostKey.\(host)" }
     public static func presentedKey(_ host: String) -> String { "sshPresentedHostKey.\(host)" }
     public static func approvalKey(_ host: String) -> String { "sshApproveNextHostKey.\(host)" }
@@ -816,15 +866,31 @@ public enum HostKeyPin {
     static func record(_ presented: String, host: String) -> SSHHostKeyVerdict {
         let trimmed = presented.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return verdict(host: host) }
-        UserDefaults.standard.set(trimmed, forKey: presentedKey(host))
+        let key = presentedKey(host)
+        let previous = UserDefaults.standard.string(forKey: key)
+        UserDefaults.standard.set(trimmed, forKey: key)
+        if previous != trimmed {
+            NotificationCenter.default.post(
+                name: presentedKeyDidChangeNotification,
+                object: nil,
+                userInfo: ["host": host]
+            )
+        }
         return verdict(host: host)
     }
 
     /// Copies the presented key onto the pin and marks that choice as the user's.
     public static func pinPresented(host: String) -> Bool {
         guard let presented = stored(presentedKey(host)), !presented.isEmpty else { return false }
+        return pin(key: presented, for: host)
+    }
+
+    /// Pins a specific OpenSSH public key string (avoiding TOCTOU against concurrent probes).
+    public static func pin(key expectedKey: String, for host: String) -> Bool {
+        let trimmed = expectedKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
         let previousPin = Keychain.pinnedHostKey(for: host)
-        guard Keychain.savePinnedHostKey(presented, for: host) else { return false }
+        guard Keychain.savePinnedHostKey(trimmed, for: host) else { return false }
         guard Keychain.setHostKeyApproved(true, for: host) else {
             if let previousPin {
                 _ = Keychain.savePinnedHostKey(previousPin, for: host)

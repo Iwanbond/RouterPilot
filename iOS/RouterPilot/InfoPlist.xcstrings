@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "ru",
+  "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RouterPilot manages your Wi-Fi router over SSH on your local network."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "RouterPilot управляет вашим Wi‑Fi роутером по SSH внутри домашней сети."
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -15,17 +15,17 @@ struct ChannelLoadCard: View {
     private var radio: WiFiAir.Radio? { service.air?.radios.first { $0.id == id } }
 
     var body: some View {
-        Card(title: "ЗАГРУЗКА КАНАЛОВ", trailing: trailing) {
+        Card(title: L("ЗАГРУЗКА КАНАЛОВ"), trailing: trailing) {
             if let r = radio, r.channel > 0 {
                 content(r)
             } else if service.air == nil || measuring {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text("Слушаю эфир пару секунд…").foregroundStyle(.secondary)
+                    Text(L("Слушаю эфир пару секунд…")).foregroundStyle(.secondary)
                 }
                 .font(.callout)
             } else {
-                Text("Сеть выключена: эфир на этом диапазоне не слушается.")
+                Text(L("Сеть выключена: эфир на этом диапазоне не слушается."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -35,8 +35,8 @@ struct ChannelLoadCard: View {
     }
 
     private var trailing: String? {
-        if measuring { return "замер…" }
-        return service.air.map { "в \($0.loadedAt.formatted(.dateTime.hour().minute()))" }
+        if measuring { return L("замер…") }
+        return service.air.map { L("в \($0.loadedAt.formatted(.dateTime.hour().minute()))") }
     }
 
     @ViewBuilder
@@ -66,7 +66,7 @@ struct ChannelLoadCard: View {
                 Button {
                     askMove = true
                 } label: {
-                    Text("Перейти на канал \(rec.channel)")
+                    Text(L("Перейти на канал \(rec.channel)"))
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
@@ -78,33 +78,33 @@ struct ChannelLoadCard: View {
 
             HStack {
                 if !r.scanned {
-                    Button("Сканировать все каналы…") { askScan = true }
+                    Button(L("Сканировать все каналы…")) { askScan = true }
                         .accessibilityIdentifier("wifi.air.scan")
                 }
                 Spacer()
-                Button("Обновить") { Task { await measure() } }
+                Button(L("Обновить")) { Task { await measure() } }
                     .accessibilityIdentifier("wifi.air.refresh")
             }
             .font(.callout)
         }
         .disabled(service.isBusy || measuring)
-        .confirmationDialog("Перейти на канал \(rec?.channel ?? 0)?", isPresented: $askMove, titleVisibility: .visible) {
+        .confirmationDialog(L("Перейти на канал \(rec?.channel ?? 0)?"), isPresented: $askMove, titleVisibility: .visible) {
             if let rec {
-                Button("Перейти на канал \(rec.channel)") {
+                Button(L("Перейти на канал \(rec.channel)")) {
                     Task { await service.applyRecommendation(rec, radio: id) }
                 }
                 .accessibilityIdentifier("wifi.air.move.confirm")
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
             Text(moveNote(r, rec: rec))
         }
-        .confirmationDialog("Просканировать все каналы \(r.bandTitle)?", isPresented: $askScan, titleVisibility: .visible) {
-            Button("Сканировать") { Task { await service.scanAir(radio: id) } }
+        .confirmationDialog(L("Просканировать все каналы \(r.bandTitle)?"), isPresented: $askScan, titleVisibility: .visible) {
+            Button(L("Сканировать")) { Task { await service.scanAir(radio: id) } }
                 .accessibilityIdentifier("wifi.air.scan.confirm")
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: {
-            Text("Роутер на несколько секунд обойдёт все каналы. Видеозвонки и игры на этом диапазоне могут на миг подвиснуть. Настройки не меняются.")
+            Text(L("Wi‑Fi Роутер на несколько секунд обойдёт все каналы. Видеозвонки и игры на этом диапазоне могут на миг подвиснуть. Настройки не меняются."))
         }
 
         if !r.neighbours.isEmpty {
@@ -118,11 +118,11 @@ struct ChannelLoadCard: View {
     private func chart(_ bars: [WiFiAir.Radio.ChannelLoad]) -> some View {
         let labelled = Set(bars.indices.filter { bars.count <= 14 || $0 % 4 == 0 }.map { String(bars[$0].channel) })
         return Chart(bars) { bar in
-            BarMark(x: .value("Канал", String(bar.channel)), y: .value("Загрузка", max(bar.score, 6)))
+            BarMark(x: .value(L("Канал"), String(bar.channel)), y: .value(L("Загрузка"), max(bar.score, 6)))
                 .foregroundStyle(color(bar))
                 .clipShape(.rect(cornerRadius: 4))
                 .opacity(selected == nil || selected == String(bar.channel) ? 1 : 0.45)
-                .accessibilityLabel("Канал \(bar.channel)")
+                .accessibilityLabel(L("Канал \(bar.channel)"))
                 .accessibilityValue(Self.describe(bar))
         }
         .chartYScale(domain: 0...100)
@@ -157,12 +157,12 @@ struct ChannelLoadCard: View {
 
     private func legend(_ r: WiFiAir.Radio, bars: [WiFiAir.Radio.ChannelLoad], rec: WiFiAir.Radio.Recommendation?) -> some View {
         FlowRow(spacing: 12) {
-            dot(.accentColor, "Сейчас \(r.channel)")
+            dot(.accentColor, L("Сейчас \(r.channel)"))
             if let rec, !rec.isCurrent {
-                dot(.green, "Свободнее \(rec.channel)")
+                dot(.green, L("Свободнее \(rec.channel)"))
             }
             if bars.contains(where: { !$0.isCurrent && !$0.isRecommended && $0.allowed && ($0.score > 0 || $0.networks > 0) }) {
-                dot(.orange, "Заняты соседями")
+                dot(.orange, L("Заняты соседями"))
             }
         }
         .font(.caption)
@@ -178,10 +178,14 @@ struct ChannelLoadCard: View {
 
 
     private func moveNote(_ r: WiFiAir.Radio, rec: WiFiAir.Radio.Recommendation?) -> String {
-        var s = "Wi‑Fi \(r.bandTitle) перейдёт на канал \(rec?.channel ?? 0)"
-        if let rec, rec.width != r.width { s += " и ширину \(rec.width) МГц" }
-        s += ". Устройства на этом диапазоне на несколько секунд отключатся и переподключатся сами. Если приложение потеряет роутер, старый канал вернётся сам."
-        if rec?.dfs == true { s += " Канал с радаром (DFS): Wi‑Fi пропадёт примерно на минуту." }
+        let ch = rec?.channel ?? 0
+        var s = if let rec, rec.width != r.width {
+            L("Wi‑Fi \(r.bandTitle) перейдёт на канал \(ch) и ширину \(rec.width) МГц.")
+        } else {
+            L("Wi‑Fi \(r.bandTitle) перейдёт на канал \(ch).")
+        }
+        s += " " + L("Устройства на этом диапазоне на несколько секунд отключатся и переподключатся сами. Если приложение потеряет Wi‑Fi роутер, старый канал вернётся сам.")
+        if rec?.dfs == true { s += " " + L("Канал с радаром (DFS): Wi‑Fi пропадёт примерно на минуту.") }
         return s
     }
 
@@ -192,11 +196,18 @@ struct ChannelLoadCard: View {
     }
 
     static func describe(_ bar: WiFiAir.Radio.ChannelLoad) -> String {
-        var parts = ["Канал \(bar.channel)"]
-        if !bar.allowed { parts.append("недоступен в этой стране") }
-        parts.append(bar.networks == 0 ? "соседей не слышно" : "сетей: \(bar.networks)" + (bar.strongest.map { ", сильнейшая \(WiFiAir.Radio.dbm($0))" } ?? ""))
-        if let busy = bar.airBusy { parts.append("эфир занят другими на \(busy)%") }
-        if bar.dfs { parts.append("радар (DFS)") }
+        var parts = [L("Канал \(bar.channel)")]
+        if !bar.allowed { parts.append(L("недоступен в этой стране")) }
+        let netInfo = if bar.networks == 0 {
+            L("соседей не слышно")
+        } else if let strongest = bar.strongest {
+            L("сетей: \(bar.networks), сильнейшая \(WiFiAir.Radio.dbm(strongest))")
+        } else {
+            L("сетей: \(bar.networks)")
+        }
+        parts.append(netInfo)
+        if let busy = bar.airBusy { parts.append(L("эфир занят другими на \(busy)%")) }
+        if bar.dfs { parts.append(L("радар (DFS)")) }
         return parts.joined(separator: " · ")
     }
 
@@ -206,17 +217,17 @@ struct ChannelLoadCard: View {
     private func neighbours(_ r: WiFiAir.Radio) -> some View {
         let all = r.neighbours
         let shown = showAllNeighbours ? all : Array(all.prefix(5))
-        Text("Соседние сети · \(all.count)").font(.subheadline.weight(.semibold))
+        Text(L("Соседние сети · \(all.count)")).font(.subheadline.weight(.semibold))
         ForEach(shown) { nb in
             HStack(spacing: 10) {
                 Image(systemName: "wifi", variableValue: Double(min(max(nb.signal + 90, 0), 40)) / 40)
                     .foregroundStyle(.secondary)
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(nb.hidden ? "Скрытая сеть" : nb.ssid)
+                    Text(nb.hidden ? L("Скрытая сеть") : nb.ssid)
                         .foregroundStyle(nb.hidden ? .secondary : .primary)
                         .lineLimit(1)
-                    Text("канал \(nb.primary) · \(nb.width) МГц")
+                    Text(L("канал \(nb.primary) · \(nb.width) МГц"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -228,14 +239,14 @@ struct ChannelLoadCard: View {
             .accessibilityElement(children: .combine)
         }
         if all.count > 5 {
-            Button(showAllNeighbours ? "Свернуть" : "Показать все \(all.count)") {
+            Button(showAllNeighbours ? L("Свернуть") : L("Показать все \(all.count)")) {
                 withAnimation { showAllNeighbours.toggle() }
             }
             .font(.callout)
             .accessibilityIdentifier("wifi.air.neighbours.more")
         }
         if !r.scanned {
-            Text("Видны только сети, которые роутер слышит на своём канале. Остальные появятся после сканирования.")
+            Text(L("Видны только сети, которые Wi‑Fi роутер слышит на своём канале. Остальные появятся после сканирования."))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

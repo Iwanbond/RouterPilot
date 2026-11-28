@@ -96,6 +96,34 @@ public enum Keychain {
 
     public static let interfacePasswordService = "RouterPilot.interface-password"
 
+    private static func interfaceAccountsKey(_ host: String) -> String {
+        "routerInterfacePasswordAccounts.\(host)"
+    }
+
+    public static func interfacePasswordAccounts(for host: String) -> [String] {
+        UserDefaults.standard.stringArray(forKey: interfaceAccountsKey(host)) ?? []
+    }
+
+    private static func recordInterfacePasswordAccount(_ interface: String, host: String) {
+        let key = interfaceAccountsKey(host)
+        var list = UserDefaults.standard.stringArray(forKey: key) ?? []
+        if !list.contains(interface) {
+            list.append(interface)
+            UserDefaults.standard.set(list, forKey: key)
+        }
+    }
+
+    private static func forgetInterfacePasswordAccount(_ interface: String, host: String) {
+        let key = interfaceAccountsKey(host)
+        guard var list = UserDefaults.standard.stringArray(forKey: key) else { return }
+        list.removeAll { $0 == interface }
+        if list.isEmpty {
+            UserDefaults.standard.removeObject(forKey: key)
+        } else {
+            UserDefaults.standard.set(list, forKey: key)
+        }
+    }
+
     public static func interfacePassword(host: String, interface: String) -> String? {
         let account = "\(host):\(interface)"
         cleanSimStorage(service: interfacePasswordService, account: account)
@@ -106,12 +134,56 @@ public enum Keychain {
     public static func saveInterfacePassword(_ password: String, host: String, interface: String) -> Bool {
         let account = "\(host):\(interface)"
         cleanSimStorage(service: interfacePasswordService, account: account)
-        return set(password, service: interfacePasswordService, account: account)
+        let ok = set(password, service: interfacePasswordService, account: account)
+        if ok {
+            recordInterfacePasswordAccount(interface, host: host)
+        }
+        return ok
     }
 
     public static func removeInterfacePassword(host: String, interface: String) {
         let account = "\(host):\(interface)"
         remove(service: interfacePasswordService, account: account)
+        forgetInterfacePasswordAccount(interface, host: host)
+    }
+
+    /// Removes all interface passwords stored for `host` (e.g. when deleting a router profile).
+    public static func deleteAllInterfacePasswords(for host: String) {
+        guard !host.isEmpty else { return }
+        let recorded = UserDefaults.standard.stringArray(forKey: interfaceAccountsKey(host)) ?? []
+        for iface in recorded {
+            remove(service: interfacePasswordService, account: "\(host):\(iface)")
+        }
+        UserDefaults.standard.removeObject(forKey: interfaceAccountsKey(host))
+
+        // Sweep real Keychain attributes too in case pre-index entries exist.
+        guard secItemCopyMatchingOverride == nil else { return }
+        let prefix = "\(host):"
+        var queries: [[String: Any]] = [[
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: interfacePasswordService,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll
+        ]]
+        #if os(macOS)
+        var protected = queries[0]
+        protected[kSecUseDataProtectionKeychain as String] = true
+        protected[kSecAttrSynchronizable as String] = false
+        queries.insert(protected, at: 0)
+        #endif
+        for query in queries {
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let rows = result as? [[String: Any]] else { continue }
+            for row in rows {
+                guard let account = row[kSecAttrAccount as String] as? String,
+                      account.hasPrefix(prefix) else { continue }
+                let suffix = account.dropFirst(prefix.count)
+                // OpenWrt interface names do not contain colons; guard against partial IPv6 host prefixes.
+                guard !suffix.isEmpty, !suffix.contains(":") else { continue }
+                remove(service: interfacePasswordService, account: account)
+            }
+        }
     }
 
     // MARK: - Host Keys
@@ -137,7 +209,19 @@ public enum Keychain {
         cleanSimStorage(service: hostKeyService, account: host)
         let data = Data(key.utf8)
         let query = baseQuery(service: hostKeyService, account: host)
-        let update = [kSecValueData as String: data] as CFDictionary
+        let update = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ] as CFDictionary
+        #if os(macOS)
+        // Keep macOS data-protection keychain synchronized with `get()`, which reads it first.
+        if updateLocalDataProtectionItem(service: hostKeyService, account: host, data: data) {
+            _ = secItemUpdateOverride?(query as CFDictionary, update)
+                ?? SecItemUpdate(query as CFDictionary, update)
+            UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
+            return succeed()
+        }
+        #endif
         let status = secItemUpdateOverride?(query as CFDictionary, update)
             ?? SecItemUpdate(query as CFDictionary, update)
         if status == errSecSuccess {
@@ -167,11 +251,10 @@ public enum Keychain {
             #endif
         }
 
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let addStatus = secItemAddOverride?(add as CFDictionary)
-            ?? SecItemAdd(add as CFDictionary, nil)
+        var addStatus = writeLocalItem(data, service: hostKeyService, account: host)
+        if addStatus == errSecDuplicateItem {
+            addStatus = replaceVisibleLocalItem(service: hostKeyService, account: host, data: data, query: query)
+        }
         if addStatus == errSecSuccess {
             UserDefaults.standard.removeObject(forKey: "sshHostKey.\(host)")
             #if targetEnvironment(simulator)
@@ -376,7 +459,13 @@ public enum Keychain {
             return
         }
         for fileURL in files {
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard values?.isRegularFile == true, values?.isSymbolicLink != true,
+                  (values?.fileSize ?? 0) <= 4096 else {
+                continue
+            }
             let host = fileURL.lastPathComponent
+            guard legacyURL(for: host) != nil else { continue }
             if get(service: passwordService, account: host) == nil {
                 guard let data = try? Data(contentsOf: fileURL), !data.isEmpty,
                       let password = String(data: data, encoding: .utf8) else {

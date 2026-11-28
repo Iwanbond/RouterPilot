@@ -54,7 +54,7 @@ struct CommandDialog: Equatable {
         if let pending, !connected {
             return CommandDialog(
                 kind: .routerWillRevert,
-                title: "Нет связи с роутером",
+                title: L("Нет связи с Wi‑Fi роутером"),
                 message: revertMessage(pending, now: now, offline: true),
                 allowsConfirm: false
             )
@@ -66,12 +66,12 @@ struct CommandDialog: Equatable {
         // An error from confirm/rollback must not be hidden behind hasFailureReport or
         // shadowed behind the confirm prompt while pending is kept alive.
         if pending != nil, case .error = stage, let lastError, !lastError.isEmpty {
-            return CommandDialog(kind: .error, title: "Не получилось", message: lastError, allowsConfirm: false)
+            return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
         }
         if let pending, !isBusy {
             return CommandDialog(
                 kind: .confirm,
-                title: "Подтвердите изменения",
+                title: L("Подтвердите изменения"),
                 message: revertMessage(pending, now: now, offline: false),
                 allowsConfirm: true
             )
@@ -84,25 +84,25 @@ struct CommandDialog: Equatable {
             let commandError: Bool
             if case .error = stage { commandError = true } else { commandError = false }
             if commandError || connected {
-                return CommandDialog(kind: .error, title: "Не получилось", message: lastError, allowsConfirm: false)
+                return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
             }
         }
         if let lastSuccess, !lastSuccess.isEmpty, pending == nil {
-            return CommandDialog(kind: .success, title: "Готово", message: lastSuccess, allowsConfirm: false)
+            return CommandDialog(kind: .success, title: L("Готово"), message: lastSuccess, allowsConfirm: false)
         }
         return nil
     }
 
     private static func revertMessage(_ pending: PendingChange, now: Date, offline: Bool) -> String {
         let left = max(Int(pending.deadline.timeIntervalSince(now).rounded(.up)), 0)
-        let changed = pending.titles.isEmpty ? "Настройки изменены." : pending.titles.joined(separator: "\n")
+        let changed = pending.titles.isEmpty ? L("Настройки изменены.") : pending.titles.joined(separator: "\n")
         let wait: String
         if left > 0 {
             wait = offline
-                ? "Роутер сам вернёт прежние настройки через \(left) с. Подтвердить без связи нельзя: таймер на роутере продолжается."
-                : "Без ответа роутер вернёт прежние настройки через \(left) с. «Отменить» возвращает их сейчас. «Продолжить» оставляет новые."
+                ? L("Wi‑Fi Роутер сам вернёт прежние настройки через \(left) с. Подтвердить без связи нельзя: таймер на Wi‑Fi роутере продолжается.")
+                : L("Без ответа Wi‑Fi роутер вернёт прежние настройки через \(left) с. «Отменить» возвращает их сейчас. «Продолжить» оставляет новые.")
         } else {
-            wait = "Роутер возвращает прежние настройки."
+            wait = L("Wi‑Fi Роутер возвращает прежние настройки.")
         }
         return changed + "\n" + wait
     }
@@ -110,15 +110,15 @@ struct CommandDialog: Equatable {
     private static func progressCopy(stage: CommandExecutionStage) -> (String, String) {
         switch stage {
         case .verifying(let text):
-            return ("Проверка", text.isEmpty ? "Проверяю результат…" : text)
+            return (L("Проверка"), text.isEmpty ? L("Проверяю результат…") : text)
         case .executing(let text):
-            return ("Выполняю…", text.isEmpty ? "Выполняю команду…" : text)
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
         case .success(let text):
-            return ("Выполняю…", text.isEmpty ? "Выполняю команду…" : text)
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
         case .error(let text):
-            return ("Выполняю…", text.isEmpty ? "Выполняю команду…" : text)
+            return (L("Выполняю…"), text.isEmpty ? L("Выполняю команду…") : text)
         case .idle:
-            return ("Выполняю…", "Выполняю команду…")
+            return (L("Выполняю…"), L("Выполняю команду…"))
         }
     }
 
@@ -242,7 +242,7 @@ private enum PresentedAlert {
     var title: String {
         switch self {
         case .command(let d): return d.title
-        case .failureReport(let f): return f.title.isEmpty ? "Ошибка выполнения" : f.title
+        case .failureReport(let f): return f.title.isEmpty ? L("Ошибка выполнения") : f.title
         }
     }
 }
@@ -331,45 +331,45 @@ private struct CommandStatusAlerts: ViewModifier {
     private func actions(for alert: PresentedAlert) -> some View {
         switch alert {
         case .failureReport(let failure):
-            Button("Создать отчёт") {
+            Button(L("Создать отчёт")) {
                 failureReport = service.generateDiagnosticReport(for: failure.event)
                 service.pendingActionFailure = nil
                 showFailureReportSheet = true
             }
-            Button("Отмена", role: .cancel) {
+            Button(L("Отмена"), role: .cancel) {
                 service.dismissPendingFailure()
             }
         case .command(let d):
             switch d.kind {
             case .ask:
-                Button("Отменить", role: .cancel) {
+                Button(L("Отменить"), role: .cancel) {
                     service.answerApply(false, id: d.requestID)
                 }
                 .accessibilityIdentifier("apply.cancel")
-                Button("Применить") {
+                Button(L("Применить")) {
                     service.answerApply(true, id: d.requestID)
                 }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("apply.apply")
             case .confirm:
-                Button("Отменить", role: .cancel) {
+                Button(L("Отменить"), role: .cancel) {
                     let id = service.pendingConfirm?.id
                     Task { await service.revertPending(id: id) }
                 }
                 .accessibilityIdentifier("safeApply.revert")
-                Button("Продолжить") {
+                Button(L("Продолжить")) {
                     let id = service.pendingConfirm?.id
                     Task { await service.confirmPending(id: id) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("safeApply.confirm")
             case .routerWillRevert:
-                Button("Понятно") {}
+                Button(L("Понятно")) {}
                     .accessibilityIdentifier("safeApply.offline")
             case .progress:
                 // An alert always has an action; this one cannot be tapped.
                 // The alert closes by itself when the command finishes.
-                Button("Подождите…") {}
+                Button(L("Подождите…")) {}
                     .disabled(true)
                     .accessibilityIdentifier("command.progress")
             case .success:

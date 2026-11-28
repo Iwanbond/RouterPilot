@@ -412,4 +412,61 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertNotNil(live?.confirmedAt)
         XCTAssertGreaterThanOrEqual(live?.timestamp ?? 0, before)
     }
+
+    @MainActor
+    func testInterfaceApplyRevertsWhenFollowUpSetDHCPFallsBackOnError() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var status = RouterStatus()
+        status.interfaces = [
+            NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static", ipAddress: "192.168.1.1", netmask: "255.255.255.0", zone: "lan")
+        ]
+        service.status = status
+
+        @MainActor
+        final class Log {
+            var commands: [String] = []
+        }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\ntitle=Настройка интерфейса lan\n", err: "")
+            }
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("192.168.1.1")) {
+                return SSHResult(code: 0, out: self.line("lan", 1, "static", zone: "lan") + "\n", err: "")
+            }
+            if command.contains("set-dhcp") {
+                return SSHResult(code: 1, out: "", err: "dhcp commit rejected")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let applyTask = Task { @MainActor in
+            await InterfaceEditView.performSave(
+                interfaceName: "lan",
+                hasChanges: true,
+                liveLoaded: true,
+                carriesSession: false,
+                changedParams: ["ipaddr": "192.168.2.1"],
+                withDHCP: true,
+                dhcpStart: 100,
+                dhcpLimit: 50,
+                dhcpLease: "12h",
+                service: service
+            )
+        }
+        for _ in 0..<50 where service.applyRequest == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        service.answerApply(true, id: service.applyRequest?.id)
+        let result = await applyTask.value
+
+        XCTAssertFalse(result.ok, "Partial apply (ifaceSet ok, setDHCP failed) must report failure")
+        XCTAssertNil(result.correction)
+        XCTAssertTrue(log.commands.contains { $0.contains("set-dhcp") })
+        XCTAssertTrue(log.commands.contains { $0.contains("safe-rollback") }, "Failure of follow-up setDHCP must revert earlier ifaceSet changes")
+    }
 }

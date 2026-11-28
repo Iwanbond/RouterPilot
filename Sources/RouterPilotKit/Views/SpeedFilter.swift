@@ -8,18 +8,18 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     func title(for mode: ChartSeriesMode) -> String {
         switch self {
-        case .vpn: return "Туннель"
-        case .direct: return mode == .noTunnel ? "Приём" : "Напрямую"
-        case .upload: return "Отдача"
-        case .all: return "Все"
+        case .vpn: return L("Туннель")
+        case .direct: return mode == .noTunnel ? L("Приём") : L("Напрямую")
+        case .upload: return L("Отдача")
+        case .all: return L("Все")
         }
     }
 
     /// Caption above the reception graph. The estimate mark stays only while
     /// direct traffic is still a remainder beside the tunnel.
     func receptionTitle(for mode: ChartSeriesMode) -> String {
-        if self == .direct && mode == .split { return "Приём (оценка)" }
-        return "Приём"
+        if self == .direct && mode == .split { return L("Приём (оценка)") }
+        return L("Приём")
     }
 
     func down(_ p: RatePoint) -> Double {
@@ -151,7 +151,7 @@ struct SpeedFilterPicker: View {
     var mode: ChartSeriesMode
 
     var body: some View {
-        Picker("Поток", selection: Binding(
+        Picker(L("Поток"), selection: Binding(
             get: {
                 let allowed = SpeedFilter.segments(for: mode)
                 if allowed.contains(selection.displayed) { return selection.displayed }
@@ -203,7 +203,7 @@ struct OverviewSpeedMini: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("overview.speed")
         .accessibilityLabel(last.map {
-            "Приём \(Format.mbit($0.wanDown)), отдача \(Format.mbit($0.wanUp))"
-        } ?? "Скорость ещё не измерена")
+            L("Приём \(Format.mbit($0.wanDown)), отдача \(Format.mbit($0.wanUp))")
+        } ?? L("Скорость ещё не измерена"))
     }
 }

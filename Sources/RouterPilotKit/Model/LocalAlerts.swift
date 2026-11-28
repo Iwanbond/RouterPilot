@@ -173,18 +173,18 @@ public final class LocalAlerts: NSObject, UNUserNotificationCenterDelegate {
 
     private func recovery(from previous: Kind) -> String {
         switch previous {
-        case .internet: return "Интернет роутера снова есть"
-        case .vpn: return "Туннель снова отвечает"
-        case .unreachable: return "Связь с роутером есть"
-        case .ok: return "Связь с роутером есть"
+        case .internet: return L("Интернет Wi‑Fi роутера снова есть")
+        case .vpn: return L("Туннель снова отвечает")
+        case .unreachable: return L("Связь с Wi‑Fi роутером есть")
+        case .ok: return L("Связь с Wi‑Fi роутером есть")
         }
     }
 
     private func text(for kind: Kind, previous: Kind) -> String {
         switch kind {
-        case .internet: return "У роутера нет интернета"
-        case .vpn: return "Туннель не отвечает"
-        case .unreachable: return "Мак не видит роутер"
+        case .internet: return L("У Wi‑Fi роутера нет интернета")
+        case .vpn: return L("Туннель не отвечает")
+        case .unreachable: return L("Мак не видит Wi‑Fi роутер")
         case .ok: return recovery(from: previous)
         }
     }

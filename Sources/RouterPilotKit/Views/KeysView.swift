@@ -38,28 +38,13 @@ struct KeysView: View {
                 AdaptiveStack {
                     let tunnels = service.status?.tunnels ?? []
                     if tunnels.isEmpty {
-                        Card(title: "Туннели") {
-                            Text(service.status?.tunnelsMissingTitle ?? "Туннели не настроены")
+                        Card(title: L("Туннели")) {
+                            Text(service.status?.tunnelsMissingTitle ?? L("Туннели не настроены"))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
                         ForEach(tunnels) { t in
                             tunnelCard(t)
-                        }
-                    }
-                }
-
-                if let r = service.keyResult {
-                    Card(title: "Результат") {
-                        HStack(spacing: 8) {
-                            StatusDot(ok: r.ok)
-                            Text(r.ok ? "Туннель \(r.iface) поднялся" : "Туннель \(r.iface) не получил рукопожатие")
-                                .fontWeight(.medium)
-                        }
-                        Text("Сервер \(r.endpoint), адрес \(r.address).").font(.callout)
-                        if !r.ok {
-                            Text("Конфигурация записана, но сервер не отвечает. Туннель не будет использоваться для маршрутизации, пока нет рукопожатия.")
-                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -88,13 +73,13 @@ struct KeysView: View {
         .sheet(item: $pending) { p in
             switch importMode {
             case .apply(let iface):
-                let tunnel = "\(ifaceName(iface)) туннель"
+                let tunnel = L("\(ifaceName(iface)) туннель")
                 ConfirmKeySheet(
-                    title: "Поставить эту конфигурацию на \(tunnel)?",
+                    title: L("Поставить эту конфигурацию на \(tunnel)?"),
                     rows: rows(for: p.config, file: p.name),
                     isPrimary: isPrimary(iface),
                     tunnelName: tunnel,
-                    action: "Поставить"
+                    action: L("Поставить")
                 ) {
                     let cfg = p.config, name = p.name
                     pending = nil
@@ -102,10 +87,10 @@ struct KeysView: View {
                 } cancel: { pending = nil }
             case .store:
                 ConfirmKeySheet(
-                    title: "Сохранить конфигурацию на роутере?",
+                    title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
                     rows: rows(for: p.config, file: p.name),
                     isPrimary: false,
-                    action: "Сохранить"
+                    action: L("Сохранить")
                 ) {
                     let cfg = p.config, name = p.name
                     pending = nil
@@ -114,13 +99,13 @@ struct KeysView: View {
             }
         }
         .sheet(item: $confirmUse) { c in
-            let tunnel = "\(ifaceName(c.iface)) туннель"
+            let tunnel = L("\(ifaceName(c.iface)) туннель")
             ConfirmKeySheet(
-                title: "Переключить \(tunnel) на «\(c.key.title)»?",
-                rows: [("Сервер", c.key.endpoint), ("Адрес в туннеле", c.key.address)],
+                title: L("Переключить \(tunnel) на «\(c.key.title)»?"),
+                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в туннеле"), c.key.address)],
                 isPrimary: isPrimary(c.iface),
                 tunnelName: tunnel,
-                action: "Переключить"
+                action: L("Переключить")
             ) {
                 let k = c.key, i = c.iface
                 confirmUse = nil
@@ -128,16 +113,16 @@ struct KeysView: View {
             } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
-            confirmDelete.map { "Удалить «\($0.title)» с роутера?" } ?? "",
+            confirmDelete.map { L("Удалить «\($0.title)» с Wi‑Fi роутера?") } ?? "",
             item: $confirmDelete,
             titleVisibility: .visible
         ) { k in
-            Button("Удалить", role: .destructive) {
+            Button(L("Удалить"), role: .destructive) {
                 Task { await service.deleteKey(k) }
             }
-            Button("Отмена", role: .cancel) {}
+            Button(L("Отмена"), role: .cancel) {}
         } message: { _ in
-            Text("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново.")
+            Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
     }
 
@@ -147,33 +132,33 @@ struct KeysView: View {
         let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
         let alive = service.status?.tunnelAlive(t.id) ?? t.alive
         let pending = service.status?.tunnelProbePending(t.id) == true
-        return Card(title: "\(t.role) туннель", trailing: t.id) {
+        return Card(title: L("\(t.role) туннель"), trailing: t.id) {
             if t.present {
                 HStack(spacing: 8) {
                     StatusDot(ok: alive, neutral: pending)
-                    Text(alive ? "Живой" : (pending ? "Проверяется" : "Не отвечает")).fontWeight(.medium)
+                    Text(alive ? L("Живой") : (pending ? L("Проверяется") : L("Не отвечает"))).fontWeight(.medium)
                     Spacer()
                 }
-                row("Конфигурация", current?.title ?? "не из сохранённых")
-                row("Сервер", t.endpoint)
-                row("Адрес", t.address)
-                row("Рукопожатие", t.handshakeAge.map { "\(Format.age($0)) назад" } ?? "не было")
+                row(L("Конфигурация"), current?.title ?? L("не из сохранённых"))
+                row(L("Сервер"), t.endpoint)
+                row(L("Адрес"), t.address)
+                row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
             } else {
-                Text("Не настроен").foregroundStyle(.secondary)
+                Text(L("Не настроен")).foregroundStyle(.secondary)
             }
             HStack {
                 Button {
                     importMode = .apply(t.id)
                     importing = true
                 } label: {
-                    Label("Из файла…", systemImage: "doc.badge.plus")
+                    Label(L("Из файла…"), systemImage: "doc.badge.plus")
                 }
                 Button {
-                    service.requestApply(description: "Туннель \(t.id) будет перезапущен.") {
+                    service.requestApply(description: L("Туннель \(t.id) будет перезапущен.")) {
                         await service.restartTunnel(t.id)
                     }
                 } label: {
-                    Label("Перезапустить", systemImage: "arrow.triangle.2.circlepath")
+                    Label(L("Перезапустить"), systemImage: "arrow.triangle.2.circlepath")
                 }
                 .disabled(!t.present)
             }
@@ -183,11 +168,11 @@ struct KeysView: View {
     }
 
     private var savedCard: some View {
-        Card(title: "Сохранённые конфигурации", trailing: "на роутере, /etc/vpnsplit/secrets") {
-            Text("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически.")
+        Card(title: L("Сохранённые конфигурации"), trailing: L("на Wi‑Fi роутере, /etc/vpnsplit/secrets")) {
+            Text(L("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически."))
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
-                Text(loaded ? "Пока ничего не сохранено." : "Загружаю…").foregroundStyle(.secondary)
+                Text(loaded ? L("Пока ничего не сохранено.") : L("Загружаю…")).foregroundStyle(.secondary)
             }
             ForEach(service.savedKeys) { k in
                 Group {
@@ -216,7 +201,7 @@ struct KeysView: View {
                 importMode = .store
                 importing = true
             } label: {
-                Label("Добавить конфигурацию…", systemImage: "plus")
+                Label(L("Добавить конфигурацию…"), systemImage: "plus")
             }
             .disabled(service.connection != .connected || service.isBusy)
         }
@@ -264,7 +249,7 @@ struct KeysView: View {
         }
         .buttonStyle(.borderless)
         .disabled(!k.activeOn.isEmpty)
-        .help(k.activeOn.isEmpty ? "Удалить с роутера" : "Используется — удалить нельзя")
+        .help(k.activeOn.isEmpty ? L("Удалить с Wi‑Fi роутера") : L("Используется — удалить нельзя"))
     }
 
     // MARK: Helpers
@@ -279,12 +264,12 @@ struct KeysView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
-            readError = "Не удалось прочитать файл."
+            readError = L("Не удалось прочитать файл.")
             return
         }
         let cfg = AWGConfig.parse(text)
         guard cfg.isComplete else {
-            readError = "Это не похоже на конфиг AmneziaWG: " + cfg.problems.joined(separator: ", ") + "."
+            readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
             return
         }
         pending = PendingImport(config: cfg, name: url.lastPathComponent)
@@ -292,14 +277,14 @@ struct KeysView: View {
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
         var r: [(String, String)] = [
-            ("Файл", file),
-            ("Сервер", c.endpoint),
-            ("Адрес в туннеле", c.address),
+            (L("Файл"), file),
+            (L("Сервер"), c.endpoint),
+            (L("Адрес в туннеле"), c.address),
         ]
         if !c.paramsSummary.isEmpty {
-            r.append(("Параметры AWG", c.paramsSummary))
+            r.append((L("Параметры AWG"), c.paramsSummary))
         }
-        r.append(("Ключи", c.keysSummary))
+        r.append((L("Ключи"), c.keysSummary))
         return r
     }
 

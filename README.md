@@ -73,6 +73,8 @@ python3 Tests/helper_regressions.py --work-dir "$(mktemp -d)"
 
 `swift test` covers model and session parsing in `RouterPilotKit`. The Python tests run the helper offline with fake router commands. They do not connect to a router.
 
+Before a pull request, run all three test suites.
+
 For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the verified acceptance matrix, see [docs/ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md).
 
 ## Project layout
@@ -90,4 +92,4 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 
 ## Connection security
 
-The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). The password is stored in the system Keychain when you choose to remember it. On the first connection you confirm the SSH host key; router identity is tracked by its SHA-256 host-key fingerprint for automatic reconnection, and if that key later changes, login is blocked until you accept the new key.
+The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). Passwords and per-interface PPPoE credentials are stored in the system Keychain (using the local Data Protection Keychain on macOS with legacy fallback) when saved, and are purged together with RouterCache when you delete a router profile, trust a presented host key (`trustPresentedHostKey`), or forget a host key. On the first connection you confirm the exact displayed SSH host key (silent background key changes before tapping Trust are rejected, pooled sessions for that host are dropped on trust, and live-session reconnect key changes surface as untrusted-key warnings rather than offline errors). Router identity is tracked by its SHA-256 host-key fingerprint for automatic reconnection. Widget snapshots are stored in the App Group container with `completeFileProtectionUntilFirstUserAuthentication`. Destructive Shortcuts actions (`RebootRouterIntent`) require local device authentication (Face ID / Touch ID / passcode), explicit confirmation, and await command delivery.

@@ -84,7 +84,7 @@ final class ModelRegressionTests: XCTestCase {
             "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств"
         )
         let direct = RouterStatus.parse("state=wan\n")
-        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен роутер")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен Wi‑Fi роутер")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .applying), "применяю режим")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedTunnelIdle), "режим записан, туннель не активен")
         let dead = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=400\nawg0_probe=0\n")
@@ -436,6 +436,104 @@ final class ModelRegressionTests: XCTestCase {
 
         let evilJc = base.replacingOccurrences(of: "Jc = 4", with: "Jc = $(reboot)") + "Endpoint=host:443\n"
         XCTAssertFalse(AWGConfig.parse(evilJc).isComplete)
+
+        let evilComment = base + "# $(reboot)\nEndpoint=host:443\n"
+        XCTAssertFalse(AWGConfig.parse(evilComment).isComplete)
+
+        let evilBacktick = base + "Endpoint=host:443\n# `reboot`\n"
+        XCTAssertFalse(AWGConfig.parse(evilBacktick).isComplete)
+
+        let evilPostUp = base + "Endpoint=host:443\nPostUp = iptables -I INPUT -p tcp --dport 22 -j ACCEPT\n"
+        XCTAssertFalse(AWGConfig.parse(evilPostUp).isComplete)
+
+        let evilPreUp = base + "Endpoint=host:443\nPreUp = /bin/sh -c 'reboot'\n"
+        XCTAssertFalse(AWGConfig.parse(evilPreUp).isComplete)
+
+        let evilExec = base + "Endpoint=host:443\nExec = /bin/sh\n"
+        XCTAssertFalse(AWGConfig.parse(evilExec).isComplete)
+
+        // Exact forbidden directive names (including underscore/hyphen variants) must be rejected
+        let evilDirectives = ["PostUp", "PreUp", "PostDown", "PreDown", "post_up", "pre-down", "Exec", "Execute", "Command", "Script", "Hook"]
+        for d in evilDirectives {
+            let parsed = AWGConfig.parse(base + "Endpoint=host:443\n\(d) = /bin/sh\n")
+            XCTAssertFalse(parsed.isComplete, "Directive \(d) should be rejected")
+            XCTAssertTrue(parsed.problems.contains { $0.contains("запрещённая директива выполнения команд") })
+        }
+
+        // Benign keys that merely share a prefix with forbidden words must NOT be rejected
+        let benignPrefixConfig = base + "Endpoint=host:443\nScriptTimeout = 30\nCommandOption = fast\nPostUpdate = off\n"
+        let parsedBenign = AWGConfig.parse(benignPrefixConfig)
+        XCTAssertTrue(parsedBenign.isComplete)
+        XCTAssertFalse(parsedBenign.problems.contains { $0.contains("запрещённая директива выполнения команд") })
+
+        // Single I1 test verifying rejection is strictly from ';' / invalid format, NOT from duplicate field
+        let singleI1Injection = base + "Endpoint=host:443\nI1 = <r 2>; iptables -F\n"
+        let parsedSingleI1 = AWGConfig.parse(singleI1Injection)
+        XCTAssertFalse(parsedSingleI1.isComplete)
+        XCTAssertTrue(parsedSingleI1.problems.contains("недопустимый формат I1"))
+        XCTAssertFalse(parsedSingleI1.problems.contains("повторное поле I1"))
+
+        // Single I2–I5 tests verifying each init packet format is validated and commands are rejected
+        for idx in 2...5 {
+            let singleIInjection = base + "Endpoint=host:443\nI\(idx) = <r 2>; iptables -F\n"
+            let parsedI = AWGConfig.parse(singleIInjection)
+            XCTAssertFalse(parsedI.isComplete, "I\(idx) injection should be rejected")
+            XCTAssertTrue(parsedI.problems.contains("недопустимый формат I\(idx)"))
+            XCTAssertFalse(parsedI.problems.contains("повторное поле I\(idx)"))
+        }
+
+        let evilI1Subst = base + "Endpoint=host:443\nI1 = <r 2>$(reboot)\n"
+        XCTAssertFalse(AWGConfig.parse(evilI1Subst).isComplete)
+    }
+
+    func testAmneziaWG2InitPacketFormatsAccepted() {
+        let awg2Config = """
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 100.101.219.172/32
+        Jc = 5
+        Jmin = 10
+        Jmax = 80
+        S1 = 1131
+        S2 = 1018
+        S3 = 943
+        S4 = 12
+        H1 = 1
+        H2 = 2
+        H3 = 3
+        H4 = 4
+        HeaderProtectionKey = aGVsbG9oZWFkZXJwcm90ZWN0aW9ua2V5MTIzNDU2Nzg=
+        RekeyAfterTime = 100-120
+        RekeyTimeout = 3-8
+        RejectAfterTime = 150-180
+        KeepaliveTimeout = 7-13
+        MaxHandshakeAttempts = 15-20
+        ContentPaddingAddition = 10-100
+        I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>
+        I2 = <rd 4>
+        I3 = <rc 8>
+        I4 = <t>
+        I5 = <b 0xabcd>
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        PresharedKey = aGVsbG9wcmVzaGFyZWRrZXkxMjM0NTY3ODkwMTIzNDU2Nzg=
+        Endpoint = 153.76.213.249:1961
+        PersistentKeepalive = 25-35
+        """
+        let parsed = AWGConfig.parse(awg2Config)
+        XCTAssertTrue(parsed.isComplete)
+        XCTAssertEqual(parsed.endpoint, "153.76.213.249:1961")
+        XCTAssertEqual(parsed.jc, "5")
+        XCTAssertTrue(parsed.hasHeaderKey)
+        XCTAssertTrue(parsed.hasPresharedKey)
+
+        // Multiple token types in I1: <r N>, <rd N>, <rc N>, <t>, <b 0xHEX>
+        let multiToken = awg2Config.replacingOccurrences(
+            of: "I1 = <r 2><b 0x818000010001000000000354526b044d61696c0272550000010001c00c000100010000001e00045fa32938>",
+            with: "I1 = <r 2> <rd 4> <rc 8> <t> <b 0x1234>"
+        )
+        let parsedMulti = AWGConfig.parse(multiToken)
+        XCTAssertTrue(parsedMulti.isComplete)
     }
 
     func testRealAmneziaWGConfigWithRangesAndBase64HPK() {
