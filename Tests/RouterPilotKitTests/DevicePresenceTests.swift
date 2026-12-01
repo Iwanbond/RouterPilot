@@ -1,15 +1,22 @@
 import XCTest
 @testable import RouterPilotKit
+import RouterPilotSSH
 
 @MainActor
 final class DevicePresenceTests: XCTestCase {
+    private var previousCopyMatching: (@Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus)?
+
     override func setUp() {
         super.setUp()
+        previousCopyMatching = Keychain.secItemCopyMatchingOverride
+        Keychain.secItemCopyMatchingOverride = { _, _ in errSecItemNotFound }
         LocalAlerts.resetTestingState()
     }
 
     override func tearDown() {
         LocalAlerts.resetTestingState()
+        Keychain.secItemCopyMatchingOverride = previousCopyMatching
+        previousCopyMatching = nil
         super.tearDown()
     }
 
