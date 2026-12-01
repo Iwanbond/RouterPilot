@@ -407,24 +407,7 @@ public struct InterfacesListView: View {
                 InfoRow(L("Состояние данных"), L("данные устарели"))
             }
 
-            HStack {
-                Spacer()
-                Button {
-                    Task { await openInterfaceEditor(for: iface) }
-                } label: {
-                    if loadingInterfaceName == iface.name {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(L("Загрузка…"))
-                        }
-                    } else {
-                        Label(L("Редактировать интерфейс"), systemImage: "pencil")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
-            }
+            expandedActionButtons(for: iface)
             .padding(.top, 4)
         }
         .padding(.top, 4)
@@ -456,6 +439,91 @@ public struct InterfacesListView: View {
     }
 
     @ViewBuilder
+    private func expandedActionButtons(for iface: NetworkInterfaceInfo) -> some View {
+        let restartDisabled = Self.isStartRestartDisabled(
+            iface: iface,
+            restartingName: restartingIface,
+            isBusy: service.isBusy,
+            editLocked: service.interfaceEditIsLocked(iface.name)
+        )
+        let stopDisabled = Self.isStopDisabled(
+            iface: iface,
+            isBusy: service.isBusy,
+            editLocked: service.interfaceEditIsLocked(iface.name)
+        )
+        let showStart = iface.upState == false
+
+        HStack(spacing: 8) {
+            Button {
+                Task { await openInterfaceEditor(for: iface) }
+            } label: {
+                if loadingInterfaceName == iface.name {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(L("Загрузка…"))
+                    }
+                } else {
+                    Label(L("Редактировать интерфейс"), systemImage: "pencil")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
+
+            Button {
+                Task { await restartOrStartInterface(iface) }
+            } label: {
+                Label(
+                    showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"),
+                    systemImage: showStart ? "play.circle" : "arrow.clockwise"
+                )
+            }
+            .buttonStyle(.bordered)
+            .tint(.yellow)
+            .disabled(restartDisabled)
+
+            if !showStart {
+                Button {
+                    confirmingDown = iface
+                } label: {
+                    Label(L("Остановить интерфейс"), systemImage: "stop.circle")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .disabled(stopDisabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func restartOrStartInterface(_ iface: NetworkInterfaceInfo) async {
+        let msg = iface.isUp
+            ? L("Интерфейс \(iface.name) будет перезапущен.")
+            : L("Интерфейс \(iface.name) будет запущен.")
+        guard await service.askToApply(description: msg) else { return }
+        restartingIface = iface.name
+        await service.ifaceUp(iface.name)
+        restartingIface = nil
+    }
+
+    static func isStartRestartDisabled(
+        iface: NetworkInterfaceInfo,
+        restartingName: String?,
+        isBusy: Bool,
+        editLocked: Bool
+    ) -> Bool {
+        restartingName != nil || isBusy || editLocked
+    }
+
+    static func isStopDisabled(
+        iface: NetworkInterfaceInfo,
+        isBusy: Bool,
+        editLocked: Bool
+    ) -> Bool {
+        !iface.protection.canDown || iface.protection.isActiveSession || isBusy || editLocked
+    }
+
+    @ViewBuilder
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
         if service.status == nil {
             Text(L("Состояние интерфейса не подтверждено"))
@@ -463,37 +531,39 @@ public struct InterfacesListView: View {
 
         if iface.upState == false {
             Button {
-                Task {
-                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
-                    guard await service.askToApply(description: msg) else { return }
-                    restartingIface = iface.name
-                    await service.ifaceUp(iface.name)
-                    restartingIface = nil
-                }
+                Task { await restartOrStartInterface(iface) }
             } label: {
                 Label(L("Запустить интерфейс"), systemImage: "play.circle")
             }
-            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStartRestartDisabled(
+                iface: iface,
+                restartingName: restartingIface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
         } else {
             Button {
-                Task {
-                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
-                    guard await service.askToApply(description: msg) else { return }
-                    restartingIface = iface.name
-                    await service.ifaceUp(iface.name)
-                    restartingIface = nil
-                }
+                Task { await restartOrStartInterface(iface) }
             } label: {
                 Label(L("Перезапустить интерфейс"), systemImage: "arrow.clockwise")
             }
-            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStartRestartDisabled(
+                iface: iface,
+                restartingName: restartingIface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
 
             Button {
                 confirmingDown = iface
             } label: {
                 Label(L("Остановить интерфейс"), systemImage: "stop.circle")
             }
-            .disabled(!iface.protection.canDown || iface.protection.isActiveSession || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStopDisabled(
+                iface: iface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
         }
 
         Button {

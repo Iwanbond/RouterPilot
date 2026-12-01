@@ -305,6 +305,34 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(sessionActions.contains(.editTunnel))
     }
 
+    func testExpandedInterfaceActionsMatchMenuProtectionRules() {
+        let running = NetworkInterfaceInfo(
+            name: "wan",
+            isUp: true,
+            proto: "dhcp",
+            zone: "wan",
+            isVPN: false,
+            protection: InterfaceProtection(canDown: true, canDelete: false)
+        )
+        XCTAssertFalse(InterfacesListView.isStartRestartDisabled(
+            iface: running, restartingName: nil, isBusy: false, editLocked: false
+        ))
+        XCTAssertFalse(InterfacesListView.isStopDisabled(iface: running, isBusy: false, editLocked: false))
+
+        let ssh = NetworkInterfaceInfo(
+            name: "br-lan",
+            isUp: true,
+            proto: "static",
+            zone: "lan",
+            isVPN: false,
+            protection: InterfaceProtection(isActiveSession: true, canDown: false, canDelete: false)
+        )
+        XCTAssertTrue(InterfacesListView.isStopDisabled(iface: ssh, isBusy: false, editLocked: false))
+        XCTAssertTrue(InterfacesListView.isStartRestartDisabled(
+            iface: ssh, restartingName: "wan", isBusy: false, editLocked: false
+        ))
+    }
+
     // 8. Test Interface Lifecycle, Staleness Preservation & Merge (Issue #6)
     func testInterfaceLifecycleAndStalenessPreservation() throws {
         // Step 1: Full response with 3 interfaces (authoritative iface-list)
