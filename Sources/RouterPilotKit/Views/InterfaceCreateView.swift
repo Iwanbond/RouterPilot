@@ -502,7 +502,7 @@ public struct InterfaceCreateView: View {
 
         if proto == "amneziawg", tunnelMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
-            let ok = await service.applyKey(parsedConf, to: trimmed, originalName: fileName)
+            let ok = await service.applyKey(parsedConf, to: trimmed, originalName: fileName, isNewInterface: true)
             if ok {
                 if !zone.isEmpty {
                     _ = await service.ifaceSet(trimmed, params: ["zone": zone])
@@ -514,7 +514,7 @@ public struct InterfaceCreateView: View {
         }
 
         if proto == "amneziawg", tunnelMode == .saved, let selectedSavedKey {
-            let ok = await service.useKey(selectedSavedKey, on: trimmed)
+            let ok = await service.useKey(selectedSavedKey, on: trimmed, isNewInterface: true)
             if ok {
                 if !zone.isEmpty {
                     _ = await service.ifaceSet(trimmed, params: ["zone": zone])

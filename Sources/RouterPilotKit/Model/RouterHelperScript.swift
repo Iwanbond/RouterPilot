@@ -1468,12 +1468,21 @@ list_tunnels() {
 	IFS='
 '
 	# Extract tunnel sections in one awk pass over uci show network (proto, peer section, or private_key).
+	# Ignore orphan *_peer sections whose base interface section no longer exists.
 	for _cand in $(printf '%s\n' "$_uci_lt" | awk -F'[.=]' '
 		$2 == "loopback" || $2 == "lan" || $2 == "" { next }
-		$3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ { found[$2]=1; next }
-		$3 == "private_key" { found[$2]=1; next }
-		$2 ~ /_peer$/ { base=substr($2, 1, length($2)-5); if (base != "") found[base]=1; next }
-		END { for (k in found) print k }
+		$2 ~ /_peer$/ {
+			base=substr($2, 1, length($2)-5)
+			if (base != "") peers[base]=1
+			next
+		}
+		$3 == "" && $4 ~ /^'\''?interface'\''?$/ { iface_exists[$2]=1; next }
+		$3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ { found[$2]=1; iface_exists[$2]=1; next }
+		$3 == "private_key" { found[$2]=1; iface_exists[$2]=1; next }
+		END {
+			for (b in peers) if (b in iface_exists) found[b]=1
+			for (k in found) print k
+		}
 	'); do
 		remember_tunnel "$_cand"
 	done
@@ -4155,13 +4164,28 @@ apply-key)
 	ROUTES=/etc/vpnsplit/tunnel-routes.sh
 	[ -f "$ROUTES" ] || { echo "tunnel-routes.sh not found" >&2; exit 1; }
 	ROUTES_TMP=$(mktemp "$ROUTES.XXXXXX") || exit 1
-	trap 'rm -f "$ROUTES_TMP"' EXIT
+	_ak_routes_bak="$ROUTES_TMP.orig"
+	cp "$ROUTES" "$_ak_routes_bak" 2>/dev/null || rm -f "$_ak_routes_bak"
+	trap 'rm -f "$ROUTES_TMP" "$_ak_routes_bak"' EXIT
 	# A restricted host alphabet plus a shell literal; awk has no sed replacement
 	# interpretation. Require an actual assignment before committing network state.
 	awk -v name="$VAR" -v host="$EP_HOST" '
 		index($0,name "=")==1 {printf "%s=\047%s\047\n", name, host; found=1; next}
 		{print} END {if(!found) printf "%s=\047%s\047\n", name, host}
 	' "$ROUTES" > "$ROUTES_TMP" || { echo "endpoint assignment not found" >&2; exit 1; }
+	[ -n "$(uci -q get "network.$IF")" ] && _ak_had_iface=1 || _ak_had_iface=0
+	[ -n "$(uci -q get "network.${IF}_peer")" ] && _ak_had_peer=1 || _ak_had_peer=0
+	_ak_rollback() {
+		if [ "$_ak_had_iface" = 0 ]; then
+			uci -q delete "network.$IF"
+			if [ "$_ak_had_peer" = 0 ]; then
+				uci -q delete "network.${IF}_peer"
+			fi
+			uci commit network >/dev/null 2>&1 || true
+			[ -f "$_ak_routes_bak" ] && cp "$_ak_routes_bak" "$ROUTES" && chmod 755 "$ROUTES" 2>/dev/null || true
+			rm -f /tmp/pilot-tuns.cache
+		fi
+	}
 	save_backup_uci network
 	uci set "network.$IF=interface"
 	uci set "network.$IF.proto=amneziawg"
@@ -4206,7 +4230,7 @@ apply-key)
 	uci set "network.${IF}_peer.route_allowed_ips=0"
 	uci set "network.${IF}_peer.allowed_ips=0.0.0.0/0"
 	uci commit network
-	chmod 755 "$ROUTES_TMP" && mv "$ROUTES_TMP" "$ROUTES" || exit 1
+	chmod 755 "$ROUTES_TMP" && mv "$ROUTES_TMP" "$ROUTES" || { _ak_rollback; exit 1; }
 	EXCL=/opt/zapret2/ipset/zapret-hosts-user-exclude.txt
 	[ -f "$EXCL" ] && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
 	_w_info=$(wan_ifstatus 2>/dev/null || true)
@@ -4217,12 +4241,12 @@ apply-key)
 		_w_line=$(ip route show table main 2>/dev/null | awk '$1=="default" && /via/ {gw=""; dv=""; for(i=1;i<=NF;i++){if($i=="via")gw=$(i+1); if($i=="dev")dv=$(i+1)} if(gw!="" && dv!=""){print dv "|" gw; exit}}')
 		[ -n "$_w_line" ] && { _w_dev=${_w_line%%|*}; _w_gw=${_w_line#*|}; }
 	fi
-	if valid_ifname "$_w_dev" && valid_ipv4 "$_w_gw"; then
-		ip route replace "$EP_HOST/32" via "$_w_gw" dev "$_w_dev"
+	if valid_ifname "$_w_dev" && valid_ipv4 "$_w_gw" && ! printf '%s' "$EP_HOST" | grep -q ':'; then
+		ip route replace "$EP_HOST/32" via "$_w_gw" dev "$_w_dev" || true
 	fi
 	ifdown "$IF"
-	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
-	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
+	ifup "$IF" || { _ak_rollback; echo "ifup $IF failed" >&2; exit 1; }
+	wait_tunnel_up "$IF" || { _ak_rollback; echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -5863,7 +5887,29 @@ iface-delete)
 		echo "error: cannot delete system interface ($_name)" >&2
 		exit 2
 	fi
+	_old_dev=$(uci -q get "network.$_name.device" 2>/dev/null)
+	[ -n "$_old_dev" ] || _old_dev=$(uci -q get "network.$_name.ifname" 2>/dev/null)
 	uci -q delete "network.$_name"
+	uci -q delete "network.${_name}_peer"
+	_id_noglob=0
+	case "$-" in *f*) _id_noglob=1 ;; esac
+	set -f
+	_uci_net_del=$(uci -q show network 2>/dev/null | tr -d "'")
+	_old_dev_shared=0
+	if [ -n "$_old_dev" ]; then
+		for _odl in $(printf '%s\n' "$_uci_net_del" | awk -F'[.=]' -v target="$_name" -v dev="$_old_dev" '
+			($3 == "device" || $3 == "ifname") && $2 != target && $4 == dev { print $2 }
+		'); do
+			_old_dev_shared=1
+			break
+		done
+	fi
+	# Delete any named or typed peer sections for this tunnel (amneziawg_<name>, wireguard_<name>).
+	for _psec in $(printf '%s\n' "$_uci_net_del" | awk -F'[.=]' -v target="$_name" '
+		$3 == "" && ($4 == ("amneziawg_" target) || $4 == ("wireguard_" target)) { print $2 }
+	'); do
+		uci -q delete "network.$_psec"
+	done
 	_zi=0
 	while :; do
 		_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
@@ -5878,8 +5924,29 @@ iface-delete)
 				uci -q set "firewall.@zone[$_zi].network=$_nnets"
 				;;
 		esac
+		_zdevs=$(uci -q get "firewall.@zone[$_zi].device" 2>/dev/null)
+		if [ -n "$_zdevs" ]; then
+			_nzdevs=""
+			_zd_changed=0
+			for _zd in $_zdevs; do
+				if [ "$_zd" = "$_name" ] || { [ -n "$_old_dev" ] && [ "$_old_dev_shared" = 0 ] && [ "$_zd" = "$_old_dev" ]; }; then
+					_zd_changed=1
+				else
+					_nzdevs="${_nzdevs:+$_nzdevs }$_zd"
+				fi
+			done
+			if [ "$_zd_changed" = 1 ]; then
+				if [ -n "$_nzdevs" ]; then
+					uci -q set "firewall.@zone[$_zi].device=$_nzdevs"
+				else
+					uci -q delete "firewall.@zone[$_zi].device"
+				fi
+			fi
+		fi
 		_zi=$((_zi + 1))
 	done
+	[ "$_id_noglob" = 0 ] && set +f
+	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null || true
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
 	/etc/init.d/network reload >/dev/null 2>&1 || true

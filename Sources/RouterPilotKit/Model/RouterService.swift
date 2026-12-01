@@ -2920,9 +2920,10 @@ public final class RouterService {
     // MARK: Keys
 
     @discardableResult
-    func applyKey(_ config: AWGConfig, to iface: String, originalName: String) async -> Bool {
+    func applyKey(_ config: AWGConfig, to iface: String, originalName: String, isNewInterface: Bool = false) async -> Bool {
         guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return false }
         keyResult = nil
+        let generation = sessionID
         let stamp = Self.stamp()
         let base = originalName
             .replacingOccurrences(of: ".conf", with: "")
@@ -2931,7 +2932,13 @@ public final class RouterService {
         var handshake = false
         var applied: KeyApplyResult?
         let ok = await busy(L("Новая конфигурация для \(iface) из \(originalName)"), L("Ставлю конфигурацию на \(iface)… туннель перезапустится"), celebrate: false) {
-            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
+            let stillActive = await backupActiveKeyIfNeeded(
+                for: iface,
+                stamp: stamp,
+                isNewInterface: isNewInterface,
+                expectedSession: generation
+            )
+            guard stillActive else { throw CancellationError() }
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
@@ -2975,8 +2982,9 @@ public final class RouterService {
 
     /// Switches a tunnel to a config already stored on the router.
     @discardableResult
-    func useKey(_ key: SavedKey, on iface: String) async -> Bool {
+    func useKey(_ key: SavedKey, on iface: String, isNewInterface: Bool = false) async -> Bool {
         keyResult = nil
+        let generation = sessionID
         var handshake = false
         var applied: KeyApplyResult?
         let stamp = Self.stamp()
@@ -2984,7 +2992,13 @@ public final class RouterService {
             guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
                 throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
             }
-            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
+            let stillActive = await backupActiveKeyIfNeeded(
+                for: iface,
+                stamp: stamp,
+                isNewInterface: isNewInterface,
+                expectedSession: generation
+            )
+            guard stillActive else { throw CancellationError() }
             let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             applied = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             keyResult = applied
@@ -3006,10 +3020,33 @@ public final class RouterService {
         }
     }
 
-    private func backupActiveKeyIfNeeded(for iface: String, stamp: String) async throws {
-        if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-            _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+    /// Backs up the active tunnel config before replacing it, skipping new/keyless targets
+    /// and never failing the main apply operation if backup is unavailable.
+    private func backupActiveKeyIfNeeded(
+        for iface: String,
+        stamp: String,
+        isNewInterface: Bool = false,
+        expectedSession: UUID
+    ) async -> Bool {
+        guard !isNewInterface else { return expectedSession == sessionID && !Task.isCancelled }
+        guard !savedKeys.contains(where: { $0.activeOn.contains(iface) }) else {
+            return expectedSession == sessionID && !Task.isCancelled
         }
+        if let status {
+            if let tun = status.tunnels.first(where: { $0.id == iface }) {
+                guard tun.present else { return expectedSession == sessionID && !Task.isCancelled }
+            } else if !status.interfaces.contains(where: { $0.name == iface }) {
+                return expectedSession == sessionID && !Task.isCancelled
+            }
+        }
+        do {
+            _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+        } catch is CancellationError {
+            return false
+        } catch {
+            // Backup is best-effort (e.g. target has no private_key or no section yet).
+        }
+        return expectedSession == sessionID && !Task.isCancelled
     }
 
     func restartTunnel(_ iface: String) async {
