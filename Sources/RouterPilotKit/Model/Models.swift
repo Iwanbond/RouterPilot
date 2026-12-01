@@ -2874,6 +2874,7 @@ struct RouterSettings: Equatable {
     var overlayTotalKB = 0
     var overlayUsedKB = 0
     var memTotalKB = 0
+    var ruleSourcesSupported: Bool? = nil
 
     static func parse(_ text: String) -> RouterSettings {
         var kv: [String: String] = [:]
@@ -2931,6 +2932,12 @@ struct RouterSettings: Equatable {
         let ov = (kv["overlay_kb"] ?? "").split(separator: " ").compactMap { Int($0) }
         if ov.count == 2 { s.overlayTotalKB = ov[0]; s.overlayUsedKB = ov[1] }
         s.memTotalKB = Int(kv["mem_total_kb"] ?? "") ?? 0
+        if let rs = kv["rule_sources_supported"], !rs.isEmpty {
+            s.ruleSourcesSupported = rs == "1"
+        } else if kv["caps_key"] != nil || !s.firmware.isEmpty {
+            // `caps` ran cleanly without advertising `rule_sources_supported=1`.
+            s.ruleSourcesSupported = false
+        }
         return s
     }
 }

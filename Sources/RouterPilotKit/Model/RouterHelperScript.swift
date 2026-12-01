@@ -3655,15 +3655,36 @@ domains)
 	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf + user-vpn-ips)
 	# builtin:<name> — router exceptions (direct-psn.conf + builtin-direct-ips)
 	{
-		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null
+		awk -F'/' '
+			/^(#fullvpn#)*(server|nftset)=\// {
+				for (i = 2; i < NF; i++) {
+					if (index($i, "#") > 0) break
+					if ($i != "" && !seen[$i]++) print $i
+				}
+			}
+		' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null
 		[ -f /etc/vpnsplit/user-direct-ips ] && cat /etc/vpnsplit/user-direct-ips 2>/dev/null
 	} | awk 'NF && !seen[$0]++ {print "direct:" $0}'
 	{
-		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null
+		awk -F'/' '
+			/^(#fullvpn#)*(server|nftset)=\// {
+				for (i = 2; i < NF; i++) {
+					if (index($i, "#") > 0) break
+					if ($i != "" && !seen[$i]++) print $i
+				}
+			}
+		' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null
 		[ -f /etc/vpnsplit/user-vpn-ips ] && cat /etc/vpnsplit/user-vpn-ips 2>/dev/null
 	} | awk 'NF && !seen[$0]++ {print "vpn:" $0}'
 	{
-		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null
+		awk -F'/' '
+			/^(#fullvpn#)*(server|nftset)=\// {
+				for (i = 2; i < NF; i++) {
+					if (index($i, "#") > 0) break
+					if ($i != "" && !seen[$i]++) print $i
+				}
+			}
+		' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null
 		[ -f /etc/vpnsplit/builtin-direct-ips ] && cat /etc/vpnsplit/builtin-direct-ips 2>/dev/null
 	} | awk 'NF && !seen[$0]++ {print "builtin:" $0}'
 	if [ -d /etc/vpnsplit/rule-sources ]; then
@@ -3688,7 +3709,8 @@ domains)
 set-domains)
 	# stdin: lines "direct=<name|ip|cidr>", "vpn=<name|ip|cidr>", optional "builtin_managed=1" + "builtin=<name|ip|cidr>",
 	# and optional "sources_managed=1" + "source_meta=<id>|<target>|<kind>|<name>|<ts>" + "source_entry=<id>|<entry>".
-	# Domains go to dnsmasq user-{direct,vpn}.conf / direct-psn.conf; IPv4/CIDR go to /etc/vpnsplit/*-ips and nft sets.
+	# Domains go to dnsmasq user-{direct,vpn}.conf / direct-psn.conf in <1000-char chunks;
+	# IPv4/CIDR go to /etc/vpnsplit/*-ips and nft sets.
 	RU_DNS=""
 	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
@@ -3700,155 +3722,325 @@ set-domains)
 	mkdir -p /etc/vpnsplit
 	_sd_old_umask=$(umask)
 	umask 077
-	_sd_src_tmp="/etc/vpnsplit/rule-sources.tmp.$$"
-	rm -rf "$_sd_src_tmp"
-	DL=""; VL=""; BL=""; DL_IP=""; VL_IP=""; BL_IP=""; BUILTIN_MANAGED=0; SOURCES_MANAGED=0
-	while IFS= read -r raw_line || [ -n "$raw_line" ]; do
-		_raw=$(printf '%s' "$raw_line" | tr -d '\r')
-		case "$_raw" in
-			sources_managed=1)
-				SOURCES_MANAGED=1
-				mkdir -p "$_sd_src_tmp"
-				continue
-				;;
-			source_meta=*)
-				[ "$SOURCES_MANAGED" = 1 ] || { SOURCES_MANAGED=1; mkdir -p "$_sd_src_tmp"; }
-				_sm_val=${_raw#source_meta=}
-				_sm_id=${_sm_val%%|*}; _sm_rest=${_sm_val#*|}
-				[ "$_sm_rest" != "$_sm_val" ] || continue
-				_sm_target=${_sm_rest%%|*}; _sm_rest=${_sm_rest#*|}
-				_sm_kind=${_sm_rest%%|*}; _sm_rest=${_sm_rest#*|}
-				_sm_ts=${_sm_rest##*|}
-				_sm_name=${_sm_rest%|*}
-				case "$_sm_id" in -*|""|*..*|*[!A-Za-z0-9_.-]*) continue ;; esac
-				[ ${#_sm_id} -le 64 ] || continue
-				case "$_sm_target" in direct|vpn) ;; *) continue ;; esac
-				case "$_sm_kind" in file|url|text) ;; *) continue ;; esac
-				case "$_sm_ts" in ""|*[!0-9]*) _sm_ts=0 ;; esac
-				_sm_name=$(printf '%s' "$_sm_name" | tr -d '|\n' | cut -c1-80)
-				[ -n "$_sm_name" ] || _sm_name="$_sm_id"
-				printf 'meta|%s|%s|%s|%s\n' "$_sm_target" "$_sm_kind" "$_sm_name" "$_sm_ts" > "$_sd_src_tmp/${_sm_id}.src"
-				continue
-				;;
-		esac
-		line=$(printf '%s' "$_raw" | tr -d ' \t')
-		k=${line%%=*}; d=${line#*=}
-		if [ "$k" = "builtin_managed" ] && [ "$d" = "1" ]; then
-			BUILTIN_MANAGED=1
-			continue
-		fi
-		_se_id=""
-		if [ "$k" = "source_entry" ]; then
-			_se_id=${d%%|*}
-			d=${d#*|}
-			[ "$_se_id" != "$d" ] || continue
-			case "$_se_id" in -*|""|*..*|*[!A-Za-z0-9_.-]*) continue ;; esac
-			[ -f "$_sd_src_tmp/${_se_id}.src" ] || continue
-		fi
-		[ -n "$d" ] || continue
-		_sd_is_ip=0
-		case "$d" in
-			*/*)
-				case "$d" in */*/*|*[!0-9./]*) continue ;; esac
-				_sd_ip=${d%/*}; _sd_pfx=${d#*/}
-				case "$_sd_pfx" in ""|*[!0-9]*) continue ;; esac
-				[ "$_sd_pfx" -le 32 ] 2>/dev/null || continue
-				_sd_is_ip=1
-				;;
-			*[!0-9.]*)
-				case "$d" in *[!A-Za-z0-9.-]*|.*|*.|-*|*-|*..*) continue ;; esac
-				;;
-			*)
-				_sd_ip="$d"
-				_sd_is_ip=1
-				;;
-		esac
-		if [ "$_sd_is_ip" = 1 ]; then
-			_r1=${_sd_ip#*.}; [ "$_r1" != "$_sd_ip" ] || continue
-			_r2=${_r1#*.}; [ "$_r2" != "$_r1" ] || continue
-			_r3=${_r2#*.}; [ "$_r3" != "$_r2" ] || continue
-			case "$_r3" in *.*) continue ;; esac
-			_o1=${_sd_ip%%.*}; _o2=${_r1%%.*}; _o3=${_r2%%.*}; _o4=$_r3
-			case "$_o1" in ""|*[!0-9]*) continue ;; esac
-			case "$_o2" in ""|*[!0-9]*) continue ;; esac
-			case "$_o3" in ""|*[!0-9]*) continue ;; esac
-			case "$_o4" in ""|*[!0-9]*) continue ;; esac
-			[ "$_o1" -le 255 ] && [ "$_o2" -le 255 ] && [ "$_o3" -le 255 ] && [ "$_o4" -le 255 ] 2>/dev/null || continue
-			case "$k" in
-				direct) DL_IP="$DL_IP $d" ;;
-				vpn) VL_IP="$VL_IP $d" ;;
-				builtin) BL_IP="$BL_IP $d" ;;
-				source_entry) printf 'entry|%s\n' "$d" >> "$_sd_src_tmp/${_se_id}.src" ;;
-			esac
+	_sd_work="/tmp/pilot-sd.$$"
+	_sd_bak="/tmp/pilot-sd-bak.$$"
+	rm -rf "$_sd_work" "$_sd_bak"
+	mkdir -p "$_sd_work/src" "$_sd_bak" || { umask "$_sd_old_umask"; exit 1; }
+	: > "$_sd_work/dl.dom"
+	: > "$_sd_work/vl.dom"
+	: > "$_sd_work/bl.dom"
+	: > "$_sd_work/dl.ip"
+	: > "$_sd_work/vl.ip"
+	: > "$_sd_work/bl.ip"
+	: > "$_sd_work/flags"
+
+	LC_ALL=C awk -v workdir="$_sd_work" '
+		function is_valid_ipv4(ip,    a, n, i) {
+			n = split(ip, a, ".")
+			if (n != 4) return 0
+			for (i = 1; i <= 4; i++) {
+				if (a[i] !~ /^[0-9]+$/ || length(a[i]) > 3 || a[i] + 0 > 255) return 0
+			}
+			return 1
+		}
+		function is_valid_entry(val,    ip, pfx) {
+			if (val == "") return 0
+			if (index(val, "/") > 0) {
+				if (val !~ /^[0-9.]+\/[0-9]+$/) return 0
+				ip = val; sub(/\/.*$/, "", ip)
+				pfx = val; sub(/^[^\/]*\//, "", pfx)
+				if (pfx == "" || pfx !~ /^[0-9]+$/ || pfx + 0 > 32) return 0
+				return is_valid_ipv4(ip) ? 2 : 0
+			}
+			if (val ~ /^[0-9.]+$/) {
+				return is_valid_ipv4(val) ? 2 : 0
+			}
+			if (val ~ /[^A-Za-z0-9.-]/ || val ~ /^\./ || val ~ /\.$/ || val ~ /^-/ || val ~ /-$/ || index(val, "..") > 0) return 0
+			return 1
+		}
+		{
+			raw = $0
+			sub(/\r$/, "", raw)
+			if (raw == "sources_managed=1") {
+				sources_managed = 1
+				next
+			}
+			if (raw ~ /^source_meta=/) {
+				sources_managed = 1
+				val = substr(raw, 13)
+				p1 = index(val, "|"); if (!p1) next
+				id = substr(val, 1, p1 - 1); rest = substr(val, p1 + 1)
+				p2 = index(rest, "|"); if (!p2) next
+				target = substr(rest, 1, p2 - 1); rest = substr(rest, p2 + 1)
+				p3 = index(rest, "|"); if (!p3) next
+				kind = substr(rest, 1, p3 - 1); rest = substr(rest, p3 + 1)
+				# Last "|" separates name from timestamp.
+				last_bar = 0
+				for (i = length(rest); i >= 1; i--) {
+					if (substr(rest, i, 1) == "|") { last_bar = i; break }
+				}
+				if (!last_bar) next
+				name = substr(rest, 1, last_bar - 1)
+				ts = substr(rest, last_bar + 1)
+				if (id == "" || id ~ /^-/ || index(id, "..") > 0 || id !~ /^[A-Za-z0-9_.-]+$/ || length(id) > 64) next
+				if (target != "direct" && target != "vpn") next
+				if (kind != "file" && kind != "url" && kind != "text") next
+				if (ts == "" || ts ~ /[^0-9]/) ts = "0"
+				gsub(/\|/, "", name)
+				if (length(name) > 80) name = substr(name, 1, 80)
+				if (name == "") name = id
+				src_valid[id] = 1
+				sf = workdir "/src/" id ".src"
+				printf "meta|%s|%s|%s|%s\n", target, kind, name, ts > sf
+				close(sf)
+				next
+			}
+			line = raw
+			gsub(/[ \t]/, "", line)
+			eq = index(line, "=")
+			if (!eq) next
+			k = substr(line, 1, eq - 1)
+			d = substr(line, eq + 1)
+			if (k == "builtin_managed" && d == "1") {
+				builtin_managed = 1
+				next
+			}
+			se_id = ""
+			if (k == "source_entry") {
+				bar = index(d, "|")
+				if (!bar) next
+				se_id = substr(d, 1, bar - 1)
+				d = substr(d, bar + 1)
+				if (!(se_id in src_valid)) next
+			}
+			kind_num = is_valid_entry(d)
+			if (kind_num == 0) next
+			if (k == "direct") {
+				if (kind_num == 2) { if (!seen_dip[d]++) print d > (workdir "/dl.ip") }
+				else { if (!seen_dd[d]++) print d > (workdir "/dl.dom") }
+			} else if (k == "vpn") {
+				if (kind_num == 2) { if (!seen_vip[d]++) print d > (workdir "/vl.ip") }
+				else { if (!seen_vd[d]++) print d > (workdir "/vl.dom") }
+			} else if (k == "builtin") {
+				if (kind_num == 2) { if (!seen_bip[d]++) print d > (workdir "/bl.ip") }
+				else { if (!seen_bd[d]++) print d > (workdir "/bl.dom") }
+			} else if (k == "source_entry") {
+				if (cur_src != "" && cur_src != se_id) close(workdir "/src/" cur_src ".src")
+				cur_src = se_id
+				print "entry|" d >> (workdir "/src/" se_id ".src")
+			}
+		}
+		END {
+			if (cur_src != "") close(workdir "/src/" cur_src ".src")
+			close(workdir "/dl.ip"); close(workdir "/dl.dom")
+			close(workdir "/vl.ip"); close(workdir "/vl.dom")
+			close(workdir "/bl.ip"); close(workdir "/bl.dom")
+			printf "BUILTIN_MANAGED=%d\nSOURCES_MANAGED=%d\n", builtin_managed + 0, sources_managed + 0 > (workdir "/flags")
+			close(workdir "/flags")
+		}
+	' || { rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; exit 1; }
+
+	BUILTIN_MANAGED=0
+	SOURCES_MANAGED=0
+	. "$_sd_work/flags"
+
+	_sd_write_dnsmasq() {
+		_out_f="$1"
+		_dom_f="$2"
+		_dns_ip="$3"
+		_nft_set="$4"
+		_hdr1="$5"
+		_hdr2="$6"
+		_line_pfx="$7"
+		LC_ALL=C awk -v dns="$_dns_ip" -v nset="$_nft_set" -v h1="$_hdr1" -v h2="$_hdr2" -v lpfx="$_line_pfx" '
+			BEGIN {
+				if (h1 != "") print h1
+				if (h2 != "") print h2
+				max_len = 960
+				srv_pfx = lpfx "server="
+				srv_suf = "/" dns
+				nft_pfx = lpfx "nftset="
+				nft_suf = "/inet#fw4#" nset
+				srv = ""
+				nft = ""
+			}
+			NF && $0 != "" {
+				d = $0
+				if (dns != "") {
+					cand = srv "/" d
+					if (srv != "" && length(srv_pfx cand srv_suf) > max_len) {
+						print srv_pfx srv srv_suf
+						srv = ""
+					}
+					srv = srv "/" d
+				}
+				cand_n = nft "/" d
+				if (nft != "" && length(nft_pfx cand_n nft_suf) > max_len) {
+					print nft_pfx nft nft_suf
+					nft = ""
+				}
+				nft = nft "/" d
+			}
+			END {
+				if (dns != "" && srv != "") print srv_pfx srv srv_suf
+				if (nft != "") print nft_pfx nft nft_suf
+			}
+		' "$_dom_f" > "${_out_f}.tmp.$$" && mv -f "${_out_f}.tmp.$$" "$_out_f"
+	}
+
+	# Snapshot existing config files so any validation or restart failure restores cleanly.
+	for _bf in \
+		"ud:/etc/dnsmasq.d/user-direct.conf" \
+		"uv:/etc/dnsmasq.d/user-vpn.conf" \
+		"dp:/etc/dnsmasq.d/direct-psn.conf" \
+		"bp:/etc/dnsmasq.d/bypass-vpn-domains.conf" \
+		"udi:/etc/vpnsplit/user-direct-ips" \
+		"uvi:/etc/vpnsplit/user-vpn-ips" \
+		"bdi:/etc/vpnsplit/builtin-direct-ips"; do
+		_bk=${_bf%%:*}; _bp=${_bf#*:}
+		if [ -f "$_bp" ]; then
+			cp "$_bp" "$_sd_bak/$_bk"
 		else
-			case "$k" in
-				direct) DL="$DL $d" ;;
-				vpn) VL="$VL $d" ;;
-				builtin) BL="$BL $d" ;;
-				source_entry) printf 'entry|%s\n' "$d" >> "$_sd_src_tmp/${_se_id}.src" ;;
-			esac
+			: > "$_sd_bak/$_bk.absent"
 		fi
 	done
-	if [ "$SOURCES_MANAGED" = 1 ]; then
-		mkdir -p "$_sd_src_tmp"
-		rm -rf /etc/vpnsplit/rule-sources
-		mv "$_sd_src_tmp" /etc/vpnsplit/rule-sources
+	if [ -d /etc/vpnsplit/rule-sources ]; then
+		cp -r /etc/vpnsplit/rule-sources "$_sd_bak/rule-sources" 2>/dev/null || true
 	else
-		rm -rf "$_sd_src_tmp"
+		: > "$_sd_bak/rule-sources.absent"
+	fi
+
+	_sd_restore() {
+		for _rf in \
+			"ud:/etc/dnsmasq.d/user-direct.conf" \
+			"uv:/etc/dnsmasq.d/user-vpn.conf" \
+			"dp:/etc/dnsmasq.d/direct-psn.conf" \
+			"bp:/etc/dnsmasq.d/bypass-vpn-domains.conf" \
+			"udi:/etc/vpnsplit/user-direct-ips" \
+			"uvi:/etc/vpnsplit/user-vpn-ips" \
+			"bdi:/etc/vpnsplit/builtin-direct-ips"; do
+			_rk=${_rf%%:*}; _rp=${_rf#*:}
+			if [ -f "$_sd_bak/$_rk" ]; then
+				cp "$_sd_bak/$_rk" "$_rp" 2>/dev/null || true
+			elif [ -f "$_sd_bak/$_rk.absent" ]; then
+				rm -f "$_rp"
+			fi
+		done
+		if [ -d "$_sd_bak/rule-sources" ]; then
+			rm -rf /etc/vpnsplit/rule-sources
+			cp -r "$_sd_bak/rule-sources" /etc/vpnsplit/rule-sources 2>/dev/null || true
+		elif [ -f "$_sd_bak/rule-sources.absent" ]; then
+			rm -rf /etc/vpnsplit/rule-sources
+		fi
+		nft flush set inet fw4 direct4 2>/dev/null || true
+		nft flush set inet fw4 vpn4 2>/dev/null || true
+		_r_dir=$(cat /etc/vpnsplit/user-direct-ips /etc/vpnsplit/builtin-direct-ips 2>/dev/null | tr '\n' ' ')
+		if [ ! -f "$FULL_NFT" ] && [ -n "$(printf '%s' "$_r_dir" | tr -d ' ')" ]; then
+			_r_csv=$(printf '%s' $_r_dir | tr ' ' ',')
+			nft add element inet fw4 direct4 "{ $_r_csv }" 2>/dev/null || true
+		fi
+		_r_vpn=$(cat /etc/vpnsplit/user-vpn-ips 2>/dev/null | tr '\n' ' ')
+		if [ -n "$(printf '%s' "$_r_vpn" | tr -d ' ')" ]; then
+			_rv_csv=$(printf '%s' $_r_vpn | tr ' ' ',')
+			nft add element inet fw4 vpn4 "{ $_rv_csv }" 2>/dev/null || true
+		fi
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	}
+
+	if [ "$SOURCES_MANAGED" = 1 ]; then
+		rm -rf /etc/vpnsplit/rule-sources
+		mv "$_sd_work/src" /etc/vpnsplit/rule-sources
 	fi
 	umask "$_sd_old_umask"
+
 	_sd_noglob=0
 	case "$-" in *f*) _sd_noglob=1 ;; esac
 	set -f
 	pfx=""
 	[ -f "$FULL_NFT" ] && pfx="#fullvpn#"
-	F=/etc/dnsmasq.d/user-direct.conf
-	{
-		echo "# Managed by RouterPilot. These names bypass the tunnel."
-		echo "# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point."
-		list=""
-		for d in $DL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
-		if [ -n "$list" ]; then echo "${pfx}nftset=$list/inet#fw4#direct4"; fi
-	} > $F.tmp && mv $F.tmp $F
-	F=/etc/dnsmasq.d/user-vpn.conf
-	{
-		echo "# Managed by RouterPilot. These names are forced through the tunnel"
-		echo "# even if they resolve into local / direct ranges."
-		list=""
-		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
-		if [ -n "$list" ]; then echo "nftset=$list/inet#fw4#vpn4"; fi
-	} > $F.tmp && mv $F.tmp $F
-	{ for ip in $DL_IP; do echo "$ip"; done; } > /etc/vpnsplit/user-direct-ips.tmp.$$ && mv -f /etc/vpnsplit/user-direct-ips.tmp.$$ /etc/vpnsplit/user-direct-ips
-	{ for ip in $VL_IP; do echo "$ip"; done; } > /etc/vpnsplit/user-vpn-ips.tmp.$$ && mv -f /etc/vpnsplit/user-vpn-ips.tmp.$$ /etc/vpnsplit/user-vpn-ips
+	_sd_write_dnsmasq \
+		/etc/dnsmasq.d/user-direct.conf \
+		"$_sd_work/dl.dom" \
+		"$ru1" \
+		"direct4" \
+		"# Managed by RouterPilot. These names bypass the tunnel." \
+		"# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point." \
+		"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write direct rules" >&2; exit 1; }
+	_sd_write_dnsmasq \
+		/etc/dnsmasq.d/user-vpn.conf \
+		"$_sd_work/vl.dom" \
+		"$gl1" \
+		"vpn4" \
+		"# Managed by RouterPilot. These names are forced through the tunnel" \
+		"# even if they resolve into local / direct ranges." \
+		"" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write vpn rules" >&2; exit 1; }
+	mv -f "$_sd_work/dl.ip" /etc/vpnsplit/user-direct-ips
+	mv -f "$_sd_work/vl.ip" /etc/vpnsplit/user-vpn-ips
 	if [ "$BUILTIN_MANAGED" = 1 ]; then
-		F=/etc/dnsmasq.d/direct-psn.conf
-		{
-			echo "# Router direct exceptions managed by RouterPilot."
-			list=""
-			for d in $BL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
-			if [ -n "$list" ]; then echo "${pfx}nftset=$list/inet#fw4#direct4"; fi
-		} > $F.tmp && mv $F.tmp $F
-		{ for ip in $BL_IP; do echo "$ip"; done; } > /etc/vpnsplit/builtin-direct-ips.tmp.$$ && mv -f /etc/vpnsplit/builtin-direct-ips.tmp.$$ /etc/vpnsplit/builtin-direct-ips
-	elif [ -f /etc/vpnsplit/builtin-direct-ips ]; then
-		BL_IP=$(tr '\n' ' ' < /etc/vpnsplit/builtin-direct-ips 2>/dev/null)
+		_sd_write_dnsmasq \
+			/etc/dnsmasq.d/direct-psn.conf \
+			"$_sd_work/bl.dom" \
+			"$ru1" \
+			"direct4" \
+			"# Router direct exceptions managed by RouterPilot." \
+			"" \
+			"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write builtin rules" >&2; exit 1; }
+		mv -f "$_sd_work/bl.ip" /etc/vpnsplit/builtin-direct-ips
 	fi
 	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null && chmod 600 /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null || true
+
+	if command -v dnsmasq >/dev/null 2>&1; then
+		if ! dnsmasq --test >/dev/null 2>&1; then
+			_sd_restore
+			[ "$_sd_noglob" = 0 ] && set +f
+			rm -rf "$_sd_work" "$_sd_bak"
+			umask "$_sd_old_umask"
+			echo "dnsmasq config check failed; previous rules restored" >&2
+			exit 1
+		fi
+	fi
+
 	nft list set inet fw4 vpn4 >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1
 	# Drop cached answers so the new policy applies to the next lookup.
 	nft flush set inet fw4 direct4 2>/dev/null
 	nft flush set inet fw4 vpn4 2>/dev/null
-	_all_direct_ip="$DL_IP $BL_IP"
-	if [ ! -f "$FULL_NFT" ] && [ -n "$(echo "$_all_direct_ip" | tr -d ' ')" ]; then
+	_all_direct_ip=$(cat /etc/vpnsplit/user-direct-ips /etc/vpnsplit/builtin-direct-ips 2>/dev/null | tr '\n' ' ')
+	if [ ! -f "$FULL_NFT" ] && [ -n "$(printf '%s' "$_all_direct_ip" | tr -d ' ')" ]; then
 		_dl_csv=$(echo $_all_direct_ip | tr ' ' ',')
 		nft add element inet fw4 direct4 "{ $_dl_csv }" 2>/dev/null || true
 	fi
-	if [ -n "$VL_IP" ]; then
-		_vl_csv=$(echo $VL_IP | tr ' ' ',')
+	_all_vpn_ip=$(cat /etc/vpnsplit/user-vpn-ips 2>/dev/null | tr '\n' ' ')
+	if [ -n "$(printf '%s' "$_all_vpn_ip" | tr -d ' ')" ]; then
+		_vl_csv=$(echo $_all_vpn_ip | tr ' ' ',')
 		nft add element inet fw4 vpn4 "{ $_vl_csv }" 2>/dev/null || true
 	fi
 	[ "$_sd_noglob" = 0 ] && set +f
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+
+	if ! /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+		_sd_restore
+		rm -rf "$_sd_work" "$_sd_bak"
+		echo "dnsmasq restart failed; previous rules restored" >&2
+		exit 1
+	fi
+	_dm_alive=0
+	if pidof dnsmasq >/dev/null 2>&1 || pgrep -x dnsmasq >/dev/null 2>&1; then
+		_dm_alive=1
+	else
+		sleep 1
+		if pidof dnsmasq >/dev/null 2>&1 || pgrep -x dnsmasq >/dev/null 2>&1; then
+			_dm_alive=1
+		fi
+	fi
+	if [ "$_dm_alive" != 1 ]; then
+		_sd_restore
+		rm -rf "$_sd_work" "$_sd_bak"
+		echo "dnsmasq is not running after restart; previous rules restored" >&2
+		exit 1
+	fi
+
+	rm -rf "$_sd_work" "$_sd_bak"
 	echo ok
+	[ "$SOURCES_MANAGED" = 1 ] && echo "sources_saved=1"
 	;;
 
 dns)
@@ -3913,8 +4105,8 @@ set-dns)
 	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
 	/etc/vpnsplit/dns-mode.sh $mode force </dev/null >/dev/null 2>&1
 	# User domain lists reference the first resolver of each list; refresh them.
-	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
-	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^server=\(/[^/]*/\).*|server=\1${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
+	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^\(\(#fullvpn#\)*server=/.*\)/[^/]*$|\1/${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
+	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^\(\(#fullvpn#\)*server=/.*\)/[^/]*$|\1/${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
 	/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1
 	echo ok
 	;;
@@ -4236,6 +4428,7 @@ caps)
 	[ -x /etc/init.d/miniupnpd ] && echo "upnp_installed=1" || echo "upnp_installed=0"
 	[ -x /etc/init.d/adblock-fast ] && echo "adblock_installed=1" || echo "adblock_installed=0"
 	command -v vnstat >/dev/null 2>&1 && echo "vnstat_installed=1" || echo "vnstat_installed=0"
+	echo "rule_sources_supported=1"
 	for r in 0 1; do
 		[ -n "$(uci -q get wireless.radio$r)" ] || continue
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
@@ -4903,13 +5096,33 @@ safe-arm)
 	[ "$s" -ge 20 ] && [ "$s" -le 600 ] || { echo "seconds must be 20..600" >&2; exit 1; }
 	[ $# -gt 0 ] || { echo "no configs given" >&2; exit 1; }
 	for c in "$@"; do
-		case "$c" in network|wireless|dhcp|system|upnpd|firewall) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
+		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
 	umask 077
 	mkdir -p "$SAFE_DIR"
 	chmod 700 "$SAFE_DIR"
 	# The first snapshot wins: several changes in a row roll back to where they started.
 	for c in "$@"; do
+		if [ "$c" = rules ]; then
+			: > "$SAFE_DIR/side.rules.flag"
+			for _rf in \
+				"ud:/etc/dnsmasq.d/user-direct.conf" \
+				"uv:/etc/dnsmasq.d/user-vpn.conf" \
+				"dp:/etc/dnsmasq.d/direct-psn.conf" \
+				"bp:/etc/dnsmasq.d/bypass-vpn-domains.conf" \
+				"udi:/etc/vpnsplit/user-direct-ips" \
+				"uvi:/etc/vpnsplit/user-vpn-ips" \
+				"bdi:/etc/vpnsplit/builtin-direct-ips"; do
+				_rk=${_rf%%:*}; _rp=${_rf#*:}
+				if [ ! -f "$SAFE_DIR/side.rules.$_rk" ] && [ ! -f "$SAFE_DIR/side.rules.$_rk.absent" ]; then
+					[ -f "$_rp" ] && cp -p "$_rp" "$SAFE_DIR/side.rules.$_rk" || : > "$SAFE_DIR/side.rules.$_rk.absent"
+				fi
+			done
+			if [ ! -d "$SAFE_DIR/side.rule-sources" ] && [ ! -f "$SAFE_DIR/side.rule-sources.absent" ]; then
+				[ -d /etc/vpnsplit/rule-sources ] && cp -r /etc/vpnsplit/rule-sources "$SAFE_DIR/side.rule-sources" || : > "$SAFE_DIR/side.rule-sources.absent"
+			fi
+			continue
+		fi
 		if [ ! -f "$SAFE_DIR/$c.cfg" ]; then
 			cp "/etc/config/$c" "$SAFE_DIR/$c.cfg"
 			chmod 600 "$SAFE_DIR/$c.cfg"
@@ -5037,15 +5250,54 @@ safe-rollback)
 	elif [ -f "$R/side.bypass.absent" ]; then
 		rm -f "$_BYPASS_F"
 	fi
+	_rules_changed=0
+	if [ -f "$R/side.rules.flag" ]; then
+		_rules_changed=1
+		for _rf in \
+			"ud:/etc/dnsmasq.d/user-direct.conf" \
+			"uv:/etc/dnsmasq.d/user-vpn.conf" \
+			"dp:/etc/dnsmasq.d/direct-psn.conf" \
+			"bp:/etc/dnsmasq.d/bypass-vpn-domains.conf" \
+			"udi:/etc/vpnsplit/user-direct-ips" \
+			"uvi:/etc/vpnsplit/user-vpn-ips" \
+			"bdi:/etc/vpnsplit/builtin-direct-ips"; do
+			_rk=${_rf%%:*}; _rp=${_rf#*:}
+			if [ -f "$R/side.rules.$_rk" ]; then
+				cp -p "$R/side.rules.$_rk" "$_rp"
+			elif [ -f "$R/side.rules.$_rk.absent" ]; then
+				rm -f "$_rp"
+			fi
+		done
+		if [ -d "$R/side.rule-sources" ]; then
+			rm -rf /etc/vpnsplit/rule-sources
+			cp -r "$R/side.rule-sources" /etc/vpnsplit/rule-sources
+		elif [ -f "$R/side.rule-sources.absent" ]; then
+			rm -rf /etc/vpnsplit/rule-sources
+		fi
+		nft flush set inet fw4 direct4 2>/dev/null || true
+		nft flush set inet fw4 vpn4 2>/dev/null || true
+		_rb_dir=$(cat /etc/vpnsplit/user-direct-ips /etc/vpnsplit/builtin-direct-ips 2>/dev/null | tr '\n' ' ')
+		if [ ! -f "$FULL_NFT" ] && [ -n "$(printf '%s' "$_rb_dir" | tr -d ' ')" ]; then
+			_rb_csv=$(printf '%s' $_rb_dir | tr ' ' ',')
+			nft add element inet fw4 direct4 "{ $_rb_csv }" 2>/dev/null || true
+		fi
+		_rb_vpn=$(cat /etc/vpnsplit/user-vpn-ips 2>/dev/null | tr '\n' ' ')
+		if [ -n "$(printf '%s' "$_rb_vpn" | tr -d ' ')" ]; then
+			_rbv_csv=$(printf '%s' $_rb_vpn | tr ' ' ',')
+			nft add element inet fw4 vpn4 "{ $_rbv_csv }" 2>/dev/null || true
+		fi
+		changed="$changed rules"
+	fi
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
 	# Reload services in dependency order (network before firewall/dhcp).
-	for c in network firewall wireless dhcp system upnpd; do
+	for c in network firewall wireless dhcp system upnpd rules; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
 			wireless) wifi reload ;;
 			network) /etc/init.d/network reload ;;
 			dhcp) /etc/init.d/dnsmasq reload ;;
+			rules) /etc/init.d/dnsmasq restart ;;
 			firewall) fw4 reload ;;
 			system)
 				uci -q get system.@system[0].hostname > /proc/sys/kernel/hostname

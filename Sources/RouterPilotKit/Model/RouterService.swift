@@ -2781,12 +2781,13 @@ public final class RouterService {
         ruleSources = sourceOrder.compactMap { sourceMap[$0] }
     }
 
+    @discardableResult
     func saveDomainLists(
         direct: [String],
         vpn: [String],
         builtin: [String]? = nil,
         sources: [ImportedRuleSource]? = nil
-    ) async {
+    ) async -> Bool {
         func clean(_ l: [String]) -> [String] {
             var seen = Set<String>()
             return l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -2815,6 +2816,7 @@ public final class RouterService {
             }
             .filter { !$0.entries.isEmpty }
         }
+        let managesSources = cleanedSources != nil && (!cleanedSources!.isEmpty || !ruleSources.isEmpty)
         if let cleanedSources {
             body += "sources_managed=1\n"
             for src in cleanedSources {
@@ -2828,8 +2830,14 @@ public final class RouterService {
         let desc = b.map {
             L("Правила: напрямую \(d.count), через туннель \(v.count), исключения \( $0.count )")
         } ?? L("Домены: напрямую \(d.count), через туннель \(v.count)")
-        _ = await busy(desc, L("Сохраняю правила маршрутизации…")) {
-            _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+        let ok = await guarded(["rules"], desc, L("Сохраняю правила маршрутизации…")) {
+            if managesSources, settings?.ruleSourcesSupported == false {
+                throw SSHError.failed(L("Скрипт на Wi‑Fi роутере не поддерживает управление импортированными файлами правил. Переподключитесь к роутеру, чтобы обновить скрипт."))
+            }
+            let out = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+            if managesSources, !out.contains("sources_saved=1") {
+                throw SSHError.failed(L("Скрипт на Wi‑Fi роутере не подтвердил сохранение импортированных файлов правил. Переподключитесь к роутеру и повторите попытку."))
+            }
             domains = d
             vpnDomains = v
             if let b {
@@ -2839,6 +2847,7 @@ public final class RouterService {
                 ruleSources = cleanedSources
             }
         }
+        return ok
     }
 
     // MARK: DNS
