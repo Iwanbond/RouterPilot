@@ -1041,28 +1041,58 @@ public struct DeviceUsageSeries: Sendable, Equatable {
         public let bytes: Int
     }
 
-    public static func columns(from items: [PeriodItem], direction: DeviceUsageDirection) -> [BarColumn] {
+    public static func stableRowID(
+        for date: Date,
+        suffix: String,
+        byMonth: Bool = false,
+        calendar: Calendar = .current
+    ) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        let y = comps.year ?? 0
+        let m = comps.month ?? 0
+        if byMonth {
+            return String(format: "%04d%02d-%@", y, m, suffix)
+        }
+        let d = comps.day ?? 0
+        return String(format: "%04d%02d%02d-%@", y, m, d, suffix)
+    }
+
+    public static func columns(
+        from items: [PeriodItem],
+        direction: DeviceUsageDirection,
+        byMonth: Bool = false,
+        calendar: Calendar = .current
+    ) -> [BarColumn] {
         var out: [BarColumn] = []
         out.reserveCapacity(items.count * (direction == .both ? 2 : 1))
         for item in items {
-            let stamp = Int(item.date.timeIntervalSince1970)
             if direction.showsDownload {
-                out.append(BarColumn(id: "\(stamp)-rx", date: item.date, kind: L("Приём"), isDownload: true, bytes: item.rxBytes))
+                out.append(BarColumn(
+                    id: stableRowID(for: item.date, suffix: "rx", byMonth: byMonth, calendar: calendar),
+                    date: item.date,
+                    kind: L("Приём"),
+                    isDownload: true,
+                    bytes: item.rxBytes
+                ))
             }
             if direction.showsUpload {
-                out.append(BarColumn(id: "\(stamp)-tx", date: item.date, kind: L("Отдача"), isDownload: false, bytes: item.txBytes))
+                out.append(BarColumn(
+                    id: stableRowID(for: item.date, suffix: "tx", byMonth: byMonth, calendar: calendar),
+                    date: item.date,
+                    kind: L("Отдача"),
+                    isDownload: false,
+                    bytes: item.txBytes
+                ))
             }
         }
         return out
     }
 
-    public static func dailyItems(
+    /// Parses raw day totals from `usage` without gap filling or truncation.
+    private static func rawDailyMap(
         from usage: ClientUsageResponse,
-        limit: Int? = nil,
-        calendar baseCalendar: Calendar = Calendar(identifier: .gregorian)
-    ) -> [PeriodItem] {
-        var cal = baseCalendar
-        cal.timeZone = .current
+        calendar cal: Calendar
+    ) -> (days: [Date: (rx: UInt64, tx: UInt64)], usageDay: Date?) {
         let compactFmt = DateFormatter()
         compactFmt.calendar = cal
         compactFmt.locale = Locale(identifier: "en_US_POSIX")
@@ -1085,55 +1115,164 @@ public struct DeviceUsageSeries: Sendable, Equatable {
             let start = cal.startOfDay(for: date)
             byDay[start] = (pt.rx_total, pt.tx_total)
         }
-        if !usage.day.isEmpty,
-           (usage.rx_total != nil || usage.tx_total != nil),
-           let todayDate = parseDay(usage.day) {
+        var parsedUsageDay: Date?
+        if !usage.day.isEmpty, let todayDate = parseDay(usage.day) {
             let start = cal.startOfDay(for: todayDate)
-            if byDay[start] == nil {
+            parsedUsageDay = start
+            if (usage.rx_total != nil || usage.tx_total != nil), byDay[start] == nil {
                 byDay[start] = (usage.rx_total ?? 0, usage.tx_total ?? 0)
             }
         }
-        let sorted = byDay.keys.sorted().map { date in
-            let v = byDay[date]!
-            return PeriodItem(
-                date: date,
-                rxBytes: Int(min(v.rx, UInt64(Int.max))),
-                txBytes: Int(min(v.tx, UInt64(Int.max)))
-            )
-        }
-        if let limit, limit > 0, sorted.count > limit {
-            return Array(sorted.suffix(limit))
-        }
-        return sorted
+        return (byDay, parsedUsageDay)
     }
 
-    public static func monthlyItems(
+    /// Contiguous daily series for a device.
+    /// - Returns `[]` when `usage` has no day entries at all.
+    /// - When `limit` is provided, fills every missing calendar day with zero from `(endDay - limit + 1)`
+    ///   through `endDay`, where `endDay` is `today` (if passed) or the latest day in `usage`.
+    /// - When `limit` is `nil`, fills every missing calendar day from the earliest day through `endDay`.
+    public static func dailyItems(
         from usage: ClientUsageResponse,
-        calendar baseCalendar: Calendar = Calendar(identifier: .gregorian)
+        limit: Int? = nil,
+        today: Date? = nil,
+        calendar cal: Calendar = .current
     ) -> [PeriodItem] {
-        var cal = baseCalendar
-        cal.timeZone = .current
-        let days = dailyItems(from: usage, limit: nil, calendar: cal)
-        var byMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
-        for item in days {
-            let comps = cal.dateComponents([.year, .month], from: item.date)
-            guard let monthStart = cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1)) else {
-                continue
-            }
-            let prev = byMonth[monthStart] ?? (0, 0)
-            byMonth[monthStart] = (
-                prev.rx &+ UInt64(max(0, item.rxBytes)),
-                prev.tx &+ UInt64(max(0, item.txBytes))
-            )
+        let parsed = rawDailyMap(from: usage, calendar: cal)
+        guard !parsed.days.isEmpty else { return [] }
+        let sortedKeys = parsed.days.keys.sorted()
+        guard let earliest = sortedKeys.first, let latest = sortedKeys.last else { return [] }
+
+        let endDay: Date
+        if let today {
+            endDay = cal.startOfDay(for: today)
+        } else if let usageDay = parsed.usageDay {
+            endDay = max(usageDay, latest)
+        } else {
+            endDay = latest
         }
-        return byMonth.keys.sorted().map { date in
-            let v = byMonth[date]!
-            return PeriodItem(
-                date: date,
+
+        if let limit, limit > 0 {
+            var out: [PeriodItem] = []
+            out.reserveCapacity(limit)
+            for offset in stride(from: -(limit - 1), through: 0, by: 1) {
+                guard let day = cal.date(byAdding: .day, value: offset, to: endDay) else { continue }
+                let start = cal.startOfDay(for: day)
+                let v = parsed.days[start] ?? (0, 0)
+                out.append(PeriodItem(
+                    date: start,
+                    rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                    txBytes: Int(min(v.tx, UInt64(Int.max)))
+                ))
+            }
+            return out
+        }
+
+        var out: [PeriodItem] = []
+        var cursor = earliest
+        var guardSteps = 0
+        while cursor <= endDay && guardSteps < 4000 {
+            let start = cal.startOfDay(for: cursor)
+            let v = parsed.days[start] ?? (0, 0)
+            out.append(PeriodItem(
+                date: start,
                 rxBytes: Int(min(v.rx, UInt64(Int.max))),
                 txBytes: Int(min(v.tx, UInt64(Int.max)))
+            ))
+            guard let next = cal.date(byAdding: .day, value: 1, to: start) else { break }
+            cursor = cal.startOfDay(for: next)
+            guardSteps += 1
+        }
+        return out
+    }
+
+    /// Contiguous monthly series for a device.
+    /// - Returns `[]` when `usage` has no day entries at all.
+    /// - When `limit` is provided, fills every missing calendar month with zero from `(endMonth - limit + 1)`
+    ///   through `endMonth`.
+    /// - When `limit` is `nil`, fills every missing calendar month from the first month through `endMonth`.
+    public static func monthlyItems(
+        from usage: ClientUsageResponse,
+        limit: Int? = nil,
+        today: Date? = nil,
+        calendar cal: Calendar = .current
+    ) -> [PeriodItem] {
+        let parsed = rawDailyMap(from: usage, calendar: cal)
+        guard !parsed.days.isEmpty else { return [] }
+
+        func monthStart(for date: Date) -> Date? {
+            let comps = cal.dateComponents([.year, .month], from: date)
+            return cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1))
+        }
+
+        var byMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for (day, totals) in parsed.days {
+            guard let mStart = monthStart(for: day) else { continue }
+            let prev = byMonth[mStart] ?? (0, 0)
+            byMonth[mStart] = (
+                prev.rx &+ totals.rx,
+                prev.tx &+ totals.tx
             )
         }
+        let sortedMonths = byMonth.keys.sorted()
+        guard let firstMonth = sortedMonths.first, let latestMonth = sortedMonths.last else { return [] }
+
+        let endMonth: Date
+        if let today, let m = monthStart(for: today) {
+            endMonth = m
+        } else if let usageDay = parsed.usageDay, let m = monthStart(for: usageDay) {
+            endMonth = max(m, latestMonth)
+        } else {
+            endMonth = latestMonth
+        }
+
+        if let limit, limit > 0 {
+            var out: [PeriodItem] = []
+            out.reserveCapacity(limit)
+            for offset in stride(from: -(limit - 1), through: 0, by: 1) {
+                guard let m = cal.date(byAdding: .month, value: offset, to: endMonth),
+                      let mStart = monthStart(for: m) else { continue }
+                let v = byMonth[mStart] ?? (0, 0)
+                out.append(PeriodItem(
+                    date: mStart,
+                    rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                    txBytes: Int(min(v.tx, UInt64(Int.max)))
+                ))
+            }
+            return out
+        }
+
+        var out: [PeriodItem] = []
+        var cursor = firstMonth
+        var guardSteps = 0
+        while cursor <= endMonth && guardSteps < 240 {
+            let v = byMonth[cursor] ?? (0, 0)
+            out.append(PeriodItem(
+                date: cursor,
+                rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                txBytes: Int(min(v.tx, UInt64(Int.max)))
+            ))
+            guard let next = cal.date(byAdding: .month, value: 1, to: cursor),
+                  let nextStart = monthStart(for: next) else { break }
+            cursor = nextStart
+            guardSteps += 1
+        }
+        return out
+    }
+}
+
+/// Shared X-axis domain helper for bar charts so buckets keep a stable width even on short histories.
+enum UsageChartDomain {
+    static func xDomain(
+        first: Date?,
+        last: Date?,
+        byMonth: Bool,
+        calendar: Calendar = .current
+    ) -> ClosedRange<Date>? {
+        guard let first, let last else { return nil }
+        let unit: Calendar.Component = byMonth ? .month : .day
+        let end = calendar.date(byAdding: unit, value: 1, to: last) ?? last.addingTimeInterval(byMonth ? 30 * 86_400 : 86_400)
+        guard end > first else { return nil }
+        return first...end
     }
 }
 
