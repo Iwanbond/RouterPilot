@@ -291,6 +291,172 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertEqual(resolved, ["shared.com", "gamma.com", "delta.com"])
     }
 
+    // MARK: - 7b. JSON lists
+
+    func testJSONArrayOfStringsImportsEntries() throws {
+        let input = """
+        [
+          "Example.COM",
+          "example.com",
+          "  api.service.io  ",
+          "1.1.1.1",
+          "not a domain",
+          ""
+        ]
+        """
+        let result = try RulesImporter.parse(text: input)
+        XCTAssertEqual(result.valid, ["example.com", "api.service.io", "1.1.1.1"])
+        XCTAssertEqual(result.rejected, ["not a domain"])
+        XCTAssertFalse(result.rejected.contains { $0.contains("{") || $0.contains("\"") })
+
+        let diff = RulesImporter.calculateDiff(
+            current: ["1.1.1.1"],
+            imported: result.valid,
+            rejected: result.rejected,
+            mode: .merge
+        )
+        XCTAssertEqual(diff.added, ["example.com", "api.service.io"])
+        XCTAssertEqual(diff.unchanged, ["1.1.1.1"])
+        XCTAssertEqual(diff.rejectedCount, 1)
+    }
+
+    func testJSONArrayOfObjectsImportsHostnameDomainAndIP() throws {
+        let input = """
+        [
+          {"hostname": "New.Example", "include_subdomains": true},
+          {"Hostname": "kept.example", "domain": "extra.org", "ip": "10.1.0.0/16"},
+          {"domain": "2001:DB8::1"},
+          {"ip": "192.168.0.0/33"}
+        ]
+        """
+        let result = try RulesImporter.parse(text: input)
+        XCTAssertEqual(result.valid, [
+            "new.example",
+            "kept.example",
+            "extra.org",
+            "10.1.0.0/16",
+            "2001:db8::1"
+        ])
+        XCTAssertEqual(result.rejected, ["192.168.0.0/33"])
+        XCTAssertFalse(result.rejected.contains { $0.contains("hostname") || $0.contains("{") })
+
+        let diff = RulesImporter.calculateDiff(
+            current: ["kept.example"],
+            imported: result.valid,
+            rejected: result.rejected,
+            mode: .merge
+        )
+        XCTAssertEqual(diff.added, ["new.example", "extra.org", "10.1.0.0/16", "2001:db8::1"])
+        XCTAssertEqual(diff.rejected, ["192.168.0.0/33"])
+    }
+
+    func testJSONMixedArrayKeepsKnownEntries() throws {
+        let input = """
+        ["ok.com", 1, {"nope": true}, {"hostname": "also.ok"}]
+        """
+        let result = try RulesImporter.parse(text: input)
+        XCTAssertEqual(result.valid, ["ok.com", "also.ok"])
+        XCTAssertEqual(result.rejected, [
+            "неподдерживаемый элемент JSON",
+            "неподдерживаемый элемент JSON"
+        ])
+    }
+
+    func testEmptyJSONArrayIsRecognized() throws {
+        let result = try RulesImporter.parse(text: "[]")
+        XCTAssertEqual(result.valid, [])
+        XCTAssertEqual(result.rejected, [])
+    }
+
+    func testUnrecognizedJSONDoesNotRejectSyntaxLines() {
+        let samples = [
+            "{\"rules\":[\"example.com\"]}",
+            "[1, 2, 3]",
+            "[{\"foo\": \"bar\"}]",
+            "{",
+            "[\"example.com\","
+        ]
+        for sample in samples {
+            XCTAssertThrowsError(try RulesImporter.parse(text: sample), "expected format error for \(sample)") { error in
+                guard let importError = error as? RulesImportError else {
+                    return XCTFail("Expected RulesImportError")
+                }
+                XCTAssertEqual(importError, .unrecognizedFormat)
+                XCTAssertEqual(
+                    importError.localizedDescription,
+                    "Формат не распознан. Нужен текстовый список или JSON-массив строк и объектов с полями hostname, domain или ip."
+                )
+            }
+        }
+    }
+
+    func testJSONByteLimitStillFailsBeforeParsing() {
+        var oversized = "["
+        oversized.append(String(repeating: " ", count: 1_048_576))
+        XCTAssertThrowsError(try RulesImporter.parse(text: oversized)) { error in
+            XCTAssertEqual(error as? RulesImportError, .fileTooLarge)
+        }
+    }
+
+    func testJSONEntryLimitIgnoresPhysicalLineCount() throws {
+        let padding = String(repeating: "\n", count: 60_000)
+        let text = "[\(padding)\"example.com\", \"other.org\"]"
+        let result = try RulesImporter.parse(text: text)
+        XCTAssertEqual(result.valid, ["example.com", "other.org"])
+
+        let tooMany = "[" + (1...50_001).map { "\"a\($0).co\"" }.joined(separator: ",") + "]"
+        XCTAssertThrowsError(try RulesImporter.parse(text: tooMany)) { error in
+            XCTAssertEqual(error as? RulesImportError, .tooManyLines)
+        }
+    }
+
+    func testBOMPrefixedJSONAndText() throws {
+        let json = try RulesImporter.parse(text: "\u{feff}[\"Example.COM\"]")
+        XCTAssertEqual(json.valid, ["example.com"])
+
+        let lines = try RulesImporter.parse(text: "\u{feff}example.com\n")
+        XCTAssertEqual(lines.valid, ["example.com"])
+        XCTAssertEqual(lines.rejected, [])
+    }
+
+    // MARK: - 7c. Reverse DNS zones
+
+    func testReverseDNSZonesAreRejectedWithReason() throws {
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("107.100.in-addr.arpa"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("1.0.0.0.ip6.arpa"))
+        XCTAssertFalse(RulesImporter.isValidDomainOrIP("IN-ADDR.ARPA"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("example.arpa"))
+        XCTAssertTrue(RulesImporter.isValidDomainOrIP("in-addr.arpa.example.com"))
+
+        let text = """
+        example.com
+        107.100.in-addr.arpa
+        1.0.0.0.ip6.arpa
+        example.arpa
+        """
+        let parsed = try RulesImporter.parse(text: text)
+        XCTAssertEqual(parsed.valid, ["example.com", "example.arpa"])
+        XCTAssertEqual(parsed.rejected, [
+            "107.100.in-addr.arpa — обратная зона DNS",
+            "1.0.0.0.ip6.arpa — обратная зона DNS"
+        ])
+
+        let json = """
+        [
+          {"hostname": "107.100.IN-ADDR.ARPA"},
+          {"hostname": "kept.example"},
+          "0.8.e.f.ip6.arpa"
+        ]
+        """
+        let fromJSON = try RulesImporter.parse(text: json)
+        XCTAssertEqual(fromJSON.valid, ["kept.example"])
+        XCTAssertEqual(fromJSON.rejected, [
+            "107.100.in-addr.arpa — обратная зона DNS",
+            "0.8.e.f.ip6.arpa — обратная зона DNS"
+        ])
+        XCTAssertFalse(fromJSON.rejected.contains { $0.contains("hostname") || $0.contains("{") })
+    }
+
     // MARK: - 8. DHCP Navigation Mapping
 
     func testDHCPNavigationMapping() {

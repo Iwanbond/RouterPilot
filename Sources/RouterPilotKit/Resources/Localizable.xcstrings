@@ -2037,12 +2037,12 @@
         }
       }
     },
-    "Адрес файла списка (строго HTTPS, до 1 МБ):": {
+    "Адрес файла списка (HTTPS, до 1 МБ, текст или JSON):": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "List File URL (HTTPS only, up to 1 MB):"
+            "value": "List file URL (HTTPS, up to 1 MB, text or JSON):"
           }
         }
       }
@@ -2889,12 +2889,12 @@
         }
       }
     },
-    "Вставьте правила (по одному домену или IP-адресу на строку):": {
+    "Вставьте правила: по одному домену или IP на строку, либо JSON-массив строк или объектов с полями hostname, domain или ip.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste rules (one domain or IP address per line):"
+            "value": "Paste rules: one domain or IP per line, or a JSON array of strings or objects with hostname, domain, or ip."
           }
         }
       }
@@ -12071,6 +12071,16 @@
         }
       }
     },
+    "Формат не распознан. Нужен текстовый список или JSON-массив строк и объектов с полями hostname, domain или ip.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Format not recognized. Expected a line list or a JSON array of strings and objects with hostname, domain, or ip."
+          }
+        }
+      }
+    },
     "Хаб умного дома": {
       "localizations": {
         "en": {
@@ -13401,6 +13411,16 @@
         }
       }
     },
+    "неподдерживаемый элемент JSON": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "unsupported JSON element"
+          }
+        }
+      }
+    },
     "нет": {
       "localizations": {
         "en": {
@@ -13547,6 +13567,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "updated %@"
+          }
+        }
+      }
+    },
+    "обратная зона DNS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "reverse DNS zone"
           }
         }
       }

@@ -383,7 +383,7 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
 | Network interfaces & state file | `InterfaceStateFile.swift`, `InterfaceCache.swift`, `InterfacesListView.swift`, `InterfaceEditView.swift`, `TunnelEditView.swift`, `RouterService` (`loadInterfaces`, `iface*`, `interfaceApplyWatch`), helper `iface-*`. |
 | DNS & Port 53 intercept | `DNSView.swift`, `DNSSettings` in `Models.swift`, `RouterService.loadDNS`/`saveDNS`, helper `dns` / `set-dns` / `dns53_*`. |
 | Safe Apply & command dialogs | `SafeApplyBanner.swift` (`ApplyRequest`, `CommandDialog`, `CommandAlertCoordinator`, `commandStatusAlerts`), `RouterService` (`askToApply`, `guarded`, `setPending`, `confirmPending`, `revertPending`, `commandDialog`), helper `safe-*`. |
-| Rules import | `RulesImportSheet.swift`, `RulesView.swift`, `RouterService.saveDomainLists`. |
+| Rules import | `RulesImportSheet.swift` (`RulesImporter`: line lists, JSON arrays of strings or `hostname`/`domain`/`ip` objects, 1 MB cap; `in-addr.arpa` and `ip6.arpa` rejected), `RulesView.swift`, `RouterService.saveDomainLists`. |
 | Per-device rates & icons | `DeviceRate`/`ClientRatesResponse` in `Models.swift`, `DeviceTrafficView.swift`, `ClientsJSON.swift`, `IconURLPolicy.swift`, `DeviceIconCache.swift`, `DeviceIconView.swift`, helper `client-rates` / `clients-json` / `set-vendor-hook`, `docs/DEVICE_ICONS_SPEC.md`. |
 | Error journal & diagnostics | `ErrorJournal.swift`, `DiagnosticReport.swift`, `JournalView.swift`, `DiagnosticReportSheet.swift`, `DiagnosticsView.swift`, `RouterService.errorJournal` / `generateDiagnosticReport`. |
 | Encrypted backups | `BackupCrypto.swift`, `SystemView.swift`, `RouterService.downloadBackup`, `scripts/decrypt-backup.py`, helper `backup`. |
@@ -402,7 +402,7 @@ All automated tests run completely offline without a live router or VM.
 - `InterfacesAndNavigationTests.swift`: `iface-list` JSON decoding, fallbacks, operational/tunnel states, fingerprint-keyed `InterfaceCache`, coalesced `loadInterfaces`, `Page`/`MobileTab` mapping.
 - `ChartsAndOverviewTests.swift`: `RatePoint`, `SpeedFilter`, `UsageReport` windows/modes, monotonic uptime segments, per-device rate deltas, overview card visibility.
 - `InterfaceAndTunnelEditTests.swift`: `InterfaceEditView` validations, `TunnelEditView` Curve25519 derivation & AWG config building, terminology checks.
-- `RulesImportAndDNSTests.swift`: HTTPS-only/capped rules import, sanitization, Merge/Replace diffs, DHCP navigation, DNS Port 53 redirect, reload/badge rules.
+- `RulesImportAndDNSTests.swift`: HTTPS-only/capped rules import, sanitization, Merge/Replace diffs, JSON string and hostname/domain/ip lists, unrecognized-format errors, reverse-DNS zone rejection (`in-addr.arpa`, `ip6.arpa`), DHCP navigation, DNS Port 53 redirect, reload/badge rules.
 - `SessionRegressionTests.swift`: `RouterService` integration tests via `commandRunner`, `probeHostKeyRunner`, `dropHostSessions`, `LocalAlerts.onPost`, and `Keychain.secItem*Override` (setMode, host-switch isolation, host-key trust, explicit disconnect/auto-reconnect, Safe Apply, error sanitization, diagnostic reports).
 - `BackupCryptoTests.swift`: `.rpbackup` AES-256-GCM / PBKDF2 roundtrip, tamper/wrong-password rejection, and `scripts/decrypt-backup.py` interop.
 - `CommandDialogFlowTests.swift`: `CommandDialog` priority order, `CommandAlertCoordinator` timing/retries, and sheet-to-root deferral.

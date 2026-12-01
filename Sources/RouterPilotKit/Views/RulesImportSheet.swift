@@ -56,6 +56,7 @@ public enum RulesImportError: LocalizedError, Equatable {
     case invalidProtocol
     case fileTooLarge
     case tooManyLines
+    case unrecognizedFormat
     case downloadFailed(String)
 
     public var errorDescription: String? {
@@ -66,6 +67,8 @@ public enum RulesImportError: LocalizedError, Equatable {
             return L("Файл превышает лимит 1 МБ")
         case .tooManyLines:
             return L("Превышен лимит 50 000 строк")
+        case .unrecognizedFormat:
+            return L("Формат не распознан. Нужен текстовый список или JSON-массив строк и объектов с полями hostname, domain или ip.")
         case .downloadFailed(let reason):
             return L("Ошибка загрузки: \(reason)")
         }
@@ -122,6 +125,7 @@ public struct RulesImporter {
 
     public static func isValidDomainOrIP(_ str: String) -> Bool {
         guard !str.isEmpty, str.count <= maxLineLength else { return false }
+        if isReverseDNSZone(str) { return false }
 
         // Metacharacters check: reject shell characters, spaces, quotes, etc.
         let forbidden = CharacterSet(charactersIn: ";|&$`'\" \t\r\n*?!(){}[]<>~%^\\+=")
@@ -187,6 +191,33 @@ public struct RulesImporter {
         guard text.utf8.count <= maxByteSize else {
             throw RulesImportError.fileTooLarge
         }
+        let withoutBOM = strippingBOM(text)
+        let document = withoutBOM.trimmingCharacters(in: .whitespacesAndNewlines)
+        if looksLikeJSON(document) {
+            return try parseJSON(document)
+        }
+        return try parseLines(withoutBOM)
+    }
+
+    /// Reverse-DNS zone names are not destinations. A label such as
+    /// `107.100.in-addr.arpa` is neither a host the user opens nor a complete
+    /// address, so it is rejected instead of imported or rewritten.
+    private static func isReverseDNSZone(_ str: String) -> Bool {
+        let lower = str.lowercased()
+        return lower == "in-addr.arpa" || lower.hasSuffix(".in-addr.arpa")
+            || lower == "ip6.arpa" || lower.hasSuffix(".ip6.arpa")
+    }
+
+    private static func strippingBOM(_ text: String) -> String {
+        text.hasPrefix("\u{feff}") ? String(text.dropFirst()) : text
+    }
+
+    private static func looksLikeJSON(_ text: String) -> Bool {
+        guard let first = text.first else { return false }
+        return first == "[" || first == "{"
+    }
+
+    private static func parseLines(_ text: String) throws -> ParseResult {
         let rawLines = text.components(separatedBy: .newlines)
         guard rawLines.count <= maxLines else {
             throw RulesImportError.tooManyLines
@@ -203,19 +234,85 @@ public struct RulesImporter {
             if trimmed.hasPrefix("#") || trimmed.hasPrefix(";") || trimmed.hasPrefix("//") {
                 continue
             }
-
-            if isValidDomainOrIP(trimmed) {
-                let normalized = trimmed.lowercased()
-                if !validSet.contains(normalized) {
-                    validSet.insert(normalized)
-                    valid.append(normalized)
-                }
-            } else {
-                rejected.append(trimmed)
-            }
+            accept(trimmed, valid: &valid, validSet: &validSet, rejected: &rejected)
         }
 
         return ParseResult(valid: valid, rejected: rejected)
+    }
+
+    private static func parseJSON(_ text: String) throws -> ParseResult {
+        guard let data = text.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) else {
+            throw RulesImportError.unrecognizedFormat
+        }
+        guard let array = json as? [Any] else {
+            throw RulesImportError.unrecognizedFormat
+        }
+        guard array.count <= maxLines else {
+            throw RulesImportError.tooManyLines
+        }
+
+        var valid: [String] = []
+        var validSet = Set<String>()
+        var rejected: [String] = []
+        var recognizedShape = array.isEmpty
+
+        for element in array {
+            guard let values = jsonRuleValues(element) else {
+                rejected.append(L("неподдерживаемый элемент JSON"))
+                continue
+            }
+            recognizedShape = true
+            for value in values {
+                accept(value, valid: &valid, validSet: &validSet, rejected: &rejected)
+            }
+        }
+
+        guard recognizedShape else {
+            throw RulesImportError.unrecognizedFormat
+        }
+        return ParseResult(valid: valid, rejected: rejected)
+    }
+
+    /// String entries, or objects that carry `hostname` / `domain` / `ip`.
+    /// Returns nil when the element is not one of those shapes.
+    private static func jsonRuleValues(_ element: Any) -> [String]? {
+        if let string = element as? String {
+            return [string]
+        }
+        guard let object = element as? [String: Any] else { return nil }
+        let keys = ["hostname", "domain", "ip"]
+        var values: [String] = []
+        for key in keys {
+            guard let raw = object.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value,
+                  let string = raw as? String else {
+                continue
+            }
+            values.append(string)
+        }
+        return values.isEmpty ? nil : values
+    }
+
+    private static func accept(
+        _ raw: String,
+        valid: inout [String],
+        validSet: inout Set<String>,
+        rejected: inout [String]
+    ) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return }
+        if isReverseDNSZone(trimmed) {
+            rejected.append("\(trimmed.lowercased()) — \(L("обратная зона DNS"))")
+            return
+        }
+        if isValidDomainOrIP(trimmed) {
+            let normalized = trimmed.lowercased()
+            if validSet.insert(normalized).inserted {
+                valid.append(normalized)
+            }
+        } else {
+            rejected.append(trimmed)
+        }
     }
 
     public static func calculateDiff(
@@ -507,7 +604,7 @@ public struct RulesImportSheet: View {
                 switch inputMethod {
                 case .url:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L("Адрес файла списка (строго HTTPS, до 1 МБ):"))
+                        Text(L("Адрес файла списка (HTTPS, до 1 МБ, текст или JSON):"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
@@ -535,7 +632,7 @@ public struct RulesImportSheet: View {
                     }
                 case .text:
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(L("Вставьте правила (по одному домену или IP-адресу на строку):"))
+                        Text(L("Вставьте правила: по одному домену или IP на строку, либо JSON-массив строк или объектов с полями hostname, domain или ip."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextEditor(text: $pastedText)
@@ -707,6 +804,10 @@ public struct RulesImportSheet: View {
             } catch {
                 await MainActor.run {
                     errorMessage = error.localizedDescription
+                    importedRules = []
+                    rejectedEntries = []
+                    hasParsed = false
+                    diff = .init()
                     isLoading = false
                 }
             }
@@ -723,6 +824,10 @@ public struct RulesImportSheet: View {
             updateDiff()
         } catch {
             errorMessage = error.localizedDescription
+            importedRules = []
+            rejectedEntries = []
+            hasParsed = false
+            diff = .init()
         }
     }
 }
