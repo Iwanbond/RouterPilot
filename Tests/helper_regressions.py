@@ -155,6 +155,20 @@ elif name=='nft':
             sys.exit(0)
     if args[:5]==['list','chain','netdev','pilot_ctl','up']:
         print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
+    if args[:4]==['list','table','netdev','pilot_usage']:
+        sys.exit(0 if os.environ.get('USAGE_TABLE') else 1)
+    if args[:5]==['list','chain','netdev','pilot_usage','up']:
+        print(os.environ.get('USAGE_NFT_UP', 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 5000 comment "vol"'))
+        sys.exit(0)
+    if args[:5]==['list','chain','netdev','pilot_usage','down']:
+        print(os.environ.get('USAGE_NFT_DN', 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 3000 comment "vol"'))
+        sys.exit(0)
+    if args[:2]==['add','table'] and len(args)>=4 and args[3]=='pilot_usage':
+        os.environ['USAGE_TABLE']='1'; sys.exit(0)
+    if args[:2]==['add','chain'] and 'pilot_usage' in args:
+        sys.exit(0)
+    if args[:2]==['add','rule'] and 'pilot_usage' in args:
+        sys.exit(0)
     if args==['-f','-']: sys.stdin.read()
 elif name=='ifup':
     if os.environ.get('IFUP_FAIL'):
@@ -2299,6 +2313,30 @@ class HelperTests(unittest.TestCase):
         force_after = (self.router / 'force').read_text() if (self.router / 'force').exists() else None
         self.assertEqual(active_before, active_after)
         self.assertEqual(force_before, force_after)
+
+    def test_client_usage_wifi_and_wired_ledger(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text("1700000000 aa:bb:cc:dd:ee:ff 192.168.1.50 phone *\n1700000000 11:22:33:44:55:66 192.168.1.60 wired *\n")
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 4096\n\ttx bytes: 2048\n")
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 10000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 8000 comment "vol"'
+        out1 = self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout
+        data1 = json.loads(out1)
+        self.assertEqual(data1['mac'], 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(data1['rx_total'], 4096)
+        self.assertEqual(data1['wired'], False)
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 8192\n\ttx bytes: 6144\n")
+        out2 = self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout
+        data2 = json.loads(out2)
+        self.assertGreaterEqual(data2['rx_total'], 8192)
+        wired = self.run_helper('client-usage', '11:22:33:44:55:66').stdout
+        data_w = json.loads(wired)
+        self.assertTrue(data_w['wired'])
+        self.assertGreaterEqual(data_w['rx_total'], 0)
 
     def _state_line(self, name, ts, proto, **fields):
         base = {

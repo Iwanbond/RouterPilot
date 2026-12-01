@@ -72,6 +72,17 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(DeviceLimitsEditor.summary(full).isEmpty)
     }
 
+    func testClientUsageResponseParsesDevicePayload() {
+        let json = """
+        {"day":"20251201","mac":"aa:bb:cc:dd:ee:ff","rx_total":100,"tx_total":50,"wired":false,"partial":false,"history":[{"day":"20251130","rx_total":10,"tx_total":5}]}
+        """
+        let parsed = ClientUsageResponse.parse(json)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.mac, "aa:bb:cc:dd:ee:ff")
+        XCTAssertEqual(parsed?.rx_total, 100)
+        XCTAssertEqual(parsed?.history.count, 1)
+    }
+
     func testEmptyWatchdogPathIsUnknown() {
         let status = RouterStatus.parse("state=\ndefault_dev=\n")
         XCTAssertEqual(status.activePath, "")

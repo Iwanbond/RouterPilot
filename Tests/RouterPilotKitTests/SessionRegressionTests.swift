@@ -4014,6 +4014,7 @@ final class SessionRegressionTests: XCTestCase {
     func testSSHClientLaneAllowlistRejectsMutatingCommands() async throws {
         XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("stats", lane: "stats"))
         XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-rates", lane: "stats"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-usage", lane: "stats"))
         XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("set-mode", lane: "stats"))
         XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("health", lane: "stats"))
 

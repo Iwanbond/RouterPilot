@@ -65,7 +65,7 @@ struct SSHClient {
     var validateSession: (@MainActor @Sendable () throws -> Void)? = nil
     var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
-    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
+    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates", "client-usage"]
     /// iface-live is intentionally absent: a full iface-list on this lane can take 20 s
     /// and would starve the short live-port read used after Apply.
     private static let pollLaneSubcommands: Set<String> = [

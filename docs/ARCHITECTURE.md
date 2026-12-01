@@ -327,7 +327,7 @@ sequenceDiagram
 - **Labels follow the mode (`SpeedFilter.title(for:)`, `receptionTitle(for:)`)**: in `.noTunnel` the direct series is «Приём» (speed) and «Трафик» (usage); «(оценка)» and the «"Напрямую" = …» note appear only in `.split`. «Скорость» is the card title only, never a series, segment or legend name.
 - **Filter fallback (`SpeedFilterSelection`)**: when the chosen segment disappears with a mode change, the nearest allowed segment is shown; the user's choice is restored when the segment returns, unless the user picked another segment meanwhile.
 - **Timing**: the mode switches only after the next confirmed status poll, so after a policy change or tunnel stop the charts may keep the old layout for a few seconds.
-- **Per-device rates**: `client-rates` tracks per-device rx/tx counters with delta timestamps, rollover protection, and zero vs missing vs stale distinction (`DeviceRate` / `DeviceTrafficView`).
+- **Per-device rates & usage**: `client-rates` (live B/s, Wi‑Fi station dump) and `client-usage` (daily rx/tx ledger in `/etc/vpnsplit/client-usage/`, Wi‑Fi deltas + `netdev pilot_usage` counters for wired on `br-lan`) feed `DeviceTrafficView` / `DeviceUsageView`.
 
 ### Device identity, local icons & limits
 - Local-only fingerprinting (`DeviceIdentity`) combines mDNS, UPnP, DHCP option 60/55 (`40-pilot-vendor` hotplug + `clients-json`), and bundled `oui.txt`.

@@ -14,11 +14,17 @@ struct DeviceTrafficView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            rateHeader
-            if history.count >= 2, history.contains(where: { ($0.rxRate ?? 0) > 0 || ($0.txRate ?? 0) > 0 }) {
-                sparklineChart
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("Скорость"))
+                    .font(.subheadline.weight(.semibold))
+                rateHeader
+                if history.count >= 2, history.contains(where: { ($0.rxRate ?? 0) > 0 || ($0.txRate ?? 0) > 0 }) {
+                    sparklineChart
+                }
             }
+            Divider()
+            DeviceUsageView(device: device)
         }
     }
 

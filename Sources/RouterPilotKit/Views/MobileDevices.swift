@@ -553,9 +553,7 @@ struct DeviceScreen: View {
         } header: {
             Text(L("Трафик"))
         } footer: {
-            if d.online && !d.isWired {
-                Text(L("Обновляется каждые 3 секунды по данным радиомодуля Wi‑Fi."))
-            }
+            Text(L("Скорость — по радиомодулю Wi‑Fi (обновление ~3 с). Расход за день: счётчики Wi‑Fi и pilot_usage на br-lan для проводных клиентов; данные на роутере в /etc/vpnsplit/client-usage/."))
         }
     }
 

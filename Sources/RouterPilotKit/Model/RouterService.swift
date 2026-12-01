@@ -390,6 +390,7 @@ public final class RouterService {
     var rates: [RatePoint] = []
     var deviceRates: [String: DeviceRate] = [:]
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
+    var deviceUsage: [String: ClientUsageResponse] = [:]
     static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
@@ -1886,6 +1887,23 @@ public final class RouterService {
 
     func rateHistory(for device: LANDevice) -> [DeviceRatePoint] {
         deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
+    }
+
+    public func loadClientUsage(for device: LANDevice) async {
+        let mac = device.mac.lowercased()
+        guard !mac.isEmpty else { return }
+        do {
+            let out = try await ssh.helper("client-usage", mac, timeout: 6, lane: "stats")
+            guard let parsed = ClientUsageResponse.parse(out) else { return }
+            deviceUsage[device.id] = parsed
+            if !mac.isEmpty { deviceUsage["mac:\(mac)"] = parsed }
+        } catch {
+            // Non-fatal: usage accounting may be unavailable on older helpers.
+        }
+    }
+
+    func clientUsage(for device: LANDevice) -> ClientUsageResponse? {
+        deviceUsage[device.id] ?? (!device.mac.isEmpty ? deviceUsage["mac:\(device.mac.lowercased())"] : nil)
     }
 
     public func loadClientRates() async {

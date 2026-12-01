@@ -941,6 +941,47 @@ public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
     }
 }
 
+/// Per-device daily usage from helper `client-usage` (Wi‑Fi station + `pilot_usage` netdev).
+public struct ClientUsageResponse: Codable, Sendable {
+    public struct DayPoint: Codable, Sendable {
+        public let day: String
+        public let rx_total: UInt64
+        public let tx_total: UInt64
+    }
+
+    public let day: String
+    public let mac: String?
+    public let rx_total: UInt64?
+    public let tx_total: UInt64?
+    public let wired: Bool?
+    public let partial: Bool?
+    public let history: [DayPoint]
+
+    enum CodingKeys: String, CodingKey {
+        case day, mac, rx_total, tx_total, wired, partial, history
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        day = try c.decode(String.self, forKey: .day)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        if let n = try? c.decode(UInt64.self, forKey: .rx_total) { rx_total = n }
+        else if (try? c.decodeNil(forKey: .rx_total)) == true { rx_total = nil }
+        else { rx_total = nil }
+        if let n = try? c.decode(UInt64.self, forKey: .tx_total) { tx_total = n }
+        else if (try? c.decodeNil(forKey: .tx_total)) == true { tx_total = nil }
+        else { tx_total = nil }
+        wired = try c.decodeIfPresent(Bool.self, forKey: .wired)
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial)
+        history = (try? c.decode([DayPoint].self, forKey: .history)) ?? []
+    }
+
+    public static func parse(_ text: String) -> ClientUsageResponse? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ClientUsageResponse.self, from: data)
+    }
+}
+
 /// Response payload from helper subcommand `client-rates`.
 public struct ClientRatesResponse: Codable, Sendable {
     public struct Entry: Codable, Sendable {
