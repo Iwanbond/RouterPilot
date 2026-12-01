@@ -1799,4 +1799,141 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertGreaterThan(service.rates[2].segment, service.rates[1].segment)
         XCTAssertEqual(service.rates[2].time.timeIntervalSince(t0.addingTimeInterval(16)), 0, accuracy: 0.01)
     }
+
+    func testDeviceUsageSeriesDailyAndMonthlyGapFillingAndBoundaries() throws {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        // 0 days (empty history and nil totals) -> empty
+        let empty = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"","mac":"aa:bb:cc:dd:ee:ff","wired":false,"partial":false,"history":[]}"#))
+        XCTAssertTrue(DeviceUsageSeries.dailyItems(from: empty, limit: 30, calendar: utcCal).isEmpty)
+        XCTAssertTrue(DeviceUsageSeries.monthlyItems(from: empty, limit: 12, calendar: utcCal).isEmpty)
+
+        // 1 day with limit 30 -> 30 contiguous days ending on that day, 29 zeros + 1 real day
+        let oneDay = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20250305","mac":"aa:bb:cc:dd:ee:ff","rx_total":500,"tx_total":200,"wired":false,"partial":false,"history":[]}"#))
+        let filled30 = DeviceUsageSeries.dailyItems(from: oneDay, limit: 30, calendar: utcCal)
+        XCTAssertEqual(filled30.count, 30)
+        XCTAssertEqual(filled30.last?.rxBytes, 500)
+        XCTAssertEqual(filled30.last?.txBytes, 200)
+        XCTAssertTrue(filled30.dropLast().allSatisfy { $0.rxBytes == 0 && $0.txBytes == 0 })
+        // Crosses month boundary (Feb 28 -> Mar 1) cleanly without gaps
+        for i in 1..<filled30.count {
+            let diff = utcCal.dateComponents([.day], from: filled30[i - 1].date, to: filled30[i].date).day
+            XCTAssertEqual(diff, 1)
+        }
+
+        // Gaps + 31+ days (35 days span across 3 months)
+        var historyEntries: [String] = []
+        let end = utcCal.date(from: DateComponents(year: 2025, month: 4, day: 10))!
+        for offset in stride(from: -34, through: 0, by: 2) {
+            let d = utcCal.date(byAdding: .day, value: offset, to: end)!
+            let c = utcCal.dateComponents([.year, .month, .day], from: d)
+            let stamp = String(format: "%04d%02d%02d", c.year!, c.month!, c.day!)
+            historyEntries.append(#"{"day":"\#(stamp)","rx_total":100,"tx_total":50}"#)
+        }
+        let gappedJSON = #"{"day":"20250410","mac":"aa:bb:cc:dd:ee:ff","wired":false,"partial":false,"history":[\#(historyEntries.joined(separator: ","))]}"#
+        let gapped = try XCTUnwrap(ClientUsageResponse.parse(gappedJSON))
+        let daily30 = DeviceUsageSeries.dailyItems(from: gapped, limit: 30, today: end, calendar: utcCal)
+        XCTAssertEqual(daily30.count, 30)
+        XCTAssertEqual(daily30.filter { $0.rxBytes == 0 }.count, 15, "Every missing day in the 30-day window must be zero-filled")
+        let monthly12 = DeviceUsageSeries.monthlyItems(from: gapped, limit: 12, today: end, calendar: utcCal)
+        XCTAssertEqual(monthly12.count, 12, "Monthly series with limit 12 must fill missing months with zero")
+        XCTAssertEqual(monthly12.reduce(0) { $0 + $1.rxBytes }, historyEntries.count * 100, "Monthly totals must include all 35 raw days, not only the 30-day window")
+        for i in 1..<monthly12.count {
+            let diff = utcCal.dateComponents([.month], from: monthly12[i - 1].date, to: monthly12[i].date).month
+            XCTAssertEqual(diff, 1)
+        }
+
+        // DST transition (spring forward 2025-03-09 and fall back 2025-11-02 in America/New_York)
+        var nyCal = Calendar(identifier: .gregorian)
+        nyCal.timeZone = TimeZone(identifier: "America/New_York")!
+        let springUsage = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20250311","mac":"aa:bb:cc:dd:ee:ff","rx_total":400,"tx_total":100,"wired":false,"partial":false,"history":[{"day":"20250307","rx_total":300,"tx_total":50}]}"#))
+        let springDays = DeviceUsageSeries.dailyItems(from: springUsage, limit: 7, calendar: nyCal)
+        XCTAssertEqual(springDays.count, 7)
+        let springIDs = DeviceUsageSeries.columns(from: springDays, direction: .both, calendar: nyCal).map(\.id)
+        XCTAssertEqual(Set(springIDs).count, 14, "Row IDs must stay unique and stable across DST spring-forward")
+        XCTAssertEqual(springIDs, DeviceUsageSeries.columns(from: springDays, direction: .both, calendar: nyCal).map(\.id))
+
+        let fallUsage = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20251104","mac":"aa:bb:cc:dd:ee:ff","rx_total":900,"tx_total":300,"wired":false,"partial":false,"history":[{"day":"20251101","rx_total":200,"tx_total":40}]}"#))
+        let fallDays = DeviceUsageSeries.dailyItems(from: fallUsage, limit: 7, calendar: nyCal)
+        XCTAssertEqual(fallDays.count, 7)
+        let fallIDs = DeviceUsageSeries.columns(from: fallDays, direction: .download, calendar: nyCal).map(\.id)
+        XCTAssertEqual(Set(fallIDs).count, 7, "Row IDs must stay unique and stable across DST fall-back")
+    }
+
+    func testUsageScrollEdgeShortAndFullSeriesAndXDomain() {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let d1 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 1))!
+        let d3 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 3))!
+        let d30 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 30))!
+
+        // Short series (3 days with visibleDays 3 or 7) cannot scroll either way
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d3, current: d1, visibleDays: 3, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d3, current: d1, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+
+        // Full 30-day series with 7-day visible window
+        let newestPos = utcCal.date(byAdding: .day, value: -6, to: d30)!
+        let midPos = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 12))!
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: newestPos, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: true, canNewer: false)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: midPos, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: true, canNewer: true)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: d1, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: true)
+        )
+
+        // Monthly (visibleDays == nil) never scrolls horizontally
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: d1, visibleDays: nil, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+
+        // Explicit X-domain spans first ... (last + 1 unit)
+        let dayDomain = UsageChartDomain.xDomain(first: d1, last: d30, byMonth: false, calendar: utcCal)
+        XCTAssertEqual(dayDomain?.lowerBound, d1)
+        XCTAssertEqual(dayDomain?.upperBound, utcCal.date(byAdding: .day, value: 1, to: d30))
+        let monthDomain = UsageChartDomain.xDomain(first: d1, last: d30, byMonth: true, calendar: utcCal)
+        XCTAssertEqual(monthDomain?.lowerBound, d1)
+        XCTAssertEqual(monthDomain?.upperBound, utcCal.date(byAdding: .month, value: 1, to: d30))
+    }
+
+    func testUsagePagerMathRebaseSettleAndCancelToNearestPage() {
+        // Rebase folds fractional drag into page and zeroes drag
+        let rebased = UsagePagerMath.rebase(page: 1.0, drag: -100, travel: 400)
+        XCTAssertEqual(rebased.page, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(rebased.drag, 0)
+
+        // Edge resistance rubber-bands at page 0 (positive dx) and page 2 (negative dx)
+        XCTAssertLessThan(UsagePagerMath.resisted(200, origin: 0, pageCount: 3, travel: 400), 72)
+        XCTAssertGreaterThan(UsagePagerMath.resisted(-200, origin: 2, pageCount: 3, travel: 400), -72)
+        XCTAssertEqual(UsagePagerMath.resisted(-150, origin: 0, pageCount: 3, travel: 400), -150)
+
+        // Swipe threshold and clamping
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 0, dx: -100, predicted: -120, width: 350), 1)
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 1, dx: 20, predicted: 30, width: 350), 1)
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 2, dx: -200, predicted: -300, width: 350), 2)
+
+        // Cancelled drag settles to nearest whole page
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: -120, travel: 400), 0)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: -260, travel: 400), 1)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 1, drag: -300, travel: 400), 2)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: 80, travel: 400), 0)
+
+        // Settle target offset
+        XCTAssertEqual(UsagePagerMath.settleTarget(page: 1.25, next: 1, travel: 400), 100, accuracy: 0.0001)
+        XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: 400, delta: 200), 2.0, accuracy: 0.0001)
+        XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: -200, delta: 200), 0)
+    }
 }
