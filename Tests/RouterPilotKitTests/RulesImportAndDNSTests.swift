@@ -2,6 +2,9 @@ import XCTest
 @testable import RouterPilotKit
 
 final class RulesImportAndDNSTests: XCTestCase {
+    func testRulesImportInputMethodsIncludeLocalFile() {
+        XCTAssertTrue(RulesImportSheet.InputMethod.allCases.contains(.file))
+    }
 
     // MARK: - 1. Protocol check: strictly HTTPS
 

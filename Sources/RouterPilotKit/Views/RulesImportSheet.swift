@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 public enum TargetList: String, CaseIterable, Identifiable {
     case direct
@@ -454,6 +455,7 @@ public struct RulesImportSheet: View {
     public enum InputMethod: String, CaseIterable, Identifiable {
         case url
         case text
+        case file
 
         public var id: String { rawValue }
 
@@ -461,6 +463,7 @@ public struct RulesImportSheet: View {
             switch self {
             case .url: return L("По ссылке (HTTPS)")
             case .text: return L("Вставить текст")
+            case .file: return L("Из файла")
             }
         }
     }
@@ -476,6 +479,8 @@ public struct RulesImportSheet: View {
     @State private var rejectedEntries: [String] = []
     @State private var hasParsed: Bool = false
     @State private var diff: RulesDiff = .init()
+    @State private var pickingFile = false
+    @State private var pickedFileName: String?
 
     public init(
         directCurrent: [String],
@@ -651,6 +656,36 @@ public struct RulesImportSheet: View {
                             .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
+                case .file:
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("Выберите текстовый или JSON-файл со списком (до 1 МБ)."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            pickingFile = true
+                        } label: {
+                            Label(L("Выбрать файл…"), systemImage: "doc")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if let pickedFileName {
+                            Text(pickedFileName)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .fileImporter(
+                        isPresented: $pickingFile,
+                        allowedContentTypes: [.json, .plainText, .text, .data],
+                        allowsMultipleSelection: false
+                    ) { result in
+                        switch result {
+                        case .success(let urls):
+                            guard let url = urls.first else { return }
+                            loadLocalFile(url)
+                        case .failure(let error):
+                            errorMessage = error.localizedDescription
+                        }
+                    }
                 }
             }
         }
@@ -679,7 +714,7 @@ public struct RulesImportSheet: View {
                 }
 
                 if !hasParsed {
-                    Text(L("Загрузите список по ссылке или вставьте текст для расчета изменений."))
+                    Text(L("Загрузите список по ссылке, выберите файл или вставьте текст для расчета изменений."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -815,9 +850,32 @@ public struct RulesImportSheet: View {
     }
 
     private func parsePasted() {
+        applyParsedText(pastedText)
+    }
+
+    private func loadLocalFile(_ url: URL) {
+        errorMessage = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            errorMessage = L("Не удалось прочитать файл.")
+            return
+        }
+        let text = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(decoding: data, as: UTF8.self)
+        guard !text.isEmpty else {
+            errorMessage = L("Файл пуст или кодировка не распознана.")
+            return
+        }
+        pickedFileName = url.lastPathComponent
+        applyParsedText(text)
+    }
+
+    private func applyParsedText(_ text: String) {
         errorMessage = nil
         do {
-            let result = try RulesImporter.parse(text: pastedText)
+            let result = try RulesImporter.parse(text: text)
             importedRules = result.valid
             rejectedEntries = result.rejected
             hasParsed = true
