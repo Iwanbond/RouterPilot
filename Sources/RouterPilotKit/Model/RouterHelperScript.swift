@@ -2200,6 +2200,20 @@ iface_clean() {
 	esac
 }
 
+trigger_config_change() {
+	_tcc_pkg="$1"
+	if command -v ubus >/dev/null 2>&1; then
+		ubus call service event "{\"type\":\"config.change\",\"data\":{\"package\":\"$_tcc_pkg\"}}" >/dev/null 2>&1 || return 1
+		return 0
+	fi
+	case "$_tcc_pkg" in
+		network) /etc/init.d/network reload >/dev/null 2>&1 || return 1 ;;
+		firewall) fw4 reload >/dev/null 2>&1 || return 1 ;;
+		*) return 1 ;;
+	esac
+	return 0
+}
+
 iface_state_line() {
 	if [ -n "${IFACE_TS:-}" ]; then
 		_ts=$IFACE_TS
@@ -5221,6 +5235,11 @@ safe-arm)
 	for c in "$@"; do
 		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
+	_rpcd_snap="${PILOT_RPCD_SNAPSHOT_DIR:-/var/run/rpcd/snapshot-files}"
+	if [ -d "$_rpcd_snap" ]; then
+		echo "LuCI rollback is pending ($_rpcd_snap exists); confirm or revert in LuCI first" >&2
+		exit 1
+	fi
 	umask 077
 	mkdir -p "$SAFE_DIR"
 	chmod 700 "$SAFE_DIR"
@@ -5418,31 +5437,36 @@ safe-rollback)
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
 	# Reload services in dependency order (network before firewall/dhcp).
+	_rb_reload_err=0
 	for c in network firewall wireless dhcp system upnpd rules; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
-			wireless) wifi reload ;;
-			network) /etc/init.d/network reload ;;
-			dhcp) /etc/init.d/dnsmasq reload ;;
-			rules) /etc/init.d/dnsmasq restart ;;
-			firewall) fw4 reload ;;
+			wireless) wifi reload >/dev/null 2>&1 ;;
+			network) trigger_config_change network || _rb_reload_err=1 ;;
+			dhcp) /etc/init.d/dnsmasq reload >/dev/null 2>&1 ;;
+			rules) /etc/init.d/dnsmasq restart >/dev/null 2>&1 ;;
+			firewall) trigger_config_change firewall || _rb_reload_err=1 ;;
 			system)
 				uci -q get system.@system[0].hostname > /proc/sys/kernel/hostname
 				uci -q get system.@system[0].timezone > /tmp/TZ
-				/etc/init.d/system reload
+				/etc/init.d/system reload >/dev/null 2>&1
 				;;
 			upnpd)
 				if [ "$(uci -q get upnpd.config.enabled)" = 1 ]; then
-					/etc/init.d/miniupnpd enable; /etc/init.d/miniupnpd restart
+					/etc/init.d/miniupnpd enable >/dev/null 2>&1; /etc/init.d/miniupnpd restart >/dev/null 2>&1
 				else
-					/etc/init.d/miniupnpd stop; /etc/init.d/miniupnpd disable
+					/etc/init.d/miniupnpd stop >/dev/null 2>&1; /etc/init.d/miniupnpd disable >/dev/null 2>&1
 				fi
 				;;
-		esac >/dev/null 2>&1
+		esac
 	done
 	changed=$(echo $changed)
 	logger -t pilot "rolled back by ${1:-app}: ${changed:-nothing had changed}"
 	echo "rolled_back=$changed"
+	if [ "$_rb_reload_err" != 0 ]; then
+		echo "rollback reload failed" >&2
+		exit 1
+	fi
 	;;
 
 safe-status)
@@ -5500,7 +5524,50 @@ iface-live)
 	fi
 	iface_state_load_uci
 	unset IFACE_TS
-	iface_state_line
+	_live_line=$(iface_state_line)
+	if command -v ubus >/dev/null 2>&1; then
+		_ns=$(ubus call "network.interface.$_name" status 2>/dev/null)
+		if [ -n "$_ns" ]; then
+			_np=1
+			_nu=0
+			_nd=""
+			if command -v jsonfilter >/dev/null 2>&1; then
+				_jup=$(printf '%s\n' "$_ns" | jsonfilter -e '@.up' 2>/dev/null | head -n1)
+				[ "$_jup" = "true" ] && _nu=1
+				_nd=$(printf '%s\n' "$_ns" | jsonfilter -e '@.l3_device' 2>/dev/null | head -n1)
+				[ -z "$_nd" ] && _nd=$(printf '%s\n' "$_ns" | jsonfilter -e '@.device' 2>/dev/null | head -n1)
+			else
+				case "$_ns" in
+					*'"up": true'*|*'"up":true'*) _nu=1 ;;
+				esac
+				_nd=$(printf '%s\n' "$_ns" | awk '
+					match($0, /"l3_device"[ \t]*:[ \t]*"[^"]*"/) {
+						s = substr($0, RSTART, RLENGTH)
+						sub(/^"l3_device"[ \t]*:[ \t]*"/, "", s)
+						sub(/"$/, "", s)
+						l3 = s
+					}
+					match($0, /"device"[ \t]*:[ \t]*"[^"]*"/) {
+						s = substr($0, RSTART, RLENGTH)
+						sub(/^"device"[ \t]*:[ \t]*"/, "", s)
+						sub(/"$/, "", s)
+						if (dev == "") dev = s
+					}
+					END { print (l3 != "" ? l3 : dev) }
+				')
+			fi
+			_nd=$(iface_clean "$_nd")
+		else
+			_np=0
+			_nu=0
+			_nd=""
+		fi
+		_tab=$(printf '\t')
+		printf '%s%snetifd_present=%s%snetifd_up=%s%snetifd_device=%s\n' \
+			"$_live_line" "$_tab" "$_np" "$_tab" "$_nu" "$_tab" "$_nd"
+	else
+		printf '%s\n' "$_live_line"
+	fi
 	;;
 
 iface-list)
@@ -6007,11 +6074,21 @@ iface-delete)
 			break
 		done
 	fi
-	# Delete any named or typed peer sections for this tunnel (amneziawg_<name>, wireguard_<name>).
+	# Delete any named or anonymous peer sections for this tunnel (amneziawg_<name>, wireguard_<name>).
 	for _psec in $(printf '%s\n' "$_uci_net_del" | awk -F'[.=]' -v target="$_name" '
-		$3 == "" && ($4 == ("amneziawg_" target) || $4 == ("wireguard_" target)) { print $2 }
+		NF == 3 && substr($2, 1, 1) != "@" && ($3 == ("amneziawg_" target) || $3 == ("wireguard_" target)) { print $2 }
 	'); do
 		uci -q delete "network.$_psec"
+	done
+	_del_guard=0
+	while [ "$_del_guard" -lt 64 ] && uci -q get "network.@amneziawg_${_name}[0]" >/dev/null 2>&1; do
+		uci -q delete "network.@amneziawg_${_name}[0]" >/dev/null 2>&1 || break
+		_del_guard=$((_del_guard + 1))
+	done
+	_del_guard=0
+	while [ "$_del_guard" -lt 64 ] && uci -q get "network.@wireguard_${_name}[0]" >/dev/null 2>&1; do
+		uci -q delete "network.@wireguard_${_name}[0]" >/dev/null 2>&1 || break
+		_del_guard=$((_del_guard + 1))
 	done
 	_zi=0
 	while :; do
@@ -6052,8 +6129,8 @@ iface-delete)
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null || true
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
-	/etc/init.d/network reload >/dev/null 2>&1 || true
-	fw4 reload >/dev/null 2>&1 || true
+	trigger_config_change network || { echo "network reload failed" >&2; exit 1; }
+	trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
 	echo "ok"
 	;;
 
@@ -6617,9 +6694,9 @@ iface-set)
 	# The app reloads in the background and rewrites one port only when the file differs.
 	# Skipping here keeps the apply from waiting on netifd.
 	if [ "$PILOT_SKIP_RELOAD" != 1 ]; then
-		# Committed UCI that did not reload is not a successful apply.
-		/etc/init.d/network reload >/dev/null 2>&1 || { echo "network reload failed" >&2; exit 1; }
-		fw4 reload >/dev/null 2>&1 || { echo "fw4 reload failed" >&2; exit 1; }
+		# Committed UCI that did not trigger reload is not a successful apply.
+		trigger_config_change network || { echo "network reload failed" >&2; exit 1; }
+		trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
 	fi
 	echo "ok"
 	;;
