@@ -337,18 +337,19 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertEqual(coordinator.shown, .command(.confirm))
     }
 
-    func testCoordinatorWaitsAfterShortLivedAlertClose() {
+    func testCoordinatorProgressToConfirmSkipsSwitchGapInSameSheet() {
         var coordinator = CommandAlertCoordinator()
         let t0 = Date(timeIntervalSince1970: 2_000)
 
         XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0), .showNow)
-        let t1 = t0.addingTimeInterval(0.10) // closed mid-presentation (< minimumPresentDuration)
-        let decision = coordinator.sync(to: .command(.confirm), now: t1)
-        guard case .wait(let delay) = decision else {
-            return XCTFail("Expected extended cooldown after short-lived alert, got \(decision)")
-        }
-        // Remaining minimumPresent (0.25s) + switchGap (0.55s) = 0.80s
-        XCTAssertGreaterThanOrEqual(delay, .milliseconds(790))
+        let t1 = t0.addingTimeInterval(0.10)
+        XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: t1), .noop)
+        XCTAssertEqual(coordinator.shown, .command(.confirm))
+        XCTAssertTrue(
+            CommandAlertCoordinator.isInSheetContentTransition(from: .command(.progress), to: .command(.confirm))
+        )
+        XCTAssertTrue(PresentedAlertKind.command(.confirm).isCommandOverlaySheet)
+        XCTAssertTrue(PresentedAlertKind.command(.progress).isCommandOverlaySheet)
     }
 
     func testCoordinatorRetriesConfirmAndAskWhenSystemDropsAlert() {
@@ -436,7 +437,9 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertFalse(PresentedAlertKind.command(.ask).isSafeApplySheet)
         XCTAssertFalse(PresentedAlertKind.command(.progress).isSafeApplySheet)
         XCTAssertTrue(PresentedAlertKind.command(.progress).isProgressOrbSheet)
+        XCTAssertTrue(PresentedAlertKind.command(.progress).isCommandOverlaySheet)
         XCTAssertTrue(CommandDialog(kind: .progress, title: L("Выполняю…"), message: "x", allowsConfirm: false).usesProgressOrbSheet)
+        XCTAssertTrue(CommandDialog(kind: .progress, title: L("Выполняю…"), message: "x", allowsConfirm: false).usesCommandOverlaySheet)
         XCTAssertEqual(OrbSheetMotion.appearSpringDuration, 0.48)
         XCTAssertEqual(OrbSheetMotion.dismissScale, 0.35)
         XCTAssertFalse(PresentedAlertKind.command(.success).isSafeApplySheet)

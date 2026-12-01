@@ -51,6 +51,16 @@ struct CommandDialog: Equatable {
         kind == .progress
     }
 
+    /// `.progress`, `.confirm`, and `.routerWillRevert` share one `.sheet` (#50).
+    var usesCommandOverlaySheet: Bool {
+        switch kind {
+        case .progress, .confirm, .routerWillRevert:
+            return true
+        case .ask, .success, .error:
+            return false
+        }
+    }
+
     static func current(
         pending: PendingChange?,
         connected: Bool,
@@ -161,6 +171,16 @@ enum PresentedAlertKind: Equatable {
         return false
     }
 
+    /// One overlay sheet hosts progress and Safe Apply without dismissing (#50).
+    var isCommandOverlaySheet: Bool {
+        switch self {
+        case .command(.progress), .command(.confirm), .command(.routerWillRevert):
+            return true
+        case .command(.ask), .command(.success), .command(.error), .failureReport:
+            return false
+        }
+    }
+
     /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
     var retriesIfDropped: Bool {
         switch self {
@@ -210,6 +230,10 @@ struct CommandAlertCoordinator: Equatable {
         if shown == kind {
             return .noop
         }
+        if Self.isInSheetContentTransition(from: shown, to: kind) {
+            shown = kind
+            return .noop
+        }
         let closingNow = shown != nil
         if closingNow {
             closedAt = now
@@ -253,6 +277,18 @@ struct CommandAlertCoordinator: Equatable {
         closedAt = now
         return (kind, stillDesired == kind && kind.retriesIfDropped)
     }
+
+    /// Progress morphs into Safe Apply inside one `.sheet` — no UIKit swap or switch gap (#50).
+    static func isInSheetContentTransition(from: PresentedAlertKind?, to: PresentedAlertKind?) -> Bool {
+        guard let from, let to else { return false }
+        switch (from, to) {
+        case (.command(.progress), .command(.confirm)),
+             (.command(.progress), .command(.routerWillRevert)):
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 private enum PresentedAlert {
@@ -274,21 +310,15 @@ private enum PresentedAlert {
     }
 }
 
-private enum CommandOverlaySheet: Identifiable {
-    case progress(CommandDialog)
-    case safeApply(CommandDialog)
+private struct CommandOverlaySheet: Identifiable {
+    static let stableID = "command-overlay"
+    let dialog: CommandDialog
 
-    var id: String {
-        switch self {
-        case .progress: return "progress"
-        case .safeApply(let dialog):
-            return dialog.kind == .confirm ? "confirm" : "routerWillRevert"
-        }
-    }
+    var id: String { Self.stableID }
 }
 
-/// «Выполняю…» as a sheet with the same 204 pt orb as sign-in (#49).
-private struct CommandProgressSheet: View {
+/// «Выполняю…» orb content (#49).
+private struct CommandProgressContent: View {
     let dialog: CommandDialog
 
     var body: some View {
@@ -315,24 +345,62 @@ private struct CommandProgressSheet: View {
 
             Spacer(minLength: 8)
         }
+    }
+}
+
+/// Progress and Safe Apply in one sheet; content slides right to left (#50).
+private struct CommandOverlaySheetHost: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let seedDialog: CommandDialog
+    let onRevert: (UUID?) -> Void
+    let onConfirm: (UUID?) -> Void
+    let onAcknowledgeOffline: () -> Void
+
+    private var phaseTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: .trailing).combined(with: .opacity),
+            removal: .move(edge: .leading).combined(with: .opacity)
+        )
+    }
+
+    var body: some View {
+        let live = service.commandDialog() ?? seedDialog
+        Group {
+            switch live.kind {
+            case .progress:
+                CommandProgressContent(dialog: live)
+                    .transition(phaseTransition)
+            case .confirm, .routerWillRevert:
+                SafeApplyConfirmContent(
+                    dialog: live,
+                    onRevert: onRevert,
+                    onConfirm: onConfirm,
+                    onAcknowledgeOffline: onAcknowledgeOffline
+                )
+                .transition(phaseTransition)
+            default:
+                CommandProgressContent(dialog: seedDialog)
+            }
+        }
+        .animation(reduceMotion ? .default : .easeInOut(duration: 0.35), value: live.kind)
         .padding(.horizontal, 24)
         .padding(.vertical, 20)
         .frame(maxWidth: .infinity)
         .hdrDynamicRange()
         .interactiveDismissDisabled(true)
         #if os(iOS)
-        .presentationDetents([.height(380), .medium])
+        .presentationDetents([.height(420), .medium])
         .presentationDragIndicator(.hidden)
         #else
         .frame(width: 400)
-        .frame(minHeight: 380)
+        .frame(minHeight: 420)
         #endif
     }
 }
 
-/// Compact non-fullscreen Safe Apply confirmation sheet (#9).
-/// Uses a real `.sheet` instead of `.alert` so `TimelineView` ticks every second.
-struct SafeApplyConfirmSheet: View {
+/// Safe Apply body hosted inside `CommandOverlaySheetHost` (#9, #50).
+struct SafeApplyConfirmContent: View {
     @Environment(RouterService.self) private var service
     let dialog: CommandDialog
     let onRevert: (UUID?) -> Void
@@ -345,8 +413,7 @@ struct SafeApplyConfirmSheet: View {
             let countdown = countdownDetails(at: ctx.date, fallback: live)
 
             VStack(spacing: 16) {
-                ThinkingOrb(state: .working, size: .px64, displaySize: 72, hdr: true)
-                    .padding(.top, 4)
+                AnimatedOrbView(state: .working, label: live.title, isExiting: false)
 
                 VStack(spacing: 8) {
                     Text(live.title)
@@ -371,24 +438,17 @@ struct SafeApplyConfirmSheet: View {
 
                 actionButtons(live: live)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
-            .frame(maxWidth: .infinity)
         }
-        .hdrDynamicRange()
-        .interactiveDismissDisabled(true)
-        #if os(iOS)
-        .presentationDetents([.height(360), .medium])
-        .presentationDragIndicator(.hidden)
-        #else
-        .frame(width: 400)
-        #endif
     }
 
     private func countdownDetails(at now: Date, fallback: CommandDialog) -> (titles: [String], statusText: String) {
-        Self.countdownDetails(pending: service.pendingConfirm, dialog: fallback, at: now)
+        SafeApplyConfirmSheet.countdownDetails(pending: service.pendingConfirm, dialog: fallback, at: now)
     }
 
+}
+
+/// Namespace for Safe Apply countdown helpers used in tests and `SafeApplyConfirmContent`.
+enum SafeApplyConfirmSheet {
     static func countdownDetails(
         pending: PendingChange?,
         dialog: CommandDialog,
@@ -409,9 +469,11 @@ struct SafeApplyConfirmSheet: View {
         }
         return (pending.titles, statusText)
     }
+}
 
+extension SafeApplyConfirmContent {
     @ViewBuilder
-    private func actionButtons(live: CommandDialog) -> some View {
+    fileprivate func actionButtons(live: CommandDialog) -> some View {
         if live.kind == .confirm {
             HStack(spacing: 12) {
                 Button {
@@ -420,8 +482,8 @@ struct SafeApplyConfirmSheet: View {
                     Text(L("Отменить"))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .cancelActionButtonStyle()
+                .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("safeApply.revert")
 
                 Button {
@@ -430,8 +492,7 @@ struct SafeApplyConfirmSheet: View {
                     Text(L("Продолжить"))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .primaryActionButtonStyle(controlSize: .large)
                 .disabled(!live.allowsConfirm)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("safeApply.confirm")
@@ -443,8 +504,7 @@ struct SafeApplyConfirmSheet: View {
                 Text(L("Понятно"))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .primaryActionButtonStyle(controlSize: .large)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("safeApply.offline")
         }
@@ -453,8 +513,7 @@ struct SafeApplyConfirmSheet: View {
 
 /// Presents `RouterService.commandDialog` and `pendingActionFailure` through
 /// one native `.alert` (for ask, success, error, failureReport),
-/// `CommandProgressSheet` (for `.progress`), and
-/// the compact `SafeApplyConfirmSheet` (for `.confirm` and `.routerWillRevert`),
+/// `CommandOverlaySheetHost` (for `.progress`, `.confirm`, and `.routerWillRevert`),
 /// coordinated through `CommandAlertCoordinator` with `CommandDialog.switchGap`
 /// so UIKit never drops colliding alert/sheet transitions.
 private struct CommandStatusAlerts: ViewModifier {
@@ -497,15 +556,8 @@ private struct CommandStatusAlerts: ViewModifier {
             }
         }
         let visibleOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert in
-            guard case .command(let dialog) = alert else { return nil }
-            switch alert.kind {
-            case .command(.progress):
-                return .progress(dialog)
-            case .command(.confirm), .command(.routerWillRevert):
-                return .safeApply(dialog)
-            default:
-                return nil
-            }
+            guard case .command(let dialog) = alert, alert.kind.isCommandOverlaySheet else { return nil }
+            return CommandOverlaySheet(dialog: dialog)
         }
 
         content
@@ -534,23 +586,18 @@ private struct CommandStatusAlerts: ViewModifier {
                     }
                 )
             ) { presentation in
-                switch presentation {
-                case .progress(let dialog):
-                    CommandProgressSheet(dialog: dialog)
-                case .safeApply(let dialog):
-                    SafeApplyConfirmSheet(
-                        dialog: dialog,
-                        onRevert: { id in
-                            Task { await service.revertPending(id: id) }
-                        },
-                        onConfirm: { id in
-                            Task { await service.confirmPending(id: id) }
-                        },
-                        onAcknowledgeOffline: {
-                            handlePresentationDismissed()
-                        }
-                    )
-                }
+                CommandOverlaySheetHost(
+                    seedDialog: presentation.dialog,
+                    onRevert: { id in
+                        Task { await service.revertPending(id: id) }
+                    },
+                    onConfirm: { id in
+                        Task { await service.confirmPending(id: id) }
+                    },
+                    onAcknowledgeOffline: {
+                        handlePresentationDismissed()
+                    }
+                )
             }
             .background {
                 Color.clear

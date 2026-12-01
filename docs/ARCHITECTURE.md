@@ -353,8 +353,8 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
 
 ### Command & Safe Apply alert state machine (`SafeApplyBanner.swift`)
 - User commands and Safe Apply flow through `commandStatusAlerts(inSheet:deferConfirm:)`, coordinated by `CommandAlertCoordinator` with an `alertScopes` stack so modal sheets own dialogs while open and the window root owns them otherwise:
-  - Native system `.alert` presents `.ask`, `.progress`, `.success`, `.error`, and `.failureReport`.
-  - Compact non-fullscreen modal `.sheet` (`SafeApplyConfirmSheet`, `.interactiveDismissDisabled(true)`) presents `.confirm` and `.routerWillRevert` with `ThinkingOrb(state: .working, size: .px64, displaySize: 72, hdr: true)` and a live 1-second `TimelineView` countdown (since iOS freezes `TimelineView` inside `.alert` messages).
+  - Native system `.alert` presents `.ask`, `.success`, `.error`, and `.failureReport`.
+  - One compact modal `.sheet` (`CommandOverlaySheetHost`, stable `command-overlay` identity) presents `.progress`, `.confirm`, and `.routerWillRevert` with the shared 204 pt `AnimatedOrbView`. Progress morphs into Safe Apply in-sheet (right-to-left transition); `CommandAlertCoordinator.isInSheetContentTransition` skips `switchGap` for that handoff. Safe Apply uses `TimelineView` (1 s) for the countdown (iOS freezes `TimelineView` inside `.alert` messages). Cancel / primary actions use Liquid Glass (`cancelActionButtonStyle`, `primaryActionButtonStyle`).
 - **`CommandDialog.current(...)` priority order**:
   1. `.routerWillRevert` (`pending != nil && !connected` — confirmation disabled, «Понятно» only, informs that router will roll back on timer)
   2. `.progress` (`isBusy` — «Проверка» / «Выполняю…»)
@@ -363,7 +363,7 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
   5. `.ask` (`ask != nil` — «Отменить» / «Применить»)
   6. `.error` (`lastError != nil && !hasFailureReport`)
   7. `.success` (`lastSuccess != nil && pending == nil`)
-- `CommandAlertCoordinator` enforces `switchGap = 550 ms` and `minimumPresentDuration = 350 ms` across both `.alert` and `SafeApplyConfirmSheet` transitions so UIKit never drops rapid alert/sheet swaps, and retries dropped presentations for critical states (`.ask`, `.confirm`, `.progress`, `.failureReport`). System dismissal never confirms or answers.
+- `CommandAlertCoordinator` enforces `switchGap = 550 ms` and `minimumPresentDuration = 350 ms` across `.alert` and overlay-sheet transitions (except in-sheet progress → confirm), so UIKit never drops rapid alert/sheet swaps, and retries dropped presentations for critical states (`.ask`, `.confirm`, `.progress`, `.failureReport`). System dismissal never confirms or answers.
 
 ---
 
@@ -382,7 +382,7 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
 | Discovery & navigation | `RouterDiscovery.swift`, `RouterSelectionView.swift`, `ContentView.swift` (`Page`), `MobileRoot.swift` (`MobileTab`, `MobileRoute`). |
 | Network interfaces & state file | `InterfaceStateFile.swift`, `InterfaceCache.swift`, `InterfacesListView.swift`, `InterfaceEditView.swift`, `TunnelEditView.swift`, `RouterService` (`loadInterfaces`, `iface*`, `interfaceApplyWatch`), helper `iface-*`. |
 | DNS & Port 53 intercept | `DNSView.swift`, `DNSSettings` in `Models.swift`, `RouterService.loadDNS`/`saveDNS`, helper `dns` / `set-dns` / `dns53_*`. |
-| Safe Apply & command dialogs | `SafeApplyBanner.swift` (`ApplyRequest`, `CommandDialog`, `CommandProgressSheet`, `CommandAlertCoordinator`, `commandStatusAlerts`), `ThinkingOrbs/AnimatedOrbView.swift` (shared 204 pt orb motion for sign-in and «Выполняю…»), `RouterService` (`askToApply`, `guarded`, `setPending`, `confirmPending`, `revertPending`, `commandDialog`), helper `safe-*`. |
+| Safe Apply & command dialogs | `SafeApplyBanner.swift` (`ApplyRequest`, `CommandDialog`, `CommandOverlaySheetHost`, `SafeApplyConfirmContent`, `CommandAlertCoordinator`, `commandStatusAlerts`), `ThinkingOrbs/AnimatedOrbView.swift` (shared 204 pt orb for sign-in, «Выполняю…», and Safe Apply), `PlatformStyles.swift` (`primaryActionButtonStyle`, `cancelActionButtonStyle`), `RouterService` (`askToApply`, `guarded`, `setPending`, `confirmPending`, `revertPending`, `commandDialog`), helper `safe-*`. |
 | Rules import | `RulesImportSheet.swift` (`RulesImporter`: line lists, JSON arrays of strings or `hostname`/`domain`/`ip` objects, 1 MB cap; `in-addr.arpa` and `ip6.arpa` rejected), `RulesView.swift`, `RouterService.saveDomainLists`. |
 | Per-device rates & icons | `DeviceRate`/`ClientRatesResponse` in `Models.swift`, `DeviceTrafficView.swift`, `ClientsJSON.swift`, `IconURLPolicy.swift`, `DeviceIconCache.swift`, `DeviceIconView.swift`, helper `client-rates` / `clients-json` / `set-vendor-hook`, `docs/DEVICE_ICONS_SPEC.md`. |
 | Error journal & diagnostics | `ErrorJournal.swift`, `DiagnosticReport.swift`, `JournalView.swift`, `DiagnosticReportSheet.swift`, `DiagnosticsView.swift`, `RouterService.errorJournal` / `generateDiagnosticReport`. |
