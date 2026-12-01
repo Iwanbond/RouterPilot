@@ -1935,5 +1935,20 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(UsagePagerMath.settleTarget(page: 1.25, next: 1, travel: 400), 100, accuracy: 0.0001)
         XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: 400, delta: 200), 2.0, accuracy: 0.0001)
         XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: -200, delta: 200), 0)
+
+        // Monthly X-axis label stride prevents overlapping labels on 12-month series
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let jan = utcCal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+        let months12 = (0..<12).compactMap { utcCal.date(byAdding: .month, value: $0, to: jan) }
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 3, compact: true), 1)
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 12, compact: true), 3)
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 12, compact: false), 2)
+        let compactLabels = UsagePagerMath.monthAxisDates(from: months12, compact: true)
+        XCTAssertEqual(compactLabels.count, 4)
+        XCTAssertEqual(compactLabels.last, months12.last, "Latest month must always be labeled")
+        let wideLabels = UsagePagerMath.monthAxisDates(from: months12, compact: false)
+        XCTAssertEqual(wideLabels.count, 6)
+        XCTAssertEqual(wideLabels.last, months12.last)
     }
 }

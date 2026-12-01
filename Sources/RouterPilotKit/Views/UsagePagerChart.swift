@@ -62,6 +62,26 @@ struct UsagePagerMath {
         let visual = rebase(page: page, drag: drag, travel: travel).page
         return min(last, max(0, Int(visual.rounded())))
     }
+
+    /// Label stride for the non-scrolling monthly bar chart so abbreviated month+year
+    /// labels never overlap on compact (iPhone) or wide (Mac/iPad) widths.
+    static func monthAxisStride(bucketCount: Int, compact: Bool) -> Int {
+        if bucketCount <= 4 { return 1 }
+        if compact {
+            return bucketCount > 8 ? 3 : 2
+        }
+        return bucketCount > 8 ? 2 : 1
+    }
+
+    /// Strided monthly axis dates anchored on the latest month so the current month is always labeled.
+    static func monthAxisDates(from dates: [Date], compact: Bool) -> [Date] {
+        let stride = monthAxisStride(bucketCount: dates.count, compact: compact)
+        guard stride > 1, !dates.isEmpty else { return dates }
+        let lastIndex = dates.count - 1
+        return dates.enumerated().compactMap { idx, date in
+            (lastIndex - idx) % stride == 0 ? date : nil
+        }
+    }
 }
 
 extension UsageScrollEdge {
@@ -446,6 +466,7 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
         lhs.data == rhs.data && lhs.scrolls == rhs.scrolls
     }
 
+    @Environment(\.isCompactWidth) private var compact
     @State private var selectedDate: Date?
     @State private var scrollDate: Date = .now
 
@@ -525,6 +546,7 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
                     }
                 usageBars(
                     rows: rows,
+                    bucketDates: buckets.map(\.date),
                     xDomain: xDomain,
                     seriesStyles: seriesStyles,
                     pick: pickedBucket?.badge,
@@ -570,6 +592,7 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
     @ViewBuilder
     private func usageBars(
         rows: [UsagePagerBarRow],
+        bucketDates: [Date],
         xDomain: ClosedRange<Date>?,
         seriesStyles: [UsagePagerSeriesStyle],
         pick: UsagePagerBadge?,
@@ -578,6 +601,7 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
         let monthly = period.byMonth
         let unit: Calendar.Component = monthly ? .month : .day
         let peak = rows.map(\.bytes).max() ?? 1
+        let monthLabels = monthly ? UsagePagerMath.monthAxisDates(from: bucketDates, compact: compact) : []
         let baseChart = Chart(rows, id: \.id) { r in
             let isSelected = pick.map { Calendar.current.isDate(r.date, equalTo: $0.date, toGranularity: unit) } ?? false
             BarMark(
@@ -594,11 +618,17 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
             range: seriesStyles.map(\.color)
         )
         .chartXAxis {
-            AxisMarks(values: .stride(by: unit, count: 1)) { _ in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                if monthly {
+            if monthly {
+                AxisMarks(values: .stride(by: .month, count: 1)) { _ in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                }
+                AxisMarks(values: monthLabels) { _ in
                     AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)
-                } else {
+                        .font(.caption2)
+                }
+            } else {
+                AxisMarks(values: .stride(by: .day, count: 1)) { _ in
+                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                     AxisValueLabel(format: .dateTime.day().month(.twoDigits), centered: true)
                 }
             }
