@@ -368,7 +368,8 @@ struct DeviceScreen: View {
                 header(d)
                 nameSection(d)
                 connectionSection(d)
-                trafficSection(d)
+                speedSection(d)
+                usageSection(d)
                 internetSection(d)
                 if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
                 if !d.mac.isEmpty { limitsSection(d) }
@@ -546,14 +547,24 @@ struct DeviceScreen: View {
         }
     }
 
-    private func trafficSection(_ d: LANDevice) -> some View {
+    private func speedSection(_ d: LANDevice) -> some View {
         Section {
             DeviceTrafficView(device: d)
                 .padding(.vertical, 2)
         } header: {
-            Text(L("Трафик"))
+            Text(L("Скорость"))
         } footer: {
-            Text(L("Скорость — по радиомодулю Wi‑Fi (обновление ~3 с). Расход за день: счётчики Wi‑Fi и pilot_usage на br-lan для проводных клиентов; данные на роутере в /etc/vpnsplit/client-usage/."))
+            Text(L("Скорость — по данным Wi‑Fi роутера (обновление ~3 с)."))
+        }
+    }
+
+    private func usageSection(_ d: LANDevice) -> some View {
+        Section {
+            DeviceUsageView(device: d)
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+        } footer: {
+            Text(L("Учёт расхода: радиомодули Wi‑Fi и br-lan для проводных клиентов; история хранится на роутере до 31 дня."))
         }
     }
 
@@ -594,9 +605,6 @@ struct DeviceScreen: View {
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("«Всегда напрямую» — исключение устройства: оно идёт мимо туннеля, даже если дом в режиме «Всё через туннель». Оранжевая стрелка в списке — это исключение, не выключенный туннель. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются."))
-                if !d.blocked {
-                    Text(L("Расход этого устройства Wi‑Fi роутер по дням не ведёт. График на странице трафика — весь дом."))
-                }
                 if d.blocked, d.blockedBy == "ip" {
                     Text(L("Интернет выключен по IP-адресу и включится сам, если Wi‑Fi роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно в списке «Все устройства»."))
                         .foregroundStyle(.orange)

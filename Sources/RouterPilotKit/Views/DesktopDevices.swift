@@ -372,7 +372,8 @@ struct DesktopDeviceDetail: View {
                 header
                 nameCard
                 connectionCard
-                trafficCard
+                speedCard
+                usageCard
                 internetCard
                 if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsCard }
                 if !d.mac.isEmpty { limitsCard }
@@ -543,10 +544,14 @@ struct DesktopDeviceDetail: View {
         }
     }
 
-    private var trafficCard: some View {
-        Card(title: L("Трафик")) {
+    private var speedCard: some View {
+        Card(title: L("Скорость")) {
             DeviceTrafficView(device: d)
         }
+    }
+
+    private var usageCard: some View {
+        DeviceUsageView(device: d)
     }
 
     private func monoRow(_ key: String, _ value: String) -> some View {
@@ -584,10 +589,6 @@ struct DesktopDeviceDetail: View {
                       isOn: Binding(get: { !d.blocked }, set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }))
             Text(L("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу."))
                 .font(.caption).foregroundStyle(.secondary)
-            if !d.blocked {
-                Text(L("Расход этого устройства Wi‑Fi роутер по дням не ведёт. График на странице трафика — весь дом."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if d.blocked, d.blockedBy == "ip" {
                 Text(L("Интернет выключен по IP-адресу и включится сам, если Wi‑Fi роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств."))
                     .font(.caption).foregroundStyle(.orange)

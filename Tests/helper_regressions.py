@@ -2386,6 +2386,14 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(unknown['wired'])
         self.assertTrue(unknown['partial'])
 
+        daily_file = self.router / 'client-usage' / 'daily.tsv'
+        daily_rows = [f"202501{d:02d}\taa:bb:cc:dd:ee:ff\t100\t50\n" for d in range(1, 29)]
+        daily_rows.extend([f"202502{d:02d}\taa:bb:cc:dd:ee:ff\t200\t75\n" for d in range(1, 10)])
+        daily_file.write_text(''.join(daily_rows) + daily_file.read_text())
+        long_hist = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertGreater(len(long_hist['history']), 7)
+        self.assertLessEqual(len(long_hist['history']), 31)
+
     def _state_line(self, name, ts, proto, **fields):
         base = {
             'enabled': '1', 'ipaddr': '', 'netmask': '', 'gateway': '', 'broadcast': '',

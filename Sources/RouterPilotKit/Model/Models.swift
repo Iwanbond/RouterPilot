@@ -982,6 +982,103 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
     }
 }
 
+/// Time-series builder for per-device daily and monthly usage charts (#53).
+public struct DeviceUsageSeries: Sendable, Equatable {
+    public struct PeriodItem: Identifiable, Sendable, Equatable {
+        public let date: Date
+        public let rxBytes: Int
+        public let txBytes: Int
+        public var totalBytes: Int { rxBytes + txBytes }
+        public var id: Date { date }
+
+        public init(date: Date, rxBytes: Int, txBytes: Int) {
+            self.date = date
+            self.rxBytes = rxBytes
+            self.txBytes = txBytes
+        }
+    }
+
+    public static func dailyItems(
+        from usage: ClientUsageResponse,
+        limit: Int? = nil,
+        calendar baseCalendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> [PeriodItem] {
+        var cal = baseCalendar
+        cal.timeZone = .current
+        let compactFmt = DateFormatter()
+        compactFmt.calendar = cal
+        compactFmt.locale = Locale(identifier: "en_US_POSIX")
+        compactFmt.timeZone = cal.timeZone
+        compactFmt.dateFormat = "yyyyMMdd"
+
+        let dashedFmt = DateFormatter()
+        dashedFmt.calendar = cal
+        dashedFmt.locale = Locale(identifier: "en_US_POSIX")
+        dashedFmt.timeZone = cal.timeZone
+        dashedFmt.dateFormat = "yyyy-MM-dd"
+
+        func parseDay(_ raw: String) -> Date? {
+            compactFmt.date(from: raw) ?? dashedFmt.date(from: raw)
+        }
+
+        var byDay: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for pt in usage.history {
+            guard let date = parseDay(pt.day) else { continue }
+            let start = cal.startOfDay(for: date)
+            byDay[start] = (pt.rx_total, pt.tx_total)
+        }
+        if !usage.day.isEmpty,
+           (usage.rx_total != nil || usage.tx_total != nil),
+           let todayDate = parseDay(usage.day) {
+            let start = cal.startOfDay(for: todayDate)
+            if byDay[start] == nil {
+                byDay[start] = (usage.rx_total ?? 0, usage.tx_total ?? 0)
+            }
+        }
+        let sorted = byDay.keys.sorted().map { date in
+            let v = byDay[date]!
+            return PeriodItem(
+                date: date,
+                rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                txBytes: Int(min(v.tx, UInt64(Int.max)))
+            )
+        }
+        if let limit, limit > 0, sorted.count > limit {
+            return Array(sorted.suffix(limit))
+        }
+        return sorted
+    }
+
+    public static func monthlyItems(
+        from usage: ClientUsageResponse,
+        calendar baseCalendar: Calendar = Calendar(identifier: .gregorian)
+    ) -> [PeriodItem] {
+        var cal = baseCalendar
+        cal.timeZone = .current
+        let days = dailyItems(from: usage, limit: nil, calendar: cal)
+        var byMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for item in days {
+            let comps = cal.dateComponents([.year, .month], from: item.date)
+            guard let monthStart = cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1)) else {
+                continue
+            }
+            let prev = byMonth[monthStart] ?? (0, 0)
+            byMonth[monthStart] = (
+                prev.rx &+ UInt64(max(0, item.rxBytes)),
+                prev.tx &+ UInt64(max(0, item.txBytes))
+            )
+        }
+        return byMonth.keys.sorted().map { date in
+            let v = byMonth[date]!
+            return PeriodItem(
+                date: date,
+                rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                txBytes: Int(min(v.tx, UInt64(Int.max)))
+            )
+        }
+    }
+}
+
 /// Response payload from helper subcommand `client-rates`.
 public struct ClientRatesResponse: Codable, Sendable {
     public struct Entry: Codable, Sendable {

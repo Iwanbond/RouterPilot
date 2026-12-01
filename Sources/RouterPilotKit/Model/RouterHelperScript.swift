@@ -3177,7 +3177,7 @@ client-usage)
 			}
 			close(daily_f)
 			printf ",\"history\":["
-			for (i = cnt; i > 0 && i > cnt - 7; i--) {
+			for (i = cnt; i > 0 && i > cnt - 31; i--) {
 				if (i < cnt) printf ","
 				printf "{\"day\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f}", d[i], r[i], t[i]
 			}

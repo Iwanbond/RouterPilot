@@ -1,7 +1,7 @@
 import SwiftUI
 import Charts
 
-/// Real-time traffic rate display and mini sparkline for a LAN device.
+/// Simplified live speed view matching OverviewSpeedCard's clean sparkline aesthetic (#53).
 struct DeviceTrafficView: View {
     @Environment(RouterService.self) private var service
     let device: LANDevice
@@ -13,18 +13,12 @@ struct DeviceTrafficView: View {
         self.device = device
     }
 
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(L("Скорость"))
-                    .font(.subheadline.weight(.semibold))
-                rateHeader
-                if history.count >= 2, history.contains(where: { ($0.rxRate ?? 0) > 0 || ($0.txRate ?? 0) > 0 }) {
-                    sparklineChart
-                }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rateHeader
+            if history.count >= 2, history.contains(where: { ($0.rxRate ?? 0) > 0 || ($0.txRate ?? 0) > 0 }) {
+                sparklineChart
             }
-            Divider()
-            DeviceUsageView(device: device)
         }
     }
 
@@ -51,31 +45,21 @@ struct DeviceTrafficView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 16) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.down")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Color.green)
-                            Text(rate.formattedRxRate)
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .contentTransition(.numericText())
-                                .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
-                            Text(L("приём"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(Color.blue)
-                            Text(rate.formattedTxRate)
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .contentTransition(.numericText())
-                                .animation(.easeInOut(duration: 0.2), value: rate.timestamp)
-                            Text(L("отдача"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                    HStack(spacing: 12) {
+                        rateFigure(
+                            arrow: "↓",
+                            value: rate.formattedRxRate,
+                            label: L("приём"),
+                            color: .green,
+                            stamp: rate.timestamp
+                        )
+                        rateFigure(
+                            arrow: "↑",
+                            value: rate.formattedTxRate,
+                            label: L("отдача"),
+                            color: .blue,
+                            stamp: rate.timestamp
+                        )
                     }
                     if rate.isZeroTraffic {
                         Text(L("Трафик сейчас не передаётся (0 Б/с)"))
@@ -95,59 +79,106 @@ struct DeviceTrafficView: View {
         }
     }
 
+    private func rateFigure(arrow: String, value: String, label: String, color: Color, stamp: Date) -> some View {
+        HStack(spacing: 4) {
+            Text(arrow)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(color)
+            Text(value)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .contentTransition(.numericText())
+                .animation(.easeInOut(duration: 0.2), value: stamp)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var sparklineChart: some View {
         let segmentCounts = Dictionary(history.map { ($0.segment, 1) }, uniquingKeysWith: +)
+        let peak = history.reduce(0.0) { best, pt in
+            max(best, max(pt.rxRate ?? 0, pt.txRate ?? 0))
+        }
+        let yMax = max(peak * 1.15, 1)
+
         return Chart {
             ForEach(history) { pt in
                 let isolated = segmentCounts[pt.segment] == 1
                 if let rx = pt.rxRate {
+                    AreaMark(
+                        x: .value(L("Время"), pt.timestamp),
+                        yStart: .value("", 0),
+                        yEnd: .value(L("Приём"), rx),
+                        series: .value(L("Направление"), "rx-\(pt.segment)")
+                    )
+                    .foregroundStyle(
+                        .linearGradient(
+                            colors: [Color.green.opacity(0.28), Color.green.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.monotone)
+
                     LineMark(
                         x: .value(L("Время"), pt.timestamp),
                         y: .value(L("Приём"), rx),
                         series: .value(L("Направление"), "rx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.green)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     .interpolationMethod(.monotone)
+
                     if isolated {
                         PointMark(
                             x: .value(L("Время"), pt.timestamp),
                             y: .value(L("Приём"), rx)
                         )
-                        .symbolSize(18)
+                        .symbolSize(16)
                         .foregroundStyle(Color.green)
                     }
                 }
                 if let tx = pt.txRate {
+                    AreaMark(
+                        x: .value(L("Время"), pt.timestamp),
+                        yStart: .value("", 0),
+                        yEnd: .value(L("Отдача"), tx),
+                        series: .value(L("Направление"), "tx-\(pt.segment)")
+                    )
+                    .foregroundStyle(
+                        .linearGradient(
+                            colors: [Color.blue.opacity(0.22), Color.blue.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .interpolationMethod(.monotone)
+
                     LineMark(
                         x: .value(L("Время"), pt.timestamp),
                         y: .value(L("Отдача"), tx),
                         series: .value(L("Направление"), "tx-\(pt.segment)")
                     )
                     .foregroundStyle(Color.blue)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                     .interpolationMethod(.monotone)
+
                     if isolated {
                         PointMark(
                             x: .value(L("Время"), pt.timestamp),
                             y: .value(L("Отдача"), tx)
                         )
-                        .symbolSize(18)
+                        .symbolSize(16)
                         .foregroundStyle(Color.blue)
                     }
                 }
             }
         }
         .chartXAxis(.hidden)
-        .chartYAxis {
-            AxisMarks(position: .leading) { value in
-                AxisValueLabel {
-                    if let v = value.as(Double.self) {
-                        Text(Format.rate(v)).font(.caption2)
-                    }
-                }
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.06))
-            }
-        }
-        .frame(height: 70)
-        .padding(.vertical, 4)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .chartYScale(domain: 0 ... yMax)
+        .frame(height: 54)
+        .padding(.top, 2)
     }
 }

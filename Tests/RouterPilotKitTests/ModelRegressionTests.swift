@@ -83,6 +83,16 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed?.mac, "aa:bb:cc:dd:ee:ff")
         XCTAssertEqual(parsed?.rx_total, 100)
         XCTAssertEqual(parsed?.history.count, 1)
+
+        let daily = parsed.map { DeviceUsageSeries.dailyItems(from: $0) } ?? []
+        XCTAssertEqual(daily.count, 2)
+        XCTAssertEqual(daily.first?.rxBytes, 10)
+        XCTAssertEqual(daily.last?.rxBytes, 100)
+        XCTAssertEqual(daily.last?.txBytes, 50)
+
+        let monthly = parsed.map { DeviceUsageSeries.monthlyItems(from: $0) } ?? []
+        XCTAssertEqual(monthly.count, 2)
+        XCTAssertEqual(monthly.map(\.totalBytes), [15, 150])
     }
 
     func testEmptyWatchdogPathIsUnknown() {
