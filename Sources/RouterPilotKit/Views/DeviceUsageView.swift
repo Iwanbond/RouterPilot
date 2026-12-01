@@ -46,7 +46,7 @@ struct DeviceUsageView: View, Equatable {
             refreshDisabled: service.connection != .connected || isReloading,
             onRefresh: { Task { await reloadUsage() } },
             onRetry: { Task { await reloadUsage() } },
-            trailingSummaryControl: { directionMenu }
+            trailingPickerControl: { directionMenu }
         )
         .task(id: "\(deviceID)|\(mac)|\(service.connection == .connected)|\(service.host)") {
             guard service.connection == .connected else { return }
@@ -75,12 +75,13 @@ struct DeviceUsageView: View, Equatable {
             HStack(spacing: 4) {
                 Text(direction.shortTitle)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption2.weight(.semibold))
             }
             .font(.caption.weight(.medium))
             .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.vertical, 6)
             .background(Color.primary.opacity(0.08), in: Capsule())
         }
         .accessibilityLabel(L("Направление трафика"))

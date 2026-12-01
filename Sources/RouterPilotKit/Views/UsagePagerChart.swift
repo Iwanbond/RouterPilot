@@ -186,12 +186,12 @@ struct UsagePagerPageData: Equatable, Sendable {
 
 /// Shared 3-page usage chart (`7 дней` / `30 дней` / `По месяцам`) used by both
 /// the Traffic screen (`UsageChart`) and the per-device screen (`DeviceUsageView`).
-struct UsagePagerChart<TrailingSummaryControl: View>: View {
+struct UsagePagerChart<TrailingPickerControl: View>: View {
     let pages: [UsagePagerPageData]
     let refreshDisabled: Bool
     let onRefresh: () -> Void
     let onRetry: (() -> Void)?
-    let trailingSummaryControl: () -> TrailingSummaryControl
+    let trailingPickerControl: () -> TrailingPickerControl
 
     @Environment(\.isCompactWidth) private var compact
     /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
@@ -219,13 +219,13 @@ struct UsagePagerChart<TrailingSummaryControl: View>: View {
         refreshDisabled: Bool,
         onRefresh: @escaping () -> Void,
         onRetry: (() -> Void)? = nil,
-        @ViewBuilder trailingSummaryControl: @escaping () -> TrailingSummaryControl
+        @ViewBuilder trailingPickerControl: @escaping () -> TrailingPickerControl
     ) {
         self.pages = pages
         self.refreshDisabled = refreshDisabled
         self.onRefresh = onRefresh
         self.onRetry = onRetry
-        self.trailingSummaryControl = trailingSummaryControl
+        self.trailingPickerControl = trailingPickerControl
     }
 
     private var rangeBinding: Binding<Int> {
@@ -258,12 +258,10 @@ struct UsagePagerChart<TrailingSummaryControl: View>: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(maxWidth: 280)
-                Spacer(minLength: 8)
-                Button(action: onRefresh) {
-                    Label(L("Обновить"), systemImage: "arrow.clockwise")
+                if TrailingPickerControl.self != EmptyView.self {
+                    Spacer(minLength: 4)
+                    trailingPickerControl()
                 }
-                .labelStyle(AdaptiveLabelStyle())
-                .disabled(refreshDisabled)
             }
             cardPager
         }
@@ -285,8 +283,9 @@ struct UsagePagerChart<TrailingSummaryControl: View>: View {
             scrolls: false,
             plotWidth: estimatedPlotWidth,
             hold: barHold,
-            onRetry: onRetry,
-            trailingSummaryControl: trailingSummaryControl
+            refreshDisabled: refreshDisabled,
+            onRefresh: onRefresh,
+            onRetry: onRetry
         )
         .equatable()
         .opacity(0)
@@ -302,8 +301,9 @@ struct UsagePagerChart<TrailingSummaryControl: View>: View {
                             scrolls: true,
                             plotWidth: estimatedPlotWidth,
                             hold: barHold,
-                            onRetry: onRetry,
-                            trailingSummaryControl: trailingSummaryControl
+                            refreshDisabled: refreshDisabled,
+                            onRefresh: onRefresh,
+                            onRetry: onRetry
                         )
                         .equatable()
                         .frame(width: pageWidth, alignment: .topLeading)
@@ -450,7 +450,7 @@ struct UsagePagerChart<TrailingSummaryControl: View>: View {
     }
 }
 
-extension UsagePagerChart where TrailingSummaryControl == EmptyView {
+extension UsagePagerChart where TrailingPickerControl == EmptyView {
     init(
         pages: [UsagePagerPageData],
         refreshDisabled: Bool,
@@ -462,23 +462,27 @@ extension UsagePagerChart where TrailingSummaryControl == EmptyView {
             refreshDisabled: refreshDisabled,
             onRefresh: onRefresh,
             onRetry: onRetry,
-            trailingSummaryControl: { EmptyView() }
+            trailingPickerControl: { EmptyView() }
         )
     }
 }
 
 // MARK: - Shared Period Card
 
-private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatable {
+private struct UsagePagerPeriodCard: View, Equatable {
     let data: UsagePagerPageData
     let scrolls: Bool
     let plotWidth: CGFloat?
     let hold: UsageBarHold
+    let refreshDisabled: Bool
+    let onRefresh: () -> Void
     let onRetry: (() -> Void)?
-    let trailingSummaryControl: () -> TrailingSummaryControl
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.data == rhs.data && lhs.scrolls == rhs.scrolls && lhs.plotWidth == rhs.plotWidth
+        lhs.data == rhs.data
+            && lhs.scrolls == rhs.scrolls
+            && lhs.plotWidth == rhs.plotWidth
+            && lhs.refreshDisabled == rhs.refreshDisabled
     }
 
     @Environment(\.isCompactWidth) private var compact
@@ -503,16 +507,11 @@ private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatab
     }
 
     var body: some View {
-        Card(title: data.cardTitle, trailing: data.trailingSubtitle) {
+        VStack(alignment: .leading, spacing: 10) {
+            cardHeader
             switch data.content {
             case .loading(let immediate, let skeletonColumns):
-                HStack(alignment: .top, spacing: 8) {
-                    placeholderTotals(skeletonColumns, immediate: immediate)
-                    if TrailingSummaryControl.self != EmptyView.self {
-                        Spacer(minLength: 4)
-                        trailingSummaryControl()
-                    }
-                }
+                placeholderTotals(skeletonColumns, immediate: immediate)
                 UsageBarChartSkeleton(height: 180, immediate: immediate)
                     .accessibilityLabel(L("Загружаю статистику…"))
 
@@ -530,14 +529,8 @@ private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatab
                 .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
 
             case .empty(let message, let summaryColumns):
-                if !summaryColumns.isEmpty || TrailingSummaryControl.self != EmptyView.self {
-                    HStack(alignment: .top, spacing: 8) {
-                        summaryRow(summaryColumns)
-                        if TrailingSummaryControl.self != EmptyView.self {
-                            Spacer(minLength: 4)
-                            trailingSummaryControl()
-                        }
-                    }
+                if !summaryColumns.isEmpty {
+                    summaryRow(summaryColumns)
                 }
                 Text(message)
                     .foregroundStyle(.secondary)
@@ -549,34 +542,28 @@ private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatab
                     buckets.first { Calendar.current.isDate($0.date, equalTo: sel, toGranularity: unit) }
                 }
                 let activeSummary = pickedBucket?.selectionSummary ?? periodSummary
-                HStack(alignment: .top, spacing: 8) {
-                    summaryRow(activeSummary)
-                    if TrailingSummaryControl.self != EmptyView.self {
-                        Spacer(minLength: 4)
-                        trailingSummaryControl()
+                summaryRow(activeSummary)
+                    .background {
+                        if scrolls {
+                            Color.clear.preference(
+                                key: UsageScrollEdgeKey.self,
+                                value: [data.index: UsageScrollEdge.compute(
+                                    first: buckets.first?.date,
+                                    last: buckets.last?.date,
+                                    current: scrollDate,
+                                    visibleDays: period.visibleDays
+                                )]
+                            )
+                        }
                     }
-                }
-                .background {
-                    if scrolls {
-                        Color.clear.preference(
-                            key: UsageScrollEdgeKey.self,
-                            value: [data.index: UsageScrollEdge.compute(
-                                first: buckets.first?.date,
-                                last: buckets.last?.date,
-                                current: scrollDate,
-                                visibleDays: period.visibleDays
-                            )]
-                        )
+                    .onAppear {
+                        guard scrolls else { return }
+                        syncScrollPosition(buckets)
                     }
-                }
-                .onAppear {
-                    guard scrolls else { return }
-                    syncScrollPosition(buckets)
-                }
-                .onChange(of: buckets.last?.date) { _, _ in
-                    guard scrolls else { return }
-                    syncScrollPosition(buckets)
-                }
+                    .onChange(of: buckets.last?.date) { _, _ in
+                        guard scrolls else { return }
+                        syncScrollPosition(buckets)
+                    }
                 usageBars(
                     rows: rows,
                     bucketDates: buckets.map(\.date),
@@ -592,6 +579,62 @@ private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatab
                 }
             }
         }
+        .cardPadding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard()
+    }
+
+    private var cardHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 8) {
+                titleText.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                if let trailingSubtitle = data.trailingSubtitle, !trailingSubtitle.isEmpty {
+                    subtitleText(trailingSubtitle).fixedSize(horizontal: true, vertical: false)
+                }
+                refreshButton
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 8) {
+                    titleText
+                    Spacer(minLength: 4)
+                    refreshButton
+                }
+                if let trailingSubtitle = data.trailingSubtitle, !trailingSubtitle.isEmpty {
+                    subtitleText(trailingSubtitle)
+                }
+            }
+        }
+    }
+
+    private var titleText: some View {
+        Text(data.cardTitle.uppercased())
+            #if os(iOS)
+            .font(.footnote.weight(.semibold))
+            #else
+            .font(.caption.weight(.semibold))
+            #endif
+            .tracking(0.5)
+            .foregroundStyle(.secondary)
+    }
+
+    private func subtitleText(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.tertiary)
+    }
+
+    private var refreshButton: some View {
+        Button(action: onRefresh) {
+            Image(systemName: "arrow.clockwise")
+                .font(.subheadline.weight(.medium))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : Color.accentColor)
+        .disabled(refreshDisabled)
+        .accessibilityLabel(L("Обновить"))
     }
 
     private func syncScrollPosition(_ buckets: [UsagePagerBucket]) {

@@ -378,9 +378,11 @@ struct DeviceScreen: View {
                     if !d.mac.isEmpty { limitsSection(d) }
                     if !d.online { forgetSection(d) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PageMetrics.inset(compact: compact))
                 .padding(.top, 4)
                 .padding(.bottom, PageMetrics.inset(compact: compact))
+                .containerRelativeFrame(.horizontal, alignment: .top)
             }
             .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .screenRefreshable()
