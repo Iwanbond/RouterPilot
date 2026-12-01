@@ -63,19 +63,25 @@ struct UsagePagerMath {
         return min(last, max(0, Int(visual.rounded())))
     }
 
-    /// Label stride for the non-scrolling monthly bar chart so abbreviated month+year
-    /// labels never overlap on compact (iPhone) or wide (Mac/iPad) widths.
-    static func monthAxisStride(bucketCount: Int, compact: Bool) -> Int {
-        if bucketCount <= 4 { return 1 }
-        if compact {
-            return bucketCount > 8 ? 3 : 2
+    /// Label stride for the non-scrolling monthly bar chart so every month is labeled unless
+    /// adjacent abbreviated month+year labels would overlap.
+    static func monthAxisStride(bucketCount: Int, compact: Bool, plotWidth: CGFloat? = nil) -> Int {
+        guard bucketCount > 1 else { return 1 }
+        if let plotWidth, plotWidth > 0 {
+            let maxLabels = max(4, Int(plotWidth / 50))
+            guard bucketCount > maxLabels else { return 1 }
+            return max(2, Int(ceil(Double(bucketCount) / Double(maxLabels))))
         }
-        return bucketCount > 8 ? 2 : 1
+        if compact {
+            if bucketCount <= 6 { return 1 }
+            return bucketCount > 10 ? 3 : 2
+        }
+        return bucketCount > 12 ? 2 : 1
     }
 
     /// Strided monthly axis dates anchored on the latest month so the current month is always labeled.
-    static func monthAxisDates(from dates: [Date], compact: Bool) -> [Date] {
-        let stride = monthAxisStride(bucketCount: dates.count, compact: compact)
+    static func monthAxisDates(from dates: [Date], compact: Bool, plotWidth: CGFloat? = nil) -> [Date] {
+        let stride = monthAxisStride(bucketCount: dates.count, compact: compact, plotWidth: plotWidth)
         guard stride > 1, !dates.isEmpty else { return dates }
         let lastIndex = dates.count - 1
         return dates.enumerated().compactMap { idx, date in
@@ -165,7 +171,8 @@ struct UsagePagerPageData: Equatable, Sendable {
             buckets: [UsagePagerBucket],
             xDomain: ClosedRange<Date>?,
             seriesStyles: [UsagePagerSeriesStyle],
-            periodSummary: [UsagePagerSummaryColumn]
+            periodSummary: [UsagePagerSummaryColumn],
+            footnote: String? = nil
         )
     }
 
@@ -179,12 +186,12 @@ struct UsagePagerPageData: Equatable, Sendable {
 
 /// Shared 3-page usage chart (`7 дней` / `30 дней` / `По месяцам`) used by both
 /// the Traffic screen (`UsageChart`) and the per-device screen (`DeviceUsageView`).
-struct UsagePagerChart<TrailingHeader: View>: View {
+struct UsagePagerChart<TrailingSummaryControl: View>: View {
     let pages: [UsagePagerPageData]
     let refreshDisabled: Bool
     let onRefresh: () -> Void
     let onRetry: (() -> Void)?
-    let trailingHeader: () -> TrailingHeader
+    let trailingSummaryControl: () -> TrailingSummaryControl
 
     @Environment(\.isCompactWidth) private var compact
     /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
@@ -212,13 +219,13 @@ struct UsagePagerChart<TrailingHeader: View>: View {
         refreshDisabled: Bool,
         onRefresh: @escaping () -> Void,
         onRetry: (() -> Void)? = nil,
-        @ViewBuilder trailingHeader: @escaping () -> TrailingHeader
+        @ViewBuilder trailingSummaryControl: @escaping () -> TrailingSummaryControl
     ) {
         self.pages = pages
         self.refreshDisabled = refreshDisabled
         self.onRefresh = onRefresh
         self.onRetry = onRetry
-        self.trailingHeader = trailingHeader
+        self.trailingSummaryControl = trailingSummaryControl
     }
 
     private var rangeBinding: Binding<Int> {
@@ -267,13 +274,19 @@ struct UsagePagerChart<TrailingHeader: View>: View {
         }
     }
 
+    private var estimatedPlotWidth: CGFloat? {
+        guard pageWidth > 0 else { return nil }
+        return max(120, pageWidth - 72)
+    }
+
     private var cardPager: some View {
         UsagePagerPeriodCard(
             data: pageData(for: heightIndex),
             scrolls: false,
+            plotWidth: estimatedPlotWidth,
             hold: barHold,
             onRetry: onRetry,
-            trailingHeader: trailingHeader
+            trailingSummaryControl: trailingSummaryControl
         )
         .equatable()
         .opacity(0)
@@ -287,9 +300,10 @@ struct UsagePagerChart<TrailingHeader: View>: View {
                         UsagePagerPeriodCard(
                             data: pageData(for: index),
                             scrolls: true,
+                            plotWidth: estimatedPlotWidth,
                             hold: barHold,
                             onRetry: onRetry,
-                            trailingHeader: trailingHeader
+                            trailingSummaryControl: trailingSummaryControl
                         )
                         .equatable()
                         .frame(width: pageWidth, alignment: .topLeading)
@@ -436,7 +450,7 @@ struct UsagePagerChart<TrailingHeader: View>: View {
     }
 }
 
-extension UsagePagerChart where TrailingHeader == EmptyView {
+extension UsagePagerChart where TrailingSummaryControl == EmptyView {
     init(
         pages: [UsagePagerPageData],
         refreshDisabled: Bool,
@@ -448,22 +462,23 @@ extension UsagePagerChart where TrailingHeader == EmptyView {
             refreshDisabled: refreshDisabled,
             onRefresh: onRefresh,
             onRetry: onRetry,
-            trailingHeader: { EmptyView() }
+            trailingSummaryControl: { EmptyView() }
         )
     }
 }
 
 // MARK: - Shared Period Card
 
-private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
+private struct UsagePagerPeriodCard<TrailingSummaryControl: View>: View, Equatable {
     let data: UsagePagerPageData
     let scrolls: Bool
+    let plotWidth: CGFloat?
     let hold: UsageBarHold
     let onRetry: (() -> Void)?
-    let trailingHeader: () -> TrailingHeader
+    let trailingSummaryControl: () -> TrailingSummaryControl
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.data == rhs.data && lhs.scrolls == rhs.scrolls
+        lhs.data == rhs.data && lhs.scrolls == rhs.scrolls && lhs.plotWidth == rhs.plotWidth
     }
 
     @Environment(\.isCompactWidth) private var compact
@@ -488,62 +503,80 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
     }
 
     var body: some View {
-        let cardContent = VStack(alignment: .leading, spacing: 10) {
+        Card(title: data.cardTitle, trailing: data.trailingSubtitle) {
             switch data.content {
             case .loading(let immediate, let skeletonColumns):
-                placeholderTotals(skeletonColumns, immediate: immediate)
+                HStack(alignment: .top, spacing: 8) {
+                    placeholderTotals(skeletonColumns, immediate: immediate)
+                    if TrailingSummaryControl.self != EmptyView.self {
+                        Spacer(minLength: 4)
+                        trailingSummaryControl()
+                    }
+                }
                 UsageBarChartSkeleton(height: 180, immediate: immediate)
                     .accessibilityLabel(L("Загружаю статистику…"))
 
             case .error(let message):
-                VStack(spacing: 10) {
-                    Text(message)
+                VStack(alignment: .leading, spacing: 10) {
+                    Label(message, systemImage: "exclamationmark.triangle")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
                     if let onRetry {
                         Button(L("Повторить"), action: onRetry)
                             .buttonStyle(.bordered)
+                            .controlSize(.small)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 180)
+                .frame(maxWidth: .infinity, minHeight: 180, alignment: .leading)
 
             case .empty(let message, let summaryColumns):
-                if !summaryColumns.isEmpty {
-                    summaryRow(summaryColumns)
+                if !summaryColumns.isEmpty || TrailingSummaryControl.self != EmptyView.self {
+                    HStack(alignment: .top, spacing: 8) {
+                        summaryRow(summaryColumns)
+                        if TrailingSummaryControl.self != EmptyView.self {
+                            Spacer(minLength: 4)
+                            trailingSummaryControl()
+                        }
+                    }
                 }
                 Text(message)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 180)
 
-            case .loaded(let rows, let buckets, let xDomain, let seriesStyles, let periodSummary):
+            case .loaded(let rows, let buckets, let xDomain, let seriesStyles, let periodSummary, let footnote):
                 let unit: Calendar.Component = period.byMonth ? .month : .day
                 let pickedBucket = selectedDate.flatMap { sel in
                     buckets.first { Calendar.current.isDate($0.date, equalTo: sel, toGranularity: unit) }
                 }
                 let activeSummary = pickedBucket?.selectionSummary ?? periodSummary
-                summaryRow(activeSummary)
-                    .background {
-                        if scrolls {
-                            Color.clear.preference(
-                                key: UsageScrollEdgeKey.self,
-                                value: [data.index: UsageScrollEdge.compute(
-                                    first: buckets.first?.date,
-                                    last: buckets.last?.date,
-                                    current: scrollDate,
-                                    visibleDays: period.visibleDays
-                                )]
-                            )
-                        }
+                HStack(alignment: .top, spacing: 8) {
+                    summaryRow(activeSummary)
+                    if TrailingSummaryControl.self != EmptyView.self {
+                        Spacer(minLength: 4)
+                        trailingSummaryControl()
                     }
-                    .onAppear {
-                        guard scrolls else { return }
-                        syncScrollPosition(buckets)
+                }
+                .background {
+                    if scrolls {
+                        Color.clear.preference(
+                            key: UsageScrollEdgeKey.self,
+                            value: [data.index: UsageScrollEdge.compute(
+                                first: buckets.first?.date,
+                                last: buckets.last?.date,
+                                current: scrollDate,
+                                visibleDays: period.visibleDays
+                            )]
+                        )
                     }
-                    .onChange(of: buckets.last?.date) { _, _ in
-                        guard scrolls else { return }
-                        syncScrollPosition(buckets)
-                    }
+                }
+                .onAppear {
+                    guard scrolls else { return }
+                    syncScrollPosition(buckets)
+                }
+                .onChange(of: buckets.last?.date) { _, _ in
+                    guard scrolls else { return }
+                    syncScrollPosition(buckets)
+                }
                 usageBars(
                     rows: rows,
                     bucketDates: buckets.map(\.date),
@@ -552,32 +585,12 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
                     pick: pickedBucket?.badge,
                     scrolls: scrolls
                 )
-            }
-        }
-
-        if TrailingHeader.self == EmptyView.self {
-            Card(title: data.cardTitle, trailing: data.trailingSubtitle) {
-                cardContent
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(data.cardTitle.uppercased())
-                        #if os(iOS)
-                        .font(.footnote.weight(.semibold))
-                        #else
-                        .font(.caption.weight(.semibold))
-                        #endif
-                        .tracking(0.5)
+                if let footnote {
+                    Text(footnote)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 8)
-                    trailingHeader()
                 }
-                cardContent
             }
-            .cardPadding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard()
         }
     }
 
@@ -601,7 +614,7 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
         let monthly = period.byMonth
         let unit: Calendar.Component = monthly ? .month : .day
         let peak = rows.map(\.bytes).max() ?? 1
-        let monthLabels = monthly ? UsagePagerMath.monthAxisDates(from: bucketDates, compact: compact) : []
+        let monthLabels = monthly ? UsagePagerMath.monthAxisDates(from: bucketDates, compact: compact, plotWidth: plotWidth) : []
         let baseChart = Chart(rows, id: \.id) { r in
             let isSelected = pick.map { Calendar.current.isDate(r.date, equalTo: $0.date, toGranularity: unit) } ?? false
             BarMark(
@@ -618,18 +631,21 @@ private struct UsagePagerPeriodCard<TrailingHeader: View>: View, Equatable {
             range: seriesStyles.map(\.color)
         )
         .chartXAxis {
-            if monthly {
+            if monthly && monthLabels.count < bucketDates.count {
                 AxisMarks(values: .stride(by: .month, count: 1)) { _ in
                     AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
                 }
                 AxisMarks(values: monthLabels) { _ in
                     AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)
-                        .font(.caption2)
                 }
             } else {
-                AxisMarks(values: .stride(by: .day, count: 1)) { _ in
+                AxisMarks(values: .stride(by: unit, count: 1)) { _ in
                     AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                    AxisValueLabel(format: .dateTime.day().month(.twoDigits), centered: true)
+                    if monthly {
+                        AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)
+                    } else {
+                        AxisValueLabel(format: .dateTime.day().month(.twoDigits), centered: true)
+                    }
                 }
             }
         }

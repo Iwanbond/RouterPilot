@@ -46,7 +46,7 @@ struct DeviceUsageView: View, Equatable {
             refreshDisabled: service.connection != .connected || isReloading,
             onRefresh: { Task { await reloadUsage() } },
             onRetry: { Task { await reloadUsage() } },
-            trailingHeader: { directionMenu }
+            trailingSummaryControl: { directionMenu }
         )
         .task(id: "\(deviceID)|\(mac)|\(service.connection == .connected)|\(service.host)") {
             guard service.connection == .connected else { return }
@@ -66,39 +66,33 @@ struct DeviceUsageView: View, Equatable {
 
     private var directionMenu: some View {
         Menu {
-            ForEach(DeviceUsageDirection.allCases) { option in
-                Button {
-                    direction = option
-                } label: {
-                    if direction == option {
-                        Label(option.title, systemImage: "checkmark")
-                    } else {
-                        Text(option.title)
-                    }
+            Picker(L("Направление"), selection: $direction) {
+                ForEach(DeviceUsageDirection.allCases) { dir in
+                    Text(dir.title).tag(dir)
                 }
             }
         } label: {
             HStack(spacing: 4) {
                 Text(direction.shortTitle)
-                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.6), in: Capsule())
+            .font(.caption.weight(.medium))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.08), in: Capsule())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(L("Направление трафика"))
     }
 
     private func buildPageData(index: Int) -> UsagePagerPageData {
         let selection = UsageRangeSelection(range: index)
         let title = L("Потребление")
+        let subtitle = loadedAt.map { L("обновлено \($0.formatted(date: .omitted, time: .shortened))") }
 
         if let failureMessage {
-            return UsagePagerPageData(index: index, cardTitle: title, trailingSubtitle: nil, content: .error(message: failureMessage))
+            return UsagePagerPageData(index: index, cardTitle: title, trailingSubtitle: subtitle, content: .error(message: failureMessage))
         }
 
         let refreshingEmpty = isReloading && currentUsage == nil
@@ -106,7 +100,7 @@ struct DeviceUsageView: View, Equatable {
             return UsagePagerPageData(
                 index: index,
                 cardTitle: title,
-                trailingSubtitle: nil,
+                trailingSubtitle: subtitle,
                 content: .loading(immediate: refreshingEmpty, skeletonColumns: skeletonColumns)
             )
         }
@@ -119,7 +113,7 @@ struct DeviceUsageView: View, Equatable {
             return UsagePagerPageData(
                 index: index,
                 cardTitle: title,
-                trailingSubtitle: nil,
+                trailingSubtitle: subtitle,
                 content: .empty(
                     message: L("Учёт только начался — данные появятся в течение часа."),
                     summaryColumns: summaryColumns(rx: 0, tx: 0)
@@ -164,17 +158,23 @@ struct DeviceUsageView: View, Equatable {
             UsagePagerSeriesStyle(label: L("Приём"), color: Color.green.opacity(0.8)),
             UsagePagerSeriesStyle(label: L("Отдача"), color: Color.orange.opacity(0.75))
         ]
+        let footnote: String? = u.partial == true
+            ? (u.wired == true
+               ? L("Проводное подключение: учтён трафик текущей сессии на br-lan.")
+               : L("Данные за часть дня ещё собираются роутером."))
+            : nil
 
         return UsagePagerPageData(
             index: index,
             cardTitle: title,
-            trailingSubtitle: nil,
+            trailingSubtitle: subtitle,
             content: .loaded(
                 rows: rows,
                 buckets: buckets,
                 xDomain: xDomain,
                 seriesStyles: styles,
-                periodSummary: periodSummary
+                periodSummary: periodSummary,
+                footnote: footnote
             )
         )
     }
