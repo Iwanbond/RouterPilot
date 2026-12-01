@@ -941,10 +941,17 @@ public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
     }
 }
 
-/// Per-device daily usage from helper `client-usage` (Wi‑Fi station + `pilot_usage` netdev).
+/// Per-device daily and monthly usage from helper `client-usage` (Wi‑Fi station + LAN port / `pilot_usage` netdev).
 public struct ClientUsageResponse: Codable, Sendable, Equatable {
     public struct DayPoint: Codable, Sendable, Equatable {
         public let day: String
+        public let rx_total: UInt64
+        public let tx_total: UInt64
+    }
+
+    public struct MonthPoint: Codable, Sendable, Equatable {
+        public let month: String
+        public let ip: String?
         public let rx_total: UInt64
         public let tx_total: UInt64
     }
@@ -956,9 +963,10 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
     public let wired: Bool?
     public let partial: Bool?
     public let history: [DayPoint]
+    public let monthly: [MonthPoint]
 
     enum CodingKeys: String, CodingKey {
-        case day, mac, rx_total, tx_total, wired, partial, history
+        case day, mac, rx_total, tx_total, wired, partial, history, monthly
     }
 
     public init(from decoder: Decoder) throws {
@@ -974,6 +982,7 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
         wired = try c.decodeIfPresent(Bool.self, forKey: .wired)
         partial = try c.decodeIfPresent(Bool.self, forKey: .partial)
         history = (try? c.decode([DayPoint].self, forKey: .history)) ?? []
+        monthly = (try? c.decode([MonthPoint].self, forKey: .monthly)) ?? []
     }
 
     public static func parse(_ text: String) -> ClientUsageResponse? {
@@ -1186,10 +1195,9 @@ public struct DeviceUsageSeries: Sendable, Equatable {
     }
 
     /// Contiguous monthly series for a device.
-    /// - Returns `[]` when `usage` has no day entries at all.
-    /// - When `limit` is provided, fills every missing calendar month with zero from `(endMonth - limit + 1)`
-    ///   through `endMonth`.
-    /// - When `limit` is `nil`, fills every missing calendar month from the first month through `endMonth`.
+    /// - Prefers persistent `usage.monthly` ledger rows (up to 12 months) when present, falling back to
+    ///   aggregating `usage.history` / `usage.day` for any month missing from `usage.monthly`.
+    /// - Returns `[]` when neither `usage.monthly` nor daily entries contain any month.
     public static func monthlyItems(
         from usage: ClientUsageResponse,
         limit: Int? = nil,
@@ -1197,22 +1205,45 @@ public struct DeviceUsageSeries: Sendable, Equatable {
         calendar cal: Calendar = .current
     ) -> [PeriodItem] {
         let parsed = rawDailyMap(from: usage, calendar: cal)
-        guard !parsed.days.isEmpty else { return [] }
 
         func monthStart(for date: Date) -> Date? {
             let comps = cal.dateComponents([.year, .month], from: date)
             return cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1))
         }
 
+        let compactMonthFmt = DateFormatter()
+        compactMonthFmt.calendar = cal
+        compactMonthFmt.locale = Locale(identifier: "en_US_POSIX")
+        compactMonthFmt.timeZone = cal.timeZone
+        compactMonthFmt.dateFormat = "yyyyMM"
+
+        let dashedMonthFmt = DateFormatter()
+        dashedMonthFmt.calendar = cal
+        dashedMonthFmt.locale = Locale(identifier: "en_US_POSIX")
+        dashedMonthFmt.timeZone = cal.timeZone
+        dashedMonthFmt.dateFormat = "yyyy-MM"
+
         var byMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for pt in usage.monthly {
+            guard let date = compactMonthFmt.date(from: pt.month) ?? dashedMonthFmt.date(from: pt.month),
+                  let mStart = monthStart(for: date) else { continue }
+            let prev = byMonth[mStart] ?? (0, 0)
+            byMonth[mStart] = (prev.rx &+ pt.rx_total, prev.tx &+ pt.tx_total)
+        }
+
+        var dailyByMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
         for (day, totals) in parsed.days {
             guard let mStart = monthStart(for: day) else { continue }
-            let prev = byMonth[mStart] ?? (0, 0)
-            byMonth[mStart] = (
+            let prev = dailyByMonth[mStart] ?? (0, 0)
+            dailyByMonth[mStart] = (
                 prev.rx &+ totals.rx,
                 prev.tx &+ totals.tx
             )
         }
+        for (mStart, totals) in dailyByMonth where byMonth[mStart] == nil {
+            byMonth[mStart] = totals
+        }
+
         let sortedMonths = byMonth.keys.sorted()
         guard let firstMonth = sortedMonths.first, let latestMonth = sortedMonths.last else { return [] }
 

@@ -113,24 +113,24 @@ final class TelemetryCoordinator {
                 deviceRates[id] = rate
                 continue
             }
-            let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-            let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-            let rxRate = Double(drx) / dt
-            let txRate = Double(dtx) / dt
+            let rxDelta = Self.counterDelta(cur.rx, prev.rx)
+            let txDelta = Self.counterDelta(cur.tx, prev.tx)
+            let rxRate = Double(rxDelta ?? 0) / dt
+            let txRate = Double(txDelta ?? 0) / dt
             let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
             deviceRates[id] = rate
-            let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
+            let wrapped = rxDelta == nil || txDelta == nil
             appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
         }
 
         for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
             let id = "mac:\(mac)"
             if let prev = p.devCounters[mac] {
-                let wrapped = cur.rx < prev.rx || cur.tx < prev.tx
-                let drx = cur.rx >= prev.rx ? (cur.rx - prev.rx) : 0
-                let dtx = cur.tx >= prev.tx ? (cur.tx - prev.tx) : 0
-                let rxRate = Double(drx) / dt
-                let txRate = Double(dtx) / dt
+                let rxDelta = Self.counterDelta(cur.rx, prev.rx)
+                let txDelta = Self.counterDelta(cur.tx, prev.tx)
+                let wrapped = rxDelta == nil || txDelta == nil
+                let rxRate = Double(rxDelta ?? 0) / dt
+                let txRate = Double(txDelta ?? 0) / dt
                 let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
                 deviceRates[id] = rate
                 appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)

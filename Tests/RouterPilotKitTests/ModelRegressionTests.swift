@@ -116,6 +116,41 @@ final class ModelRegressionTests: XCTestCase {
         let ulCols = DeviceUsageSeries.columns(from: daily, direction: .upload)
         XCTAssertEqual(ulCols.map(\.bytes), [5, 50])
         XCTAssertTrue(ulCols.allSatisfy { !$0.isDownload })
+        XCTAssertEqual(parsed?.monthly.count, 0)
+    }
+
+    func testClientUsageResponseAndMonthlyItemsUsePersistentMonthlyLedgerBeyond31Days() throws {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let json = """
+        {
+          "day": "20261201",
+          "mac": "aa:bb:cc:dd:ee:ff",
+          "rx_total": 4000,
+          "tx_total": 1000,
+          "wired": true,
+          "partial": false,
+          "history": [{"day": "20261201", "rx_total": 4000, "tx_total": 1000}],
+          "monthly": [
+            {"month": "202607", "ip": "198.51.100.10", "rx_total": 70000, "tx_total": 7000},
+            {"month": "202612", "ip": "198.51.100.10", "rx_total": 4000, "tx_total": 1000}
+          ]
+        }
+        """
+        let parsed = try XCTUnwrap(ClientUsageResponse.parse(json))
+        XCTAssertEqual(parsed.monthly.count, 2)
+        XCTAssertEqual(parsed.monthly.first?.ip, "198.51.100.10")
+
+        let today = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 1))!
+        let items = DeviceUsageSeries.monthlyItems(from: parsed, limit: 12, today: today, calendar: utcCal)
+        XCTAssertEqual(items.count, 12)
+        let july = try XCTUnwrap(items.first { utcCal.dateComponents([.year, .month], from: $0.date).month == 7 })
+        let dec = try XCTUnwrap(items.last)
+        XCTAssertEqual(july.rxBytes, 70000)
+        XCTAssertEqual(july.txBytes, 7000)
+        // Current month comes from persistent monthly ledger without double-counting history day
+        XCTAssertEqual(dec.rxBytes, 4000)
+        XCTAssertEqual(dec.txBytes, 1000)
     }
 
     func testEmptyWatchdogPathIsUnknown() {

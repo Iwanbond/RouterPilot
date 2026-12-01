@@ -56,6 +56,27 @@ final class TelemetryCoordinatorTests: XCTestCase {
         XCTAssertNotEqual(updatedHistory.first?.segment, updatedHistory.last?.segment)
     }
 
+    func testUpdateDeviceRatesHandles32BitCounterRolloverWithoutZeroDrop() {
+        let coordinator = TelemetryCoordinator()
+        let start = Date()
+        let wrap32 = 4_294_967_296
+        let dev = LANDevice(ip: "198.51.100.12", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: false, online: true)
+
+        let s1 = Self.sample(at: start, counters: ["aa:bb:cc:dd:ee:01": (wrap32 - 2000, 10_000)])
+        let s2 = Self.sample(at: start.addingTimeInterval(2), counters: ["aa:bb:cc:dd:ee:01": (1000, 12_000)])
+        coordinator.updateDeviceRates(sample: s2, previous: s1, dt: 2, devices: [dev], timestamp: s2.time)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 1500.0)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.txRate, 1000.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 0)
+
+        // Real reset (not near 2^32) clamps rate to 0 and breaks segment
+        let s3 = Self.sample(at: start.addingTimeInterval(4), counters: ["aa:bb:cc:dd:ee:01": (100, 50)])
+        let mid = Self.sample(at: start.addingTimeInterval(2), counters: ["aa:bb:cc:dd:ee:01": (50_000_000, 50_000_000)])
+        coordinator.updateDeviceRates(sample: s3, previous: mid, dt: 2, devices: [dev], timestamp: s3.time)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 0.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
+    }
+
     func testReappearingCounterBreaksTheChartSegment() {
         let coordinator = TelemetryCoordinator()
         let start = Date()

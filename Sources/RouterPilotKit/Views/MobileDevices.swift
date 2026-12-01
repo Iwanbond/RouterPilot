@@ -695,7 +695,7 @@ private struct DeviceUsageSection: View, Equatable {
         VStack(alignment: .leading, spacing: 6) {
             DeviceUsageView(deviceID: deviceID, mac: mac)
                 .equatable()
-            Text(L("Учёт расхода: радиомодули Wi‑Fi и br-lan для проводных клиентов; история хранится на роутере до 31 дня."))
+            Text(L("Учёт расхода: радиомодули Wi‑Fi и порты LAN (или br-lan для свитчей); на роутере хранится до 31 дня и до 12 месяцев."))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
