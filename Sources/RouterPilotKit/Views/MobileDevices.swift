@@ -362,24 +362,25 @@ struct DeviceScreen: View {
 
     var body: some View {
         if let d = device {
-            // Hero is the first list row so it scrolls away (not pinned above the List).
-            // Tight top margins keep it under the nav bar when the page opens.
-            List {
-                header(d)
-                nameSection(d)
-                connectionSection(d)
-                speedSection(d)
-                usageSection(d)
-                internetSection(d)
-                if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
-                if !d.mac.isEmpty { limitsSection(d) }
-                if !d.online { forgetSection(d) }
+            // ScrollView + pagePadding matches TrafficView so ScreenEdgeSlide lets the usage
+            // pager cards slide cleanly to both screen edges without List row clipping.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    header(d)
+                    nameSection(d)
+                    connectionSection(d)
+                    speedSection(d)
+                    DeviceUsageSection(deviceID: d.id, mac: d.mac)
+                        .equatable()
+                    internetSection(d)
+                    if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
+                    if !d.mac.isEmpty { limitsSection(d) }
+                    if !d.online { forgetSection(d) }
+                }
+                .pagePadding()
             }
-            .listStyle(.insetGrouped)
+            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
             .screenRefreshable()
-            .contentMargins(.top, 0, for: .scrollContent)
-            .listSectionSpacing(12)
-            .disabled(service.isBusy)
             .loadWhenConnected { await service.loadLimits() }
             .onAppear {
                 presenceMuted = LocalAlerts.shared.isDeviceMuted(d.mac)
@@ -437,45 +438,40 @@ struct DeviceScreen: View {
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
         let tint = d.online ? Color.accentColor : Color.secondary
-        return Section {
-            VStack(spacing: 4) {
-                Group {
-                    if let img = id.productPicture {
-                        ProductPicture(image: img, maxWidth: pictureWidth, maxHeight: pictureHeight)
-                    } else {
-                        Image(systemName: id.symbol)
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(tint)
-                            .symbolRenderingMode(.hierarchical)
-                            .frame(width: symbolBadge, height: symbolBadge)
-                            .background(tint.opacity(0.14), in: Circle())
-                            .accessibilityHidden(true)
-                    }
+        return VStack(spacing: 4) {
+            Group {
+                if let img = id.productPicture {
+                    ProductPicture(image: img, maxWidth: pictureWidth, maxHeight: pictureHeight)
+                } else {
+                    Image(systemName: id.symbol)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .symbolRenderingMode(.hierarchical)
+                        .frame(width: symbolBadge, height: symbolBadge)
+                        .background(tint.opacity(0.14), in: Circle())
+                        .accessibilityHidden(true)
                 }
-                Text(d.displayName)
-                    .font(.title3.weight(.semibold))
-                    .multilineTextAlignment(.center)
-                Text(id.summary)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("device.model")
-                if let sys = id.system {
-                    Text(sys).font(.caption).foregroundStyle(.tertiary)
-                }
-                Text(statusLine(d))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 2)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("device.header")
+            Text(d.displayName)
+                .font(.title3.weight(.semibold))
+                .multilineTextAlignment(.center)
+            Text(id.summary)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .accessibilityIdentifier("device.model")
+            if let sys = id.system {
+                Text(sys).font(.caption).foregroundStyle(.tertiary)
+            }
+            Text(statusLine(d))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("device.header")
     }
 
     private func statusLine(_ d: LANDevice) -> String {
@@ -487,22 +483,31 @@ struct DeviceScreen: View {
     }
 
     private func nameSection(_ d: LANDevice) -> some View {
-        Section {
-            LabeledContent(L("Имя"), value: d.displayName)
-            Button(L("Переименовать")) {
-                nameDraft = d.alias.isEmpty ? d.name : d.alias
-                renaming = true
-            }
-            .disabled(d.mac.isEmpty)
-            .accessibilityIdentifier("device.rename")
-            if !d.alias.isEmpty {
-                Button(L("Вернуть автоматическое имя")) {
-                    Task { await service.renameDevice(d, to: "") }
+        DeviceGroupedSection(header: L("Имя")) {
+            VStack(alignment: .leading, spacing: 0) {
+                LabeledContent(L("Имя"), value: d.displayName)
+                    .padding(.vertical, 11)
+                Divider()
+                Button(L("Переименовать")) {
+                    nameDraft = d.alias.isEmpty ? d.name : d.alias
+                    renaming = true
                 }
-                .accessibilityIdentifier("device.resetName")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 11)
+                .disabled(d.mac.isEmpty || service.isBusy)
+                .accessibilityIdentifier("device.rename")
+                if !d.alias.isEmpty {
+                    Divider()
+                    Button(L("Вернуть автоматическое имя")) {
+                        Task { await service.renameDevice(d, to: "") }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 11)
+                    .disabled(service.isBusy)
+                    .accessibilityIdentifier("device.resetName")
+                }
             }
-        } header: {
-            Text(L("Имя"))
+            .padding(.horizontal, 16)
         } footer: {
             if d.mac.isEmpty {
                 Text(L("Wi‑Fi Роутер не знает MAC-адрес устройства, поэтому своё имя дать нельзя."))
@@ -517,27 +522,39 @@ struct DeviceScreen: View {
     }
 
     private func connectionSection(_ d: LANDevice) -> some View {
-        Section {
-            if d.online {
-                LabeledContent(L("Сеть"), value: d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? L("не определена"))
+        DeviceGroupedSection(header: L("Подключение")) {
+            VStack(alignment: .leading, spacing: 0) {
+                if d.online {
+                    LabeledContent(L("Сеть"), value: d.linkTitle.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? L("не определена"))
+                        .padding(.vertical, 11)
+                    Divider()
+                }
+                if let s = d.sessionText {
+                    LabeledContent(L("Подключено"), value: s)
+                        .padding(.vertical, 11)
+                    Divider()
+                }
+                if d.online, let sig = d.signal {
+                    LabeledContent(L("Сигнал"), value: L("\(sig) дБм · \(signalWord(sig))"))
+                        .padding(.vertical, 11)
+                    Divider()
+                }
+                if d.online, let rate = d.rateMbps, rate > 0 {
+                    LabeledContent(d.isWired ? L("скорость соединения порта") : L("Скорость связи"), value: rateText(rate))
+                        .padding(.vertical, 11)
+                    Divider()
+                }
+                LabeledContent(L("IP-адрес")) {
+                    Text(d.ip).monospacedDigit().textSelection(.enabled)
+                }
+                .padding(.vertical, 11)
+                Divider()
+                LabeledContent(L("MAC-адрес")) {
+                    Text(d.mac.isEmpty ? L("неизвестен") : d.mac).font(.body.monospaced()).textSelection(.enabled)
+                }
+                .padding(.vertical, 11)
             }
-            if let s = d.sessionText {
-                LabeledContent(L("Подключено"), value: s)
-            }
-            if d.online, let sig = d.signal {
-                LabeledContent(L("Сигнал"), value: L("\(sig) дБм · \(signalWord(sig))"))
-            }
-            if d.online, let rate = d.rateMbps, rate > 0 {
-                LabeledContent(d.isWired ? L("скорость соединения порта") : L("Скорость связи"), value: rateText(rate))
-            }
-            LabeledContent(L("IP-адрес")) {
-                Text(d.ip).monospacedDigit().textSelection(.enabled)
-            }
-            LabeledContent(L("MAC-адрес")) {
-                Text(d.mac.isEmpty ? L("неизвестен") : d.mac).font(.body.monospaced()).textSelection(.enabled)
-            }
-        } header: {
-            Text(L("Подключение"))
+            .padding(.horizontal, 16)
         } footer: {
             if d.randomMAC {
                 Text(L("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново."))
@@ -548,24 +565,12 @@ struct DeviceScreen: View {
     }
 
     private func speedSection(_ d: LANDevice) -> some View {
-        Section {
+        DeviceGroupedSection(header: L("Скорость")) {
             DeviceTrafficView(device: d)
-                .padding(.vertical, 2)
-        } header: {
-            Text(L("Скорость"))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
         } footer: {
             Text(L("Скорость — по данным Wi‑Fi роутера (обновление ~3 с)."))
-        }
-    }
-
-    private func usageSection(_ d: LANDevice) -> some View {
-        Section {
-            DeviceUsageView(device: d)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        } footer: {
-            Text(L("Учёт расхода: радиомодули Wi‑Fi и br-lan для проводных клиентов; история хранится на роутере до 31 дня."))
         }
     }
 
@@ -586,23 +591,27 @@ struct DeviceScreen: View {
     }
 
     private func internetSection(_ d: LANDevice) -> some View {
-        Section {
-            Toggle(L("Всегда напрямую"), isOn: Binding(
-                get: { d.bypass },
-                set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }
-            ))
-            .tint(.orange)
-            .disabled(service.isBusy)
-            .accessibilityIdentifier("device.bypass")
-            Toggle(L("Доступ в интернет"), isOn: Binding(
-                get: { !d.blocked },
-                set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }
-            ))
-            .tint(.green)
-            .disabled(service.isBusy)
-            .accessibilityIdentifier("device.internet")
-        } header: {
-            Text(L("Интернет"))
+        DeviceGroupedSection(header: L("Интернет")) {
+            VStack(alignment: .leading, spacing: 0) {
+                Toggle(L("Всегда напрямую"), isOn: Binding(
+                    get: { d.bypass },
+                    set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }
+                ))
+                .tint(.orange)
+                .disabled(service.isBusy)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("device.bypass")
+                Divider()
+                Toggle(L("Доступ в интернет"), isOn: Binding(
+                    get: { !d.blocked },
+                    set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }
+                ))
+                .tint(.green)
+                .disabled(service.isBusy)
+                .padding(.vertical, 8)
+                .accessibilityIdentifier("device.internet")
+            }
+            .padding(.horizontal, 16)
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("«Всегда напрямую» — исключение устройства: оно идёт мимо туннеля, даже если дом в режиме «Всё через туннель». Оранжевая стрелка в списке — это исключение, не выключенный туннель. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются."))
@@ -615,7 +624,7 @@ struct DeviceScreen: View {
     }
 
     private func notificationsSection(_ d: LANDevice) -> some View {
-        Section {
+        DeviceGroupedSection(header: L("Уведомления")) {
             Toggle(L("Сообщать о подключении и отключении"), isOn: Binding(
                 get: { !presenceMuted },
                 set: { enabled in
@@ -623,33 +632,38 @@ struct DeviceScreen: View {
                     LocalAlerts.shared.setDeviceMuted(d.mac, muted: !enabled)
                 }
             ))
+            .disabled(service.isBusy)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
             .accessibilityIdentifier("device.presenceAlerts")
-        } header: {
-            Text(L("Уведомления"))
         } footer: {
             Text(L("Если выключить, уведомления для этого устройства не будут приходить."))
         }
     }
 
     private func limitsSection(_ d: LANDevice) -> some View {
-        Section {
+        DeviceGroupedSection(header: L("Ограничения и расписание")) {
             DeviceLimitsEditor(
                 draft: $draft,
                 saved: saved,
                 deviceName: d.displayName,
                 onClear: { askClearLimits = true }
             )
-        } header: {
-            Text(L("Ограничения и расписание"))
+            .disabled(service.isBusy)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         } footer: {
             Text(L("Все правила задаются по часам телефона. Изменения вступают в силу после нажатия «Сохранить»."))
         }
     }
 
     private func forgetSection(_ d: LANDevice) -> some View {
-        Section {
+        DeviceGroupedSection(header: nil) {
             Button(L("Забыть устройство"), role: .destructive) { askForget = true }
-                .disabled(d.blocked)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .disabled(d.blocked || service.isBusy)
                 .accessibilityIdentifier("device.forget")
         } footer: {
             Text(d.blocked
@@ -657,6 +671,51 @@ struct DeviceScreen: View {
                  : L("Wi‑Fi Роутер удалит всё, что о нём помнит. Если устройство подключится снова, оно появится как новое."))
         }
     }
+}
 
+/// Isolated Equatable wrapper for the device usage chart so ~3 s `service.devices` polls
+/// do not invalidate or re-measure the usage pager during swipes or settle animations.
+private struct DeviceUsageSection: View, Equatable {
+    let deviceID: String
+    let mac: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DeviceUsageView(deviceID: deviceID, mac: mac)
+                .equatable()
+            Text(L("Учёт расхода: радиомодули Wi‑Fi и br-lan для проводных клиентов; история хранится на роутере до 31 дня."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+        }
+    }
+}
+
+/// Inset-grouped section visual container for `ScrollView`-based iPhone `DeviceScreen`.
+private struct DeviceGroupedSection<Content: View, Footer: View>: View {
+    let header: String?
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let footer: () -> Footer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let header, !header.isEmpty {
+                Text(header.uppercased())
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+            }
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(UIColor.secondarySystemGroupedBackground))
+                )
+            footer()
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+        }
+    }
 }
 #endif
