@@ -77,6 +77,40 @@ final class TelemetryCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
     }
 
+    func testUpdateDeviceRatesSuppressesSpikeAndBreaksSegmentWhenSourceChanges() {
+        let coordinator = TelemetryCoordinator()
+        let start = Date()
+        let dev = LANDevice(ip: "198.51.100.12", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: false, online: true)
+
+        let s1 = StatsSample.parse("""
+        ts=1700000000
+        cpu_busy=1
+        cpu_idle=9
+        dev_counter=aa:bb:cc:dd:ee:01|1000|500|W
+        """)!
+        let s2 = StatsSample.parse("""
+        ts=1700000002
+        cpu_busy=2
+        cpu_idle=18
+        dev_counter=aa:bb:cc:dd:ee:01|3000|900|W
+        """)!
+        coordinator.updateDeviceRates(sample: s2, previous: s1, dt: 2, devices: [dev], timestamp: start)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 1000.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 0)
+
+        // Device switches from Wi-Fi ("W") to wired port ("E:lan2") with huge pre-existing port bytes -> MUST NOT spike!
+        let s3 = StatsSample.parse("""
+        ts=1700000004
+        cpu_busy=3
+        cpu_idle=27
+        dev_counter=aa:bb:cc:dd:ee:01|900000000|200000000|E:lan2
+        """)!
+        coordinator.updateDeviceRates(sample: s3, previous: s2, dt: 2, devices: [dev], timestamp: start.addingTimeInterval(2))
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 0.0)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.txRate, 0.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
+    }
+
     func testReappearingCounterBreaksTheChartSegment() {
         let coordinator = TelemetryCoordinator()
         let start = Date()

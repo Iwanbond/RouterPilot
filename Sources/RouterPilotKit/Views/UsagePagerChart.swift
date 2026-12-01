@@ -189,6 +189,7 @@ struct UsagePagerPageData: Equatable, Sendable {
 struct UsagePagerChart<TrailingPickerControl: View>: View {
     let pages: [UsagePagerPageData]
     let refreshDisabled: Bool
+    let isRefreshing: Bool
     let onRefresh: () -> Void
     let onRetry: (() -> Void)?
     let trailingPickerControl: () -> TrailingPickerControl
@@ -217,12 +218,14 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
     init(
         pages: [UsagePagerPageData],
         refreshDisabled: Bool,
+        isRefreshing: Bool = false,
         onRefresh: @escaping () -> Void,
         onRetry: (() -> Void)? = nil,
         @ViewBuilder trailingPickerControl: @escaping () -> TrailingPickerControl
     ) {
         self.pages = pages
         self.refreshDisabled = refreshDisabled
+        self.isRefreshing = isRefreshing
         self.onRefresh = onRefresh
         self.onRetry = onRetry
         self.trailingPickerControl = trailingPickerControl
@@ -284,6 +287,7 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
             plotWidth: estimatedPlotWidth,
             hold: barHold,
             refreshDisabled: refreshDisabled,
+            isRefreshing: isRefreshing,
             onRefresh: onRefresh,
             onRetry: onRetry
         )
@@ -302,6 +306,7 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
                             plotWidth: estimatedPlotWidth,
                             hold: barHold,
                             refreshDisabled: refreshDisabled,
+                            isRefreshing: isRefreshing,
                             onRefresh: onRefresh,
                             onRetry: onRetry
                         )
@@ -475,6 +480,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
     let plotWidth: CGFloat?
     let hold: UsageBarHold
     let refreshDisabled: Bool
+    let isRefreshing: Bool
     let onRefresh: () -> Void
     let onRetry: (() -> Void)?
 
@@ -483,6 +489,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
             && lhs.scrolls == rhs.scrolls
             && lhs.plotWidth == rhs.plotWidth
             && lhs.refreshDisabled == rhs.refreshDisabled
+            && lhs.isRefreshing == rhs.isRefreshing
     }
 
     @Environment(\.isCompactWidth) private var compact
@@ -626,10 +633,17 @@ private struct UsagePagerPeriodCard: View, Equatable {
 
     private var refreshButton: some View {
         Button(action: onRefresh) {
-            Image(systemName: "arrow.clockwise")
-                .font(.subheadline.weight(.medium))
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
+            Group {
+                if isRefreshing {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.subheadline.weight(.medium))
+                }
+            }
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : Color.accentColor)

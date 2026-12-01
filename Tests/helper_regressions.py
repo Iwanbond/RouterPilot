@@ -255,7 +255,11 @@ elif name=='iw':
     elif 'survey' in args and 'dump' in args:
         print("frequency: 5180 MHz [in use]\nnoise: -95 dBm\nchannel active time: 1000 ms\nchannel busy time: 100 ms\nchannel receive time: 50 ms\nchannel transmit time: 50 ms")
     elif 'info' in args:
-        print("\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
+        managed = set(os.environ.get('IW_MANAGED_IF', '').split())
+        if len(args) >= 2 and args[1] in managed:
+            print("\ttype managed\n\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
+        else:
+            print("\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
     elif 'phy' in args and 'channels' in args:
         print("* 5180 MHz [36] (20.0 dBm)\n  Maximum TX power: 20.0 dBm\n  Channel widths: 20MHz 40MHz 80MHz 160MHz")
     elif 'reg' in args and 'get' in args:
@@ -266,6 +270,12 @@ elif name=='iw':
 elif name=='brctl':
     if 'showmacs' in args:
         fdb = root / 'brctl_showmacs.txt'
+        if fdb.exists():
+            sys.stdout.write(fdb.read_text())
+    sys.exit(0)
+elif name=='bridge':
+    if 'fdb' in args:
+        fdb = root / 'bridge_fdb.txt'
         if fdb.exists():
             sys.stdout.write(fdb.read_text())
     sys.exit(0)
@@ -280,7 +290,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -2451,8 +2461,8 @@ class HelperTests(unittest.TestCase):
         self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 500 comment "vol"'
         self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 800 comment "vol"'
 
-        # stats emits dev_counter in client perspective: port tx_bytes = client rx, port rx_bytes = client tx
-        self.assertIn('dev_counter=11:22:33:44:55:66|1000000000|500000000\n', self.run_helper('stats').stdout)
+        # stats emits dev_counter in client perspective with source tag: port tx_bytes = client rx, port rx_bytes = client tx
+        self.assertIn('dev_counter=11:22:33:44:55:66|1000000000|500000000|E:lan2\n', self.run_helper('stats').stdout)
 
         self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
         r1 = json.loads(self.run_helper('client-rates').stdout)
@@ -2553,7 +2563,7 @@ class HelperTests(unittest.TestCase):
         (self.root / 'iw_station_dump.txt').write_text(
             "Station aa:bb:cc:dd:ee:02 (on ath0)\n\trx bytes64: 1200\n\ttx bytes64: 4800\n"
         )
-        self.assertIn('dev_counter=aa:bb:cc:dd:ee:02|4800|1200\n', self.run_helper('stats').stdout)
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:02|4800|1200|W\n', self.run_helper('stats').stdout)
         rates = json.loads(self.run_helper('client-rates').stdout)
         entry = next(r for r in rates['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:02')
         self.assertEqual(entry['rx_bytes'], 4800)
@@ -2592,7 +2602,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(hist_sep['tx_total'], 50)
 
         # Monthly ledger retains up to 12 newest distinct months with IP and swapped sums
-        monthly_lines = (usage_dir / 'monthly.tsv').read_text().strip().splitlines()
+        monthly_lines = [ln for ln in (usage_dir / 'monthly.tsv').read_text().strip().splitlines() if ln and not ln.startswith('#')]
         months_in_file = sorted({ln.split('\t')[0] for ln in monthly_lines})
         self.assertLessEqual(len(months_in_file), 12)
         self.assertIn('202610', months_in_file)
@@ -2617,6 +2627,153 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(m_oct2['ip'], '198.51.100.25')
         self.assertEqual(m_oct2['rx_total'], 12000)
         self.assertEqual(m_oct2['tx_total'], 1400)
+
+    def test_client_usage_interrupted_v1_migration_never_double_flips(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        usage_dir = self.router / 'client-usage'
+        usage_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate crash after daily.tsv & monthly.tsv were already flipped and tagged #v2,
+        # but before schema.ver was written (snaps.tsv still v1).
+        (usage_dir / 'daily.tsv').write_text("#v2\n20261022\taa:bb:cc:dd:ee:ff\t8000\t2000\n20261023\taa:bb:cc:dd:ee:ff\t5000\t1000\n")
+        (usage_dir / 'monthly.tsv').write_text("#v2\n202610\taa:bb:cc:dd:ee:ff\t198.51.100.25\t13000\t3000\n")
+        (usage_dir / 'snaps.tsv').write_text("aa:bb:cc:dd:ee:ff\t1000\t5000\t0\t0\n")
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1200\n\ttx bytes: 6000\n"
+        )
+
+        # Retry after interruption: MUST NOT double-flip #v2 files, and writes schema.ver=2 immediately
+        out1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual((usage_dir / 'schema.ver').read_text().strip(), '2')
+        self.assertEqual(out1['rx_total'], 5000)
+        self.assertEqual(out1['tx_total'], 1000)
+        hist_prev = next(h for h in out1['history'] if h['day'] == '20261022')
+        self.assertEqual(hist_prev['rx_total'], 8000)
+        self.assertEqual(hist_prev['tx_total'], 2000)
+        m_oct = next(m for m in out1['monthly'] if m['month'] == '202610')
+        self.assertEqual(m_oct['rx_total'], 13000)
+        self.assertEqual(m_oct['tx_total'], 3000)
+
+        # Second run increments cleanly from re-baselined v2 snap
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1500\n\ttx bytes: 9000\n"
+        )
+        out2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out2['rx_total'], 8000)
+        self.assertEqual(out2['tx_total'], 1300)
+
+    def test_wired_port_idle_fdb_timeout_preserves_traffic(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 client-a *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 client-b *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=50_000)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+
+        # Initial baseline on lan2
+        u1 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u1['rx_total'], 0)
+        self.assertEqual(u1['tx_total'], 0)
+
+        # Client goes idle -> aged out of FDB for 1 tick while lan2 counters still advance
+        (self.root / 'brctl_showmacs.txt').write_text(hdr)
+        self._setup_bridge_port('lan2', 2, rx_bytes=11_000, tx_bytes=55_000)
+        self.run_helper('client-usage', '11:22:33:44:55:66')
+
+        # Same MAC returns to lan2 with additional bytes -> full delta since before idle MUST be kept (0 lost!)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=12_500, tx_bytes=60_000)
+        u_back = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_back['rx_total'], 10_000)
+        self.assertEqual(u_back['tx_total'], 2_500)
+
+        # Different MAC plugs into lan2 alone -> MUST reset baseline with 0 delta (never inherit client-a's port counters)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t22:33:44:55:66:77\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=13_000, tx_bytes=65_000)
+        u_other = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77').stdout)
+        self.assertEqual(u_other['rx_total'], 0)
+        self.assertEqual(u_other['tx_total'], 0)
+
+    def test_stats_dev_counter_includes_source_and_bridge_fdb_fallback(self):
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0')
+        # Add both an AP interface (ath0) and a STA-mode client interface (sta0)
+        (self.root / 'sys-net' / 'br-lan' / 'brif' / 'ath0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'ath0' / 'wireless').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'sta0' / 'wireless').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'br-lan' / 'brif' / 'sta0').mkdir(parents=True, exist_ok=True)
+        self.env['IW_MANAGED_IF'] = 'sta0'
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:02 (on ath0)\n\trx bytes: 100\n\ttx bytes: 500\n"
+        )
+        # Verify brctl absent falls back to `bridge fdb show br br-lan`
+        (self.bin / 'brctl').unlink()
+        self._setup_bridge_port('lan2', 2, rx_bytes=2000, tx_bytes=9000)
+        (self.root / 'bridge_fdb.txt').write_text(
+            "11:22:33:44:55:66 dev lan2 master br-lan\n"
+            "00:11:22:33:44:55 dev lan2 vlan 1 master br-lan permanent\n"
+        )
+        stats_out = self.run_helper('stats').stdout
+        # Wi-Fi counted once (sta0 skipped), wired counted via bridge fdb fallback, both carry source tag
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:02|500|100|W\n', stats_out)
+        self.assertIn('dev_counter=11:22:33:44:55:66|9000|2000|E:lan2\n', stats_out)
+
+    def test_client_usage_offload_marks_nft_fallback_and_nss_wifi_partial(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        (self.root / 'iw_station_dump.txt').write_text('')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0].flow_offloading': '1',
+        }))
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 switch-dev *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 switch-peer *\n"
+            "1700000000 33:44:55:66:77:88 198.51.100.12 direct-wired *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 5000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 8000 comment "vol"'
+        self._setup_bridge_port('lan2', 2, rx_bytes=100, tx_bytes=200)
+        self._setup_bridge_port('lan3', 3, rx_bytes=300, tx_bytes=600)
+        (self.root / 'brctl_showmacs.txt').write_text(
+            hdr +
+            "  2\t11:22:33:44:55:66\tno\t\t   0.10\n"
+            "  2\t22:33:44:55:66:77\tno\t\t   0.10\n"
+            "  3\t33:44:55:66:77:88\tno\t\t   0.10\n"
+        )
+        # Switch fallback under flow_offloading=1 MUST report partial=True even with non-zero bytes
+        u_switch = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_switch['wired'], True)
+        self.assertEqual(u_switch['partial'], True)
+        self.assertGreater(u_switch['updated_at'], 0)
+
+        # Single-client LAN port lan3 MUST report partial=False even under flow_offloading=1
+        u_direct = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_direct['wired'], True)
+        self.assertEqual(u_direct['partial'], False)
+
+        # Wi-Fi without NSS offload -> partial=False; with ath11k nss_offload=Y -> partial=True
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 200\n\ttx bytes: 1000\n"
+        )
+        u_wifi = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_wifi['partial'], False)
+
+        nss_file = self.root / 'nss_offload'
+        nss_file.write_text('Y\n')
+        self.env['PILOT_NSS_OFFLOAD'] = str(nss_file)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:05+00:00'
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 400\n\ttx bytes: 2500\n"
+        )
+        u_wifi_nss = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_wifi_nss['partial'], True)
+        self.assertEqual(u_wifi_nss['rx_total'], 2500)
+        self.assertGreater(u_wifi_nss['updated_at'], u_wifi['updated_at'])
 
     def _state_line(self, name, ts, proto, **fields):
         base = {
@@ -2836,7 +2993,7 @@ class HelperTests(unittest.TestCase):
         out = self.run_helper('stats').stdout
         self.assertIn('wan_dev=pppoe-wan\n', out)
         self.assertIn('if_pppoe-wan_rx=5000\n', out)
-        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|4200000000|3500000000\n', out)
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|4200000000|3500000000|W\n', out)
 
     def test_wan_probe_tolerates_one_lost_ping(self):
         self.write_wan_ifstatus(

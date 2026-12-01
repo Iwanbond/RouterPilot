@@ -126,6 +126,7 @@ final class ModelRegressionTests: XCTestCase {
         {
           "day": "20261201",
           "mac": "aa:bb:cc:dd:ee:ff",
+          "updated_at": 1796159000,
           "rx_total": 4000,
           "tx_total": 1000,
           "wired": true,
@@ -138,6 +139,7 @@ final class ModelRegressionTests: XCTestCase {
         }
         """
         let parsed = try XCTUnwrap(ClientUsageResponse.parse(json))
+        XCTAssertEqual(parsed.updated_at, 1_796_159_000)
         XCTAssertEqual(parsed.monthly.count, 2)
         XCTAssertEqual(parsed.monthly.first?.ip, "198.51.100.10")
 

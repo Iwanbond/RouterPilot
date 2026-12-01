@@ -1951,4 +1951,52 @@ final class ChartsAndOverviewTests: XCTestCase {
         let wideLabels = UsagePagerMath.monthAxisDates(from: months12, compact: false)
         XCTAssertEqual(wideLabels.count, 12, "Every month stays labeled when plot width fits")
     }
+
+    @MainActor
+    func testLoadClientUsageForceRefreshRunsOnMainLaneDeduplicatesAndUpdatesValues() async throws {
+        let customDefaults = UserDefaults(suiteName: "test-client-usage-refresh-\(UUID().uuidString)")!
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.host = "refresh-test.invalid"
+
+        var counter = 0
+        var shouldFail = false
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("client-usage aa:bb:cc:dd:ee:01") {
+                if shouldFail {
+                    return SSHResult(code: 1, out: "", err: "timeout")
+                }
+                counter += 1
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                return SSHResult(
+                    code: 0,
+                    out: #"{"day":"20261201","mac":"aa:bb:cc:dd:ee:01","updated_at":1796159100,"rx_total":\#(counter * 5000),"tx_total":1200,"wired":false,"partial":false,"history":[{"day":"20261201","rx_total":\#(counter * 5000),"tx_total":1200}]}"#,
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Rapid concurrent forceRefresh taps for the same MAC must deduplicate into one helper execution.
+        async let r1: Void = service.loadClientUsage(deviceID: "dev-1", mac: "AA:BB:CC:DD:EE:01", forceRefresh: true)
+        async let r2: Void = service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        _ = await (r1, r2)
+
+        XCTAssertEqual(counter, 1, "Concurrent forceRefresh taps for the same MAC should deduplicate")
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 5000)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.updated_at, 1_796_159_100)
+
+        // A subsequent forceRefresh after completion runs a fresh recalculation.
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        XCTAssertEqual(counter, 2)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 10000)
+
+        // A failing refresh exposes `.failed` state (while keeping cached `clientUsage` available for display).
+        shouldFail = true
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        if case .failed = service.clientUsageState(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01") {} else {
+            XCTFail("Expected .failed state after refresh failure")
+        }
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 10000)
+    }
 }

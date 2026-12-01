@@ -14,6 +14,8 @@ struct DeviceUsageView: View, Equatable {
     @Environment(RouterService.self) private var service
     @State private var isReloading = false
     @State private var loadedAt: Date?
+    @State private var hasExplicitRefresh = false
+    @State private var refreshError: String?
     @State private var direction: DeviceUsageDirection = .both
 
     init(deviceID: String, mac: String) {
@@ -44,23 +46,31 @@ struct DeviceUsageView: View, Equatable {
         UsagePagerChart(
             pages: (0..<3).map { buildPageData(index: $0) },
             refreshDisabled: service.connection != .connected || isReloading,
-            onRefresh: { Task { await reloadUsage() } },
-            onRetry: { Task { await reloadUsage() } },
+            isRefreshing: isReloading,
+            onRefresh: { Task { await reloadUsage(forceRefresh: true) } },
+            onRetry: { Task { await reloadUsage(forceRefresh: true) } },
             trailingPickerControl: { directionMenu }
         )
         .task(id: "\(deviceID)|\(mac)|\(service.connection == .connected)|\(service.host)") {
             guard service.connection == .connected else { return }
-            await reloadUsage()
+            await reloadUsage(forceRefresh: false)
         }
     }
 
-    private func reloadUsage() async {
+    private func reloadUsage(forceRefresh: Bool) async {
         guard !isReloading else { return }
         isReloading = true
         defer { isReloading = false }
-        await service.loadClientUsage(deviceID: deviceID, mac: mac)
-        if case .loaded = service.clientUsageState(deviceID: deviceID, mac: mac) {
-            loadedAt = Date()
+        await service.loadClientUsage(deviceID: deviceID, mac: mac, forceRefresh: forceRefresh)
+        switch service.clientUsageState(deviceID: deviceID, mac: mac) {
+        case .loaded(let u):
+            loadedAt = u.updated_at.map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? Date()
+            if forceRefresh { hasExplicitRefresh = true }
+            refreshError = nil
+        case .failed(let msg):
+            refreshError = msg
+        default:
+            break
         }
     }
 
@@ -90,7 +100,10 @@ struct DeviceUsageView: View, Equatable {
     private func buildPageData(index: Int) -> UsagePagerPageData {
         let selection = UsageRangeSelection(range: index)
         let title = L("Потребление")
-        let subtitle = loadedAt.map { L("обновлено \($0.formatted(date: .omitted, time: .shortened))") }
+        let subtitle = loadedAt.map {
+            let formatted = $0.formatted(date: .omitted, time: hasExplicitRefresh ? .standard : .shortened)
+            return L("обновлено \(formatted)")
+        }
 
         if let failureMessage {
             return UsagePagerPageData(index: index, cardTitle: title, trailingSubtitle: subtitle, content: .error(message: failureMessage))
@@ -159,11 +172,18 @@ struct DeviceUsageView: View, Equatable {
             UsagePagerSeriesStyle(label: L("Приём"), color: Color.green.opacity(0.8)),
             UsagePagerSeriesStyle(label: L("Отдача"), color: Color.orange.opacity(0.75))
         ]
-        let footnote: String? = u.partial == true
-            ? (u.wired == true
-               ? L("Проводное подключение: учтён трафик текущей сессии на br-lan.")
-               : L("Данные за часть дня ещё собираются роутером."))
-            : nil
+        let footnote: String?
+        if let refreshError {
+            footnote = L("Не удалось обновить: \(refreshError)")
+        } else if u.partial == true {
+            footnote = u.wired == true
+                ? L("Неточно: на общем порту свитча (br-lan) ускоренный трафик (flow_offloading) не учитывается.")
+                : L("Неточно: часть трафика не видна драйверу или данные за базовый день ещё собираются.")
+        } else if u.wired == true, (u.rx_total ?? 0) == 0, (u.tx_total ?? 0) == 0 {
+            footnote = L("Проводной порт: базовая точка снята, новые данные появятся при передаче трафика.")
+        } else {
+            footnote = nil
+        }
 
         return UsagePagerPageData(
             index: index,

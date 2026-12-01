@@ -408,6 +408,7 @@ public final class RouterService {
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
     var deviceUsage: [String: ClientUsageResponse] = [:]
     var deviceUsageState: [String: ClientUsageLoadState] = [:]
+    private var clientUsageInFlight: [String: (id: UUID, force: Bool, task: Task<Void, Never>)] = [:]
     static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
@@ -1927,37 +1928,52 @@ public final class RouterService {
         deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
     }
 
-    func loadClientUsage(for device: LANDevice) async {
-        await loadClientUsage(deviceID: device.id, mac: device.mac)
+    func loadClientUsage(for device: LANDevice, forceRefresh: Bool = false) async {
+        await loadClientUsage(deviceID: device.id, mac: device.mac, forceRefresh: forceRefresh)
     }
 
-    func loadClientUsage(deviceID: String, mac rawMAC: String) async {
+    func loadClientUsage(deviceID: String, mac rawMAC: String, forceRefresh: Bool = false) async {
         let mac = rawMAC.lowercased()
         guard !mac.isEmpty else {
             deviceUsageState[deviceID] = .failed(L("Устройство не передало MAC-адрес."))
             return
         }
+        if let existing = clientUsageInFlight[mac], existing.force || !forceRefresh {
+            await existing.task.value
+            return
+        }
         let expectedSession = sessionID
         let expectedHost = host
-        if clientUsage(deviceID: deviceID, mac: mac) == nil {
-            setClientUsageState(.loading, deviceID: deviceID, mac: mac)
-        }
-        do {
-            let out = try await ssh.helper("client-usage", mac, timeout: 8, lane: "poll")
-            guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
-            guard let parsed = ClientUsageResponse.parse(out) else {
-                setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), deviceID: deviceID, mac: mac)
-                return
+        let requestID = UUID()
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            if self.clientUsage(deviceID: deviceID, mac: mac) == nil {
+                self.setClientUsageState(.loading, deviceID: deviceID, mac: mac)
             }
-            deviceUsage[deviceID] = parsed
-            deviceUsage["mac:\(mac)"] = parsed
-            setClientUsageState(.loaded(parsed), deviceID: deviceID, mac: mac)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
-            let msg = redactSecrets(friendly(error.localizedDescription))
-            setClientUsageState(.failed(msg), deviceID: deviceID, mac: mac)
+            do {
+                let lane = forceRefresh ? "main" : "poll"
+                let timeout = forceRefresh ? 15 : 10
+                let out = try await self.ssh.helper("client-usage", mac, timeout: timeout, lane: lane)
+                guard !Task.isCancelled, self.sessionID == expectedSession, self.host == expectedHost else { return }
+                guard let parsed = ClientUsageResponse.parse(out) else {
+                    self.setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), deviceID: deviceID, mac: mac)
+                    return
+                }
+                self.deviceUsage[deviceID] = parsed
+                self.deviceUsage["mac:\(mac)"] = parsed
+                self.setClientUsageState(.loaded(parsed), deviceID: deviceID, mac: mac)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.sessionID == expectedSession, self.host == expectedHost else { return }
+                let msg = self.redactSecrets(self.friendly(error.localizedDescription))
+                self.setClientUsageState(.failed(msg), deviceID: deviceID, mac: mac)
+            }
+        }
+        clientUsageInFlight[mac] = (requestID, forceRefresh, task)
+        await task.value
+        if clientUsageInFlight[mac]?.id == requestID {
+            clientUsageInFlight.removeValue(forKey: mac)
         }
     }
 

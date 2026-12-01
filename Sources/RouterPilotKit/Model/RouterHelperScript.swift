@@ -1450,6 +1450,7 @@ full_off() {
 }
 
 # Enumerate active wireless AP netdevs (supports standard phy*-ap*/wlan* as well as Qualcomm ath* and MediaTek ra*/rax*).
+# Skips wireless interfaces running in STA/client (managed) or monitor mode when iw info reports type.
 list_wifi_aps() {
 	_lwa_seen=""
 	for _lwa_p in /sys/class/net/br-lan/brif/* /sys/class/net/phy*-ap* /sys/class/net/wlan* /sys/class/net/ath* /sys/class/net/ra[0-9]* /sys/class/net/rax[0-9]*; do
@@ -1466,6 +1467,10 @@ list_wifi_aps() {
 			esac
 		fi
 		if [ "$_lwa_is_wifi" = 1 ]; then
+			_lwa_type=$(iw dev "$_lwa_n" info 2>/dev/null | awk '$1=="type"{print $2; exit}')
+			if [ -n "$_lwa_type" ] && [ "$_lwa_type" != "AP" ]; then
+				continue
+			fi
 			_lwa_seen="${_lwa_seen:+$_lwa_seen }$_lwa_n"
 			printf '%s\n' "$_lwa_n"
 		fi
@@ -1494,9 +1499,11 @@ dump_wifi_stations() {
 }
 
 # Emit single-client wired LAN port hardware counters (works across Qualcomm & MediaTek and bypasses flow_offload).
-# Emits mac<TAB>port_name<TAB>client_rx<TAB>client_tx ONLY when a non-Wi-Fi bridge port owns exactly 1 non-local MAC.
+# When $1 == "states", emits E<TAB>mac<TAB>port<TAB>rx<TAB>tx and M<TAB>port<TAB>cnt (for >1 MAC ports).
+# Otherwise emits mac<TAB>port_name<TAB>client_rx<TAB>client_tx for single-MAC non-Wi-Fi bridge ports.
 dump_wired_port_counters() {
 	[ -d /sys/class/net/br-lan/brif ] || return 0
+	_dwp_mode=${1:-}
 	{
 		for _dwp_p in /sys/class/net/br-lan/brif/*; do
 			[ -e "$_dwp_p" ] || [ -L "$_dwp_p" ] || continue
@@ -1519,20 +1526,33 @@ dump_wired_port_counters() {
 			esac
 			printf 'P\t%d\t%s\t%s\t%s\n' "$_dwp_pno" "$_dwp_n" "$_dwp_ptx" "$_dwp_prx"
 		done
-		brctl showmacs br-lan 2>/dev/null | awk 'NR>1 && $3=="no" && $2 ~ /^[0-9A-Fa-f:]{17}$/ { printf "F\t%d\t%s\n", $1+0, tolower($2) }'
-	} | awk -F'\t' '
+		_dwp_fdb=""
+		if command -v brctl >/dev/null 2>&1; then
+			_dwp_fdb=$(brctl showmacs br-lan 2>/dev/null | awk 'NR>1 && $3=="no" && $2 ~ /^[0-9A-Fa-f:]{17}$/ { printf "F\t%d\t%s\n", $1+0, tolower($2) }')
+		fi
+		if [ -z "$_dwp_fdb" ] && command -v bridge >/dev/null 2>&1; then
+			_dwp_fdb=$(bridge fdb show br br-lan 2>/dev/null | awk '!/permanent/ && !/self/ && $1 ~ /^[0-9A-Fa-f:]{17}$/ { for (i=2; i<NF; i++) if ($i=="dev") { printf "FD\t%s\t%s\n", $(i+1), tolower($1); break } }')
+		fi
+		[ -n "$_dwp_fdb" ] && printf '%s\n' "$_dwp_fdb"
+	} | awk -F'\t' -v mode="$_dwp_mode" '
 		$1=="P" {
 			pno = $2 + 0
 			pname[pno] = $3
+			pno_by_name[$3] = pno
 			crx[pno] = $4 + 0
 			ctx[pno] = $5 + 0
 			has_p[pno] = 1
 			next
 		}
-		$1=="F" {
-			pno = $2 + 0
+		$1=="F" || $1=="FD" {
+			if ($1 == "FD") {
+				if (!($2 in pno_by_name)) next
+				pno = pno_by_name[$2]
+			} else {
+				pno = $2 + 0
+			}
 			mac = $3
-			if ((pno in has_p) && !(pno SUBSEP mac in seen_pm)) {
+			if ((pno in has_p) && !((pno SUBSEP mac) in seen_pm)) {
 				seen_pm[pno, mac] = 1
 				cnt[pno]++
 				only_mac[pno] = mac
@@ -1545,8 +1565,16 @@ dump_wired_port_counters() {
 				if (cnt[pno] == 1) {
 					mac = only_mac[pno]
 					if (mac_ports[mac] == 1) {
-						printf "%s\t%s\t%.0f\t%.0f\n", mac, pname[pno], crx[pno], ctx[pno]
+						if (mode == "states") {
+							printf "E\t%s\t%s\t%.0f\t%.0f\n", mac, pname[pno], crx[pno], ctx[pno]
+						} else {
+							printf "%s\t%s\t%.0f\t%.0f\n", mac, pname[pno], crx[pno], ctx[pno]
+						}
+					} else if (mode == "states") {
+						printf "M\t%s\t2\n", pname[pno]
 					}
+				} else if (mode == "states" && cnt[pno] > 1) {
+					printf "M\t%s\t%d\n", pname[pno], cnt[pno]
 				}
 			}
 		}
@@ -2630,7 +2658,7 @@ stats)
 					csrc = esrc[m]; crx = erx[m]; ctx = etx[m]
 				}
 				printf "%s\t%s\t%.0f\t%.0f\n", m, csrc, crx, ctx > out_file
-				printf "dev_counter=%s|%.0f|%.0f\n", m, crx, ctx
+				printf "dev_counter=%s|%.0f|%.0f|%s\n", m, crx, ctx, csrc
 				if (has_prev && (m in psrc) && psrc[m] == csrc) {
 					drx = crx - prx[m]; dtx = ctx - ptx[m]
 					if (drx < 0) drx = 0
@@ -3257,6 +3285,7 @@ client-usage)
 	SNAP=$USAGE_DIR/snaps.tsv
 	DAILY=$USAGE_DIR/daily.tsv
 	MONTHLY=$USAGE_DIR/monthly.tsv
+	PORTS=$USAGE_DIR/ports.tsv
 	SCHEMA_VER=$USAGE_DIR/schema.ver
 	umask 077
 	mkdir -p "$USAGE_DIR"
@@ -3282,21 +3311,47 @@ client-usage)
 	fi
 	day=$(date +%Y%m%d)
 	month=${day%??}
+	now_ts=$(date +%s)
 	cur_schema=$(cat "$SCHEMA_VER" 2>/dev/null || echo 1)
 	migrating_v1=0
+	# Crash-safe one-time v1->v2 migration: mark output files with #v2 line 1 and write schema.ver=2 immediately.
 	if [ "$cur_schema" != "2" ]; then
 		if [ -s "$DAILY" ]; then
-			awk -F'\t' 'NF>=4 { printf "%s\t%s\t%s\t%s\n", $1, $2, $4, $3 }' "$DAILY" > "$DAILY.mig.$$" && mv -f "$DAILY.mig.$$" "$DAILY"
+			_cu_d1=$(head -n 1 "$DAILY" 2>/dev/null || true)
+			if [ "$_cu_d1" != "#v2" ]; then
+				{
+					printf '#v2\n'
+					awk -F'\t' '/^#/ { next } NF>=4 { printf "%s\t%s\t%s\t%s\n", $1, $2, $4, $3 }' "$DAILY"
+				} > "$DAILY.mig.$$" && mv -f "$DAILY.mig.$$" "$DAILY"
+			fi
 		fi
 		if [ -s "$MONTHLY" ]; then
-			awk -F'\t' 'NF>=5 { printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $5, $4 }' "$MONTHLY" > "$MONTHLY.mig.$$" && mv -f "$MONTHLY.mig.$$" "$MONTHLY"
+			_cu_m1=$(head -n 1 "$MONTHLY" 2>/dev/null || true)
+			if [ "$_cu_m1" != "#v2" ]; then
+				{
+					printf '#v2\n'
+					awk -F'\t' '/^#/ { next } NF>=5 { printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $5, $4 }' "$MONTHLY"
+				} > "$MONTHLY.mig.$$" && mv -f "$MONTHLY.mig.$$" "$MONTHLY"
+			fi
 		fi
-		[ -s "$SNAP" ] && migrating_v1=1
+		if [ -s "$SNAP" ]; then
+			_cu_s1=$(head -n 1 "$SNAP" 2>/dev/null || true)
+			[ "$_cu_s1" != "#v2" ] && migrating_v1=1
+		fi
+		printf '2\n' > "$SCHEMA_VER.tmp.$$" && mv -f "$SCHEMA_VER.tmp.$$" "$SCHEMA_VER"
 	fi
+	# Read-only offload detection to set `partial: true` honestly when counters miss offloaded traffic.
+	_cu_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+	_cu_fo_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+	_cu_nss=$(cat "${PILOT_NSS_OFFLOAD:-/sys/module/ath11k/parameters/nss_offload}" 2>/dev/null || echo 0)
+	_cu_offload=0
+	case "$_cu_fo:$_cu_fo_hw" in *1*) _cu_offload=1 ;; esac
+	_cu_wifi_nss=0
+	case "$_cu_nss" in 1|Y|y) _cu_wifi_nss=1 ;; esac
 	cur=/tmp/pilot-client-usage-cur.$$
 	: > "$cur"
 	dump_wifi_stations | awk -F'\t' '{ printf "W\t%s\t%s\t%s\n", $1, $2, $3 }' >> "$cur"
-	dump_wired_port_counters | awk -F'\t' '{ printf "E\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' >> "$cur"
+	dump_wired_port_counters states >> "$cur"
 	awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null >> "$cur"
 	ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" && $1 ~ /^[0-9.]+$/ { print "N\t" tolower($3) "\t" $1 }' >> "$cur"
 	# pilot_usage: netdev counters for leased/Wi-Fi MACs (fallback when >1 MAC shares a wired switch port).
@@ -3346,33 +3401,37 @@ client-usage)
 		}
 		if (m != "") print m, b
 	}' "$nft_dn_raw" > "$nft_dn"
-	touch "$SNAP" "$DAILY" "$MONTHLY"
+	touch "$SNAP" "$DAILY" "$MONTHLY" "$PORTS"
 	# Seed persistent 12-month ledger from existing 31-day daily.tsv on first activation or after v1 migration.
 	if [ ! -s "$MONTHLY" ] && [ -s "$DAILY" ]; then
-		awk -F'\t' -v cur_f="$cur" '
-			BEGIN {
-				while ((getline < cur_f) > 0) {
-					if ($1 == "L" && $2 != "" && $3 != "" && !( $2 in lip )) lip[$2] = $3
-					else if ($1 == "N" && $2 != "" && $3 != "" && !( $2 in nip )) nip[$2] = $3
+		{
+			printf '#v2\n'
+			awk -F'\t' -v cur_f="$cur" '
+				BEGIN {
+					while ((getline < cur_f) > 0) {
+						if ($1 == "L" && $2 != "" && $3 != "" && !( $2 in lip )) lip[$2] = $3
+						else if ($1 == "N" && $2 != "" && $3 != "" && !( $2 in nip )) nip[$2] = $3
+					}
+					close(cur_f)
 				}
-				close(cur_f)
-			}
-			NF>=4 && $1 ~ /^[0-9]{6}/ && $2 != "" {
-				ym = substr($1, 1, 6)
-				k = ym SUBSEP $2
-				mrx[k] += $3 + 0
-				mtx[k] += $4 + 0
-				keys[k] = ym "\t" $2
-			}
-			END {
-				for (k in keys) {
-					split(keys[k], p, "\t")
-					m = p[2]
-					ip_v = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
-					printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], m, ip_v, mrx[k], mtx[k]
+				/^#/ { next }
+				NF>=4 && $1 ~ /^[0-9]{6}/ && $2 != "" {
+					ym = substr($1, 1, 6)
+					k = ym SUBSEP $2
+					mrx[k] += $3 + 0
+					mtx[k] += $4 + 0
+					keys[k] = ym "\t" $2
 				}
-			}
-		' "$DAILY" | sort > "$MONTHLY.seed.$$" && mv -f "$MONTHLY.seed.$$" "$MONTHLY"
+				END {
+					for (k in keys) {
+						split(keys[k], p, "\t")
+						m = p[2]
+						ip_v = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
+						printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], m, ip_v, mrx[k], mtx[k]
+					}
+				}
+			' "$DAILY" | sort
+		} > "$MONTHLY.seed.$$" && mv -f "$MONTHLY.seed.$$" "$MONTHLY"
 	fi
 	nft_map=/tmp/pilot-client-usage-nftmap.$$
 	# Client perspective for nft: down (ether daddr) = client rx, up (ether saddr) = client tx.
@@ -3383,7 +3442,7 @@ client-usage)
 	' "$nft_up" "$nft_dn" > "$nft_map"
 	rm -f "$nft_up_raw" "$nft_dn_raw" "$nft_up" "$nft_dn"
 	out=/tmp/pilot-client-usage-out.$$
-	awk -F'\t' -v day="$day" -v snap_f="$SNAP" -v daily_f="$DAILY" -v nft_f="$nft_map" -v migrating="$migrating_v1" '
+	awk -F'\t' -v day="$day" -v snap_f="$SNAP" -v daily_f="$DAILY" -v nft_f="$nft_map" -v ports_f="$PORTS" -v next_ports_f="$out.ports" -v migrating="$migrating_v1" -v offload="$_cu_offload" -v wifi_nss="$_cu_wifi_nss" '
 		function delta(cur_v, prev_v,   before, w) {
 			if (cur_v >= prev_v) return cur_v - prev_v
 			if (prev_v >= 4286967296 && prev_v < 4294967296 && cur_v < 8000000) {
@@ -3397,6 +3456,7 @@ client-usage)
 		}
 		BEGIN {
 			while ((getline < snap_f) > 0) {
+				if ($0 ~ /^#/) continue
 				n = split($0, a, "\t")
 				if (n < 5) continue
 				swifirx[a[1]] = a[2] + 0; swifitx[a[1]] = a[3] + 0
@@ -3408,7 +3468,16 @@ client-usage)
 				}
 			}
 			close(snap_f)
+			while ((getline < ports_f) > 0) {
+				if ($0 ~ /^#/) continue
+				n = split($0, a, "\t")
+				if (n >= 4 && a[1] != "" && a[2] != "") {
+					pmac[a[1]] = a[2]; prx_prev[a[1]] = a[3] + 0; ptx_prev[a[1]] = a[4] + 0
+				}
+			}
+			close(ports_f)
 			while ((getline < daily_f) > 0) {
+				if ($0 ~ /^#/) continue
 				split($0, a, "\t")
 				if (length(a) < 4) continue
 				if (a[1] == day && a[2] != "") {
@@ -3423,95 +3492,141 @@ client-usage)
 		}
 		$1=="W" { wifi_rx[$2] += $3 + 0; wifi_tx[$2] += $4 + 0; has_wifi[$2] = 1; seen[$2] = 1; next }
 		$1=="E" { port_if[$2] = $3; port_rx[$2] = $4 + 0; port_tx[$2] = $5 + 0; has_port[$2] = 1; seen[$2] = 1; next }
+		$1=="M" { multi_port[$2] = 1; next }
 		$1=="L" { if (!( $2 in lip )) lip[$2] = $3; seen[$2] = 1; next }
 		$1=="N" { if (!( $2 in nip )) nip[$2] = $3; next }
 		END {
+			for (mp in multi_port) {
+				delete pmac[mp]
+			}
 			for (m in nftrx) seen[m] = 1
 			for (m in todayrx) seen[m] = 1
+			for (m in sportif) {
+				if (sportif[m] != "" && !(sportif[m] in multi_port) && pmac[sportif[m]] == m) {
+					seen[m] = 1
+				}
+			}
 			for (m in seen) {
 				wr = (m in wifi_rx) ? wifi_rx[m] : 0
 				wt = (m in wifi_tx) ? wifi_tx[m] : 0
 				nr = (m in nftrx) ? nftrx[m] : 0
 				nt = (m in nfttx) ? nfttx[m] : 0
-				pif = (m in has_port) ? port_if[m] : ""
-				pr = (m in has_port) ? port_rx[m] : 0
-				pt = (m in has_port) ? port_tx[m] : 0
 				dev_ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
 				drx = 0; dtx = 0
 				is_wired = (m in has_wifi) ? 0 : 1
 				is_partial = 0
+				pif_out = ""; pr_out = 0; pt_out = 0
+
 				if (migrating + 0 == 1) {
 					# One-time v1->v2 baseline refresh: avoid spurious delta against swapped v1 snapshots.
 					drx = 0; dtx = 0
+					if (m in has_port) {
+						pif_out = port_if[m]; pr_out = port_rx[m]; pt_out = port_tx[m]
+					}
 				} else if (m in has_wifi) {
 					drx = delta(wr, swifirx[m]); dtx = delta(wt, swifitx[m])
+					if (wifi_nss + 0 == 1) is_partial = 1
 				} else if (m in has_port) {
-					if (sportif[m] == pif && pif != "") {
-						drx = delta(pr, sportrx[m]); dtx = delta(pt, sporttx[m])
+					pif = port_if[m]; pr = port_rx[m]; pt = port_tx[m]
+					if (pif != "" && !(pif in multi_port) && pmac[pif] == m && sportif[m] == pif) {
+						base_rx = (pif in prx_prev) ? prx_prev[pif] : sportrx[m]
+						base_tx = (pif in ptx_prev) ? ptx_prev[pif] : sporttx[m]
+						drx = delta(pr, base_rx); dtx = delta(pt, base_tx)
 					} else {
-						# First time on this physical port or device moved ports: baseline cleanly with 0 delta.
+						# First observation on this port, port moved, or previous MAC differed: baseline cleanly with 0 delta.
 						drx = 0; dtx = 0
 					}
+					pif_out = pif; pr_out = pr; pt_out = pt
+				} else if (sportif[m] != "" && !(sportif[m] in multi_port) && pmac[sportif[m]] == m) {
+					# Wired device temporarily idle / aged out of FDB: preserve port baseline without losing delta.
+					pif_idle = sportif[m]
+					pif_out = pif_idle
+					pr_out = (pif_idle in prx_prev) ? prx_prev[pif_idle] : sportrx[m]
+					pt_out = (pif_idle in ptx_prev) ? ptx_prev[pif_idle] : sporttx[m]
+					if (offload + 0 == 1) is_partial = 1
 				} else {
 					drx = delta(nr, snftrx[m]); dtx = delta(nt, snfttx[m])
-					if ((nr + nt) == 0 && (todayrx[m] + todaytx[m]) == 0) is_partial = 1
+					if (offload + 0 == 1 || ((nr + nt) == 0 && (todayrx[m] + todaytx[m]) == 0)) is_partial = 1
+				}
+
+				if (pif_out != "" && !(pif_out in multi_port)) {
+					next_pmac[pif_out] = m
+					next_prx[pif_out] = pr_out
+					next_ptx[pif_out] = pt_out
 				}
 				todayrx[m] = (m in todayrx ? todayrx[m] : 0) + drx
 				todaytx[m] = (m in todaytx ? todaytx[m] : 0) + dtx
 				printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%.0f\t%.0f\t%d\t%d\t%.0f\t%.0f\n",
-					m, dev_ip, todayrx[m], todaytx[m], wr, wt, nr, nt, pif, pr, pt, is_wired, is_partial, drx, dtx
+					m, dev_ip, todayrx[m], todaytx[m], wr, wt, nr, nt, pif_out, pr_out, pt_out, is_wired, is_partial, drx, dtx
 			}
+			for (p in next_pmac) {
+				printf "%s\t%s\t%.0f\t%.0f\n", p, next_pmac[p], next_prx[p], next_ptx[p] > next_ports_f
+			}
+			close(next_ports_f)
 		}
 	' "$cur" > "$out.snap"
-	awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $5, $6, $7, $8, $9, $10, $11 }' "$out.snap" > "$SNAP.tmp.$$" && mv -f "$SNAP.tmp.$$" "$SNAP"
 	{
-		awk -F'\t' -v day="$day" '$1!=day && NF>=4 { print }' "$DAILY" | sort -r | awk -F'\t' '{ if (!sd[$1]++) nd++; if (nd <= 30) print }' | sort
+		printf '#v2\n'
+		awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $5, $6, $7, $8, $9, $10, $11 }' "$out.snap"
+	} > "$SNAP.tmp.$$" && mv -f "$SNAP.tmp.$$" "$SNAP"
+	if [ -f "$out.ports" ]; then
+		mv -f "$out.ports" "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
+	else
+		: > "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
+	fi
+	{
+		printf '#v2\n'
+		awk -F'\t' -v day="$day" '/^#/ { next } $1!=day && NF>=4 { print }' "$DAILY" | sort -r | awk -F'\t' '{ if (!sd[$1]++) nd++; if (nd <= 30) print }' | sort
 		awk -F'\t' -v day="$day" '{ printf "%s\t%s\t%.0f\t%.0f\n", day, $1, $3, $4 }' "$out.snap"
 	} > "$DAILY.tmp.$$" && mv -f "$DAILY.tmp.$$" "$DAILY"
-	awk -F'\t' -v month="$month" -v snap_f="$out.snap" '
-		BEGIN {
-			while ((getline < snap_f) > 0) {
-				split($0, s, "\t")
-				if (s[1] != "") {
-					snap_ip[s[1]] = s[2]
-					snap_drx[s[1]] = s[14] + 0
-					snap_dtx[s[1]] = s[15] + 0
-					has_snap[s[1]] = 1
+	{
+		printf '#v2\n'
+		awk -F'\t' -v month="$month" -v snap_f="$out.snap" '
+			BEGIN {
+				while ((getline < snap_f) > 0) {
+					split($0, s, "\t")
+					if (s[1] != "") {
+						snap_ip[s[1]] = s[2]
+						snap_drx[s[1]] = s[14] + 0
+						snap_dtx[s[1]] = s[15] + 0
+						has_snap[s[1]] = 1
+					}
+				}
+				close(snap_f)
+			}
+			/^#/ { next }
+			NF>=5 && $1 ~ /^[0-9]{6}$/ && $2 != "" {
+				ym = $1; mac = $2
+				months[ym] = 1
+				k = ym SUBSEP mac
+				ip_m[k] = $3
+				rx_m[k] += $4 + 0
+				tx_m[k] += $5 + 0
+				row_k[k] = ym "\t" mac
+			}
+			END {
+				months[month] = 1
+				for (mac in has_snap) {
+					k = month SUBSEP mac
+					if (!(k in row_k)) {
+						row_k[k] = month "\t" mac
+					}
+					if (snap_ip[mac] != "") ip_m[k] = snap_ip[mac]
+					rx_m[k] += snap_drx[mac]
+					tx_m[k] += snap_dtx[mac]
+				}
+				for (k in row_k) {
+					split(row_k[k], p, "\t")
+					printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], p[2], ip_m[k], rx_m[k], tx_m[k]
 				}
 			}
-			close(snap_f)
-		}
-		NF>=5 && $1 ~ /^[0-9]{6}$/ && $2 != "" {
-			ym = $1; mac = $2
-			months[ym] = 1
-			k = ym SUBSEP mac
-			ip_m[k] = $3
-			rx_m[k] += $4 + 0
-			tx_m[k] += $5 + 0
-			row_k[k] = ym "\t" mac
-		}
-		END {
-			months[month] = 1
-			for (mac in has_snap) {
-				k = month SUBSEP mac
-				if (!(k in row_k)) {
-					row_k[k] = month "\t" mac
-				}
-				if (snap_ip[mac] != "") ip_m[k] = snap_ip[mac]
-				rx_m[k] += snap_drx[mac]
-				tx_m[k] += snap_dtx[mac]
-			}
-			for (k in row_k) {
-				split(row_k[k], p, "\t")
-				printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], p[2], ip_m[k], rx_m[k], tx_m[k]
-			}
-		}
-	' "$MONTHLY" | sort -r | awk -F'\t' '{ if (!sm[$1]++) nm++; if (nm <= 12) print }' | sort > "$MONTHLY.tmp.$$" && mv -f "$MONTHLY.tmp.$$" "$MONTHLY"
-	printf '2\n' > "$SCHEMA_VER.tmp.$$" && mv -f "$SCHEMA_VER.tmp.$$" "$SCHEMA_VER"
-	awk -F'\t' -v day="$day" -v filter="$filter_mac" -v snap_f="$out.snap" -v daily_f="$DAILY" -v monthly_f="$MONTHLY" '
+		' "$MONTHLY" | sort -r | awk -F'\t' '{ if (!sm[$1]++) nm++; if (nm <= 12) print }' | sort
+	} > "$MONTHLY.tmp.$$" && mv -f "$MONTHLY.tmp.$$" "$MONTHLY"
+	awk -F'\t' -v day="$day" -v now_ts="$now_ts" -v filter="$filter_mac" -v snap_f="$out.snap" -v daily_f="$DAILY" -v monthly_f="$MONTHLY" '
 		function emit_hist(mac,   cnt, i, line, a) {
 			cnt = 0
 			while ((getline line < daily_f) > 0) {
+				if (line ~ /^#/) continue
 				split(line, a, "\t")
 				if (a[2] == mac) { cnt++; d[cnt]=a[1]; r[cnt]=a[3]+0; t[cnt]=a[4]+0 }
 			}
@@ -3526,6 +3641,7 @@ client-usage)
 		function emit_monthly(mac,   mcnt, i, line, a, mip) {
 			mcnt = 0
 			while ((getline line < monthly_f) > 0) {
+				if (line ~ /^#/) continue
 				split(line, a, "\t")
 				if (a[2] == mac) {
 					mcnt++
@@ -3553,21 +3669,21 @@ client-usage)
 					found = 1
 					wired = $12 + 0
 					partial = $13 + 0
-					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s",
-						day, filter, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false"
+					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s",
+						day, filter, now_ts, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false"
 					emit_hist(filter)
 					emit_monthly(filter)
 					printf "}\n"
 					exit
 				}
 				if (!found) {
-					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"rx_total\":null,\"tx_total\":null,\"wired\":null,\"partial\":true,\"history\":[]", day, filter
+					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":null,\"tx_total\":null,\"wired\":null,\"partial\":true,\"history\":[]", day, filter, now_ts
 					emit_monthly(filter)
 					printf "}\n"
 				}
 				exit
 			}
-			printf "{\"day\":\"%s\",\"devices\":[", day
+			printf "{\"day\":\"%s\",\"updated_at\":%d,\"devices\":[", day, now_ts
 			first = 1
 			while ((getline < snap_f) > 0) {
 				wired = $12 + 0
@@ -3580,7 +3696,7 @@ client-usage)
 			printf "]}\n"
 		}
 	'
-	rm -f "$cur" "$out.snap" "$nft_map"
+	rm -f "$cur" "$out.snap" "$nft_map" "$out.ports"
 	_cu_owner=$(cat "$USAGE_LOCK/pid" 2>/dev/null || true)
 	if [ -z "$_cu_owner" ] || [ "$_cu_owner" = "$$" ]; then
 		rm -rf "$USAGE_LOCK" 2>/dev/null || true

@@ -958,6 +958,7 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
 
     public let day: String
     public let mac: String?
+    public let updated_at: Int?
     public let rx_total: UInt64?
     public let tx_total: UInt64?
     public let wired: Bool?
@@ -966,13 +967,14 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
     public let monthly: [MonthPoint]
 
     enum CodingKeys: String, CodingKey {
-        case day, mac, rx_total, tx_total, wired, partial, history, monthly
+        case day, mac, updated_at, rx_total, tx_total, wired, partial, history, monthly
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         day = try c.decode(String.self, forKey: .day)
         mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        updated_at = try c.decodeIfPresent(Int.self, forKey: .updated_at)
         if let n = try? c.decode(UInt64.self, forKey: .rx_total) { rx_total = n }
         else if (try? c.decodeNil(forKey: .rx_total)) == true { rx_total = nil }
         else { rx_total = nil }
@@ -2158,6 +2160,7 @@ struct StatsSample {
     let wifiBusyRX: Int
     let wifiBusyTX: Int
     let devCounters: [String: (rx: Int, tx: Int)]
+    let devCounterSources: [String: String]
     /// Monotonic kernel uptime in seconds from `/proc/uptime`, used for clock-jump-free `dt`.
     let uptimeSeconds: Double?
 
@@ -2178,6 +2181,7 @@ struct StatsSample {
         wifiBusyRX: Int,
         wifiBusyTX: Int,
         devCounters: [String: (rx: Int, tx: Int)],
+        devCounterSources: [String: String] = [:],
         uptimeSeconds: Double? = nil
     ) {
         self.time = time
@@ -2196,12 +2200,14 @@ struct StatsSample {
         self.wifiBusyRX = wifiBusyRX
         self.wifiBusyTX = wifiBusyTX
         self.devCounters = devCounters
+        self.devCounterSources = devCounterSources
         self.uptimeSeconds = uptimeSeconds
     }
 
     static func parse(_ text: String) -> StatsSample? {
         var kv: [String: String] = [:]
         var devCounters: [String: (rx: Int, tx: Int)] = [:]
+        var devCounterSources: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             let k = String(line[..<eq])
@@ -2209,7 +2215,11 @@ struct StatsSample {
             if k == "dev_counter" {
                 let parts = v.split(separator: "|")
                 if parts.count >= 3, let rx = Int(parts[1]), let tx = Int(parts[2]) {
-                    devCounters[String(parts[0]).lowercased()] = (rx: rx, tx: tx)
+                    let mac = String(parts[0]).lowercased()
+                    devCounters[mac] = (rx: rx, tx: tx)
+                    if parts.count >= 4 {
+                        devCounterSources[mac] = String(parts[3])
+                    }
                 }
                 continue
             }
@@ -2238,6 +2248,7 @@ struct StatsSample {
             wifiBusyRX: Int(kv["wifi_busy_rx"] ?? "") ?? 0,
             wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0,
             devCounters: devCounters,
+            devCounterSources: devCounterSources,
             uptimeSeconds: Double(kv["uptime_s"] ?? "")
         )
     }
