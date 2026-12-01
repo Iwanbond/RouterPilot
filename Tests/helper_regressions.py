@@ -1929,6 +1929,43 @@ class HelperTests(unittest.TestCase):
         db = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('network.guest', db)
 
+    def test_iface_set_create_new_section(self):
+        uci_config = {
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+
+        res = self.run_helper(
+            'iface-set',
+            'guest',
+            stdin="create=1\nproto=static\nzone=lan\nenabled=0\n",
+        )
+        self.assertEqual(res.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.guest.proto'), 'static')
+        self.assertEqual(db.get('network.guest.zone'), 'lan')
+        self.assertEqual(db.get('network.guest.enabled'), '0')
+
+        dup = self.run_helper(
+            'iface-set',
+            'guest',
+            stdin="create=1\nproto=dhcp\nzone=lan\n",
+            ok=False,
+        )
+        self.assertEqual(dup.returncode, 1)
+        self.assertIn('interface exists', dup.stderr)
+
+        missing_proto = self.run_helper(
+            'iface-set',
+            'iot',
+            stdin="create=1\nzone=lan\n",
+            ok=False,
+        )
+        self.assertEqual(missing_proto.returncode, 1)
+        self.assertIn('proto required', missing_proto.stderr)
+
     def test_iface_set_strict_validation_and_secret_masking(self):
         uci_config = {
             "firewall.@zone[0].name": "lan",

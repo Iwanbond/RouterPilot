@@ -5462,6 +5462,7 @@ iface-set)
 		echo "bad interface name" >&2
 		exit 1
 	fi
+	_create=0
 
 	_pairs=""
 	while IFS= read -r _line || [ -n "$_line" ]; do
@@ -5475,9 +5476,17 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix) ;;
+			proto|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
+
+		if [ "$_k" = "create" ]; then
+			case "$_v" in
+				1) _create=1 ;;
+				*) echo "bad create: $_v" >&2; exit 1 ;;
+			esac
+			continue
+		fi
 
 		case "$_k" in
 			ip6Address) _k="ip6addr" ;;
@@ -5625,7 +5634,19 @@ iface-set)
 "
 	done
 
-	uci -q get "network.$_name" >/dev/null 2>&1 || uci -q set "network.$_name=interface"
+	if [ "$_create" = 1 ]; then
+		if uci -q get "network.$_name" >/dev/null 2>&1; then
+			echo "interface exists" >&2
+			exit 1
+		fi
+		case "$_pairs" in
+			*proto=*) ;;
+			*) echo "proto required" >&2; exit 1 ;;
+		esac
+		uci -q set "network.$_name=interface"
+	else
+		uci -q get "network.$_name" >/dev/null 2>&1 || uci -q set "network.$_name=interface"
+	fi
 
 	_zone_val=""
 	_mssfix_val=""

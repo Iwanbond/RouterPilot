@@ -22,6 +22,7 @@ public struct InterfacesListView: View {
     }
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
+    @State private var showingCreateInterface = false
 
     public init() {}
 
@@ -32,6 +33,15 @@ public struct InterfacesListView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if service.connection == .connected {
+                    Button {
+                        showingCreateInterface = true
+                    } label: {
+                        Label(L("Добавить интерфейс…"), systemImage: "plus")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(service.isBusy)
+                }
                 if service.status == nil && service.connection != .connected {
                     PagePlaceholder(icon: "rectangle.stack")
                 } else if interfaces.isEmpty && service.isLoadingInterfaces {
@@ -77,6 +87,17 @@ public struct InterfacesListView: View {
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)
         }
+        .sheet(isPresented: $showingCreateInterface) {
+            InterfaceCreateView { createdName in
+                Task { await openEditorAfterCreate(named: createdName) }
+            }
+        }
+    }
+
+    @MainActor
+    private func openEditorAfterCreate(named port: String) async {
+        guard let iface = service.status?.interfaces.first(where: { $0.name == port }) else { return }
+        await openInterfaceEditor(for: iface)
     }
 
     @MainActor

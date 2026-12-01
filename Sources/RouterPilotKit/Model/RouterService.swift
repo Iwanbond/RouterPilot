@@ -3910,6 +3910,12 @@ public final class RouterService {
     }
 
     @discardableResult
+    public func createInterface(name: String, params: [String: String]) async -> Bool {
+        var merged = params
+        merged["create"] = "1"
+        return await ifaceSet(name, params: merged)
+    }
+
     public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
         let router = host
         guard InterfaceStateRow.isOnePort(name), Self.isRouterName(router) else {
@@ -3957,9 +3963,11 @@ public final class RouterService {
         interfaceWatchGeneration += 1
         let generation = interfaceWatchGeneration
         interfaceApplyWatch = InterfaceApplyWatch(port: name, mark: .spinning, deadline: deadline)
-        let settled = await pollInterfaceApply(router: router, port: name, sent: params, generation: generation)
+        var watchParams = params
+        watchParams.removeValue(forKey: "create")
+        let settled = await pollInterfaceApply(router: router, port: name, sent: watchParams, generation: generation)
         if !settled, interfaceApplyWatch?.mark == .spinning, interfaceWatchGeneration == generation {
-            let sent = params
+            let sent = watchParams
             interfaceWatchTask = Task { [weak self] in
                 await self?.watchInterfaceApply(router: router, port: name, sent: sent, generation: generation)
             }
