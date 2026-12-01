@@ -176,11 +176,16 @@ struct DeviceUsageView: View, Equatable {
         if let refreshError {
             footnote = L("Не удалось обновить: \(refreshError)")
         } else if u.partial == true {
-            footnote = u.wired == true
-                ? L("Неточно: на общем порту свитча (br-lan) ускоренный трафик (flow_offloading) не учитывается.")
-                : L("Неточно: часть трафика не видна драйверу или данные за базовый день ещё собираются.")
+            let reasonText = u.accuracyNote ?? ClientTrafficAccuracy.accuracyNote(reason: nil, wired: u.wired)
+            let scopeText = u.scopeLabel
+            footnote = L("≈ неточно (\(scopeText)): \(reasonText)")
         } else if u.wired == true, (u.rx_total ?? 0) == 0, (u.tx_total ?? 0) == 0 {
-            footnote = L("Проводной порт: базовая точка снята, новые данные появятся при передаче трафика.")
+            let scopeText = u.scopeLabel
+            footnote = L("Проводной порт (\(scopeText)): базовая точка снята, новые данные появятся при передаче трафика.")
+        } else if u.scope != nil || u.source != nil {
+            footnote = u.scope == "internet" || u.source == "conntrack" || u.source == "CT"
+                ? L("Только интернет")
+                : L("Весь трафик")
         } else {
             footnote = nil
         }

@@ -94,29 +94,44 @@ final class TelemetryCoordinator {
         for d in devices {
             let mac = d.mac.lowercased()
             let id = d.id
+            let curSrc = s.devCounterSources[mac]
+            let curScope = s.devCounterScopes[mac]
+            let isPartial = s.devCounterPartial[mac] ?? false
+            let rsn = s.devCounterReasons[mac]
             if !d.online {
                 pendingDeviceSegmentBreak.insert(id)
                 if let existing = deviceRates[id], !existing.isStale {
-                    deviceRates[id] = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true)
+                    deviceRates[id] = DeviceRate(
+                        mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: true,
+                        source: existing.source, scope: existing.scope, isPartial: existing.isPartial, accuracyReason: existing.accuracyReason
+                    )
                 }
                 continue
             }
             guard !mac.isEmpty, let cur = s.devCounters[mac] else {
                 pendingDeviceSegmentBreak.insert(id)
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false)
+                let rate = DeviceRate(
+                    mac: d.mac, ip: d.ip, rxRate: nil, txRate: nil, timestamp: now, isStale: false,
+                    source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                )
                 deviceRates[id] = rate
                 continue
             }
             guard let prev = p.devCounters[mac] else {
                 pendingDeviceSegmentBreak.insert(id)
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+                let rate = DeviceRate(
+                    mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false,
+                    source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                )
                 deviceRates[id] = rate
                 continue
             }
-            let curSrc = s.devCounterSources[mac] ?? ""
             let prevSrc = p.devCounterSources[mac] ?? ""
-            if !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
-                let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+            if let curSrc, !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
+                let rate = DeviceRate(
+                    mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false,
+                    source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                )
                 deviceRates[id] = rate
                 appendDeviceRateHistory(id: id, rxRate: 0, txRate: 0, at: now, forceNewSegment: true)
                 continue
@@ -125,7 +140,10 @@ final class TelemetryCoordinator {
             let txDelta = Self.counterDelta(cur.tx, prev.tx)
             let rxRate = Double(rxDelta ?? 0) / dt
             let txRate = Double(txDelta ?? 0) / dt
-            let rate = DeviceRate(mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
+            let rate = DeviceRate(
+                mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false,
+                source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+            )
             deviceRates[id] = rate
             let wrapped = rxDelta == nil || txDelta == nil
             appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
@@ -133,11 +151,17 @@ final class TelemetryCoordinator {
 
         for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
             let id = "mac:\(mac)"
+            let curSrc = s.devCounterSources[mac]
+            let curScope = s.devCounterScopes[mac]
+            let isPartial = s.devCounterPartial[mac] ?? false
+            let rsn = s.devCounterReasons[mac]
             if let prev = p.devCounters[mac] {
-                let curSrc = s.devCounterSources[mac] ?? ""
                 let prevSrc = p.devCounterSources[mac] ?? ""
-                if !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
-                    deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+                if let curSrc, !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
+                    deviceRates[id] = DeviceRate(
+                        mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false,
+                        source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                    )
                     appendDeviceRateHistory(id: id, rxRate: 0, txRate: 0, at: now, forceNewSegment: true)
                     continue
                 }
@@ -146,12 +170,18 @@ final class TelemetryCoordinator {
                 let wrapped = rxDelta == nil || txDelta == nil
                 let rxRate = Double(rxDelta ?? 0) / dt
                 let txRate = Double(txDelta ?? 0) / dt
-                let rate = DeviceRate(mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false)
+                let rate = DeviceRate(
+                    mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false,
+                    source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                )
                 deviceRates[id] = rate
                 appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
             } else {
                 pendingDeviceSegmentBreak.insert(id)
-                deviceRates[id] = DeviceRate(mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
+                deviceRates[id] = DeviceRate(
+                    mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false,
+                    source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
+                )
             }
         }
     }

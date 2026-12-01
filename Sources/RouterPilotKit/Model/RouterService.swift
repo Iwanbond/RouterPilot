@@ -2026,7 +2026,11 @@ public final class RouterService {
                     rxRate: entry.rx_rate,
                     txRate: entry.tx_rate,
                     timestamp: now,
-                    isStale: !isOnline
+                    isStale: !isOnline,
+                    source: entry.source,
+                    scope: entry.scope,
+                    isPartial: entry.partial ?? false,
+                    accuracyReason: entry.accuracy_reason
                 )
                 deviceRates[key] = rate
                 if let rx = entry.rx_rate, let tx = entry.tx_rate {

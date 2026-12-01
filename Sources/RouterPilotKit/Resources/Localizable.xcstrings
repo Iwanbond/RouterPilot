@@ -17032,6 +17032,156 @@
           }
         }
       }
+    },
+    "Только интернет": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Internet only"
+          }
+        }
+      }
+    },
+    "Весь трафик": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All traffic"
+          }
+        }
+      }
+    },
+    "≈ неточно": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ inaccurate"
+          }
+        }
+      }
+    },
+    "≈ неточно: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ inaccurate: %@"
+          }
+        }
+      }
+    },
+    "≈ неточно (%@): %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "≈ inaccurate (%@): %@"
+          }
+        }
+      }
+    },
+    "Проводной порт (%@): базовая точка снята, новые данные появятся при передаче трафика.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wired port (%@): baseline captured; usage will appear as traffic passes."
+          }
+        }
+      }
+    },
+    "Часть трафика идёт через аппаратный NSS Wi‑Fi мимо драйвера.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part of the traffic goes through hardware NSS Wi‑Fi bypassing driver counters."
+          }
+        }
+      }
+    },
+    "Часть трафика идёт через WED мимо драйвера Wi‑Fi.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part of the traffic goes through WED bypassing driver Wi‑Fi counters."
+          }
+        }
+      }
+    },
+    "Устройство в простое; при активном offload трафик может не учитываться.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device is idle; offloaded traffic may not be counted."
+          }
+        }
+      }
+    },
+    "Поток идёт мимо счётчиков (offload), а nf_conntrack_acct отключён.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traffic bypasses netdev counters due to offload, and nf_conntrack_acct is disabled."
+          }
+        }
+      }
+    },
+    "Ядро без поддержки netdev egress, а nf_conntrack_acct отключён.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kernel lacks netdev egress support, and nf_conntrack_acct is disabled."
+          }
+        }
+      }
+    },
+    "Ядро роутера не поддерживает перехват egress для таблицы устройств.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Router kernel does not support netdev egress hooks for per-device accounting."
+          }
+        }
+      }
+    },
+    "На общем порту или бридже с flow_offloading часть трафика не видна драйверу.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On a shared switch port or bridge with flow_offloading, part of the traffic bypasses the driver."
+          }
+        }
+      }
+    },
+    "Сумма по клиентам заметно ниже трафика WAN (менее 65%).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Client traffic sum is significantly below WAN traffic (under 65%)."
+          }
+        }
+      }
+    },
+    "Нет активных счётчиков драйвера или conntrack для этого устройства.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active driver or conntrack counters are available for this device."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

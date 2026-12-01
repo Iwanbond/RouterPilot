@@ -37,11 +37,17 @@ struct DeviceTrafficView: View {
                         Text(L("Отдача: —")).foregroundStyle(.secondary)
                     }
                     .font(.subheadline)
-                    Text(device.isWired
-                         ? L("Для проводных устройств аппаратный подсчёт трафика не поддерживается")
-                         : L("Wi‑Fi Роутер пока не передал счётчики трафика"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if let note = rate.accuracyNote {
+                        Label(L("≈ неточно: \(note)"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text(device.isWired
+                             ? L("Для проводных устройств аппаратный подсчёт трафика не поддерживается")
+                             : L("Wi‑Fi Роутер пока не передал счётчики трафика"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
@@ -61,7 +67,27 @@ struct DeviceTrafficView: View {
                             stamp: rate.timestamp
                         )
                     }
-                    if rate.isZeroTraffic {
+                    HStack(spacing: 6) {
+                        Text(rate.scopeLabel)
+                            .font(.caption2.weight(.medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                            .foregroundStyle(.secondary)
+                        if rate.isPartial {
+                            Text(L("≈ неточно"))
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.15), in: Capsule())
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    if let note = rate.accuracyNote {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else if rate.isZeroTraffic {
                         Text(L("Трафик сейчас не передаётся (0 Б/с)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)

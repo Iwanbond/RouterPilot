@@ -155,6 +155,64 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(dec.txBytes, 1000)
     }
 
+    func testClientUsageAndStatsSampleParseScopeAndAccuracyMetadata() throws {
+        let usageJSON = """
+        {
+          "day": "20261201",
+          "mac": "aa:bb:cc:dd:ee:01",
+          "updated_at": 1796159100,
+          "rx_total": 120000,
+          "tx_total": 15000,
+          "wired": false,
+          "partial": true,
+          "source": "conntrack",
+          "scope": "internet",
+          "accuracy_reason": "wan_mismatch",
+          "history": [{"day": "20261201", "rx_total": 120000, "tx_total": 15000}],
+          "monthly": []
+        }
+        """
+        let usage = try XCTUnwrap(ClientUsageResponse.parse(usageJSON))
+        XCTAssertEqual(usage.source, "conntrack")
+        XCTAssertEqual(usage.scope, "internet")
+        XCTAssertEqual(usage.accuracy_reason, "wan_mismatch")
+        XCTAssertEqual(usage.scopeLabel, "Только интернет")
+        XCTAssertEqual(usage.accuracyNote, "Сумма по клиентам заметно ниже трафика WAN (менее 65%).")
+
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(usage.scopeLabel, "Internet only")
+            XCTAssertEqual(usage.accuracyNote, "Client traffic sum is significantly below WAN traffic (under 65%).")
+            XCTAssertEqual(ClientTrafficAccuracy.scopeLabel(scope: "all", source: "wifi"), "All traffic")
+        }
+
+        let statsText = """
+        ts=1796159200
+        uptime_s=1010.00
+        dev_counter=aa:bb:cc:dd:ee:01|5000|1000|CT
+        dev_meta=aa:bb:cc:dd:ee:01|internet|1|conntrack_acct_disabled
+        dev_counter=aa:bb:cc:dd:ee:02|9000|2000|W
+        dev_meta=aa:bb:cc:dd:ee:02|all|0|none
+        """
+        let sample = try XCTUnwrap(StatsSample.parse(statsText))
+        XCTAssertEqual(sample.devCounterSources["aa:bb:cc:dd:ee:01"], "CT")
+        XCTAssertEqual(sample.devCounterScopes["aa:bb:cc:dd:ee:01"], "internet")
+        XCTAssertEqual(sample.devCounterPartial["aa:bb:cc:dd:ee:01"], true)
+        XCTAssertEqual(sample.devCounterReasons["aa:bb:cc:dd:ee:01"], "conntrack_acct_disabled")
+        XCTAssertEqual(sample.devCounterScopes["aa:bb:cc:dd:ee:02"], "all")
+        XCTAssertEqual(sample.devCounterPartial["aa:bb:cc:dd:ee:02"], false)
+        XCTAssertNil(sample.devCounterReasons["aa:bb:cc:dd:ee:02"])
+
+        let ratesJSON = """
+        {"timestamp":1796159200,"rates":[{"mac":"aa:bb:cc:dd:ee:01","ip":"198.51.100.30","rx_bytes":5000,"tx_bytes":1000,"rx_rate":2500.0,"tx_rate":500.0,"source":"conntrack","scope":"internet","partial":true,"accuracy_reason":"wan_mismatch"}]}
+        """
+        let rates = try XCTUnwrap(ClientRatesResponse.parse(ratesJSON))
+        let first = try XCTUnwrap(rates.rates.first)
+        XCTAssertEqual(first.source, "conntrack")
+        XCTAssertEqual(first.scope, "internet")
+        XCTAssertEqual(first.partial, true)
+        XCTAssertEqual(first.accuracy_reason, "wan_mismatch")
+    }
+
     func testEmptyWatchdogPathIsUnknown() {
         let status = RouterStatus.parse("state=\ndefault_dev=\n")
         XCTAssertEqual(status.activePath, "")

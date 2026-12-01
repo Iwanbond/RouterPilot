@@ -150,4 +150,74 @@ final class TelemetryCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.deviceRates.isEmpty)
         XCTAssertTrue(coordinator.deviceRateHistory.isEmpty)
     }
+
+    func testDeviceRatesPropagateScopeAccuracyAndBreakSegmentOnSourceSwitch() {
+        let coordinator = TelemetryCoordinator()
+        let start = Date(timeIntervalSince1970: 1_796_159_000)
+        let dev = LANDevice(ip: "198.51.100.30", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: false, online: true)
+
+        let s0 = StatsSample(
+            time: start, load1: 0, cpuBusy: 0, cpuIdle: 1, memTotalKB: 1, memAvailKB: 1,
+            tempC: nil, conns: 0, rx: [:], tx: [:], state: "", wanDevice: "wan",
+            wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:01": (1000, 200)],
+            devCounterSources: ["aa:bb:cc:dd:ee:01": "W"],
+            devCounterScopes: ["aa:bb:cc:dd:ee:01": "all"],
+            devCounterPartial: ["aa:bb:cc:dd:ee:01": false],
+            devCounterReasons: [:],
+            uptimeSeconds: 100
+        )
+        let s1 = StatsSample(
+            time: start.addingTimeInterval(2), load1: 0, cpuBusy: 0, cpuIdle: 1, memTotalKB: 1, memAvailKB: 1,
+            tempC: nil, conns: 0, rx: [:], tx: [:], state: "", wanDevice: "wan",
+            wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:01": (3000, 600)],
+            devCounterSources: ["aa:bb:cc:dd:ee:01": "W"],
+            devCounterScopes: ["aa:bb:cc:dd:ee:01": "all"],
+            devCounterPartial: ["aa:bb:cc:dd:ee:01": false],
+            devCounterReasons: [:],
+            uptimeSeconds: 102
+        )
+        coordinator.updateDeviceRates(sample: s1, previous: s0, dt: 2, devices: [dev], timestamp: s1.time)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 1000)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.scopeLabel, "Весь трафик")
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.isPartial, false)
+
+        // Source escalates from W (all) to CT (internet) -> rate resets to 0, segment breaks, and partial reason surfaces
+        let s2 = StatsSample(
+            time: start.addingTimeInterval(4), load1: 0, cpuBusy: 0, cpuIdle: 1, memTotalKB: 1, memAvailKB: 1,
+            tempC: nil, conns: 0, rx: [:], tx: [:], state: "", wanDevice: "wan",
+            wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:01": (500, 100)],
+            devCounterSources: ["aa:bb:cc:dd:ee:01": "CT"],
+            devCounterScopes: ["aa:bb:cc:dd:ee:01": "internet"],
+            devCounterPartial: ["aa:bb:cc:dd:ee:01": true],
+            devCounterReasons: ["aa:bb:cc:dd:ee:01": "wan_mismatch"],
+            uptimeSeconds: 104
+        )
+        coordinator.updateDeviceRates(sample: s2, previous: s1, dt: 2, devices: [dev], timestamp: s2.time)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 0)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.scopeLabel, "Только интернет")
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.isPartial, true)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.accuracyNote, "Сумма по клиентам заметно ниже трафика WAN (менее 65%).")
+        let segs = coordinator.deviceRateHistory[dev.id]?.map(\.segment) ?? []
+        XCTAssertEqual(segs, [0, 1])
+
+        // Next CT sample accumulates cleanly inside new segment
+        let s3 = StatsSample(
+            time: start.addingTimeInterval(6), load1: 0, cpuBusy: 0, cpuIdle: 1, memTotalKB: 1, memAvailKB: 1,
+            tempC: nil, conns: 0, rx: [:], tx: [:], state: "", wanDevice: "wan",
+            wifiBusyMAC: "", wifiBusyRX: 0, wifiBusyTX: 0,
+            devCounters: ["aa:bb:cc:dd:ee:01": (4500, 900)],
+            devCounterSources: ["aa:bb:cc:dd:ee:01": "CT"],
+            devCounterScopes: ["aa:bb:cc:dd:ee:01": "internet"],
+            devCounterPartial: ["aa:bb:cc:dd:ee:01": false],
+            devCounterReasons: [:],
+            uptimeSeconds: 106
+        )
+        coordinator.updateDeviceRates(sample: s3, previous: s2, dt: 2, devices: [dev], timestamp: s3.time)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 2000)
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.isPartial, false)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
+    }
 }

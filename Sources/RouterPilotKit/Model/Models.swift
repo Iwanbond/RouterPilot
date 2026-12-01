@@ -879,6 +879,43 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
+/// User-facing interpretation for per-device traffic scope and partial-accounting reasons.
+public enum ClientTrafficAccuracy {
+    public static func scopeLabel(scope: String?, source: String?) -> String {
+        if scope == "internet" || source == "conntrack" || source == "CT" {
+            return L("Только интернет")
+        }
+        return L("Весь трафик")
+    }
+
+    public static func accuracyNote(reason: String?, wired: Bool?) -> String {
+        switch reason {
+        case "wifi_nss_offload":
+            return L("Часть трафика идёт через аппаратный NSS Wi‑Fi мимо драйвера.")
+        case "wifi_wed_offload":
+            return L("Часть трафика идёт через WED мимо драйвера Wi‑Fi.")
+        case "idle_port_offload":
+            return L("Устройство в простое; при активном offload трафик может не учитываться.")
+        case "conntrack_acct_disabled":
+            return L("Поток идёт мимо счётчиков (offload), а nf_conntrack_acct отключён.")
+        case "no_netdev_egress_no_acct":
+            return L("Ядро без поддержки netdev egress, а nf_conntrack_acct отключён.")
+        case "no_netdev_egress":
+            return L("Ядро роутера не поддерживает перехват egress для таблицы устройств.")
+        case "offload_br_lan_fallback":
+            return L("На общем порту или бридже с flow_offloading часть трафика не видна драйверу.")
+        case "wan_mismatch":
+            return L("Сумма по клиентам заметно ниже трафика WAN (менее 65%).")
+        case "no_counters":
+            return L("Нет активных счётчиков драйвера или conntrack для этого устройства.")
+        default:
+            return wired == true
+                ? L("На общем порту свитча (br-lan) ускоренный трафик (flow_offloading) не учитывается.")
+                : L("Часть трафика не видна драйверу или данные за базовый день ещё собираются.")
+        }
+    }
+}
+
 /// Real-time traffic rate for a LAN device, computed from byte counter deltas.
 public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
     public var id: String { mac.isEmpty ? (ip.isEmpty ? UUID().uuidString : ip) : mac.lowercased() }
@@ -890,6 +927,10 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
     public let txRate: Double?
     public let timestamp: Date
     public let isStale: Bool
+    public let source: String?
+    public let scope: String?
+    public let isPartial: Bool
+    public let accuracyReason: String?
 
     public var hasActiveTraffic: Bool {
         (rxRate ?? 0) > 0 || (txRate ?? 0) > 0
@@ -903,6 +944,15 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
         rxRate == nil && txRate == nil
     }
 
+    public var scopeLabel: String {
+        ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var accuracyNote: String? {
+        guard isPartial else { return nil }
+        return ClientTrafficAccuracy.accuracyNote(reason: accuracyReason, wired: nil)
+    }
+
     public var formattedRxRate: String {
         guard let rxRate else { return "—" }
         return Format.rate(rxRate)
@@ -913,13 +963,28 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
         return Format.rate(txRate)
     }
 
-    public init(mac: String, ip: String, rxRate: Double?, txRate: Double?, timestamp: Date, isStale: Bool = false) {
+    public init(
+        mac: String,
+        ip: String,
+        rxRate: Double?,
+        txRate: Double?,
+        timestamp: Date,
+        isStale: Bool = false,
+        source: String? = nil,
+        scope: String? = nil,
+        isPartial: Bool = false,
+        accuracyReason: String? = nil
+    ) {
         self.mac = mac
         self.ip = ip
         self.rxRate = rxRate
         self.txRate = txRate
         self.timestamp = timestamp
         self.isStale = isStale
+        self.source = source
+        self.scope = scope
+        self.isPartial = isPartial
+        self.accuracyReason = accuracyReason
     }
 }
 
@@ -963,11 +1028,23 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
     public let tx_total: UInt64?
     public let wired: Bool?
     public let partial: Bool?
+    public let source: String?
+    public let scope: String?
+    public let accuracy_reason: String?
     public let history: [DayPoint]
     public let monthly: [MonthPoint]
 
     enum CodingKeys: String, CodingKey {
-        case day, mac, updated_at, rx_total, tx_total, wired, partial, history, monthly
+        case day, mac, updated_at, rx_total, tx_total, wired, partial, source, scope, accuracy_reason, history, monthly
+    }
+
+    public var scopeLabel: String {
+        ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var accuracyNote: String? {
+        guard partial == true else { return nil }
+        return ClientTrafficAccuracy.accuracyNote(reason: accuracy_reason, wired: wired)
     }
 
     public init(from decoder: Decoder) throws {
@@ -983,6 +1060,9 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
         else { tx_total = nil }
         wired = try c.decodeIfPresent(Bool.self, forKey: .wired)
         partial = try c.decodeIfPresent(Bool.self, forKey: .partial)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        scope = try c.decodeIfPresent(String.self, forKey: .scope)
+        accuracy_reason = try c.decodeIfPresent(String.self, forKey: .accuracy_reason)
         history = (try? c.decode([DayPoint].self, forKey: .history)) ?? []
         monthly = (try? c.decode([MonthPoint].self, forKey: .monthly)) ?? []
     }
@@ -1682,6 +1762,10 @@ public struct ClientRatesResponse: Codable, Sendable {
         public let tx_bytes: Int?
         public let rx_rate: Double?
         public let tx_rate: Double?
+        public let source: String?
+        public let scope: String?
+        public let partial: Bool?
+        public let accuracy_reason: String?
     }
     public let timestamp: TimeInterval
     public let rates: [Entry]
@@ -2161,6 +2245,9 @@ struct StatsSample {
     let wifiBusyTX: Int
     let devCounters: [String: (rx: Int, tx: Int)]
     let devCounterSources: [String: String]
+    let devCounterScopes: [String: String]
+    let devCounterPartial: [String: Bool]
+    let devCounterReasons: [String: String]
     /// Monotonic kernel uptime in seconds from `/proc/uptime`, used for clock-jump-free `dt`.
     let uptimeSeconds: Double?
 
@@ -2182,6 +2269,9 @@ struct StatsSample {
         wifiBusyTX: Int,
         devCounters: [String: (rx: Int, tx: Int)],
         devCounterSources: [String: String] = [:],
+        devCounterScopes: [String: String] = [:],
+        devCounterPartial: [String: Bool] = [:],
+        devCounterReasons: [String: String] = [:],
         uptimeSeconds: Double? = nil
     ) {
         self.time = time
@@ -2201,6 +2291,9 @@ struct StatsSample {
         self.wifiBusyTX = wifiBusyTX
         self.devCounters = devCounters
         self.devCounterSources = devCounterSources
+        self.devCounterScopes = devCounterScopes
+        self.devCounterPartial = devCounterPartial
+        self.devCounterReasons = devCounterReasons
         self.uptimeSeconds = uptimeSeconds
     }
 
@@ -2208,6 +2301,9 @@ struct StatsSample {
         var kv: [String: String] = [:]
         var devCounters: [String: (rx: Int, tx: Int)] = [:]
         var devCounterSources: [String: String] = [:]
+        var devCounterScopes: [String: String] = [:]
+        var devCounterPartial: [String: Bool] = [:]
+        var devCounterReasons: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             let k = String(line[..<eq])
@@ -2219,6 +2315,22 @@ struct StatsSample {
                     devCounters[mac] = (rx: rx, tx: tx)
                     if parts.count >= 4 {
                         devCounterSources[mac] = String(parts[3])
+                    }
+                }
+                continue
+            }
+            if k == "dev_meta" {
+                let parts = v.split(separator: "|", omittingEmptySubsequences: false)
+                if parts.count >= 3 {
+                    let mac = String(parts[0]).lowercased()
+                    let scp = String(parts[1])
+                    if !scp.isEmpty { devCounterScopes[mac] = scp }
+                    devCounterPartial[mac] = (parts[2] == "1" || parts[2] == "true")
+                    if parts.count >= 4 {
+                        let rsn = String(parts[3])
+                        if !rsn.isEmpty && rsn != "none" {
+                            devCounterReasons[mac] = rsn
+                        }
                     }
                 }
                 continue
@@ -2249,6 +2361,9 @@ struct StatsSample {
             wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0,
             devCounters: devCounters,
             devCounterSources: devCounterSources,
+            devCounterScopes: devCounterScopes,
+            devCounterPartial: devCounterPartial,
+            devCounterReasons: devCounterReasons,
             uptimeSeconds: Double(kv["uptime_s"] ?? "")
         )
     }
