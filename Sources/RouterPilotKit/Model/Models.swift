@@ -1468,6 +1468,31 @@ public struct ImportedRuleSource: Identifiable, Hashable, Sendable {
         }
         return (nextSources, nextList)
     }
+
+    /// Merges or replaces an imported source record while preserving existing entries on same-name merge.
+    public static func applyImport(
+        _ source: ImportedRuleSource,
+        into sources: [ImportedRuleSource],
+        replaceTarget: Bool
+    ) -> [ImportedRuleSource] {
+        var next = replaceTarget ? sources.filter { $0.target != source.target } : sources
+        let otherTarget = source.target == "direct" ? "vpn" : "direct"
+        let movedSet = Set(source.entries)
+        for i in next.indices where next[i].target == otherTarget {
+            next[i].entries.removeAll { movedSet.contains($0) }
+        }
+        if !replaceTarget,
+           let existingIdx = next.firstIndex(where: { $0.target == source.target && $0.name == source.name }) {
+            var seen = Set(next[existingIdx].entries)
+            for entry in source.entries where seen.insert(entry).inserted {
+                next[existingIdx].entries.append(entry)
+            }
+            next[existingIdx].importedAt = source.importedAt
+        } else if !source.entries.isEmpty {
+            next.append(source)
+        }
+        return next.filter { !$0.entries.isEmpty }
+    }
 }
 
 /// Response payload from helper subcommand `client-rates`.

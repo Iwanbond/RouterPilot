@@ -30,6 +30,14 @@ struct RulesView: View {
     @State private var editText = ""
     @State private var domainError: String?
     @State private var domainErrorList: RuleListKind?
+    @State private var pendingSourceDelete: PendingSourceDelete?
+
+    private struct PendingSourceDelete: Identifiable {
+        let id = UUID()
+        let source: ImportedRuleSource
+        let list: RuleListKind
+        let removedCount: Int
+    }
 
     enum RuleListKind: String, CaseIterable, Hashable {
         case direct
@@ -171,6 +179,22 @@ struct RulesView: View {
                     applyImportedSource(source, mode: mode)
                 }
             )
+        }
+        .confirmationDialog(
+            pendingSourceDelete.map { L("Удалить «\($0.source.name)»?") } ?? "",
+            item: $pendingSourceDelete,
+            titleVisibility: .visible
+        ) { item in
+            Button(L("Удалить"), role: .destructive) {
+                Task { await deleteImportedSourceNow(item) }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: { item in
+            if item.removedCount == item.source.entries.count {
+                Text(L("Будет удалено правил: \(item.removedCount). Изменения сразу отправятся на Wi‑Fi роутер."))
+            } else {
+                Text(L("Будет удалено правил: \(item.removedCount) из \(item.source.entries.count) (общие с другими списками сохранятся). Изменения сразу отправятся на Wi‑Fi роутер."))
+            }
         }
     }
 
@@ -602,33 +626,54 @@ struct RulesView: View {
     }
 
     private func applyImportedSource(_ source: ImportedRuleSource, mode: ImportMode) {
-        if mode == .replace {
-            sourcesDraft.removeAll { $0.target == source.target }
-        } else {
-            sourcesDraft.removeAll { $0.target == source.target && $0.name == source.name }
-        }
-        let otherTarget = source.target == "direct" ? "vpn" : "direct"
-        let movedSet = Set(source.entries)
-        for i in sourcesDraft.indices where sourcesDraft[i].target == otherTarget {
-            sourcesDraft[i].entries.removeAll { movedSet.contains($0) }
-        }
-        sourcesDraft.removeAll { $0.entries.isEmpty }
-        if !source.entries.isEmpty {
-            sourcesDraft.append(source)
-        }
+        sourcesDraft = ImportedRuleSource.applyImport(
+            source,
+            into: sourcesDraft,
+            replaceTarget: mode == .replace
+        )
     }
 
-    private func removeImportedSource(_ src: ImportedRuleSource, list: RuleListKind) {
-        let draftBinding: Binding<[String]> = list == .direct ? $directDraft : $vpnDraft
+    private func requestDeleteImportedSource(_ src: ImportedRuleSource, list: RuleListKind) {
+        let targetList = list == .direct ? directDraft : vpnDraft
         let updated = ImportedRuleSource.removeSource(
             src.id,
             from: sourcesDraft,
-            list: draftBinding.wrappedValue,
+            list: targetList,
             target: src.target
         )
-        sourcesDraft = updated.sources
-        draftBinding.wrappedValue = updated.list
-        expandedSources.remove(src.id)
+        let removedCount = max(0, targetList.count - updated.list.count)
+        pendingSourceDelete = PendingSourceDelete(source: src, list: list, removedCount: removedCount)
+    }
+
+    @MainActor
+    private func deleteImportedSourceNow(_ item: PendingSourceDelete) async {
+        let targetList = item.list == .direct ? directDraft : vpnDraft
+        let updated = ImportedRuleSource.removeSource(
+            item.source.id,
+            from: sourcesDraft,
+            list: targetList,
+            target: item.source.target
+        )
+        let nextDirect = item.list == .direct ? updated.list : directDraft
+        let nextVPN = item.list == .vpn ? updated.list : vpnDraft
+        let nextBuiltin = builtinDraft
+        let nextSources = updated.sources
+
+        let ok = await service.saveDomainLists(
+            direct: nextDirect,
+            vpn: nextVPN,
+            builtin: nextBuiltin,
+            sources: nextSources
+        )
+        if ok {
+            sourcesDraft = nextSources
+            if item.list == .direct {
+                directDraft = updated.list
+            } else {
+                vpnDraft = updated.list
+            }
+            expandedSources.remove(item.source.id)
+        }
     }
 
     @ViewBuilder
@@ -678,7 +723,7 @@ struct RulesView: View {
                         .buttonStyle(.plain)
 
                         Button(role: .destructive) {
-                            removeImportedSource(src, list: targetKind)
+                            requestDeleteImportedSource(src, list: targetKind)
                         } label: {
                             Image(systemName: "trash")
                                 .font(.callout)
@@ -686,6 +731,7 @@ struct RulesView: View {
                                 .padding(6)
                         }
                         .buttonStyle(.plain)
+                        .disabled(service.connection != .connected || service.isBusy)
                         .accessibilityLabel(L("Удалить файл и его правила"))
                     }
 

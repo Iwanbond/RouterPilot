@@ -96,6 +96,7 @@ public struct RulesImporter {
     public static let maxByteSize = 1_048_576
     public static let maxLines = 50_000
     public static let maxLineLength = 253
+    public static let largeListWarningThreshold = 500
 
     public struct ParseResult: Equatable {
         public var valid: [String]
@@ -188,14 +189,14 @@ public struct RulesImporter {
         return true
     }
 
-    public static func parse(text: String) throws -> ParseResult {
+    public static func parse(text: String, includeObjectIPs: Bool = false) throws -> ParseResult {
         guard text.utf8.count <= maxByteSize else {
             throw RulesImportError.fileTooLarge
         }
         let withoutBOM = strippingBOM(text)
         let document = withoutBOM.trimmingCharacters(in: .whitespacesAndNewlines)
         if looksLikeJSON(document) {
-            return try parseJSON(document)
+            return try parseJSON(document, includeObjectIPs: includeObjectIPs)
         }
         return try parseLines(withoutBOM)
     }
@@ -241,7 +242,7 @@ public struct RulesImporter {
         return ParseResult(valid: valid, rejected: rejected)
     }
 
-    private static func parseJSON(_ text: String) throws -> ParseResult {
+    private static func parseJSON(_ text: String, includeObjectIPs: Bool) throws -> ParseResult {
         guard let data = text.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) else {
             throw RulesImportError.unrecognizedFormat
@@ -259,7 +260,7 @@ public struct RulesImporter {
         var recognizedShape = array.isEmpty
 
         for element in array {
-            guard let values = jsonRuleValues(element) else {
+            guard let values = jsonRuleValues(element, includeObjectIPs: includeObjectIPs) else {
                 rejected.append(L("неподдерживаемый элемент JSON"))
                 continue
             }
@@ -275,23 +276,43 @@ public struct RulesImporter {
         return ParseResult(valid: valid, rejected: rejected)
     }
 
-    /// String entries, or objects that carry `hostname` / `domain` / `ip`.
+    /// String entries, or objects that carry `hostname` / `domain` / `ip` / `ips`.
+    /// By default only `hostname` and `domain` are imported; `ip` and `ips` are ignored
+    /// unless `includeObjectIPs` is explicitly enabled so shared CDN IPs do not pollute rules.
     /// Returns nil when the element is not one of those shapes.
-    private static func jsonRuleValues(_ element: Any) -> [String]? {
+    private static func jsonRuleValues(_ element: Any, includeObjectIPs: Bool) -> [String]? {
         if let string = element as? String {
             return [string]
         }
         guard let object = element as? [String: Any] else { return nil }
-        let keys = ["hostname", "domain", "ip"]
+        var hasKnownField = false
         var values: [String] = []
-        for key in keys {
+
+        for key in ["hostname", "domain"] {
             guard let raw = object.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value,
                   let string = raw as? String else {
                 continue
             }
+            hasKnownField = true
             values.append(string)
         }
-        return values.isEmpty ? nil : values
+
+        if let rawIP = object.first(where: { $0.key.caseInsensitiveCompare("ip") == .orderedSame })?.value,
+           let ipStr = rawIP as? String {
+            hasKnownField = true
+            if includeObjectIPs {
+                values.append(ipStr)
+            }
+        }
+        if let rawIPs = object.first(where: { $0.key.caseInsensitiveCompare("ips") == .orderedSame })?.value,
+           let ipsArray = rawIPs as? [String] {
+            hasKnownField = true
+            if includeObjectIPs {
+                values.append(contentsOf: ipsArray)
+            }
+        }
+
+        return hasKnownField ? values : nil
     }
 
     private static func accept(
@@ -482,6 +503,8 @@ public struct RulesImportSheet: View {
     @State private var diff: RulesDiff = .init()
     @State private var pickingFile = false
     @State private var pickedFileName: String?
+    @State private var includeJSONObjectIPs = false
+    @State private var rawLoadedText: String?
 
     public init(
         directCurrent: [String],
@@ -582,6 +605,11 @@ public struct RulesImportSheet: View {
             }
             .onChange(of: target) { _, _ in
                 updateDiff()
+            }
+            .onChange(of: includeJSONObjectIPs) { _, _ in
+                if let rawLoadedText {
+                    applyParsedText(rawLoadedText)
+                }
             }
         }
         #if os(macOS)
@@ -691,6 +719,18 @@ public struct RulesImportSheet: View {
                         }
                     }
                 }
+
+                Divider()
+
+                Toggle(isOn: $includeJSONObjectIPs) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L("Брать IP из JSON-объектов (ip / ips)"))
+                            .font(.subheadline)
+                        Text(L("По умолчанию из дампов берутся только домены (hostname / domain), чтобы общие IP CDN не ломали сторонние сайты."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -698,6 +738,10 @@ public struct RulesImportSheet: View {
     private var diffSection: some View {
         Card(title: L("Предварительный расчёт (Diff)")) {
             VStack(alignment: .leading, spacing: 10) {
+                if hasParsed {
+                    Text(L("Записей в списке: \(importedRules.count)"))
+                        .font(.subheadline.weight(.medium))
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         badge(text: L("+\(diff.addedCount) добавится"), color: .green, icon: "plus")
@@ -715,6 +759,18 @@ public struct RulesImportSheet: View {
                             badge(text: L("⚠️ \(diff.rejectedCount) отброшено"), color: diff.rejectedCount > 0 ? .orange : .secondary, icon: nil)
                         }
                     }
+                }
+
+                if hasParsed && importedRules.count > RulesImporter.largeListWarningThreshold {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(L("В списке больше \(RulesImporter.largeListWarningThreshold) записей (\(importedRules.count)). Большие списки дольше применяются на Wi‑Fi роутере."))
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(8)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                 }
 
                 if !hasParsed {
@@ -829,11 +885,13 @@ public struct RulesImportSheet: View {
     private func loadURL() {
         isLoading = true
         errorMessage = nil
+        let includeIPs = includeJSONObjectIPs
         Task {
             do {
                 let text = try await RulesImporter.download(from: urlString)
-                let result = try RulesImporter.parse(text: text)
+                let result = try RulesImporter.parse(text: text, includeObjectIPs: includeIPs)
                 await MainActor.run {
+                    rawLoadedText = text
                     importedRules = result.valid
                     rejectedEntries = result.rejected
                     hasParsed = true
@@ -842,6 +900,7 @@ public struct RulesImportSheet: View {
                 }
             } catch {
                 await MainActor.run {
+                    rawLoadedText = nil
                     errorMessage = error.localizedDescription
                     importedRules = []
                     rejectedEntries = []
@@ -878,8 +937,9 @@ public struct RulesImportSheet: View {
 
     private func applyParsedText(_ text: String) {
         errorMessage = nil
+        rawLoadedText = text
         do {
-            let result = try RulesImporter.parse(text: text)
+            let result = try RulesImporter.parse(text: text, includeObjectIPs: includeJSONObjectIPs)
             importedRules = result.valid
             rejectedEntries = result.rejected
             hasParsed = true
@@ -914,7 +974,7 @@ public struct RulesImportSheet: View {
             kind: kindKey,
             name: displayName,
             importedAt: Date(),
-            entries: importedRules
+            entries: diff.added
         )
     }
 
