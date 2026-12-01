@@ -1,5 +1,15 @@
 import SwiftUI
 
+#if os(iOS)
+/// A phone reaches devices through the Network tab; this is its "all
+/// devices" list with search. The Mac has `DesktopDevices`.
+struct DevicesView: View {
+    var body: some View {
+        DeviceListScreen(group: .all)
+    }
+}
+#endif
+
 /// Routing rules editor: direct/provider, tunnel, and editable router-level exceptions (#56).
 struct RulesView: View {
     @Environment(RouterService.self) private var service
