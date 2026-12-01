@@ -2795,7 +2795,11 @@ public final class RouterService {
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(base)-\(Self.stamp()).conf"
-        _ = await busy(L("Сохранена конфигурация «\(base)»"), L("Сохраняю конфигурацию на Wi‑Fi роутер…")) {
+        let savedTitle = L("Сохранена конфигурация «\(base)»")
+        let savedNextSteps = L(
+            "Дальше: в «Сохранённые конфигурации» нажмите → у нужного туннеля, чтобы назначить файл и поднять интерфейс. Зону файрвола — в редакторе интерфейса, маршрутизацию — в «Режим интернета» и «Правила»."
+        )
+        _ = await busy("\(savedTitle)\n\n\(savedNextSteps)", L("Сохраняю конфигурацию на Wi‑Fi роутер…")) {
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(SSHClient.quote(remote)) && echo ok"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
