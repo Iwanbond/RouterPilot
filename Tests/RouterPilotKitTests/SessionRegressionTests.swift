@@ -6123,6 +6123,53 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.vpnDomains, ["example.org"])
         XCTAssertEqual(service.builtinDomains, ["custom.ru", "198.51.100.0/24"])
     }
+
+    @MainActor
+    func testSaveDomainListsAndApplyDomainsRoundtripImportedRuleSources() async {
+        final class StdinCapture: @unchecked Sendable { var text: String? }
+        let service = RouterService()
+        service.host = "router-a.local"
+        let capture = StdinCapture()
+        service.commandRunner = { _, cmd, stdinData in
+            if cmd.contains("set-domains"), let stdinData {
+                capture.text = String(data: stdinData, encoding: .utf8)
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let source = ImportedRuleSource(
+            id: "vpn_01",
+            target: "vpn",
+            kind: "file",
+            name: "youtube.json",
+            importedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            entries: ["youtube.com", "googlevideo.com", "removed.invalid"]
+        )
+        await service.saveDomainLists(
+            direct: ["ya.ru"],
+            vpn: ["youtube.com", "googlevideo.com"],
+            builtin: [],
+            sources: [source]
+        )
+
+        let payload = capture.text ?? ""
+        XCTAssertTrue(payload.contains("sources_managed=1"))
+        XCTAssertTrue(payload.contains("source_meta=vpn_01|vpn|file|youtube.json|1700000000"))
+        XCTAssertTrue(payload.contains("source_entry=vpn_01|youtube.com"))
+        XCTAssertFalse(payload.contains("removed.invalid"))
+        XCTAssertEqual(service.ruleSources.first?.entries, ["youtube.com", "googlevideo.com"])
+
+        service.applyDomains("""
+        direct:ya.ru
+        vpn:youtube.com
+        source_meta:vpn_01|vpn|file|youtube.json|1700000000
+        source_entry:vpn_01|youtube.com
+        """)
+        XCTAssertEqual(service.ruleSources.count, 1)
+        XCTAssertEqual(service.ruleSources.first?.name, "youtube.json")
+        XCTAssertEqual(service.ruleSources.first?.entries, ["youtube.com"])
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

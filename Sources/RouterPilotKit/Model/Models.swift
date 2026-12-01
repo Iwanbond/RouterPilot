@@ -1326,6 +1326,76 @@ public enum InterfaceCreateRule {
     }
 }
 
+/// Metadata + entries for a file, URL, or pasted list imported into Rules (#56, #57).
+public struct ImportedRuleSource: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var target: String    // "direct" | "vpn"
+    public var kind: String      // "file" | "url" | "text"
+    public var name: String
+    public var importedAt: Date
+    public var entries: [String]
+
+    public init(
+        id: String,
+        target: String,
+        kind: String,
+        name: String,
+        importedAt: Date = Date(),
+        entries: [String]
+    ) {
+        self.id = id
+        self.target = target
+        self.kind = kind
+        self.name = name
+        self.importedAt = importedAt
+        self.entries = entries
+    }
+
+    public static func makeID(name: String, target: String) -> String {
+        let short = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        return "\(target)_\(short)"
+    }
+
+    public var kindTitle: String {
+        switch kind {
+        case "file": return L("файл")
+        case "url": return L("ссылка")
+        default: return L("список")
+        }
+    }
+
+    public var icon: String {
+        switch kind {
+        case "file": return "doc.text"
+        case "url": return "link"
+        default: return "doc.on.clipboard"
+        }
+    }
+
+    /// Removes one imported source and removes its entries from `list`, keeping entries still present in another source for the same `target`.
+    public static func removeSource(
+        _ id: String,
+        from sources: [ImportedRuleSource],
+        list: [String],
+        target: String
+    ) -> (sources: [ImportedRuleSource], list: [String]) {
+        guard let removed = sources.first(where: { $0.id == id && $0.target == target }) else {
+            return (sources, list)
+        }
+        let nextSources = sources.filter { !($0.id == id && $0.target == target) }
+        let removedSet = Set(removed.entries)
+        let keptByOthers = Set(
+            nextSources
+                .filter { $0.target == target }
+                .flatMap(\.entries)
+        )
+        let nextList = list.filter { entry in
+            !removedSet.contains(entry) || keptByOthers.contains(entry)
+        }
+        return (nextSources, nextList)
+    }
+}
+
 /// Response payload from helper subcommand `client-rates`.
 public struct ClientRatesResponse: Codable, Sendable {
     public struct Entry: Codable, Sendable {

@@ -16,6 +16,8 @@ struct RulesView: View {
     @State private var directDraft: [String] = []
     @State private var vpnDraft: [String] = []
     @State private var builtinDraft: [String] = []
+    @State private var sourcesDraft: [ImportedRuleSource] = []
+    @State private var expandedSources: Set<String> = []
     @State private var newDirect = ""
     @State private var newVPN = ""
     @State private var newBuiltin = ""
@@ -79,6 +81,7 @@ struct RulesView: View {
         directDraft != service.domains
             || vpnDraft != service.vpnDomains
             || builtinDraft != service.builtinDomains
+            || sourcesDraft != service.ruleSources
     }
 
     private var totalRulesCount: Int {
@@ -144,23 +147,30 @@ struct RulesView: View {
         .onChange(of: service.builtinDomains) { _, _ in
             if !hasChanges { syncFromService() }
         }
+        .onChange(of: service.ruleSources) { _, _ in
+            if !hasChanges { syncFromService() }
+        }
         .sheet(isPresented: $showImport) {
             RulesImportSheet(
                 directCurrent: directDraft,
                 vpnCurrent: vpnDraft,
-                initialTarget: importTarget
-            ) { merged, target in
-                switch target {
-                case .direct:
-                    directDraft = merged
-                    vpnDraft.removeAll { merged.contains($0) }
-                    expandedLists.insert(.direct)
-                case .vpn:
-                    vpnDraft = merged
-                    directDraft.removeAll { merged.contains($0) }
-                    expandedLists.insert(.vpn)
+                initialTarget: importTarget,
+                onApply: { merged, target in
+                    switch target {
+                    case .direct:
+                        directDraft = merged
+                        vpnDraft.removeAll { merged.contains($0) }
+                        expandedLists.insert(.direct)
+                    case .vpn:
+                        vpnDraft = merged
+                        directDraft.removeAll { merged.contains($0) }
+                        expandedLists.insert(.vpn)
+                    }
+                },
+                onApplySource: { source, mode in
+                    applyImportedSource(source, mode: mode)
                 }
-            }
+            )
         }
     }
 
@@ -344,25 +354,44 @@ struct RulesView: View {
                             .foregroundStyle(.red)
                     }
 
+                    let sourcesForList = sources(for: kind)
+                    let sourceOwned = Set(sourcesForList.flatMap(\.entries))
+                    let manualEntries = entries.filter { !sourceOwned.contains($0) }
+
+                    if !sourcesForList.isEmpty {
+                        importedSourcesSection(sourcesForList, targetKind: kind, draft: draft)
+                    }
+
                     if draft.wrappedValue.isEmpty {
                         Text(L("Список пуст — добавьте домен, IPv4 или подсеть."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
-                    } else if entries.isEmpty {
+                    } else if manualEntries.isEmpty && sourcesForList.isEmpty {
                         Text(L("Ничего не найдено по запросу «\(filterText)»."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
-                    } else {
+                    } else if !manualEntries.isEmpty {
+                        if !sourcesForList.isEmpty {
+                            Text(L("Отдельные записи"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 2)
+                        }
                         VStack(spacing: 0) {
-                            ForEach(Array(entries.enumerated()), id: \.element) { idx, entry in
+                            ForEach(Array(manualEntries.enumerated()), id: \.element) { idx, entry in
                                 if idx > 0 {
                                     Divider()
                                 }
                                 entryRow(entry, list: kind, draft: draft)
                             }
                         }
+                    } else if !filteredSearch.isEmpty && sourcesForList.allSatisfy({ filteredEntries($0.entries).isEmpty }) {
+                        Text(L("Ничего не найдено по запросу «\(filterText)»."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
                     }
 
                     if kind != .builtin {
@@ -522,8 +551,9 @@ struct RulesView: View {
                         let d = directDraft
                         let v = vpnDraft
                         let b = builtinDraft
+                        let s = sourcesDraft
                         service.requestApply(description: L("Применить изменения в правилах маршрутизации")) {
-                            await service.saveDomainLists(direct: d, vpn: v, builtin: b)
+                            await service.saveDomainLists(direct: d, vpn: v, builtin: b, sources: s)
                         }
                     } label: {
                         Text(L("Сохранить"))
@@ -560,6 +590,150 @@ struct RulesView: View {
         directDraft = service.domains
         vpnDraft = service.vpnDomains
         builtinDraft = service.builtinDomains
+        sourcesDraft = service.ruleSources
+    }
+
+    private func sources(for list: RuleListKind) -> [ImportedRuleSource] {
+        switch list {
+        case .direct: return sourcesDraft.filter { $0.target == "direct" }
+        case .vpn: return sourcesDraft.filter { $0.target == "vpn" }
+        case .builtin: return []
+        }
+    }
+
+    private func applyImportedSource(_ source: ImportedRuleSource, mode: ImportMode) {
+        if mode == .replace {
+            sourcesDraft.removeAll { $0.target == source.target }
+        } else {
+            sourcesDraft.removeAll { $0.target == source.target && $0.name == source.name }
+        }
+        let otherTarget = source.target == "direct" ? "vpn" : "direct"
+        let movedSet = Set(source.entries)
+        for i in sourcesDraft.indices where sourcesDraft[i].target == otherTarget {
+            sourcesDraft[i].entries.removeAll { movedSet.contains($0) }
+        }
+        sourcesDraft.removeAll { $0.entries.isEmpty }
+        if !source.entries.isEmpty {
+            sourcesDraft.append(source)
+        }
+    }
+
+    private func removeImportedSource(_ src: ImportedRuleSource, list: RuleListKind) {
+        let draftBinding: Binding<[String]> = list == .direct ? $directDraft : $vpnDraft
+        let updated = ImportedRuleSource.removeSource(
+            src.id,
+            from: sourcesDraft,
+            list: draftBinding.wrappedValue,
+            target: src.target
+        )
+        sourcesDraft = updated.sources
+        draftBinding.wrappedValue = updated.list
+        expandedSources.remove(src.id)
+    }
+
+    @ViewBuilder
+    private func importedSourcesSection(
+        _ sourcesForList: [ImportedRuleSource],
+        targetKind: RuleListKind,
+        draft: Binding<[String]>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Загруженные файлы и списки"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            ForEach(sourcesForList) { src in
+                let matched = filteredEntries(src.entries)
+                let showEntries = expandedSources.contains(src.id) || (!filteredSearch.isEmpty && !matched.isEmpty)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                if expandedSources.contains(src.id) {
+                                    expandedSources.remove(src.id)
+                                } else {
+                                    expandedSources.insert(src.id)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: src.icon)
+                                    .foregroundStyle(targetKind.tint)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(src.name)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text(L("\(src.entries.count) правил · \(src.kindTitle)"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 4)
+                                Image(systemName: showEntries ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button(role: .destructive) {
+                            removeImportedSource(src, list: targetKind)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                                .padding(6)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L("Удалить файл и его правила"))
+                    }
+
+                    if showEntries {
+                        let shown = matched
+                        if shown.isEmpty {
+                            Text(L("Нет совпадений в этом файле."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, 4)
+                        } else {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(shown.prefix(60), id: \.self) { item in
+                                    HStack {
+                                        Text(item)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button {
+                                            draft.wrappedValue.removeAll { $0 == item }
+                                            if let idx = sourcesDraft.firstIndex(where: { $0.id == src.id }) {
+                                                sourcesDraft[idx].entries.removeAll { $0 == item }
+                                                if sourcesDraft[idx].entries.isEmpty {
+                                                    sourcesDraft.remove(at: idx)
+                                                }
+                                            }
+                                        } label: {
+                                            Image(systemName: "minus.circle")
+                                                .font(.caption)
+                                                .foregroundStyle(.red)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                if shown.count > 60 {
+                                    Text(L("И ещё \(shown.count - 60) правил в этом файле…"))
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(.leading, 6)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+        }
     }
 
     private func filteredEntries(_ items: [String]) -> [String] {

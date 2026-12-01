@@ -361,7 +361,8 @@ public final class RouterService {
     var exitCountryName = L("страна неизвестна")
     var domains: [String] = []          // user list: bypass the tunnel
     var vpnDomains: [String] = []       // user list: force through the tunnel
-    var builtinDomains: [String] = []   // read-only rules shipped with the router
+    var builtinDomains: [String] = []   // router exceptions (direct-psn.conf)
+    var ruleSources: [ImportedRuleSource] = []
     var journal: String = ""
     var discovered: [DiscoveredRouter] = []
     var isScanning = false
@@ -599,7 +600,7 @@ public final class RouterService {
     private func clearRouterData() {
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
-        domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
+        domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         deviceRates = [:]; deviceRateHistory = [:]
         deviceUsage = [:]; deviceUsageState = [:]
@@ -1424,7 +1425,7 @@ public final class RouterService {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
             deviceUsage = [:]; deviceUsageState = [:]
-            domains = []; vpnDomains = []; builtinDomains = []
+            domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []
             restoreCache()
         }
         connection = .connecting
@@ -2729,24 +2730,63 @@ public final class RouterService {
         }
     }
 
-    private func applyDomains(_ text: String) {
+    func applyDomains(_ text: String) {
         var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
+        var sourceOrder: [String] = []
+        var sourceMap: [String: ImportedRuleSource] = [:]
+
         for line in text.split(whereSeparator: \.isNewline) {
             guard let c = line.firstIndex(of: ":") else { continue }
-            let kind = line[..<c], name = String(line[line.index(after: c)...])
+            let kind = line[..<c], value = String(line[line.index(after: c)...])
             switch kind {
-            case "direct": direct.append(name)
-            case "vpn": vpn.append(name)
-            case "builtin": builtin.append(name)
-            default: break
+            case "direct":
+                direct.append(value)
+            case "vpn":
+                vpn.append(value)
+            case "builtin":
+                builtin.append(value)
+            case "source_meta":
+                // id|target|kind|name|ts
+                let parts = value.split(separator: "|", omittingEmptySubsequences: false)
+                guard parts.count >= 5 else { continue }
+                let sid = String(parts[0])
+                let target = String(parts[1])
+                let srcKind = String(parts[2])
+                let tsVal = TimeInterval(String(parts[parts.count - 1])) ?? 0
+                let srcName = parts[3..<(parts.count - 1)].map(String.init).joined(separator: " ")
+                guard !sid.isEmpty, target == "direct" || target == "vpn" else { continue }
+                if sourceMap[sid] == nil { sourceOrder.append(sid) }
+                sourceMap[sid] = ImportedRuleSource(
+                    id: sid,
+                    target: target,
+                    kind: srcKind,
+                    name: srcName.isEmpty ? sid : srcName,
+                    importedAt: tsVal > 0 ? Date(timeIntervalSince1970: tsVal) : Date(),
+                    entries: []
+                )
+            case "source_entry":
+                // id|entry
+                guard let bar = value.firstIndex(of: "|") else { continue }
+                let sid = String(value[..<bar])
+                let entry = String(value[value.index(after: bar)...])
+                guard !sid.isEmpty, !entry.isEmpty else { continue }
+                sourceMap[sid]?.entries.append(entry)
+            default:
+                break
             }
         }
         domains = direct
         vpnDomains = vpn
         builtinDomains = builtin
+        ruleSources = sourceOrder.compactMap { sourceMap[$0] }
     }
 
-    func saveDomainLists(direct: [String], vpn: [String], builtin: [String]? = nil) async {
+    func saveDomainLists(
+        direct: [String],
+        vpn: [String],
+        builtin: [String]? = nil,
+        sources: [ImportedRuleSource]? = nil
+    ) async {
         func clean(_ l: [String]) -> [String] {
             var seen = Set<String>()
             return l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -2761,6 +2801,30 @@ public final class RouterService {
             body += "builtin_managed=1\n"
             for x in b { body += "builtin=\(x)\n" }
         }
+        let cleanedSources: [ImportedRuleSource]? = sources.map { list in
+            list.map { src in
+                var copy = src
+                let validSet = src.target == "direct" ? Set(d) : Set(v)
+                copy.entries = clean(src.entries).filter { validSet.contains($0) }
+                copy.name = src.name
+                    .replacingOccurrences(of: "|", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return copy
+            }
+            .filter { !$0.entries.isEmpty }
+        }
+        if let cleanedSources {
+            body += "sources_managed=1\n"
+            for src in cleanedSources {
+                let ts = Int(src.importedAt.timeIntervalSince1970)
+                body += "source_meta=\(src.id)|\(src.target)|\(src.kind)|\(src.name)|\(ts)\n"
+                for entry in src.entries {
+                    body += "source_entry=\(src.id)|\(entry)\n"
+                }
+            }
+        }
         let desc = b.map {
             L("Правила: напрямую \(d.count), через туннель \(v.count), исключения \( $0.count )")
         } ?? L("Домены: напрямую \(d.count), через туннель \(v.count)")
@@ -2770,6 +2834,9 @@ public final class RouterService {
             vpnDomains = v
             if let b {
                 builtinDomains = b
+            }
+            if let cleanedSources {
+                ruleSources = cleanedSources
             }
         }
     }

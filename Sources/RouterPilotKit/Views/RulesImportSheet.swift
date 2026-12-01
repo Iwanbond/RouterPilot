@@ -451,6 +451,7 @@ public struct RulesImportSheet: View {
     public let vpnCurrent: [String]
     public let initialTarget: TargetList
     public let onApply: ([String], TargetList) -> Void
+    public let onApplySource: ((ImportedRuleSource, ImportMode) -> Void)?
 
     public enum InputMethod: String, CaseIterable, Identifiable {
         case url
@@ -486,12 +487,14 @@ public struct RulesImportSheet: View {
         directCurrent: [String],
         vpnCurrent: [String],
         initialTarget: TargetList = .direct,
-        onApply: @escaping ([String], TargetList) -> Void
+        onApply: @escaping ([String], TargetList) -> Void,
+        onApplySource: ((ImportedRuleSource, ImportMode) -> Void)? = nil
     ) {
         self.directCurrent = directCurrent
         self.vpnCurrent = vpnCurrent
         self.initialTarget = initialTarget
         self.onApply = onApply
+        self.onApplySource = onApplySource
         _target = State(initialValue: initialTarget)
     }
 
@@ -551,6 +554,7 @@ public struct RulesImportSheet: View {
 
                     Button {
                         onApply(resultingRules, target)
+                        onApplySource?(builtImportedSource(), importMode)
                         dismiss()
                     } label: {
                         Text(L("Применить"))
@@ -887,5 +891,41 @@ public struct RulesImportSheet: View {
             hasParsed = false
             diff = .init()
         }
+    }
+
+    private func builtImportedSource() -> ImportedRuleSource {
+        let targetKey = target == .direct ? "direct" : "vpn"
+        let kindKey: String
+        let displayName: String
+        switch inputMethod {
+        case .file:
+            kindKey = "file"
+            displayName = pickedFileName ?? L("Импортированный файл")
+        case .url:
+            kindKey = "url"
+            displayName = Self.sourceNameFromURL(urlString)
+        case .text:
+            kindKey = "text"
+            displayName = L("Вставленный список")
+        }
+        return ImportedRuleSource(
+            id: ImportedRuleSource.makeID(name: displayName, target: targetKey),
+            target: targetKey,
+            kind: kindKey,
+            name: displayName,
+            importedAt: Date(),
+            entries: importedRules
+        )
+    }
+
+    private static func sourceNameFromURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) else { return L("Список по ссылке") }
+        let file = url.lastPathComponent
+        let host = url.host ?? ""
+        if !file.isEmpty && file != "/" && !host.isEmpty {
+            return "\(file) (\(host))"
+        }
+        return !host.isEmpty ? host : L("Список по ссылке")
     }
 }

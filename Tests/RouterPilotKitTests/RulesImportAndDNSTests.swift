@@ -712,4 +712,26 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertFalse(ImportMode.merge.title.contains("VPN"))
         XCTAssertFalse(ImportMode.replace.title.contains("VPN"))
     }
+
+    func testImportedRuleSourceRemovePreservesSharedEntries() {
+        let srcA = ImportedRuleSource(
+            id: "vpn_a",
+            target: "vpn",
+            kind: "file",
+            name: "youtube.json",
+            entries: ["youtube.com", "googlevideo.com", "shared.example"]
+        )
+        let srcB = ImportedRuleSource(
+            id: "vpn_b",
+            target: "vpn",
+            kind: "url",
+            name: "extra.json",
+            entries: ["shared.example", "extra.org"]
+        )
+        let combined = ["manual.net", "youtube.com", "googlevideo.com", "shared.example", "extra.org"]
+
+        let res = ImportedRuleSource.removeSource("vpn_a", from: [srcA, srcB], list: combined, target: "vpn")
+        XCTAssertEqual(res.sources.map(\.id), ["vpn_b"])
+        XCTAssertEqual(res.list, ["manual.net", "shared.example", "extra.org"])
+    }
 }

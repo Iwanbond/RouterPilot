@@ -3197,6 +3197,41 @@ echo "wan=$w"
         self.assertEqual(db['network.portmon.device'], 'eth0')
         self.assertEqual(db['network.awg1.proto'], 'amneziawg')
 
+    def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        res = self.run_helper(
+            'set-domains',
+            stdin=(
+                'direct=ya.ru\n'
+                'vpn=youtube.com\n'
+                'vpn=192.0.2.0/24\n'
+                'sources_managed=1\n'
+                'source_meta=vpn_a1|vpn|file|my list.json|1700000100\n'
+                'source_entry=vpn_a1|youtube.com\n'
+                'source_entry=vpn_a1|192.0.2.0/24\n'
+                'source_entry=vpn_a1|bad$host\n'
+            )
+        )
+        self.assertIn('ok', res.stdout)
+        src_file = self.router / 'rule-sources' / 'vpn_a1.src'
+        self.assertTrue(src_file.exists())
+
+        out = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('source_meta:vpn_a1|vpn|file|my list.json|1700000100', out)
+        self.assertIn('source_entry:vpn_a1|youtube.com', out)
+        self.assertIn('source_entry:vpn_a1|192.0.2.0/24', out)
+        self.assertFalse(any('bad$host' in line for line in out))
+
+        # Legacy callers without sources_managed=1 preserve existing rule-sources
+        self.run_helper('set-domains', stdin='direct=ya.ru\nvpn=youtube.com\n')
+        self.assertTrue(src_file.exists())
+
+        # Empty sources_managed=1 clears stored source files cleanly
+        self.run_helper('set-domains', stdin='direct=ya.ru\nsources_managed=1\n')
+        self.assertFalse(src_file.exists())
+        out_after = self.run_helper('domains').stdout.splitlines()
+        self.assertFalse(any(line.startswith('source_') for line in out_after))
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

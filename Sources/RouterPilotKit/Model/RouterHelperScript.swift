@@ -3666,11 +3666,29 @@ domains)
 		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null
 		[ -f /etc/vpnsplit/builtin-direct-ips ] && cat /etc/vpnsplit/builtin-direct-ips 2>/dev/null
 	} | awk 'NF && !seen[$0]++ {print "builtin:" $0}'
+	if [ -d /etc/vpnsplit/rule-sources ]; then
+		_dm_noglob=0
+		case "$-" in *f*) _dm_noglob=1 ;; esac
+		set +f
+		for _sf in /etc/vpnsplit/rule-sources/*.src; do
+			[ -f "$_sf" ] || continue
+			_sid=$(basename "$_sf" .src)
+			case "$_sid" in -*|""|*[!A-Za-z0-9_.-]*) continue ;; esac
+			while IFS= read -r _sl || [ -n "$_sl" ]; do
+				case "$_sl" in
+					meta\|*) printf 'source_meta:%s|%s\n' "$_sid" "${_sl#meta|}" ;;
+					entry\|*) printf 'source_entry:%s|%s\n' "$_sid" "${_sl#entry|}" ;;
+				esac
+			done < "$_sf"
+		done
+		[ "$_dm_noglob" = 1 ] && set -f || set +f
+	fi
 	;;
 
 set-domains)
-	# stdin: lines "direct=<name|ip|cidr>", "vpn=<name|ip|cidr>", and optional "builtin_managed=1" + "builtin=<name|ip|cidr>".
-	# Domains go to dnsmasq user-{direct,vpn}.conf / direct-psn.conf; IPv4/CIDR go to /etc/vpnsplit/{user-direct,user-vpn,builtin-direct}-ips and nft sets.
+	# stdin: lines "direct=<name|ip|cidr>", "vpn=<name|ip|cidr>", optional "builtin_managed=1" + "builtin=<name|ip|cidr>",
+	# and optional "sources_managed=1" + "source_meta=<id>|<target>|<kind>|<name>|<ts>" + "source_entry=<id>|<entry>".
+	# Domains go to dnsmasq user-{direct,vpn}.conf / direct-psn.conf; IPv4/CIDR go to /etc/vpnsplit/*-ips and nft sets.
 	RU_DNS=""
 	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
@@ -3680,13 +3698,52 @@ set-domains)
 	gl1=${GLOBAL_DNS%% *}
 	ensure_backup_dir
 	mkdir -p /etc/vpnsplit
-	DL=""; VL=""; BL=""; DL_IP=""; VL_IP=""; BL_IP=""; BUILTIN_MANAGED=0
-	while IFS= read -r line; do
-		line=$(echo "$line" | tr -d ' \r\t')
+	_sd_old_umask=$(umask)
+	umask 077
+	_sd_src_tmp="/etc/vpnsplit/rule-sources.tmp.$$"
+	rm -rf "$_sd_src_tmp"
+	DL=""; VL=""; BL=""; DL_IP=""; VL_IP=""; BL_IP=""; BUILTIN_MANAGED=0; SOURCES_MANAGED=0
+	while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+		_raw=$(printf '%s' "$raw_line" | tr -d '\r')
+		case "$_raw" in
+			sources_managed=1)
+				SOURCES_MANAGED=1
+				mkdir -p "$_sd_src_tmp"
+				continue
+				;;
+			source_meta=*)
+				[ "$SOURCES_MANAGED" = 1 ] || { SOURCES_MANAGED=1; mkdir -p "$_sd_src_tmp"; }
+				_sm_val=${_raw#source_meta=}
+				_sm_id=${_sm_val%%|*}; _sm_rest=${_sm_val#*|}
+				[ "$_sm_rest" != "$_sm_val" ] || continue
+				_sm_target=${_sm_rest%%|*}; _sm_rest=${_sm_rest#*|}
+				_sm_kind=${_sm_rest%%|*}; _sm_rest=${_sm_rest#*|}
+				_sm_ts=${_sm_rest##*|}
+				_sm_name=${_sm_rest%|*}
+				case "$_sm_id" in -*|""|*..*|*[!A-Za-z0-9_.-]*) continue ;; esac
+				[ ${#_sm_id} -le 64 ] || continue
+				case "$_sm_target" in direct|vpn) ;; *) continue ;; esac
+				case "$_sm_kind" in file|url|text) ;; *) continue ;; esac
+				case "$_sm_ts" in ""|*[!0-9]*) _sm_ts=0 ;; esac
+				_sm_name=$(printf '%s' "$_sm_name" | tr -d '|\n' | cut -c1-80)
+				[ -n "$_sm_name" ] || _sm_name="$_sm_id"
+				printf 'meta|%s|%s|%s|%s\n' "$_sm_target" "$_sm_kind" "$_sm_name" "$_sm_ts" > "$_sd_src_tmp/${_sm_id}.src"
+				continue
+				;;
+		esac
+		line=$(printf '%s' "$_raw" | tr -d ' \t')
 		k=${line%%=*}; d=${line#*=}
 		if [ "$k" = "builtin_managed" ] && [ "$d" = "1" ]; then
 			BUILTIN_MANAGED=1
 			continue
+		fi
+		_se_id=""
+		if [ "$k" = "source_entry" ]; then
+			_se_id=${d%%|*}
+			d=${d#*|}
+			[ "$_se_id" != "$d" ] || continue
+			case "$_se_id" in -*|""|*..*|*[!A-Za-z0-9_.-]*) continue ;; esac
+			[ -f "$_sd_src_tmp/${_se_id}.src" ] || continue
 		fi
 		[ -n "$d" ] || continue
 		_sd_is_ip=0
@@ -3721,15 +3778,25 @@ set-domains)
 				direct) DL_IP="$DL_IP $d" ;;
 				vpn) VL_IP="$VL_IP $d" ;;
 				builtin) BL_IP="$BL_IP $d" ;;
+				source_entry) printf 'entry|%s\n' "$d" >> "$_sd_src_tmp/${_se_id}.src" ;;
 			esac
 		else
 			case "$k" in
 				direct) DL="$DL $d" ;;
 				vpn) VL="$VL $d" ;;
 				builtin) BL="$BL $d" ;;
+				source_entry) printf 'entry|%s\n' "$d" >> "$_sd_src_tmp/${_se_id}.src" ;;
 			esac
 		fi
 	done
+	if [ "$SOURCES_MANAGED" = 1 ]; then
+		mkdir -p "$_sd_src_tmp"
+		rm -rf /etc/vpnsplit/rule-sources
+		mv "$_sd_src_tmp" /etc/vpnsplit/rule-sources
+	else
+		rm -rf "$_sd_src_tmp"
+	fi
+	umask "$_sd_old_umask"
 	_sd_noglob=0
 	case "$-" in *f*) _sd_noglob=1 ;; esac
 	set -f
