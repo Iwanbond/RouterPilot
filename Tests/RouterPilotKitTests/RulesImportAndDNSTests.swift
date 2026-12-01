@@ -679,6 +679,20 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertNil(service.lastError)
     }
 
+    // MARK: - Routing rule entry normalization (#56)
+
+    func testRoutingRuleEntryAcceptsDomainAndIPv4() {
+        XCTAssertEqual(RoutingRuleEntry.normalize("Example.COM"), "example.com")
+        XCTAssertEqual(RoutingRuleEntry.normalize("www.bank.ru"), "bank.ru")
+        XCTAssertEqual(RoutingRuleEntry.normalize("203.0.113.10"), "203.0.113.10")
+    }
+
+    func testRoutingRuleEntryRejectsURLAndCIDR() {
+        XCTAssertNil(RoutingRuleEntry.normalize("https://example.com/list.json"))
+        XCTAssertNotNil(RoutingRuleEntry.validationError(for: "https://example.com/x"))
+        XCTAssertNotNil(RoutingRuleEntry.validationError(for: "10.0.0.0/8"))
+    }
+
     // MARK: - 10. Unified terminology: no "VPN" in user-facing UI copy
 
     func testUnifiedTerminologyInNewViews() {

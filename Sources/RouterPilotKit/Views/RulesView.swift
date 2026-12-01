@@ -10,7 +10,7 @@ struct DevicesView: View {
 }
 #endif
 
-/// Per-site rules that apply to every device, and what goes direct on its own.
+/// Per-site rules that apply to every device, grouped by WAN/tunnel paths on the router.
 struct RulesView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
@@ -19,9 +19,29 @@ struct RulesView: View {
     @State private var newDirect = ""
     @State private var newVPN = ""
     @State private var domainError: String? = nil
+    @State private var domainErrorStorage: RulePath.Storage?
     @State private var showLists = false
     @State private var showImport = false
     @State private var importTarget: TargetList = .direct
+    @State private var expandedPaths: Set<String> = ["provider"]
+    @State private var editing: PathEdit?
+    @State private var editText = ""
+
+    private struct RulePath: Identifiable, Hashable {
+        enum Storage: Hashable { case direct, vpn }
+        let id: String
+        let interfaceLabel: String
+        let caption: String
+        let hint: String
+        let storage: Storage
+        let icon: String
+        let tint: Color
+    }
+
+    private struct PathEdit: Equatable {
+        let storage: RulePath.Storage
+        let original: String
+    }
 
     var body: some View {
         domains
@@ -76,7 +96,7 @@ struct RulesView: View {
     private var domains: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(L("Правило для сайта действует на все устройства сразу. Домен покрывает и все поддомены: «example.com» включает «www.example.com», «cdn.example.com» и т. д. Проверить, как сейчас открывается сайт, можно в разделе «\(diagnosticsPlace)»."))
+                Text(L("Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4. На Wi‑Fi роутере списки хранятся как «напрямую» и «через туннель» — ниже они привязаны к интерфейсу WAN или туннеля. Проверить путь для сайта можно в разделе «\(diagnosticsPlace)»."))
                     .font(.callout).foregroundStyle(.secondary)
                     .padding(.trailing, compact ? 0 : 30)
                 if isRulesEmpty && !showLists {
@@ -91,21 +111,13 @@ struct RulesView: View {
                         }
                         .buttonStyle(.bordered)
                     }
-                    AdaptiveStack {
-                        domainList(
-                            title: L("Список: Через провайдера"),
-                            icon: "arrow.up.right", tint: .orange,
-                            hint: service.settings?.mode == .full
-                                ? L("Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком.")
-                                : L("Для сервисов, которые не любят адрес туннеля: банки, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля."),
-                            draft: $directDraft, field: $newDirect
-                        )
-                        domainList(
-                            title: L("Список: Через туннель"),
-                            icon: "lock.shield", tint: .green,
-                            hint: L("Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером)."),
-                            draft: $vpnDraft, field: $newVPN
-                        )
+                    Card(title: L("Пути и правила"), trailing: L("\(directDraft.count + vpnDraft.count)")) {
+                        ForEach(rulePaths) { path in
+                            interfaceSection(path)
+                            if path.id != rulePaths.last?.id {
+                                Divider().padding(.vertical, 4)
+                            }
+                        }
                     }
                     ApplyBar(note: dirty ? L("Есть несохранённые изменения") : nil) {
                         Button(L("Отменить")) { directDraft = service.domains; vpnDraft = service.vpnDomains }
@@ -174,7 +186,7 @@ struct RulesView: View {
                     }
                     .buttonStyle(.bordered)
                     Button(L("Добавить правило")) {
-                        showLists = true
+                        revealEditor()
                     }
                     .buttonStyle(.bordered)
                 }
@@ -188,13 +200,192 @@ struct RulesView: View {
                         }
                         .buttonStyle(.bordered)
                         Button(L("Добавить правило")) {
-                            showLists = true
+                            revealEditor()
                         }
                         .buttonStyle(.bordered)
                     }
                 }
             }
         }
+    }
+
+    private func revealEditor() {
+        showLists = true
+        expandedPaths.insert("provider")
+    }
+
+    private var rulePaths: [RulePath] {
+        let wan = service.providerInterface.isEmpty ? "wan" : service.providerInterface
+        let directHint = service.settings?.mode == .full
+            ? L("Список сохранён, но в режиме «Всё через туннель» не действует. Верните «Автоматически» — раздельное туннелирование включится с этим же списком.")
+            : L("Сайты и адреса, которые идут через WAN, минуя туннель (банки, маркетплейсы, региональный стриминг).")
+        let vpnHint = L("Имена и адреса, которые принудительно отправляются через туннель, даже если попали бы в прямой доступ.")
+        var paths: [RulePath] = [
+            RulePath(
+                id: "provider",
+                interfaceLabel: wan,
+                caption: L("Через провайдера"),
+                hint: directHint,
+                storage: .direct,
+                icon: "arrow.up.right",
+                tint: .orange
+            )
+        ]
+        let tunnels = service.status?.tunnels ?? []
+        if tunnels.isEmpty {
+            paths.append(RulePath(
+                id: "tunnel:default",
+                interfaceLabel: L("туннель"),
+                caption: L("Через туннель"),
+                hint: vpnHint,
+                storage: .vpn,
+                icon: "lock.shield",
+                tint: .green
+            ))
+        } else {
+            for t in tunnels {
+                let up = t.present ? L("поднят") : L("не поднят")
+                paths.append(RulePath(
+                    id: "tunnel:\(t.id)",
+                    interfaceLabel: t.id,
+                    caption: L("Через туннель · \(up)"),
+                    hint: vpnHint,
+                    storage: .vpn,
+                    icon: "lock.shield",
+                    tint: .green
+                ))
+            }
+        }
+        return paths
+    }
+
+    private var primaryVpnPathID: String? {
+        rulePaths.first { $0.storage == .vpn }?.id
+    }
+
+    private func interfaceSection(_ path: RulePath) -> some View {
+        let draft = draftBinding(for: path.storage)
+        let field = fieldBinding(for: path.storage)
+        let count = draft.wrappedValue.count
+        let isExpanded = expandedPaths.contains(path.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if isExpanded {
+                    expandedPaths.remove(path.id)
+                } else {
+                    expandedPaths.insert(path.id)
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: path.icon).foregroundStyle(path.tint).frame(width: 20)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(path.caption).font(.headline).foregroundStyle(.primary)
+                        Text(path.interfaceLabel).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(count)").font(.subheadline.monospaced()).foregroundStyle(.secondary)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isExpanded {
+                if path.storage == .vpn,
+                   let primary = primaryVpnPathID,
+                   primary != path.id {
+                    Text(L("Общий список «через туннель» — тот же, что у интерфейса выше. Wi‑Fi роутер хранит один файл для всех туннелей."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(L("Редактировать список")) {
+                        expandedPaths.insert(primary)
+                        importTarget = .vpn
+                    }
+                    .font(.callout)
+                } else {
+                    Text(path.hint).font(.caption).foregroundStyle(.secondary)
+                    if path.storage == .vpn, (service.status?.tunnels.count ?? 0) > 1 {
+                        Text(L("Изменения в этом списке действуют для каждого туннеля в режиме «Автоматически»."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        TextField("example.com", text: field)
+                            .inputField(.domain)
+                            .onSubmit { add(from: field, to: draft, storage: path.storage) }
+                        Button(L("Добавить")) { add(from: field, to: draft, storage: path.storage) }
+                            .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    if let domainError, domainErrorStorage == path.storage, !field.wrappedValue.isEmpty {
+                        Text(domainError).font(.caption).foregroundStyle(.red)
+                    }
+                    if draft.wrappedValue.isEmpty {
+                        Text(L("Список пуст.")).font(.callout).foregroundStyle(.secondary).padding(.vertical, 4)
+                    }
+                    ForEach(draft.wrappedValue, id: \.self) { entry in
+                        entryRow(entry, path: path, draft: draft)
+                    }
+                    HStack {
+                        Spacer()
+                        Button {
+                            importTarget = path.storage == .direct ? .direct : .vpn
+                            showImport = true
+                        } label: {
+                            Label(L("Импорт в этот путь…"), systemImage: "arrow.down.doc")
+                        }
+                        .font(.callout)
+                    }
+                }
+            }
+        }
+    }
+
+    private func draftBinding(for storage: RulePath.Storage) -> Binding<[String]> {
+        switch storage {
+        case .direct: return $directDraft
+        case .vpn: return $vpnDraft
+        }
+    }
+
+    private func fieldBinding(for storage: RulePath.Storage) -> Binding<String> {
+        switch storage {
+        case .direct: return $newDirect
+        case .vpn: return $newVPN
+        }
+    }
+
+    private func entryRow(_ entry: String, path: RulePath, draft: Binding<[String]>) -> some View {
+        let isEditing = editing == PathEdit(storage: path.storage, original: entry)
+        return HStack(spacing: 8) {
+            Image(systemName: path.icon).foregroundStyle(path.tint).frame(width: 16)
+            if isEditing {
+                TextField(entry, text: $editText)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { commitEdit(path: path, draft: draft) }
+                Button(L("Готово")) { commitEdit(path: path, draft: draft) }
+                    .font(.callout)
+            } else {
+                Text(entry).monospaced().textSelection(.enabled)
+                Spacer()
+                Button {
+                    editing = PathEdit(storage: path.storage, original: entry)
+                    editText = entry
+                    domainError = nil
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.plain)
+                .help(L("Изменить"))
+                Button {
+                    if editing?.original == entry { editing = nil }
+                    draft.wrappedValue.removeAll { $0 == entry }
+                } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .buttonStyle(.plain)
+                .help(L("Убрать"))
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     #if os(iOS)
@@ -205,58 +396,66 @@ struct RulesView: View {
     private var devicesPlace: String { L("в разделе «Устройства»") }
     #endif
 
-    private func domainList(title: String, icon: String, tint: Color, hint: String, draft: Binding<[String]>, field: Binding<String>) -> some View {
-        Card(title: title, trailing: "\(draft.wrappedValue.count)") {
-            Text(hint).font(.caption).foregroundStyle(.secondary)
-            HStack {
-                TextField("example.com", text: field)
-                    .inputField(.domain)
-                    .onSubmit { add(field, to: draft) }
-                Button(L("Добавить")) { add(field, to: draft) }
-                    .disabled(field.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            if let domainError, !field.wrappedValue.isEmpty {
-                Text(domainError).font(.caption).foregroundStyle(.red)
-            }
-            if draft.wrappedValue.isEmpty {
-                Text(L("Список пуст.")).font(.callout).foregroundStyle(.secondary).padding(.vertical, 6)
-            }
-            ForEach(draft.wrappedValue, id: \.self) { d in
-                HStack(spacing: 8) {
-                    Image(systemName: icon).foregroundStyle(tint).frame(width: 16)
-                    Text(d).monospaced()
-                    Spacer()
-                    Button {
-                        draft.wrappedValue.removeAll { $0 == d }
-                    } label: {
-                        Image(systemName: "minus.circle")
-                    }
-                    .buttonStyle(.plain)
-                    .help(L("Убрать"))
-                }
-                .padding(.vertical, 2)
-            }
-        }
-    }
-
-    private func add(_ field: Binding<String>, to draft: Binding<[String]>) {
-        let raw = field.wrappedValue.trimmingCharacters(in: .whitespaces)
-        if raw.lowercased().contains("://") {
-            domainError = L("Для загрузки списка по ссылке или из файла используйте «Импорт правил…».")
+    private func add(from field: Binding<String>, to draft: Binding<[String]>, storage: RulePath.Storage) {
+        let raw = field.wrappedValue
+        if let err = RoutingRuleEntry.validationError(for: raw) {
+            domainError = err
+            domainErrorStorage = storage
             return
         }
-        var d = raw.lowercased()
-        if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
-        guard !d.isEmpty, d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
-            domainError = L("Введите домен вида example.com (латиница, без пути и протокола).")
+        guard let token = RoutingRuleEntry.normalize(raw) else {
+            domainError = RoutingRuleEntry.validationError(for: raw)
+            domainErrorStorage = storage
             return
         }
         domainError = nil
-        guard !draft.wrappedValue.contains(d) else { field.wrappedValue = ""; return }
-        directDraft.removeAll { $0 == d }
-        vpnDraft.removeAll { $0 == d }
-        draft.wrappedValue.append(d)
+        domainErrorStorage = nil
+        guard !draft.wrappedValue.contains(token) else { field.wrappedValue = ""; return }
+        switch storage {
+        case .direct:
+            vpnDraft.removeAll { $0 == token }
+        case .vpn:
+            directDraft.removeAll { $0 == token }
+        }
+        draft.wrappedValue.append(token)
         field.wrappedValue = ""
+        editing = nil
+    }
+
+    private func commitEdit(path: RulePath, draft: Binding<[String]>) {
+        guard let editing, editing.storage == path.storage else { return }
+        if let err = RoutingRuleEntry.validationError(for: editText) {
+            domainError = err
+            domainErrorStorage = path.storage
+            return
+        }
+        guard let token = RoutingRuleEntry.normalize(editText) else {
+            domainError = RoutingRuleEntry.validationError(for: editText)
+            domainErrorStorage = path.storage
+            return
+        }
+        domainError = nil
+        domainErrorStorage = nil
+        guard let idx = draft.wrappedValue.firstIndex(of: editing.original) else {
+            self.editing = nil
+            return
+        }
+        if token != editing.original {
+            guard !draft.wrappedValue.contains(token) else {
+                domainError = L("Такая запись уже есть в списке.")
+                domainErrorStorage = path.storage
+                return
+            }
+            switch path.storage {
+            case .direct:
+                vpnDraft.removeAll { $0 == token }
+            case .vpn:
+                directDraft.removeAll { $0 == token }
+            }
+        }
+        draft.wrappedValue[idx] = token
+        self.editing = nil
+        editText = ""
     }
 
 }
