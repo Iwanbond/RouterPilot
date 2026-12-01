@@ -107,6 +107,15 @@ final class ModelRegressionTests: XCTestCase {
         let monthly = parsed.map { DeviceUsageSeries.monthlyItems(from: $0) } ?? []
         XCTAssertEqual(monthly.count, 2)
         XCTAssertEqual(monthly.map(\.totalBytes), [15, 150])
+
+        let bothCols = DeviceUsageSeries.columns(from: daily, direction: .both)
+        XCTAssertEqual(bothCols.count, 4)
+        let dlCols = DeviceUsageSeries.columns(from: daily, direction: .download)
+        XCTAssertEqual(dlCols.map(\.bytes), [10, 100])
+        XCTAssertTrue(dlCols.allSatisfy(\.isDownload))
+        let ulCols = DeviceUsageSeries.columns(from: daily, direction: .upload)
+        XCTAssertEqual(ulCols.map(\.bytes), [5, 50])
+        XCTAssertTrue(ulCols.allSatisfy { !$0.isDownload })
     }
 
     func testEmptyWatchdogPathIsUnknown() {

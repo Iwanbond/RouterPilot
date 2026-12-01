@@ -561,8 +561,9 @@ struct DeviceScreen: View {
     private func usageSection(_ d: LANDevice) -> some View {
         Section {
             DeviceUsageView(device: d)
-                .listRowInsets(EdgeInsets())
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         } footer: {
             Text(L("Учёт расхода: радиомодули Wi‑Fi и br-lan для проводных клиентов; история хранится на роутере до 31 дня."))
         }

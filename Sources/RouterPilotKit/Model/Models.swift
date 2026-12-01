@@ -983,6 +983,33 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
 }
 
 /// Time-series builder for per-device daily and monthly usage charts (#53).
+public enum DeviceUsageDirection: String, CaseIterable, Identifiable, Sendable {
+    case both
+    case download
+    case upload
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .both: return L("Приём и отдача")
+        case .download: return L("Только приём")
+        case .upload: return L("Только отдача")
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .both: return L("Приём и отдача")
+        case .download: return L("Приём")
+        case .upload: return L("Отдача")
+        }
+    }
+
+    public var showsDownload: Bool { self != .upload }
+    public var showsUpload: Bool { self != .download }
+}
+
 public struct DeviceUsageSeries: Sendable, Equatable {
     public struct PeriodItem: Identifiable, Sendable, Equatable {
         public let date: Date
@@ -996,6 +1023,37 @@ public struct DeviceUsageSeries: Sendable, Equatable {
             self.rxBytes = rxBytes
             self.txBytes = txBytes
         }
+
+        public func total(for direction: DeviceUsageDirection) -> Int {
+            switch direction {
+            case .both: return totalBytes
+            case .download: return rxBytes
+            case .upload: return txBytes
+            }
+        }
+    }
+
+    public struct BarColumn: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let date: Date
+        public let kind: String
+        public let isDownload: Bool
+        public let bytes: Int
+    }
+
+    public static func columns(from items: [PeriodItem], direction: DeviceUsageDirection) -> [BarColumn] {
+        var out: [BarColumn] = []
+        out.reserveCapacity(items.count * (direction == .both ? 2 : 1))
+        for item in items {
+            let stamp = Int(item.date.timeIntervalSince1970)
+            if direction.showsDownload {
+                out.append(BarColumn(id: "\(stamp)-rx", date: item.date, kind: L("Приём"), isDownload: true, bytes: item.rxBytes))
+            }
+            if direction.showsUpload {
+                out.append(BarColumn(id: "\(stamp)-tx", date: item.date, kind: L("Отдача"), isDownload: false, bytes: item.txBytes))
+            }
+        }
+        return out
     }
 
     public static func dailyItems(

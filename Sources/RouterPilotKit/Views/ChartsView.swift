@@ -879,7 +879,7 @@ struct ChartSkeletonWave: Shape {
 }
 
 /// A short rounded bar that stands in for a number.
-private struct SkeletonLine: View {
+struct SkeletonLine: View {
     var width: CGFloat
     var immediate: Bool = false
 
@@ -892,7 +892,7 @@ private struct SkeletonLine: View {
 }
 
 /// Smooth delayed fade-in + opacity pulse so fast transitions never flash a skeleton.
-private struct SkeletonPulse: ViewModifier {
+struct SkeletonPulse: ViewModifier {
     var immediate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed: Bool
@@ -1739,7 +1739,7 @@ private struct UsagePeriodCard: View, Equatable {
 }
 
 /// Slide used when a chart card changes, by the filter or by a swipe.
-private enum UsageCardSlide {
+enum UsageCardSlide {
     /// Gap between the two cards, as in the Photos pager.
     static let gap: CGFloat = 20
     static let space = "usagePages"
@@ -1777,7 +1777,7 @@ struct SpeedChartHeightInterpolator {
 
 /// The clip rectangle reaches both screen edges horizontally.
 /// Vertical clipping is omitted so individual card frames and rounded backgrounds control vertical bounds.
-private struct ScreenEdgeSlide: ViewModifier {
+struct ScreenEdgeSlide: ViewModifier {
     var pageWidth: CGFloat
     var bleed: CGFloat
     var offset: CGFloat
@@ -1792,7 +1792,7 @@ private struct ScreenEdgeSlide: ViewModifier {
     }
 }
 
-private struct HorizontalClipShape: Shape {
+struct HorizontalClipShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         let verticalBleed: CGFloat = 2000
@@ -1820,7 +1820,7 @@ private struct UsageCardRevision: Equatable {
 
 /// Set while a bar is held and the figures above it are visible.
 @MainActor
-private final class UsageBarHold {
+final class UsageBarHold {
     private var pages: Set<Int> = []
 
     func set(_ index: Int, held: Bool) {
@@ -1831,19 +1831,19 @@ private final class UsageBarHold {
 }
 
 /// Whether the visible day window can still move toward older or newer days.
-private struct UsageScrollEdge: Equatable {
+struct UsageScrollEdge: Equatable {
     var canOlder = false
     var canNewer = false
 }
 
-private struct UsageScrollEdgeKey: PreferenceKey {
+struct UsageScrollEdgeKey: PreferenceKey {
     static var defaultValue: [Int: UsageScrollEdge] = [:]
     static func reduce(value: inout [Int: UsageScrollEdge], nextValue: () -> [Int: UsageScrollEdge]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
 
-private struct UsageChartTopKey: PreferenceKey {
+struct UsageChartTopKey: PreferenceKey {
     static var defaultValue: [Int: CGFloat] = [:]
     static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
@@ -1851,7 +1851,7 @@ private struct UsageChartTopKey: PreferenceKey {
 }
 
 /// Horizontal scrolling for a day window. Months have no `days` and stay put.
-private struct UsageChartScroll: ViewModifier {
+struct UsageChartScroll: ViewModifier {
     let days: Int?
     let position: Binding<Date>
 
