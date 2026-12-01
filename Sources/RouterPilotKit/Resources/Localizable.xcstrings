@@ -1227,6 +1227,16 @@
         }
       }
     },
+    "SSH ключ обновлён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SSH key updated"
+          }
+        }
+      }
+    },
     "SSH открыт (порт 22)": {
       "localizations": {
         "en": {
@@ -2589,6 +2599,16 @@
         }
       }
     },
+    "Включить для всех": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable for all"
+          }
+        }
+      }
+    },
     "Включить интернет потом можно как обычно — переключателем «Интернет» у устройства.": {
       "localizations": {
         "en": {
@@ -3329,6 +3349,16 @@
         }
       }
     },
+    "Для загрузки списка по ссылке или из файла используйте «Импорт правил…».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To load a list from a link or file, use Import Rules…."
+          }
+        }
+      }
+    },
     "Для проводных устройств аппаратный подсчёт трафика не поддерживается": {
       "localizations": {
         "en": {
@@ -3525,6 +3555,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "If your Wi‑Fi router uses a custom address:"
+          }
+        }
+      }
+    },
+    "Если выключить, уведомления для этого устройства не будут приходить.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "When off, notifications for this device will not be sent."
           }
         }
       }
@@ -5081,12 +5121,32 @@
         }
       }
     },
+    "Ключ на устройстве": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key on this device"
+          }
+        }
+      }
+    },
     "Ключ не подтверждён.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Key not confirmed."
+          }
+        }
+      }
+    },
+    "Ключ неверный": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key does not match"
           }
         }
       }
@@ -7071,6 +7131,16 @@
         }
       }
     },
+    "Оставить": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep"
+          }
+        }
+      }
+    },
     "Остальное": {
       "localizations": {
         "en": {
@@ -7197,6 +7267,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Disabled (no)"
+          }
+        }
+      }
+    },
+    "Отключилось устройство: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device disconnected: %@"
+          }
+        }
+      }
+    },
+    "Отключилось устройство: %@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device disconnected: %@ (%@)"
           }
         }
       }
@@ -8191,6 +8281,26 @@
         }
       }
     },
+    "Подключилось устройство: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device connected: %@"
+          }
+        }
+      }
+    },
+    "Подключилось устройство: %@ (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device connected: %@ (%@)"
+          }
+        }
+      }
+    },
     "Подключитесь к Wi‑Fi роутеру в разделе «Подключение».": {
       "localizations": {
         "en": {
@@ -8437,6 +8547,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Shows whether a domain routes through the tunnel or directly, and why, using the Wi‑Fi router's live rules."
+          }
+        }
+      }
+    },
+    "Показать SSH‑ключ": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show SSH key"
           }
         }
       }
@@ -10601,6 +10721,26 @@
         }
       }
     },
+    "Сообщать о подключении и отключении": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify on join and leave"
+          }
+        }
+      }
+    },
+    "Сообщать о подключении и отключении устройств": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify when devices join or leave"
+          }
+        }
+      }
+    },
     "Сообщать об интернете и туннелях": {
       "localizations": {
         "en": {
@@ -10767,6 +10907,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Save to Mac…"
+          }
+        }
+      }
+    },
+    "Сохранить новый ключ?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save the new key?"
           }
         }
       }
@@ -11621,12 +11771,44 @@
         }
       }
     },
+    "Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You'll receive a notification when a device joins or leaves the network for several consecutive checks."
+          }
+        }
+      }
+    },
     "Уведомления": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Notifications"
+          }
+        }
+      }
+    },
+    "Уведомления выключены для %lld устр.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Notifications disabled for %lld device"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Notifications disabled for %lld devices"
+                }
+              }
+            }
           }
         }
       }
@@ -14407,178 +14589,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "⚠️ %lld rejected"
-          }
-        }
-      }
-    },
-    "Ключ на устройстве": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Key on this device"
-          }
-        }
-      }
-    },
-    "Ключ неверный": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Key does not match"
-          }
-        }
-      }
-    },
-    "Показать SSH‑ключ": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show SSH key"
-          }
-        }
-      }
-    },
-    "Сохранить новый ключ?": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save the new key?"
-          }
-        }
-      }
-    },
-    "SSH ключ обновлён": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "SSH key updated"
-          }
-        }
-      }
-    },
-    "Оставить": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep"
-          }
-        }
-      }
-    },
-    "Подключилось устройство: %@ (%@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Device connected: %@ (%@)"
-          }
-        }
-      }
-    },
-    "Подключилось устройство: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Device connected: %@"
-          }
-        }
-      }
-    },
-    "Отключилось устройство: %@ (%@)": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Device disconnected: %@ (%@)"
-          }
-        }
-      }
-    },
-    "Отключилось устройство: %@": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Device disconnected: %@"
-          }
-        }
-      }
-    },
-    "Сообщать о подключении и отключении устройств": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notify when devices join or leave"
-          }
-        }
-      }
-    },
-    "Уведомление придёт, когда устройство подключится или пропадёт из сети на несколько проверок подряд.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You'll receive a notification when a device joins or leaves the network for several consecutive checks."
-          }
-        }
-      }
-    },
-    "Уведомления выключены для %lld устр.": {
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Notifications disabled for %lld device"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Notifications disabled for %lld devices"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "Включить для всех": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Enable for all"
-          }
-        }
-      }
-    },
-    "Сообщать о подключении и отключении": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Notify on join and leave"
-          }
-        }
-      }
-    },
-    "Если выключить, уведомления для этого устройства не будут приходить.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When off, notifications for this device will not be sent."
           }
         }
       }

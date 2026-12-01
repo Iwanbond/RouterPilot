@@ -240,10 +240,12 @@ struct RulesView: View {
     }
 
     private func add(_ field: Binding<String>, to draft: Binding<[String]>) {
-        var d = field.wrappedValue.trimmingCharacters(in: .whitespaces).lowercased()
-            .replacingOccurrences(of: "https://", with: "")
-            .replacingOccurrences(of: "http://", with: "")
-        d = d.split(separator: "/").first.map(String.init) ?? ""
+        let raw = field.wrappedValue.trimmingCharacters(in: .whitespaces)
+        if raw.lowercased().contains("://") {
+            domainError = L("Для загрузки списка по ссылке или из файла используйте «Импорт правил…».")
+            return
+        }
+        var d = raw.lowercased()
         if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
         guard !d.isEmpty, d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
             domainError = L("Введите домен вида example.com (латиница, без пути и протокола).")
