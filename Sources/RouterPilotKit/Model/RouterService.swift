@@ -833,6 +833,7 @@ public final class RouterService {
     /// After sleep, drop potentially half-open sockets and refresh immediately without duplicating work.
     public func didWake() async {
         lastActiveAt = Date()
+        breakLiveChartSegmentAfterPause()
         await runCoalescedResume(attempts: 4, dropStaleSockets: true)
     }
 
@@ -1732,7 +1733,7 @@ public final class RouterService {
         TelemetryCoordinator.visibleDirectMbps(residual: residual, tunnel: tunnel)
     }
 
-    func sampleStats() async {
+    func sampleStats(at now: Date? = nil) async {
         let generation = sessionID
         let out: String
         do {
@@ -1748,7 +1749,7 @@ public final class RouterService {
             if generation == sessionID { chartSegment += 1 }
             return
         }
-        let receivedAt = Date()
+        let receivedAt = now ?? Date()
         lastActiveAt = receivedAt
         lastStatsReceivedAt = receivedAt
         if status?.activePath != s.state {
@@ -1812,7 +1813,13 @@ public final class RouterService {
         let sampleTime: Date
         if let lastPoint = rates.last, lastPoint.segment == chartSegment {
             if s.uptimeSeconds != nil && p.uptimeSeconds != nil {
-                sampleTime = lastPoint.time.addingTimeInterval(dt)
+                let candidate = lastPoint.time.addingTimeInterval(dt)
+                if abs(receivedAt.timeIntervalSince(candidate)) > 5 {
+                    chartSegment += 1
+                    sampleTime = max(receivedAt, lastPoint.time.addingTimeInterval(0.5))
+                } else {
+                    sampleTime = candidate
+                }
             } else {
                 sampleTime = receivedAt > lastPoint.time ? receivedAt : lastPoint.time.addingTimeInterval(dt)
             }

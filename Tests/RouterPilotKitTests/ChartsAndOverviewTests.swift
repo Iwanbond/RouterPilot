@@ -1766,4 +1766,37 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(service.rates.count, 2)
         XCTAssertGreaterThan(service.rates[1].segment, segmentBeforeBackground)
     }
+
+    @MainActor
+    func testSampleStatsBreaksSegmentWhenWallClockDriftExceedsFiveSeconds() async {
+        let suiteName = "RouterPilotTests-drift-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            let uptime = 100.0 + Double(step - 1) * 3.0
+            let bytes = step * 1000
+            return SSHResult(
+                code: 0,
+                out: "ts=\(1000 + step * 3)\nuptime_s=\(uptime)\ncpu_busy=\(100 + step * 10)\ncpu_idle=\(900 + step * 90)\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=\(bytes)\nif_wan_tx=\(bytes)\nstate=wan\n",
+                err: ""
+            )
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        await service.sampleStats(at: t0)
+        await service.sampleStats(at: t0.addingTimeInterval(3))
+        await service.sampleStats(at: t0.addingTimeInterval(6.5)) // small jitter (0.5 s) -> same segment
+        await service.sampleStats(at: t0.addingTimeInterval(16))  // drift > 5 s from candidate (t0+9) -> re-anchor
+
+        XCTAssertEqual(service.rates.count, 3)
+        XCTAssertEqual(service.rates[0].segment, service.rates[1].segment)
+        XCTAssertGreaterThan(service.rates[2].segment, service.rates[1].segment)
+        XCTAssertEqual(service.rates[2].time.timeIntervalSince(t0.addingTimeInterval(16)), 0, accuracy: 0.01)
+    }
 }
