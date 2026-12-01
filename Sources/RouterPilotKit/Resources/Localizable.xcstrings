@@ -591,6 +591,16 @@
         }
       }
     },
+    "%lld правил · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld rules · %@"
+          }
+        }
+      }
+    },
     "%lld с": {
       "localizations": {
         "en": {
@@ -1043,6 +1053,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "AdGuard (no filters)"
+          }
+        }
+      }
+    },
+    "AmneziaWG (туннель)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AmneziaWG (tunnel)"
           }
         }
       }
@@ -1533,6 +1553,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "WPA3 (modern devices only)"
+          }
+        }
+      }
+    },
+    "WireGuard (туннель)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard (tunnel)"
           }
         }
       }
@@ -2689,6 +2719,16 @@
         }
       }
     },
+    "В конфиге не хватает полей: %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The config is missing fields: %@."
+          }
+        }
+      }
+    },
     "В сети": {
       "localizations": {
         "en": {
@@ -3279,12 +3319,32 @@
         }
       }
     },
+    "Вставить конфиг текстом": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste config text"
+          }
+        }
+      }
+    },
     "Вставить текст": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Paste Text"
+          }
+        }
+      }
+    },
+    "Вставленный список": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasted list"
           }
         }
       }
@@ -3429,6 +3489,16 @@
         }
       }
     },
+    "Выберите сохранённую конфигурацию на Wi‑Fi роутере.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a saved configuration on the Wi‑Fi router."
+          }
+        }
+      }
+    },
     "Выберите текстовый или JSON-файл со списком (до 1 МБ).": {
       "localizations": {
         "en": {
@@ -3455,6 +3525,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Select a device."
+          }
+        }
+      }
+    },
+    "Выберите файл .conf, вставьте текст конфига или переключитесь на «Позже».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a .conf file, paste the config text, or switch to Later."
           }
         }
       }
@@ -3505,6 +3585,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Select Wi‑Fi Router"
+          }
+        }
+      }
+    },
+    "Выбрать файл .conf…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose .conf File…"
           }
         }
       }
@@ -4469,6 +4559,16 @@
         }
       }
     },
+    "Загруженные файлы и списки": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loaded Files & Lists"
+          }
+        }
+      }
+    },
     "Загрузите список по ссылке или вставьте текст для расчета изменений.": {
       "localizations": {
         "en": {
@@ -4689,6 +4789,16 @@
         }
       }
     },
+    "Заменить: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Replace: %@"
+          }
+        }
+      }
+    },
     "Замок": {
       "localizations": {
         "en": {
@@ -4879,6 +4989,16 @@
         }
       }
     },
+    "И ещё %lld правил в этом файле…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "And %lld more rules in this file…"
+          }
+        }
+      }
+    },
     "Игровая приставка": {
       "localizations": {
         "en": {
@@ -5035,6 +5155,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Import Rules…"
+          }
+        }
+      }
+    },
+    "Импортированный файл": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imported file"
           }
         }
       }
@@ -5981,6 +6111,16 @@
         }
       }
     },
+    "Ключ и конфигурация": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Key & Configuration"
+          }
+        }
+      }
+    },
     "Ключ на устройстве": {
       "localizations": {
         "en": {
@@ -6077,6 +6217,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keys"
+          }
+        }
+      }
+    },
+    "Ключи и пиры WireGuard настраиваются после создания в параметрах интерфейса.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard keys and peers are configured in the interface settings after creation."
           }
         }
       }
@@ -6257,6 +6407,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "This configuration is assigned to tunnel %@. Switch the tunnel to another saved configuration with → first, then delete the file."
+          }
+        }
+      }
+    },
+    "Конфигурация туннеля": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel Configuration"
           }
         }
       }
@@ -6681,6 +6841,16 @@
         }
       }
     },
+    "На Wi‑Fi роутере пока нет сохранённых конфигураций. Выберите файл .conf или «Позже».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no saved configurations on the Wi‑Fi router yet. Choose a .conf file or Later."
+          }
+        }
+      }
+    },
     "На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила».": {
       "localizations": {
         "en": {
@@ -6797,6 +6967,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Direction"
+          }
+        }
+      }
+    },
+    "Например: awg2 или vpn0": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Example: awg2 or vpn0"
           }
         }
       }
@@ -7591,6 +7771,16 @@
         }
       }
     },
+    "Неподдерживаемый протокол интерфейса.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported interface protocol."
+          }
+        }
+      }
+    },
     "Непрозрачный": {
       "localizations": {
         "en": {
@@ -7677,6 +7867,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lost connection to Wi‑Fi router"
+          }
+        }
+      }
+    },
+    "Нет совпадений в этом файле.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matches in this file."
           }
         }
       }
@@ -8397,6 +8597,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Upload: —"
+          }
+        }
+      }
+    },
+    "Отдельные записи": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Individual Entries"
           }
         }
       }
@@ -9731,6 +9941,16 @@
         }
       }
     },
+    "Позже": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        }
+      }
+    },
     "Поиск Wi‑Fi роутера": {
       "localizations": {
         "en": {
@@ -10297,6 +10517,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Download (est.)"
+          }
+        }
+      }
+    },
+    "Приём и отдача": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download & Upload"
           }
         }
       }
@@ -12271,6 +12501,16 @@
         }
       }
     },
+    "Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «Туннели».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creates an AmneziaWG interface without keys — you can assign a .conf file later on the Tunnels screen."
+          }
+        }
+      }
+    },
     "Создать": {
       "localizations": {
         "en": {
@@ -12601,6 +12841,16 @@
         }
       }
     },
+    "Сохранённый": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved"
+          }
+        }
+      }
+    },
     "Сохранённый ключ отличается от ключа Wi‑Fi роутера. Это бывает после перепрошивки или сброса, либо при подмене сети.": {
       "localizations": {
         "en": {
@@ -12697,6 +12947,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Shared across all tunnels in Split routing mode."
+          }
+        }
+      }
+    },
+    "Список по ссылке": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "URL list"
           }
         }
       }
@@ -13191,6 +13451,26 @@
         }
       }
     },
+    "Только отдача": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload Only"
+          }
+        }
+      }
+    },
+    "Только приём": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download Only"
+          }
+        }
+      }
+    },
     "Только туннель %@": {
       "localizations": {
         "en": {
@@ -13411,6 +13691,26 @@
         }
       }
     },
+    "Туннель AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AmneziaWG tunnel: choose a .conf file, a saved config, or create the interface to configure later."
+          }
+        }
+      }
+    },
+    "Туннель WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WireGuard tunnel: creates its own kernel virtual device without binding to a physical port."
+          }
+        }
+      }
+    },
     "Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим.": {
       "localizations": {
         "en": {
@@ -13447,6 +13747,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Tunnel is responding again"
+          }
+        }
+      }
+    },
+    "Туннельный протокол не использует отдельное физическое устройство.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunnel protocols do not use a separate physical device."
           }
         }
       }
@@ -13639,6 +13949,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete from Wi‑Fi Router"
+          }
+        }
+      }
+    },
+    "Удалить файл и его правила": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete file and its rules"
           }
         }
       }
@@ -14039,6 +14359,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "File"
+          }
+        }
+      }
+    },
+    "Файл .conf": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": ".conf File"
           }
         }
       }
@@ -16233,6 +16563,16 @@
         }
       }
     },
+    "список": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "list"
+          }
+        }
+      }
+    },
     "список сохранён, в режиме «Всё через туннель» не действует — через туннель": {
       "localizations": {
         "en": {
@@ -16259,6 +16599,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "fair"
+          }
+        }
+      }
+    },
+    "ссылка": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "link"
           }
         }
       }
@@ -16409,6 +16759,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "another command is already running"
+          }
+        }
+      }
+    },
+    "файл": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "file"
           }
         }
       }
