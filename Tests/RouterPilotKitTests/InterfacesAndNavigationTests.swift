@@ -589,6 +589,10 @@ final class InterfacesAndNavigationTests: XCTestCase {
         let opts = try XCTUnwrap(InterfaceCreateOptions.parse(json))
         XCTAssertEqual(opts.zones, ["lan", "wan"])
         XCTAssertEqual(InterfaceCreateRule.availableProtocols(from: opts), ["dhcp", "static", "pppoe", "none", "amneziawg"])
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("wireguard"))
+
+        let wgOpts = InterfaceCreateOptions(protocols: ["dhcp", "static", "amneziawg", "wireguard"], devices: [], zones: [])
+        XCTAssertTrue(InterfaceCreateRule.availableProtocols(from: wgOpts).contains("wireguard"))
 
         XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "amneziawg"))
         XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "wireguard"))

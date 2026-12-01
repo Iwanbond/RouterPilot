@@ -134,7 +134,22 @@ elif name=='pidof':
     alive=set(os.environ.get('PIDOF_ALIVE','crond').split())
     if proc=='crond' and (root/'crond-restarted').exists():
         sys.exit(0)
+    if proc=='dnsmasq' and not os.environ.get('DNSMASQ_DEAD') and ('dnsmasq' in alive or (root/'dnsmasq-restarted').exists()):
+        sys.exit(0)
     sys.exit(0 if proc in alive else 1)
+elif name=='dnsmasq':
+    if '--test' in args:
+        if os.environ.get('DNSMASQ_TEST_FAIL'):
+            sys.stderr.write('dnsmasq: mock syntax check failed\n')
+            sys.exit(1)
+        dnsmasq_dir=root/'dnsmasq.d'
+        if dnsmasq_dir.exists():
+            for cf in dnsmasq_dir.glob('*.conf'):
+                for line in cf.read_text().splitlines():
+                    if len(line)>=1024:
+                        sys.stderr.write(f'dnsmasq: bad option at {cf.name} (line >= 1024 bytes)\n')
+                        sys.exit(1)
+    sys.exit(0)
 elif name=='ps':
     if os.environ.get('PS_OUTPUT'):
         print(os.environ['PS_OUTPUT'])
@@ -259,7 +274,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -278,6 +293,13 @@ class HelperTests(unittest.TestCase):
             p=services/name
             if name == 'cron':
                 p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
+            elif name == 'dnsmasq':
+                p.write_text(
+                    f'#!/bin/sh\n'
+                    f'[ -n "$DNSMASQ_RESTART_FAIL" ] && exit 1\n'
+                    f'[ -n "$DNSMASQ_DEAD" ] || touch "{self.root / "dnsmasq-restarted"}"\n'
+                    f'exit 0\n'
+                )
             else:
                 p.write_text('#!/bin/sh\nexit 0\n')
             p.chmod(0o755)
@@ -3231,6 +3253,172 @@ echo "wan=$w"
         self.assertFalse(src_file.exists())
         out_after = self.run_helper('domains').stdout.splitlines()
         self.assertFalse(any(line.startswith('source_') for line in out_after))
+
+    def test_set_domains_chunks_3000_domains_under_1000_chars_and_roundtrips(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        direct_domains = [f'direct-site-{i}.example.org' for i in range(1500)]
+        vpn_domains = [f'tunnel-site-{i}.example.net' for i in range(1500)]
+        lines = (
+            [f'direct={d}' for d in direct_domains]
+            + [f'vpn={d}' for d in vpn_domains]
+            + ['sources_managed=1', 'source_meta=dir_1|direct|file|big-list.json|1700000200']
+            + [f'source_entry=dir_1|{d}' for d in direct_domains]
+        )
+        res = self.run_helper('set-domains', stdin='\n'.join(lines) + '\n')
+        self.assertIn('ok', res.stdout)
+        self.assertIn('sources_saved=1', res.stdout)
+
+        for fname in ('user-direct.conf', 'user-vpn.conf'):
+            conf_lines = (self.root / 'dnsmasq.d' / fname).read_text().splitlines()
+            self.assertTrue(any(line.startswith('nftset=/') for line in conf_lines), fname)
+            self.assertTrue(any(line.startswith('server=/') for line in conf_lines), fname)
+            for idx, line in enumerate(conf_lines):
+                self.assertLess(len(line), 1000, f'{fname} line {idx} len={len(line)}')
+
+        out = set(self.run_helper('domains').stdout.splitlines())
+        for d in direct_domains[:10] + direct_domains[-10:]:
+            self.assertIn(f'direct:{d}', out)
+        for d in vpn_domains[:10] + vpn_domains[-10:]:
+            self.assertIn(f'vpn:{d}', out)
+
+        # Updating resolvers via set-dns must rewrite all chunked server=/ lines cleanly.
+        self.run_helper('set-dns', stdin='ru=77.88.8.8\nglobal=1.1.1.1\n')
+        for line in (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text().splitlines():
+            if line.startswith('server=/'):
+                self.assertTrue(line.endswith('/77.88.8.8'), line)
+
+    def test_set_domains_restores_previous_configs_when_dnsmasq_test_or_process_fails(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        self.run_helper(
+            'set-domains',
+            stdin='direct=kept.ru\nvpn=kept-vpn.org\nsources_managed=1\nsource_meta=s1|direct|file|orig.txt|1700000000\nsource_entry=s1|kept.ru\n'
+        )
+        orig_direct = (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text()
+        orig_src = (self.router / 'rule-sources' / 's1.src').read_text()
+
+        # 1. Failed dnsmasq --test restores previous configs and exits non-zero.
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+        res_test_fail = self.run_helper('set-domains', stdin='direct=broken.ru\nsources_managed=1\n', ok=False)
+        self.env.pop('DNSMASQ_TEST_FAIL', None)
+        self.assertIn('dnsmasq config check failed', res_test_fail.stderr)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+        # 2. dnsmasq not running after restart restores previous configs and exits non-zero.
+        self.env['DNSMASQ_DEAD'] = '1'
+        res_dead = self.run_helper('set-domains', stdin='direct=other.ru\nsources_managed=1\n', ok=False)
+        self.env.pop('DNSMASQ_DEAD', None)
+        self.assertIn('dnsmasq is not running', res_dead.stderr)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+        # 3. Safe Apply (`safe-arm 60 rules` + `safe-rollback`) restores rules & sources.
+        self.run_helper('safe-arm', '60', 'rules', stdin='Rules test\n')
+        self.run_helper('set-domains', stdin='direct=temporary.ru\nsources_managed=1\n')
+        self.assertFalse((self.router / 'rule-sources' / 's1.src').exists())
+        rb = self.run_helper('safe-rollback')
+        self.assertIn('rolled_back=', rb.stdout)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+    def test_iface_delete_removes_peer_sections_and_list_tunnels_ignores_orphan_peers(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.awg1': 'interface',
+            'network.awg1.proto': 'amneziawg',
+            'network.awg1.private_key': 'priv1',
+            'network.awg1_peer': 'amneziawg_awg1',
+            'network.awg1_peer.public_key': 'pub1',
+            'network.ghost_peer': 'amneziawg_ghost',
+            'network.ghost_peer.public_key': 'pubghost',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': ['lan'],
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': ['wan', 'awg1'],
+            'firewall.@zone[1].device': ['eth1', 'awg1'],
+        }))
+
+        # Orphan ghost_peer must NOT show up as a phantom tunnel.
+        st_before = self.run_helper('status').stdout
+        self.assertIn('awg1', st_before)
+        self.assertNotIn('ghost', st_before)
+        iface_before = json.loads(self.run_helper('iface-list').stdout)
+        self.assertFalse(any(row['name'] == 'ghost' for row in iface_before))
+
+        res_del = self.run_helper('iface-delete', 'awg1')
+        self.assertIn('ok', res_del.stdout)
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertFalse(any(k.startswith('network.awg1') for k in db), db)
+        self.assertNotIn('awg1', db.get('firewall.@zone[1].network', []))
+        self.assertNotIn('awg1', db.get('firewall.@zone[1].device', []))
+        self.assertIn('eth1', db.get('firewall.@zone[1].device', []))
+
+        st_after = self.run_helper('status').stdout
+        self.assertNotIn('awg1', st_after)
+        self.assertNotIn('ghost', st_after)
+
+    def test_apply_key_rollback_on_new_interface_failure(self):
+        conf = self.config()
+        self.env['IFUP_FAIL'] = '1'
+        res = self.run_helper('apply-key', 'awg2', str(conf), ok=False)
+        self.env.pop('IFUP_FAIL', None)
+        self.assertIn('ifup awg2 failed', res.stderr)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertFalse(any(k.startswith('network.awg2') for k in db), db)
+
+    def test_parse_awg_matches_swift_extended_formats(self):
+        priv = 'aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM='
+        pub = 'aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ='
+        conf_text = (
+            '\ufeff[Interface]\r\n'
+            '# Кириллический комментарий Ф Ш Ю Ѡ\r\n'
+            f'PrivateKey = {priv}\r\n'
+            'Address = 10.10.0.2/32\r\n'
+            'Address = fd00::2/128\r\n'
+            'Jc = 4\r\n'
+            'I1 =\r\n'
+            'I2 = <c> <t>\r\n'
+            '[Peer]\r\n'
+            f'PublicKey = {pub}\r\n'
+            'Endpoint = [2001:db8::1]:51820\r\n'
+        )
+        # Test UTF-8 BOM, UTF-16LE, UTF-16BE
+        for idx, data in enumerate([
+            conf_text.encode('utf-8'),
+            conf_text.encode('utf-16-le'),
+            conf_text.encode('utf-16-be'),
+        ]):
+            if idx == 1:
+                data = b'\xff\xfe' + data
+            elif idx == 2:
+                data = b'\xfe\xff' + data
+            p = self.router / 'secrets' / f'ext_{idx}.conf'
+            p.write_bytes(data)
+            res = self.run_helper('apply-key', 'awg0', str(p))
+            self.assertIn('endpoint=[2001:db8::1]:51820', res.stdout)
+            self.assertIn('address=10.10.0.2/32, fd00::2/128', res.stdout)
+            db = json.loads((self.root / 'uci.json').read_text())
+            self.assertEqual(db.get('network.awg0_peer.endpoint_host'), '2001:db8::1')
+            self.assertNotIn('network.awg0.awg_i1', db)
+            self.assertEqual(db.get('network.awg0.awg_i2'), '<c> <t>')
+            exported = self.run_helper('export-key', 'awg0', f'exp_{idx}')
+            self.assertIn('Endpoint = [2001:db8::1]:51820', (self.router / 'secrets' / exported.stdout.strip()).read_text())
+
+        # Loopback IPv6 endpoint and PostUp must remain rejected
+        for bad_line in ('Endpoint = [::1]:443', 'PostUp = /bin/sh'):
+            bp = self.router / 'secrets' / 'bad_ext.conf'
+            bp.write_text(
+                f'PrivateKey = {priv}\nPublicKey = {pub}\nAddress = 10.0.0.2/32\nJc = 4\n'
+                + ('Endpoint = vpn.example:443\n' if 'PostUp' in bad_line else '')
+                + bad_line + '\n'
+            )
+            self.run_helper('apply-key', 'awg0', str(bp), ok=False)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

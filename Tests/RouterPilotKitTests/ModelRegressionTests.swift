@@ -633,6 +633,32 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.keysSummary, "приватный и публичный есть")
     }
 
+    func testAWGConfigExtendedFormatsUTF16BOMAndIPv6Endpoint() {
+        let raw = "\u{feff}[Interface]\r\nPrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\r\nAddress = 10.0.0.2/32\r\nAddress = fd00::2/128\r\nJc = 4\r\nI1 =\r\nI2 = <c> <t>\r\n[Peer]\r\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\r\nEndpoint = [2001:db8::1]:51820\r\n"
+
+        // String parse with UTF-8 BOM, empty I1, <c> tag, multi-Address, global [IPv6]:port
+        let parsed = AWGConfig.parse(raw)
+        XCTAssertTrue(parsed.isComplete, parsed.problems.joined(separator: "; "))
+        XCTAssertEqual(parsed.address, "10.0.0.2/32, fd00::2/128")
+        XCTAssertEqual(parsed.endpoint, "[2001:db8::1]:51820")
+
+        // UTF-8 with BOM bytes, UTF-16LE with BOM, UTF-16BE with BOM
+        let utf8BOM = Data([0xEF, 0xBB, 0xBF]) + Data(raw.dropFirst().utf8)
+        let utf16LE = Data([0xFF, 0xFE]) + String(raw.dropFirst()).data(using: .utf16LittleEndian)!
+        let utf16BE = Data([0xFE, 0xFF]) + String(raw.dropFirst()).data(using: .utf16BigEndian)!
+        for data in [utf8BOM, utf16LE, utf16BE] {
+            let cfg = AWGConfig.parse(data: data)
+            XCTAssertTrue(cfg.isComplete, cfg.problems.joined(separator: "; "))
+            XCTAssertEqual(cfg.endpoint, "[2001:db8::1]:51820")
+            XCTAssertEqual(cfg.address, "10.0.0.2/32, fd00::2/128")
+        }
+
+        // Loopback [::1]:443, PostUp, $(...), backticks stay rejected
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [::1]:443\n").isComplete)
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [2001:db8::1]:51820\nPostUp = echo hi\n").isComplete)
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [2001:db8::1]:51820\nI2 = $(reboot)\n").isComplete)
+    }
+
     func testAWGConfigParamsSummary() {
         let text1 = """
         [Interface]

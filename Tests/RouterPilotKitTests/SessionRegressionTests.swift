@@ -6103,7 +6103,7 @@ final class SessionRegressionTests: XCTestCase {
         service.commandRunner = { _, cmd, stdinData in
             if cmd.contains("set-domains"), let stdinData {
                 capture.text = String(data: stdinData, encoding: .utf8)
-                return SSHResult(code: 0, out: "ok\n", err: "")
+                return SSHResult(code: 0, out: "ok\nsources_saved=1\n", err: "")
             }
             return SSHResult(code: 0, out: "", err: "")
         }
@@ -6133,7 +6133,7 @@ final class SessionRegressionTests: XCTestCase {
         service.commandRunner = { _, cmd, stdinData in
             if cmd.contains("set-domains"), let stdinData {
                 capture.text = String(data: stdinData, encoding: .utf8)
-                return SSHResult(code: 0, out: "ok\n", err: "")
+                return SSHResult(code: 0, out: "ok\nsources_saved=1\n", err: "")
             }
             return SSHResult(code: 0, out: "", err: "")
         }
@@ -6169,6 +6169,65 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.ruleSources.count, 1)
         XCTAssertEqual(service.ruleSources.first?.name, "youtube.json")
         XCTAssertEqual(service.ruleSources.first?.entries, ["youtube.com"])
+    }
+
+    @MainActor
+    func testSaveDomainListsFailsWhenHelperDoesNotSupportRuleSources() async {
+        let service = RouterService()
+        service.host = "router-a.local"
+        // Simulate old helper returning bare "ok\n" without `sources_saved=1`.
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("set-domains") {
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let source = ImportedRuleSource(
+            id: "dir_01",
+            target: "direct",
+            kind: "file",
+            name: "list.txt",
+            entries: ["ya.ru"]
+        )
+        let ok = await service.saveDomainLists(direct: ["ya.ru"], vpn: [], builtin: [], sources: [source])
+        XCTAssertFalse(ok)
+        XCTAssertNotNil(service.lastError)
+        XCTAssertTrue(service.ruleSources.isEmpty)
+    }
+
+    @MainActor
+    func testApplyKeyAndUseKeySkipExportKeyForNewInterfaceAndEmptySlot() async {
+        final class CommandLog: @unchecked Sendable { var commands: [String] = [] }
+        let service = RouterService()
+        service.host = "router-a.local"
+        let log = CommandLog()
+        service.commandRunner = { _, cmd, _ in
+            log.commands.append(cmd)
+            if cmd.contains(" apply-key ") {
+                return SSHResult(code: 0, out: "endpoint=192.0.2.1:51820\naddress=10.0.0.2/32\nhs_age=5\nhandshake=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let cfg = AWGConfig.parse("PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = 192.0.2.1:51820\n")
+        let created = await service.applyKey(cfg, to: "awg2", originalName: "new.conf", isNewInterface: true)
+        XCTAssertTrue(created)
+        XCTAssertFalse(log.commands.contains { $0.contains("export-key") }, "Create flow must never call export-key")
+
+        // Empty/unconfigured tunnel slot on Tunnels screen (`awg1`, `present == false`) also skips export-key
+        log.commands.removeAll()
+        service.status = RouterStatus(
+            tunnels: [
+                TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "1.1.1.1:1", address: "10.0.0.1/32", handshakeAge: 5, probeOK: true, probeAnswered: true, pingMs: 5, rx: "0 B", tx: "0 B"),
+                TunnelStatus(id: "awg1", role: "Дополнительный", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0 B", tx: "0 B"),
+            ],
+            interfaces: [NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static")]
+        )
+        let saved = SavedKey(file: "backup.conf", endpoint: "192.0.2.2:51820", address: "10.0.0.3/32", activeOn: [], modified: nil)
+        let switched = await service.useKey(saved, on: "awg1")
+        XCTAssertTrue(switched)
+        XCTAssertFalse(log.commands.contains { $0.contains("export-key") })
     }
 }
 

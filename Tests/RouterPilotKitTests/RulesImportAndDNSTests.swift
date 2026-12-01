@@ -326,31 +326,55 @@ final class RulesImportAndDNSTests: XCTestCase {
     func testJSONArrayOfObjectsImportsHostnameDomainAndIP() throws {
         let input = """
         [
-          {"hostname": "New.Example", "include_subdomains": true},
-          {"Hostname": "kept.example", "domain": "extra.org", "ip": "10.1.0.0/16"},
+          {"hostname": "New.Example", "include_subdomains": true, "ips": ["203.0.113.5", "203.0.113.6"]},
+          {"Hostname": "kept.example", "domain": "extra.org", "ip": "10.1.0.0/16", "ips": ["10.1.0.1"]},
           {"domain": "2001:DB8::1"},
+          {"hostname": "107.100.in-addr.arpa", "ips": ["100.107.0.1"]},
           {"ip": "192.168.0.0/33"}
         ]
         """
-        let result = try RulesImporter.parse(text: input)
-        XCTAssertEqual(result.valid, [
+        // Default: extract only hostname/domain, ignore ip/ips[], and drop .arpa
+        let defaultResult = try RulesImporter.parse(text: input)
+        XCTAssertEqual(defaultResult.valid, [
             "new.example",
             "kept.example",
             "extra.org",
-            "10.1.0.0/16",
             "2001:db8::1"
         ])
-        XCTAssertEqual(result.rejected, ["192.168.0.0/33"])
-        XCTAssertFalse(result.rejected.contains { $0.contains("hostname") || $0.contains("{") })
+        XCTAssertEqual(defaultResult.rejected, ["107.100.in-addr.arpa — обратная зона DNS"])
+        XCTAssertFalse(defaultResult.valid.contains("10.1.0.0/16"))
+        XCTAssertFalse(defaultResult.valid.contains("203.0.113.5"))
+        XCTAssertFalse(defaultResult.rejected.contains { $0.contains("hostname") || $0.contains("{") })
+
+        // Explicit opt-in: includeObjectIPs = true extracts ip and ips[] as well (still dropping .arpa)
+        let withIPs = try RulesImporter.parse(text: input, includeObjectIPs: true)
+        XCTAssertEqual(withIPs.valid, [
+            "new.example",
+            "203.0.113.5",
+            "203.0.113.6",
+            "kept.example",
+            "extra.org",
+            "10.1.0.0/16",
+            "10.1.0.1",
+            "2001:db8::1",
+            "100.107.0.1"
+        ])
+        XCTAssertEqual(withIPs.rejected, [
+            "107.100.in-addr.arpa — обратная зона DNS",
+            "192.168.0.0/33"
+        ])
 
         let diff = RulesImporter.calculateDiff(
             current: ["kept.example"],
-            imported: result.valid,
-            rejected: result.rejected,
+            imported: defaultResult.valid,
+            rejected: defaultResult.rejected,
             mode: .merge
         )
-        XCTAssertEqual(diff.added, ["new.example", "extra.org", "10.1.0.0/16", "2001:db8::1"])
-        XCTAssertEqual(diff.rejected, ["192.168.0.0/33"])
+        XCTAssertEqual(diff.added, ["new.example", "extra.org", "2001:db8::1"])
+    }
+
+    func testLargeListWarningThresholdIs500() {
+        XCTAssertEqual(RulesImporter.largeListWarningThreshold, 500)
     }
 
     func testJSONMixedArrayKeepsKnownEntries() throws {
@@ -733,5 +757,37 @@ final class RulesImportAndDNSTests: XCTestCase {
         let res = ImportedRuleSource.removeSource("vpn_a", from: [srcA, srcB], list: combined, target: "vpn")
         XCTAssertEqual(res.sources.map(\.id), ["vpn_b"])
         XCTAssertEqual(res.list, ["manual.net", "shared.example", "extra.org"])
+    }
+
+    func testImportedRuleSourceMergeReimportPreservesPriorRules() {
+        let initial = ImportedRuleSource(
+            id: "dir_1",
+            target: "direct",
+            kind: "file",
+            name: "domains.json",
+            importedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            entries: ["a.example", "b.example"]
+        )
+        let diff = RulesImporter.calculateDiff(
+            current: ["preexisting.example", "a.example", "b.example"],
+            imported: ["preexisting.example", "a.example", "c.example"],
+            rejected: [],
+            mode: .merge
+        )
+        // A source owns only diff.added (preexisting.example stays unowned).
+        let addedSource = ImportedRuleSource(
+            id: "dir_2",
+            target: "direct",
+            kind: "file",
+            name: "domains.json",
+            importedAt: Date(timeIntervalSince1970: 1_700_000_100),
+            entries: diff.added
+        )
+        XCTAssertEqual(addedSource.entries, ["c.example"])
+
+        let merged = ImportedRuleSource.applyImport(addedSource, into: [initial], replaceTarget: false)
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged[0].id, "dir_1")
+        XCTAssertEqual(merged[0].entries, ["a.example", "b.example", "c.example"])
     }
 }
