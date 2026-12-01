@@ -13,6 +13,10 @@ struct DeviceLimitsEditor: View {
 
     enum Style { case list, card }
 
+    @State private var speedExpanded = false
+    @State private var timeExpanded = true
+    @State private var scheduleExpanded = false
+
     private var phoneTZ: TimeZone { draft.timeZoneID.flatMap(TimeZone.init(identifier:)) ?? .current }
     private var routerTZ: TimeZone {
         ScheduleClock.routerTimeZone(
@@ -26,24 +30,18 @@ struct DeviceLimitsEditor: View {
     }
 
     var body: some View {
-        Group {
-            if let reason = saved.offReason {
-                Label(L("Сейчас без интернета: \(reason.title)"), systemImage: "moon.zzz.fill")
-                    .foregroundStyle(.orange)
-                    .accessibilityIdentifier("device.limits.off")
-            }
-            speedRow(L("Приём"), kbit: $draft.downKbit, id: "device.limits.down")
-            speedRow(L("Отдача"), kbit: $draft.upKbit, id: "device.limits.up")
-            dailyRow
-            cutoffRow
-            scheduleBlock
+        VStack(alignment: .leading, spacing: 14) {
+            offlineBanner
+            savedSummary
+            speedSection
+            timeSection
+            scheduleSection
             if dirty {
-                HStack {
+                ApplyBar(note: L("Есть несохранённые изменения")) {
                     Button(L("Отменить")) { reloadFromSaved() }
                         .cancelActionButtonStyle()
                         .accessibilityIdentifier("device.limits.cancel")
-                    Spacer()
-                    Button(L("Сохранить ограничения")) { Task { await save() } }
+                    Button(L("Сохранить")) { Task { await save() } }
                         .primaryActionButtonStyle()
                         .disabled(service.isBusy)
                         .accessibilityIdentifier("device.limits.save")
@@ -54,9 +52,149 @@ struct DeviceLimitsEditor: View {
                     .disabled(service.isBusy)
                     .accessibilityIdentifier("device.limits.clear")
             }
-            Text(footer).font(.caption).foregroundStyle(.secondary)
+            footerBlock
         }
         .disabled(service.isBusy)
+        .onAppear { syncSectionExpansion() }
+        .onChange(of: saved.editable) { _, _ in syncSectionExpansion() }
+    }
+
+    private var offlineBanner: some View {
+        Group {
+            if let reason = saved.offReason {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L("Сейчас без интернета: \(reason.title)"), systemImage: "moon.zzz.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.orange)
+                    Text(offlineExplanation(reason))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: Self.nestedSurfaceCornerRadius, style: .continuous))
+                .accessibilityIdentifier("device.limits.off")
+            }
+        }
+    }
+
+    private var savedSummary: some View {
+        Text(Self.summary(saved))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var speedSection: some View {
+        sectionDisclosure(L("Скорость"), expanded: $speedExpanded, count: (draft.downKbit > 0 ? 1 : 0) + (draft.upKbit > 0 ? 1 : 0)) {
+            Text(L("0 — без ограничения. Значения в Мбит/с."))
+                .font(.caption).foregroundStyle(.secondary)
+            speedRow(L("Приём"), kbit: $draft.downKbit, id: "device.limits.down")
+            speedRow(L("Отдача"), kbit: $draft.upKbit, id: "device.limits.up")
+        }
+    }
+
+    private var timeSection: some View {
+        let active = (draft.dailyMinutes > 0 ? 1 : 0) + (draft.cutoff != nil ? 1 : 0)
+        return sectionDisclosure(L("Время и отбой"), expanded: $timeExpanded, count: active) {
+            dailyRow
+            cutoffRow
+        }
+    }
+
+    private var scheduleSection: some View {
+        sectionDisclosure(L("Расписание"), expanded: $scheduleExpanded, count: draft.schedule.count) {
+            scheduleBlock
+        }
+    }
+
+    private func sectionDisclosure<Content: View>(
+        _ title: String,
+        expanded: Binding<Bool>,
+        count: Int,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let trailing = count > 0 ? "\(count)" : L("выкл.")
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                expanded.wrappedValue.toggle()
+            } label: {
+                HStack {
+                    Text(title).font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text(trailing).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Image(systemName: expanded.wrappedValue ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if expanded.wrappedValue {
+                VStack(alignment: .leading, spacing: 10) {
+                    content()
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: Self.nestedSurfaceCornerRadius, style: .continuous))
+            }
+        }
+    }
+
+    private var footerBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(footerLines, id: \.self) { line in
+                Text(line).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func syncSectionExpansion() {
+        speedExpanded = saved.downKbit > 0 || saved.upKbit > 0
+        timeExpanded = saved.dailyMinutes > 0 || saved.cutoff != nil || saved.offReason != nil
+        scheduleExpanded = !saved.schedule.isEmpty || saved.offReason == .schedule
+        if saved.offReason != nil {
+            timeExpanded = true
+            scheduleExpanded = scheduleExpanded || saved.offReason == .schedule
+        }
+    }
+
+    private func offlineExplanation(_ reason: DeviceLimits.OffReason) -> String {
+        switch reason {
+        case .quota:
+            return L("Дневной лимит \(Self.minutesText(saved.dailyMinutes)) исчерпан (сегодня \(Self.minutesText(saved.usedMinutes))). Интернет включится завтра или после снятия лимита.")
+        case .cutoff:
+            if let c = saved.cutoff {
+                return L("Действует отбой с \(c) до полуночи по поясу правила (\(phoneTZ.identifier)).")
+            }
+            return L("Действует отбой до полуночи по поясу правила.")
+        case .schedule:
+            return L("Сейчас вне разрешённых окон расписания. Интернет появится в ближайшем окне или после правки правил.")
+        case .clock:
+            return L("Wi‑Fi роутер не смог сверить время правила с поясом устройства. Проверьте расписание и сохраните заново.")
+        }
+    }
+
+    static func summary(_ limits: DeviceLimits) -> String {
+        var parts: [String] = []
+        if limits.downKbit > 0 || limits.upKbit > 0 {
+            let down = limits.downKbit > 0 ? mbitText(limits.downKbit) : "—"
+            let up = limits.upKbit > 0 ? mbitText(limits.upKbit) : "—"
+            parts.append(L("Скорость ≤ \(down) / \(up) Мбит/с"))
+        }
+        if limits.dailyMinutes > 0 {
+            parts.append(L("В день \(minutesText(limits.dailyMinutes))"))
+        }
+        if let c = limits.cutoff {
+            parts.append(L("Отбой \(c)"))
+        }
+        if !limits.schedule.isEmpty {
+            parts.append(L("Окон расписания: \(limits.schedule.count)"))
+        }
+        if parts.isEmpty {
+            return L("Ограничений нет — интернет доступен, пока не сработают другие правила.")
+        }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - TZ bridge
@@ -167,9 +305,7 @@ struct DeviceLimitsEditor: View {
 
     private var scheduleBlock: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("Расписание доступа"))
-                .font(.subheadline.weight(.semibold))
-            Text(L("Окна, отбой и начало суток — в поясе устройства при сохранении правила: \(phoneTZ.identifier). Пояс Wi‑Fi роутера для туннеля на них не влияет."))
+            Text(L("Окна, отбой и начало суток — в поясе устройства при сохранении правила: \(phoneTZ.identifier)."))
                 .font(.caption).foregroundStyle(.secondary)
             if draft.schedule.isEmpty {
                 Text(L("Окон нет — расписание не ограничивает доступ."))
@@ -197,7 +333,6 @@ struct DeviceLimitsEditor: View {
                 .padding(.top, 4)
             }
         }
-        .padding(.vertical, 4)
     }
 
     private func scheduleCard(window: Binding<DeviceLimits.Window>, index: Int) -> some View {
@@ -244,11 +379,11 @@ struct DeviceLimitsEditor: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Self.nestedSurfaceCornerRadius, style: .continuous))
         .accessibilityIdentifier("device.limits.schedule.\(index)")
     }
 
-    private var footer: String {
+    private var footerLines: [String] {
         var parts: [String] = []
         parts.append(L("Расписание, отбой и суточная квота считаются в сохранённом поясе \(phoneTZ.identifier), включая сезонные переводы часов."))
         let zone = service.settings?.zonename.isEmpty == false
@@ -263,7 +398,15 @@ struct DeviceLimitsEditor: View {
         if saved.dailyMinutes > 0 {
             parts.append(L("Сегодня использовано \(Self.minutesText(saved.usedMinutes)) из \(Self.minutesText(saved.dailyMinutes))."))
         }
-        return parts.joined(separator: " ")
+        return parts
+    }
+
+    private static var nestedSurfaceCornerRadius: CGFloat {
+        #if os(iOS)
+        12
+        #else
+        10
+        #endif
     }
 
     // MARK: - formatting

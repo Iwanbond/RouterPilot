@@ -332,7 +332,7 @@ sequenceDiagram
 ### Device identity, local icons & limits
 - Local-only fingerprinting (`DeviceIdentity`) combines mDNS, UPnP, DHCP option 60/55 (`40-pilot-vendor` hotplug + `clients-json`), and bundled `oui.txt`.
 - `DeviceIconCache` fetches same-device UPnP icons validated by `IconURLPolicy` with an ephemeral `URLSession` (no cookies, credentials, or redirects) and streaming 256 KiB cap.
-- Per-device limits (`DeviceLimits`, `ScheduleClock`, `ctl-set`/`ctl-tick`) validate generated nftables rules via `nft -c -f /tmp/pilot_ctl_test.nft` before applying `/usr/share/nftables.d/ruleset-post/37-pilot-ctl.nft`.
+- Per-device limits (`DeviceLimits`, `ScheduleClock`, `DeviceLimitsEditor` expandable speed/time/schedule sections with offline-state copy, `ctl-set`/`ctl-tick`) validate generated nftables rules via `nft -c -f /tmp/pilot_ctl_test.nft` before applying `/usr/share/nftables.d/ruleset-post/37-pilot-ctl.nft`.
 
 ---
 

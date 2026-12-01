@@ -62,6 +62,16 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.limits[rule.mac]?.usedMinutes, 5)
     }
 
+    func testDeviceLimitsSummaryReflectsActiveRules() {
+        let empty = DeviceLimits(mac: "aa")
+        XCTAssertTrue(DeviceLimitsEditor.summary(empty).contains("Ограничений нет"))
+        var full = DeviceLimits(mac: "aa", downKbit: 50_000, upKbit: 10_000, dailyMinutes: 90, cutoff: "22:00", schedule: [.init(days: [1], start: 0, end: 60)])
+        XCTAssertTrue(DeviceLimitsEditor.summary(full).contains("90"))
+        XCTAssertTrue(DeviceLimitsEditor.summary(full).contains("22:00"))
+        full.offReason = .quota
+        XCTAssertFalse(DeviceLimitsEditor.summary(full).isEmpty)
+    }
+
     func testEmptyWatchdogPathIsUnknown() {
         let status = RouterStatus.parse("state=\ndefault_dev=\n")
         XCTAssertEqual(status.activePath, "")
