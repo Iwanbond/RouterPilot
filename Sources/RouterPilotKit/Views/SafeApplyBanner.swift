@@ -324,7 +324,8 @@ private struct CommandProgressSheet: View {
         .presentationDetents([.height(380), .medium])
         .presentationDragIndicator(.hidden)
         #else
-        .frame(width: 400, minHeight: 380)
+        .frame(width: 400)
+        .frame(minHeight: 380)
         #endif
     }
 }

@@ -775,16 +775,16 @@ public final class RouterService {
         cache.saveAsync(host: cacheHost)
     }
 
-    #if os(iOS)
-    /// iOS suspends the process in the background and often reclaims TCP sockets while frozen.
-    /// Stop background polling loops so wake-up restarts cleanly on fresh sockets; the widget reads
-    /// App Group snapshots and does not share SSH connections.
     /// Breaks the in-progress live chart segment so the next stats point re-anchors
     /// to wall clock instead of uptime deltas across a sampling pause (iOS background).
     func breakLiveChartSegmentAfterPause() {
         chartSegment += 1
     }
 
+    #if os(iOS)
+    /// iOS suspends the process in the background and often reclaims TCP sockets while frozen.
+    /// Stop background polling loops so wake-up restarts cleanly on fresh sockets; the widget reads
+    /// App Group snapshots and does not share SSH connections.
     public func didEnterBackground() {
         backgroundedAt = Date()
         sceneInBackground = true
