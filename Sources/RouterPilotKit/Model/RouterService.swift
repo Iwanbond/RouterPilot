@@ -538,6 +538,11 @@ public final class RouterService {
     public private(set) var isLoadingInterfaces = false
     /// Live-port reads must not share the poll lane with a 20 s iface-list.
     static let liveInterfaceLane = "iface"
+    /// Fixed timeout for watching an interface come up after the user confirms Safe Apply.
+    static let postConfirmWatchSeconds: TimeInterval = 30
+    var postConfirmWatchTimeout: TimeInterval = postConfirmWatchSeconds
+    /// True when the active Safe Apply round contains an interface create/edit.
+    private var pendingIncludesInterfaceChange = false
     /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
     @ObservationIgnored private var autoConnectSnapshot: AutoConnectSnapshot?
     @ObservationIgnored nonisolated(unsafe) private var presentedHostKeyObserver: NSObjectProtocol?
@@ -3850,6 +3855,7 @@ public final class RouterService {
         // A port edit is not «Готово» until the live port matches. Keeping the
         // change early must not show success ahead of that.
         let portStillWaiting = interfaceApplyWatch?.mark == .spinning
+        let hadInterfaceChange = pendingIncludesInterfaceChange || interfaceApplyWatch != nil
         let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: !portStillWaiting) {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
@@ -3861,7 +3867,21 @@ public final class RouterService {
             if let current = pendingConfirm, (id == nil || current.id == id) {
                 setPending(nil)
             }
+            if interfaceApplyWatch?.mark == .spinning {
+                interfaceApplyWatch?.deadline = Date().addingTimeInterval(postConfirmWatchTimeout)
+            }
             await loadDNS()
+            if hadInterfaceChange {
+                await loadInterfaces()
+                if let watch = interfaceApplyWatch, watch.mark == .spinning,
+                   let live = status?.interfaces.first(where: { $0.name == watch.port }),
+                   live.isUp == true {
+                    interfaceWatchGeneration += 1
+                    interfaceWatchTask?.cancel()
+                    interfaceWatchTask = nil
+                    interfaceApplyWatch?.mark = .ready
+                }
+            }
         } else {
             let savedError = lastError
             let savedStage = commandStage
@@ -3931,6 +3951,9 @@ public final class RouterService {
 
     private func setPending(_ p: PendingChange?) {
         pendingConfirm = p
+        if p == nil {
+            pendingIncludesInterfaceChange = false
+        }
         pendingTask?.cancel()
         guard let p else { return }
         pendingTask = Task { [weak self] in
@@ -4111,7 +4134,106 @@ public final class RouterService {
     public func createInterface(name: String, params: [String: String]) async -> Bool {
         var merged = params
         merged["create"] = "1"
-        return await ifaceSet(name, params: merged)
+        let ok = await ifaceSet(name, params: merged)
+        if ok {
+            await loadInterfaces()
+        }
+        return ok
+    }
+
+    /// Creates a new AmneziaWG tunnel interface from a `.conf` file under Safe Apply (`network`, `firewall`),
+    /// arming rollback BEFORE `apply-key` runs so «Отменить» leaves no interface, peer, or firewall zone behind.
+    @discardableResult
+    func createAmneziaWGInterface(
+        name: String,
+        config: AWGConfig,
+        originalName: String,
+        zone: String = ""
+    ) async -> Bool {
+        guard config.isComplete else {
+            lastError = config.problems.joined(separator: ", ")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
+            lastError = L("Не удалось применить настройки интерфейса")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        keyResult = nil
+        let router = host
+        let stamp = Self.stamp()
+        let base = originalName
+            .replacingOccurrences(of: ".conf", with: "")
+            .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let remote = "/etc/vpnsplit/secrets/\(name)-\(base)-\(stamp).conf"
+        var handshake = false
+        var applied: KeyApplyResult?
+        let title = L("Создание туннеля \(name)")
+        let ok = await guarded(["network", "firewall"], title, L("Ставлю конфигурацию на \(name)… туннель перезапустится"), celebrate: false, showVerify: false) {
+            let q = SSHClient.quote
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(name)) \(q(remote))"
+            let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
+            guard r.ok else { throw SSHError.failed(friendly(r.err)) }
+            applied = Self.parseApply(r.out, iface: name, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
+            keyResult = applied
+            handshake = r.out.contains("handshake=1") || applied?.ok == true
+            if !zone.isEmpty {
+                try await self.sendInterfaceEdit(router: router, port: name, params: ["zone": zone])
+            }
+            await loadKeys()
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
+        if ok {
+            if pendingConfirm != nil {
+                pendingIncludesInterfaceChange = true
+            }
+            noteTunnelResult(name, handshake: handshake, title: title, result: applied)
+        }
+        return ok
+    }
+
+    /// Creates a new AmneziaWG tunnel interface from a saved router key under Safe Apply (`network`, `firewall`),
+    /// arming rollback BEFORE `apply-key` runs so «Отменить» leaves no interface, peer, or firewall zone behind.
+    @discardableResult
+    func createAmneziaWGInterface(
+        name: String,
+        savedKey: SavedKey,
+        zone: String = ""
+    ) async -> Bool {
+        guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
+            lastError = L("Не удалось применить настройки интерфейса")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        keyResult = nil
+        let router = host
+        var handshake = false
+        var applied: KeyApplyResult?
+        let title = L("Создание туннеля \(name)")
+        let ok = await guarded(["network", "firewall"], title, L("Переключаю \(name) на «\(savedKey.title)»… туннель перезапустится"), celebrate: false, showVerify: false) {
+            guard !savedKey.file.contains("/") && !savedKey.file.contains("\\") && !savedKey.file.contains("..") else {
+                throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
+            }
+            let out = try await ssh.helper("apply-key", name, "/etc/vpnsplit/secrets/\(savedKey.file)")
+            applied = Self.parseApply(out, iface: name, fallbackEndpoint: savedKey.endpoint, fallbackAddress: savedKey.address)
+            keyResult = applied
+            handshake = out.contains("handshake=1") || applied?.ok == true
+            if !zone.isEmpty {
+                try await self.sendInterfaceEdit(router: router, port: name, params: ["zone": zone])
+            }
+            await loadKeys()
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
+        if ok {
+            if pendingConfirm != nil {
+                pendingIncludesInterfaceChange = true
+            }
+            noteTunnelResult(name, handshake: handshake, title: title, result: applied)
+        }
+        return ok
     }
 
     public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
@@ -4156,6 +4278,9 @@ public final class RouterService {
         }
         if let pw = params["password"], !pw.isEmpty {
             saveInterfacePassword(pw, interface: name)
+        }
+        if pendingConfirm != nil {
+            pendingIncludesInterfaceChange = true
         }
         let deadline = pendingConfirm?.deadline ?? Date().addingTimeInterval(TimeInterval(Self.confirmSeconds))
         interfaceWatchGeneration += 1
@@ -4226,11 +4351,13 @@ public final class RouterService {
         let qPort = SSHClient.quote(port)
         return """
         PILOT_SKIP_RELOAD=1 \(helper) iface-set \(qPort) || exit $?
-        # Reload after this command returns. The progress dialog does not wait for it.
-        if command -v start-stop-daemon >/dev/null 2>&1; then
-          start-stop-daemon -S -b -x /bin/sh -- -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1
+        # Trigger procd/rpcd reload events detached from SSH (same mechanism as LuCI).
+        if command -v ubus >/dev/null 2>&1; then
+          ubus call service event '{"type":"config.change","data":{"package":"network"}}' >/dev/null || exit $?
+          ubus call service event '{"type":"config.change","data":{"package":"firewall"}}' >/dev/null || exit $?
         else
-          /bin/sh -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1 &
+          /etc/init.d/network reload >/dev/null 2>&1 || exit $?
+          fw4 reload >/dev/null 2>&1 || exit $?
         fi
         exit 0
         """
@@ -4263,8 +4390,15 @@ public final class RouterService {
         }
         guard let live = InterfaceStateFile.parseLive(liveText, port: port) else { return .unknown }
         let mine = InterfaceStateFile.parse(fileText).filter { $0.name == port }
-        guard mine.count == 1, let row = mine.first else { return .wrong(live) }
-        if row.matches(live) { return .matched(row) }
+        guard mine.count == 1, var row = mine.first else { return .wrong(live) }
+        if row.matches(live) {
+            for key in ["netifd_present", "netifd_up", "netifd_device"] {
+                if let val = live.fields[key] {
+                    row.fields[key] = val
+                }
+            }
+            return .matched(row)
+        }
         return .wrong(live)
     }
 
@@ -4330,7 +4464,7 @@ public final class RouterService {
         switch await compareInterfaceFile(router: router, port: port) {
         case .matched(let row):
             guard interfaceWatchGeneration == generation else { return true }
-            if row.matchesSent(sent) {
+            if row.matchesSent(sent), row.matchesNetifd(sent: sent) {
                 var confirmed = row
                 if confirmed.timestamp <= 0 {
                     confirmed.timestamp = Int(Date().timeIntervalSince1970)
@@ -4343,7 +4477,7 @@ public final class RouterService {
             guard interfaceWatchGeneration == generation else { return true }
             // Rewrite this port only once the live row is the one we sent, and only
             // because the file does not already match it.
-            if live.matchesSent(sent) {
+            if live.matchesSent(sent), live.matchesNetifd(sent: sent) {
                 var confirmed = live
                 if confirmed.timestamp <= 0 {
                     confirmed.timestamp = Int(Date().timeIntervalSince1970)
@@ -4417,8 +4551,8 @@ public final class RouterService {
             let old = list[index]
             replacement = NetworkInterfaceInfo(
                 name: old.name,
-                device: old.device,
-                isUp: row.upState ?? old.upState,
+                device: row.netifdDevice ?? old.device,
+                isUp: row.netifdUp ?? row.upState ?? old.upState,
                 proto: row.proto.isEmpty ? old.proto : row.proto,
                 ipAddress: row.text("ipaddr"),
                 netmask: row.text("netmask"),
@@ -4442,7 +4576,8 @@ public final class RouterService {
         } else {
             replacement = NetworkInterfaceInfo(
                 name: row.name,
-                isUp: row.upState,
+                device: row.netifdDevice,
+                isUp: row.netifdUp ?? row.upState,
                 proto: row.proto.isEmpty ? "dhcp" : row.proto,
                 ipAddress: row.text("ipaddr"),
                 netmask: row.text("netmask"),

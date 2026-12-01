@@ -53,6 +53,7 @@ public struct InterfaceCreateView: View {
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
     @State private var isSaving = false
+    @State private var waitingForPendingDecision = false
 
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
 
@@ -217,6 +218,18 @@ public struct InterfaceCreateView: View {
             }
             .onChange(of: proto) { _, newProto in
                 reconcileProtocolSelection(for: newProto)
+            }
+            .onChange(of: service.pendingConfirm) { _, newPending in
+                if waitingForPendingDecision, newPending == nil {
+                    waitingForPendingDecision = false
+                    dismiss()
+                }
+            }
+            .onChange(of: service.connection) { _, newValue in
+                guard isSaving || waitingForPendingDecision else { return }
+                if case .connected = newValue { return }
+                waitingForPendingDecision = false
+                dismiss()
             }
         }
         .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
@@ -503,25 +516,26 @@ public struct InterfaceCreateView: View {
 
         if proto == "amneziawg", tunnelMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
-            let ok = await service.applyKey(parsedConf, to: trimmed, originalName: fileName, isNewInterface: true)
+            let ok = await service.createAmneziaWGInterface(
+                name: trimmed,
+                config: parsedConf,
+                originalName: fileName,
+                zone: zone
+            )
             if ok {
-                if !zone.isEmpty {
-                    _ = await service.ifaceSet(trimmed, params: ["zone": zone])
-                }
-                await service.loadInterfaces()
-                dismiss()
+                finishCreateAfterApply()
             }
             return
         }
 
         if proto == "amneziawg", tunnelMode == .saved, let selectedSavedKey {
-            let ok = await service.useKey(selectedSavedKey, on: trimmed, isNewInterface: true)
+            let ok = await service.createAmneziaWGInterface(
+                name: trimmed,
+                savedKey: selectedSavedKey,
+                zone: zone
+            )
             if ok {
-                if !zone.isEmpty {
-                    _ = await service.ifaceSet(trimmed, params: ["zone": zone])
-                }
-                await service.loadInterfaces()
-                dismiss()
+                finishCreateAfterApply()
             }
             return
         }
@@ -567,6 +581,16 @@ public struct InterfaceCreateView: View {
 
         let ok = await service.createInterface(name: trimmed, params: params)
         if ok {
+            finishCreateAfterApply()
+        }
+    }
+
+    private func finishCreateAfterApply() {
+        if service.pendingConfirm != nil {
+            // Stay open so `.commandStatusAlerts(inSheet: true)` transitions directly from
+            // progress to Safe Apply confirm inside the create sheet with the full 90 s countdown.
+            waitingForPendingDecision = true
+        } else {
             dismiss()
         }
     }

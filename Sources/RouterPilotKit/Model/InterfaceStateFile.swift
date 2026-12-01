@@ -80,6 +80,46 @@ struct InterfaceStateRow: Equatable, Sendable {
         return value.isEmpty ? nil : value
     }
 
+    /// Live netifd presence reported by `iface-live` via `ubus call network.interface.<if> status`.
+    /// `nil` when omitted by a legacy helper or mock.
+    var netifdPresent: Bool? {
+        switch Self.canon("netifd_present", fields["netifd_present"]) {
+        case "1": return true
+        case "0": return false
+        default: return nil
+        }
+    }
+
+    var netifdUp: Bool? {
+        switch Self.canon("netifd_up", fields["netifd_up"]) {
+        case "1": return true
+        case "0": return false
+        default: return nil
+        }
+    }
+
+    var netifdDevice: String? {
+        text("netifd_device")
+    }
+
+    /// True when live netifd state confirms the sent change.
+    /// If `netifd_present` is reported, UCI alone is never enough: the interface must exist in netifd,
+    /// and when enabled it must be `up` (with an `l3_device`/`device` for non-unmanaged protocols).
+    func matchesNetifd(sent: [String: String]) -> Bool {
+        guard let present = netifdPresent else { return true }
+        guard present else { return false }
+        let wantEnabled = Self.canon("enabled", sent["enabled"] ?? fields["enabled"]) != "0"
+        if !wantEnabled {
+            return netifdUp == false
+        }
+        guard netifdUp == true else { return false }
+        let effectiveProto = Self.canon("proto", sent["proto"] ?? fields["proto"])
+        if effectiveProto != "none", fields["netifd_device"] != nil {
+            return netifdDevice != nil
+        }
+        return true
+    }
+
     var dnsList: [String] {
         let dns = Self.canon("dns", fields["dns"])
         guard !dns.isEmpty else { return [] }
