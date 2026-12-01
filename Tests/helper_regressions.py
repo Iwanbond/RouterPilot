@@ -3420,6 +3420,127 @@ echo "wan=$w"
             )
             self.run_helper('apply-key', 'awg0', str(bp), ok=False)
 
+    def _install_fake_ubus(self, status_map=None, fail_events=False):
+        ubus = self.bin / 'ubus'
+        status_json = json.dumps(status_map or {})
+        ubus.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "root = pathlib.Path(os.environ['FIXTURE_ROOT'])\n"
+            "args = sys.argv[1:]\n"
+            "with open(root / 'ubus-log.jsonl', 'a') as f:\n"
+            "    f.write(json.dumps(args) + '\\n')\n"
+            f"status_map = json.loads({status_json!r})\n"
+            f"fail_events = {bool(fail_events)!r}\n"
+            "if args[:3] == ['call', 'service', 'event']:\n"
+            "    if fail_events:\n"
+            "        sys.stderr.write('ubus event failed\\n')\n"
+            "        sys.exit(1)\n"
+            "    sys.exit(0)\n"
+            "if len(args) >= 3 and args[0] == 'call' and args[1].startswith('network.interface.') and args[2] == 'status':\n"
+            "    iface = args[1][len('network.interface.'):]\n"
+            "    if iface in status_map:\n"
+            "        print(json.dumps(status_map[iface]))\n"
+            "        sys.exit(0)\n"
+            "    sys.exit(4)\n"
+            "sys.exit(0)\n"
+        )
+        ubus.chmod(0o755)
+        (self.root / 'ubus-log.jsonl').unlink(missing_ok=True)
+
+    def test_iface_set_emits_ubus_config_change_and_fails_on_ubus_error(self):
+        self.assertNotIn('start-stop-daemon', self.helper.read_text())
+        self._install_fake_ubus()
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.guest': 'interface',
+            'network.guest.proto': 'static',
+            'network.guest.ipaddr': '192.168.50.1',
+            'network.guest.netmask': '255.255.255.0',
+        }))
+        res = self.run_helper('iface-set', 'guest', stdin='proto=static\nipaddr=192.168.50.2\nnetmask=255.255.255.0\n')
+        self.assertEqual(res.stdout.strip(), 'ok')
+        calls = [json.loads(l) for l in (self.root / 'ubus-log.jsonl').read_text().splitlines() if l.strip()]
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"network"}}'], calls)
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"firewall"}}'], calls)
+
+        # If ubus event fails, iface-set must exit non-zero (never silently succeed)
+        self._install_fake_ubus(fail_events=True)
+        bad = self.run_helper('iface-set', 'guest', stdin='proto=static\nipaddr=192.168.50.3\nnetmask=255.255.255.0\n', ok=False)
+        self.assertNotEqual(bad.returncode, 0)
+
+    def test_safe_rollback_emits_ubus_config_change_for_network_and_firewall(self):
+        self._install_fake_ubus()
+        net_cfg = self.root / 'config' / 'network'
+        fw_cfg = self.root / 'config' / 'firewall'
+        net_cfg.write_text('original-network\n')
+        fw_cfg.write_text('original-firewall\n')
+        self.run_helper('safe-arm', '60', 'network', 'firewall', stdin='Interface edit\n')
+        net_cfg.write_text('mutated-network\n')
+        fw_cfg.write_text('mutated-firewall\n')
+        (self.root / 'ubus-log.jsonl').unlink(missing_ok=True)
+        rb = self.run_helper('safe-rollback', 'app')
+        self.assertIn('rolled_back=', rb.stdout)
+        self.assertEqual(net_cfg.read_text(), 'original-network\n')
+        self.assertEqual(fw_cfg.read_text(), 'original-firewall\n')
+        calls = [json.loads(l) for l in (self.root / 'ubus-log.jsonl').read_text().splitlines() if l.strip()]
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"network"}}'], calls)
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"firewall"}}'], calls)
+
+    def test_safe_arm_refuses_when_rpcd_snapshot_exists(self):
+        rpcd_snap = self.root / 'rpcd-snapshot-files'
+        rpcd_snap.mkdir(parents=True, exist_ok=True)
+        self.env['PILOT_RPCD_SNAPSHOT_DIR'] = str(rpcd_snap)
+        res = self.run_helper('safe-arm', '60', 'network', stdin='Edit\n', ok=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('LuCI rollback is pending', res.stderr)
+        self.assertFalse((self.root / 'tmp' / 'pilot-safe').exists())
+
+    def test_iface_delete_removes_anonymous_amneziawg_and_wireguard_peers(self):
+        self._install_fake_ubus()
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg3': 'interface',
+            'network.awg3.proto': 'amneziawg',
+            'network.cfg05a': 'amneziawg_awg3',
+            'network.cfg05a.public_key': 'pubA',
+            'network.cfg05b': 'amneziawg_awg3',
+            'network.cfg05b.public_key': 'pubB',
+            'network.wg2': 'interface',
+            'network.wg2.proto': 'wireguard',
+            'network.cfg06a': 'wireguard_wg2',
+            'network.cfg06a.public_key': 'pubW',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+        }))
+        self.run_helper('iface-delete', 'awg3')
+        self.run_helper('iface-delete', 'wg2')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg3', db)
+        self.assertNotIn('network.cfg05a', db)
+        self.assertNotIn('network.cfg05b', db)
+        self.assertNotIn('network.wg2', db)
+        self.assertNotIn('network.cfg06a', db)
+        self.assertIn('network.lan', db)
+
+    def test_iface_live_reports_netifd_status_via_ubus(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.guest': 'interface',
+            'network.guest.proto': 'static',
+            'network.guest.ipaddr': '192.168.50.1',
+            'network.guest.netmask': '255.255.255.0',
+        }))
+        self._install_fake_ubus(status_map={
+            'guest': {'up': True, 'l3_device': 'eth2', 'proto': 'static'}
+        })
+        res_up = self.run_helper('iface-live', 'guest')
+        self.assertIn('netifd_present=1', res_up.stdout)
+        self.assertIn('netifd_up=1', res_up.stdout)
+        self.assertIn('netifd_device=eth2', res_up.stdout)
+
+        self._install_fake_ubus(status_map={})
+        res_missing = self.run_helper('iface-live', 'guest')
+        self.assertIn('netifd_present=0', res_missing.stdout)
+        self.assertIn('netifd_up=0', res_missing.stdout)
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir
