@@ -870,9 +870,16 @@ public final class RouterService {
     #endif
 
     private func runCoalescedResume(attempts: Int, dropStaleSockets: Bool) async {
-        pendingResumeAttempts = max(pendingResumeAttempts, attempts)
+        if let existing = resumeTask {
+            await existing.value
+            return
+        }
+        let queuedAttempts = pendingResumeAttempts
+        pendingResumeAttempts = max(queuedAttempts, attempts)
         pendingResumeDropSockets = pendingResumeDropSockets || dropStaleSockets
         if let existing = resumeTask {
+            // A concurrent wake already owns resume work; don't re-queue another pass.
+            pendingResumeAttempts = queuedAttempts
             await existing.value
             return
         }
