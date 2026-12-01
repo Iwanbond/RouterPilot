@@ -217,7 +217,7 @@ flowchart TD
 - `RouterDiscovery.swift`: LAN TCP-22 discovery; parses `/sbin/route -n get default` on macOS (`parseDefaultGateway`), otherwise probes subnet gateways.
 
 ### `Sources/RouterPilotKit/Views/` (42 files + `ThinkingOrbs/`)
-- **Navigation & roots**: `ContentView.swift` (macOS sidebar & `Page`), `MobileRoot.swift` (iOS tabs & `MobileRoute`), `InternetRootView.swift` (iOS Internet tab root), `MenuBarStatus.swift` (macOS menu bar extra).
+- **Navigation & roots**: `ContentView.swift` (macOS sidebar & `Page`), `MobileRoot.swift` (iOS tabs & `MobileRoute`), `InternetRootView.swift` (iOS Internet tab root), `MenuBarStatus.swift` (macOS menu bar extra). On iOS, `RouterPilotApp` observes `scenePhase` and calls `RouterService.didEnterBackground` / `didBecomeActive` (stats polling pauses in background and `chartSegment` breaks so charts re-anchor on resume).
 - **Overview & connection**: `StatusView.swift`, `DesktopOverview.swift`, `MobileOverview.swift`, `OverviewSpeedCard.swift`, `ConnectView.swift`, `RouterConnectSheet.swift` (iOS modal login & SSH host-key wizard), `RouterSelectionView.swift`.
 - **Network, routing & tunnels**: `InterfacesListView.swift`, `InterfaceEditView.swift`, `TunnelEditView.swift`, `ModeView.swift`, `KeysView.swift`, `ConfirmKeySheet.swift`, `RulesView.swift`, `RulesImportSheet.swift`, `DNSView.swift`, `LANView.swift`.
 - **Devices & traffic**: `DesktopDevices.swift`, `MobileDevices.swift`, `DeviceArt.swift`, `DeviceIconView.swift`, `DeviceLimitsEditor.swift`, `DeviceTrafficView.swift`, `ChartsView.swift`, `TrafficView.swift`, `SpeedFilter.swift`.

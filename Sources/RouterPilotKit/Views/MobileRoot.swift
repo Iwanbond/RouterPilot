@@ -114,7 +114,6 @@ enum RouterRootPhase: Equatable, Sendable {
 #if os(iOS)
 struct MobileRoot: View {
     @Environment(RouterService.self) private var service
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
@@ -291,13 +290,6 @@ struct MobileRoot: View {
             }
         }
         .commandStatusAlerts()
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background: service.didEnterBackground()
-            case .active: Task { await service.didBecomeActive() }
-            default: break
-            }
-        }
         .onChange(of: rootPhase == .workspace) { _, _ in
             tab = .overview
             paths.removeAll()

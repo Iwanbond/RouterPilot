@@ -5,6 +5,7 @@ import RouterPilotKit
 @main
 struct RouterPilotApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @State private var service = RouterService.shared
 
     var body: some Scene {
@@ -13,6 +14,16 @@ struct RouterPilotApp: App {
                 .environment(service)
                 .task {
                     await service.start()
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background:
+                        service.didEnterBackground()
+                    case .active:
+                        Task { await service.didBecomeActive() }
+                    default:
+                        break
+                    }
                 }
         }
     }

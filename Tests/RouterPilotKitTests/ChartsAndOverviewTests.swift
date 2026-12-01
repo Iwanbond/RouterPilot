@@ -1732,4 +1732,38 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(commands.contains { $0.contains("client-rates") }, "Traffic reload must refresh client rates")
         XCTAssertTrue(commands.contains { $0.contains("status") }, "Traffic reload must refresh router status")
     }
+
+    @MainActor
+    func testPausingLiveChartsBreaksSegmentForWallClockReanchor() async {
+        let suiteName = "RouterPilotTests-bgchart-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1003\nuptime_s=103.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000\nif_wan_tx=2000\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1006\nuptime_s=106.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=3000\nif_wan_tx=3000\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        XCTAssertEqual(service.rates.count, 1)
+        let segmentBeforeBackground = service.rates[0].segment
+
+        service.breakLiveChartSegmentAfterPause()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 2)
+        XCTAssertGreaterThan(service.rates[1].segment, segmentBeforeBackground)
+    }
 }
