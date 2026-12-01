@@ -1197,6 +1197,16 @@
         }
       }
     },
+    "Endpoint: нужен IPv4, [IPv6] или DNS-сервер и порт 1–65535": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Endpoint: requires an IPv4, [IPv6], or DNS host and port 1–65535"
+          }
+        }
+      }
+    },
     "Ethernet": {
       "localizations": {
         "en": {
@@ -2669,12 +2679,42 @@
         }
       }
     },
+    "Брать IP из JSON-объектов (ip / ips)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Include IPs from JSON objects (ip / ips)"
+          }
+        }
+      }
+    },
     "Будет вычислен автоматически из приватного ключа": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Will be derived automatically from the private key"
+          }
+        }
+      }
+    },
+    "Будет удалено правил: %lld из %lld (общие с другими списками сохранятся). Изменения сразу отправятся на Wi‑Fi роутер.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld of %lld rules will be removed (entries shared with other lists will remain). Changes will be sent to the Wi‑Fi router immediately."
+          }
+        }
+      }
+    },
+    "Будет удалено правил: %lld. Изменения сразу отправятся на Wi‑Fi роутер.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld rules will be removed. Changes will be sent to the Wi‑Fi router immediately."
           }
         }
       }
@@ -2745,6 +2785,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Online · %lld"
+          }
+        }
+      }
+    },
+    "В списке больше %lld записей (%lld). Большие списки дольше применяются на Wi‑Fi роутере.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The list contains more than %lld entries (%lld). Large lists take longer to apply on the Wi‑Fi router."
           }
         }
       }
@@ -4835,6 +4885,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Backup tunnel is manually pinned."
+          }
+        }
+      }
+    },
+    "Записей в списке: %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entries in list: %lld"
           }
         }
       }
@@ -9561,6 +9621,16 @@
         }
       }
     },
+    "По умолчанию из дампов берутся только домены (hostname / domain), чтобы общие IP CDN не ломали сторонние сайты.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "By default only domains (hostname / domain) are imported from dumps so shared CDN IPs do not affect unrelated sites."
+          }
+        }
+      }
+    },
     "Поврежденные данные резервной копии": {
       "localizations": {
         "en": {
@@ -12301,6 +12371,26 @@
         }
       }
     },
+    "Скрипт на Wi‑Fi роутере не поддерживает управление импортированными файлами правил. Переподключитесь к роутеру, чтобы обновить скрипт.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The helper script on the Wi‑Fi router does not support managing imported rule files. Reconnect to the router to update the script."
+          }
+        }
+      }
+    },
+    "Скрипт на Wi‑Fi роутере не подтвердил сохранение импортированных файлов правил. Переподключитесь к роутеру и повторите попытку.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The helper script on the Wi‑Fi router did not confirm saving imported rule files. Reconnect to the router and try again."
+          }
+        }
+      }
+    },
     "Скрытая сеть": {
       "localizations": {
         "en": {
@@ -13889,6 +13979,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Delete \"%@\" from Wi‑Fi router?"
+          }
+        }
+      }
+    },
+    "Удалить «%@»?": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete “%@”?"
           }
         }
       }
@@ -15769,6 +15869,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "could not determine rule time"
+          }
+        }
+      }
+    },
+    "не удалось прочитать файл": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "could not read file"
           }
         }
       }
