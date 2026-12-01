@@ -4014,7 +4014,8 @@ final class SessionRegressionTests: XCTestCase {
     func testSSHClientLaneAllowlistRejectsMutatingCommands() async throws {
         XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("stats", lane: "stats"))
         XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-rates", lane: "stats"))
-        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-usage", lane: "stats"))
+        XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("client-usage", lane: "stats"))
+        XCTAssertTrue(SSHClient.isHelperSubcommandAllowed("client-usage", lane: "poll"))
         XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("set-mode", lane: "stats"))
         XCTAssertFalse(SSHClient.isHelperSubcommandAllowed("health", lane: "stats"))
 
@@ -6059,6 +6060,38 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertFalse(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 1.0))
         XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 2.0))
         XCTAssertTrue(HDRDisplaySupport.supportsHDR(potentialEDRHeadroom: 8.0))
+    }
+
+    @MainActor
+    func testClientUsageRecordsErrorStateAndClearsOnRouterSwitch() async {
+        let service = RouterService()
+        service.host = "router-a.local"
+        let device = LANDevice(ip: "192.168.1.30", mac: "aa:bb:cc:dd:ee:30", bypass: false, blocked: false, online: true)
+
+        service.commandRunner = { _, _, _ in
+            throw SSHError.failed("boom")
+        }
+        await service.loadClientUsage(for: device)
+        if case .failed(let msg)? = service.clientUsageState(for: device) {
+            XCTAssertFalse(msg.isEmpty)
+        } else {
+            XCTFail("Expected .failed state on SSH error")
+        }
+
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 0, out: #"{"day":"20261201","mac":"aa:bb:cc:dd:ee:30","rx_total":1234,"tx_total":567,"wired":true,"partial":false,"history":[]}"#, err: "")
+        }
+        await service.loadClientUsage(for: device)
+        XCTAssertEqual(service.clientUsage(for: device)?.rx_total, 1234)
+        if case .loaded(let resp)? = service.clientUsageState(for: device) {
+            XCTAssertEqual(resp.tx_total, 567)
+        } else {
+            XCTFail("Expected .loaded state after retry")
+        }
+
+        service.host = "router-b.local"
+        XCTAssertNil(service.clientUsage(for: device))
+        XCTAssertNil(service.clientUsageState(for: device))
     }
 }
 

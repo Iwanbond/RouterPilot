@@ -942,8 +942,8 @@ public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
 }
 
 /// Per-device daily usage from helper `client-usage` (Wi‑Fi station + `pilot_usage` netdev).
-public struct ClientUsageResponse: Codable, Sendable {
-    public struct DayPoint: Codable, Sendable {
+public struct ClientUsageResponse: Codable, Sendable, Equatable {
+    public struct DayPoint: Codable, Sendable, Equatable {
         public let day: String
         public let rx_total: UInt64
         public let tx_total: UInt64

@@ -6,11 +6,12 @@ struct DeviceUsageView: View {
     @Environment(RouterService.self) private var service
     let device: LANDevice
 
-    private var usage: ClientUsageResponse? { service.clientUsage(for: device) }
+    private var loadState: RouterService.ClientUsageLoadState? { service.clientUsageState(for: device) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let usage {
+            switch loadState {
+            case .loaded(let usage):
                 todaySummary(usage)
                 if !usage.history.isEmpty {
                     usageChart(usage.history)
@@ -20,16 +21,32 @@ struct DeviceUsageView: View {
                         .foregroundStyle(.secondary)
                 }
                 if usage.partial == true {
-                    Text(device.isWired
+                    let isWired = usage.wired ?? device.isWired
+                    Text(isWired
                          ? L("Для проводного устройства Wi‑Fi роутер только начал вести учёт через pilot_usage — данные появятся после трафика.")
                          : L("Часть данных недоступна: счётчики Wi‑Fi или netdev ещё не переданы."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-            } else {
-                Text(L("Загрузка расхода…"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button(L("Повторить")) {
+                        Task { await service.loadClientUsage(for: device) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            case .loading, nil:
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L("Загрузка расхода…"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .task(id: device.id) {

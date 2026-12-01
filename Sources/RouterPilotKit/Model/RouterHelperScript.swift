@@ -37,7 +37,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live)
 			: ;;
 		iface-state)
 			if [ $# -gt 0 ]; then
@@ -2491,6 +2491,15 @@ probe)
 	# Tunnel probes and WAN probe via ifstatus wan / user DNS / fallback.
 	# SSH does not wait for this; cron runs it every 20 seconds.
 	run_probe
+	if [ "$PILOT_CLIENT" = "cron" ]; then
+		_cu_now=$(date +%s)
+		_cu_last=$(cat /tmp/pilot-client-usage-at 2>/dev/null || echo 0)
+		case "$_cu_last" in *[!0-9]*|"") _cu_last=0 ;; esac
+		if [ $((_cu_now - _cu_last)) -ge 300 ]; then
+			echo "$_cu_now" > /tmp/pilot-client-usage-at 2>/dev/null || true
+			sh "$0" client-usage >/dev/null 2>&1 || true
+		fi
+	fi
 	[ "$PILOT_CLIENT" != "cron" ] && [ -f "$PROBE_FILE" ] && cat "$PROBE_FILE"
 	;;
 
@@ -3017,12 +3026,32 @@ client-usage)
 	filter_mac=$(echo "${1:-}" | tr 'A-Z' 'a-z')
 	case "$filter_mac" in *[!0-9a-f:]*|"") filter_mac="" ;; esac
 	USAGE_DIR=/etc/vpnsplit/client-usage
+	USAGE_LOCK=/tmp/pilot-client-usage.lock
 	SNAP=$USAGE_DIR/snaps.tsv
 	DAILY=$USAGE_DIR/daily.tsv
-	mkdir -p "$USAGE_DIR"
 	umask 077
+	mkdir -p "$USAGE_DIR"
+	_cu_lock_ok=0
+	_cu_i=0
+	while [ "$_cu_i" -lt 8 ]; do
+		if mkdir "$USAGE_LOCK" 2>/dev/null; then
+			echo "$$" > "$USAGE_LOCK/pid" 2>/dev/null || true
+			_cu_lock_ok=1
+			break
+		fi
+		_cu_now=$(date +%s)
+		_cu_then=$(date -r "$USAGE_LOCK" +%s 2>/dev/null || echo "$_cu_now")
+		if [ $((_cu_now - _cu_then)) -gt 20 ]; then
+			rm -rf "$USAGE_LOCK" 2>/dev/null || true
+		fi
+		_cu_i=$((_cu_i + 1))
+		sleep 1
+	done
+	if [ "$_cu_lock_ok" -ne 1 ]; then
+		echo "client-usage lock busy" >&2
+		exit 1
+	fi
 	day=$(date +%Y%m%d)
-	now=$(date +%s)
 	cur=/tmp/pilot-client-usage-cur.$$
 	: > "$cur"
 	for d in /sys/class/net/phy*-ap* /sys/class/net/wlan*; do
@@ -3040,53 +3069,58 @@ client-usage)
 		nft add chain netdev pilot_usage up "{ type filter hook ingress device \"br-lan\" priority -160; policy accept; }" 2>/dev/null
 		nft add chain netdev pilot_usage down "{ type filter hook egress device \"br-lan\" priority -160; policy accept; }" 2>/dev/null
 	fi
+	nft_up_raw=/tmp/pilot-client-usage-upraw.$$
+	nft_dn_raw=/tmp/pilot-client-usage-dnraw.$$
+	nft list chain netdev pilot_usage up 2>/dev/null > "$nft_up_raw"
+	nft list chain netdev pilot_usage down 2>/dev/null > "$nft_dn_raw"
 	mac_list=$(awk -F'\t' '$1=="L" || $1=="W" { print $2 }' "$cur" | sort -u | head -n 64)
+	_cu_noglob=0
+	case "$-" in *f*) _cu_noglob=1 ;; esac
+	set -f
+	_cu_added=0
 	for m in $mac_list; do
 		case "$m" in *[!0-9a-f:]*) continue ;; esac
-		nft list chain netdev pilot_usage up 2>/dev/null | tr -d '\n\t' | grep -q "ether saddr $m counter" || \
-			nft add rule netdev pilot_usage up ether saddr "$m" counter comment \"vol\" 2>/dev/null
-		nft list chain netdev pilot_usage down 2>/dev/null | tr -d '\n\t' | grep -q "ether daddr $m counter" || \
-			nft add rule netdev pilot_usage down ether daddr "$m" counter comment \"vol\" 2>/dev/null
+		if ! tr -d '\n\t' < "$nft_up_raw" | grep -q "ether saddr $m counter"; then
+			nft add rule netdev pilot_usage up ether saddr "$m" counter comment \"vol\" 2>/dev/null && _cu_added=1
+		fi
+		if ! tr -d '\n\t' < "$nft_dn_raw" | grep -q "ether daddr $m counter"; then
+			nft add rule netdev pilot_usage down ether daddr "$m" counter comment \"vol\" 2>/dev/null && _cu_added=1
+		fi
 	done
-	nft_snap=/tmp/pilot-client-usage-nft.$$
-	: > "$nft_snap"
-	nft list chain netdev pilot_usage up 2>/dev/null | awk '/comment "vol"/ {
+	[ "$_cu_noglob" = 0 ] && set +f
+	if [ "$_cu_added" -eq 1 ]; then
+		nft list chain netdev pilot_usage up 2>/dev/null > "$nft_up_raw"
+		nft list chain netdev pilot_usage down 2>/dev/null > "$nft_dn_raw"
+	fi
+	nft_up=/tmp/pilot-client-usage-nu.$$
+	nft_dn=/tmp/pilot-client-usage-nd.$$
+	awk '/comment "vol"/ {
+		m = ""; b = 0
 		for (i = 1; i <= NF; i++) {
 			if ($i == "saddr") m = tolower($(i + 1))
 			if ($i == "bytes") b = $(i + 1) + 0
 		}
 		if (m != "") print m, b
-	}' > "$nft_snap"
-	nft list chain netdev pilot_usage down 2>/dev/null | awk '/comment "vol"/ {
+	}' "$nft_up_raw" > "$nft_up"
+	awk '/comment "vol"/ {
+		m = ""; b = 0
 		for (i = 1; i <= NF; i++) {
 			if ($i == "daddr") m = tolower($(i + 1))
 			if ($i == "bytes") b = $(i + 1) + 0
 		}
 		if (m != "") print m, b
-	}' >> "$nft_snap"
+	}' "$nft_dn_raw" > "$nft_dn"
 	touch "$SNAP" "$DAILY"
-	nft_dn=/tmp/pilot-client-usage-nd.$$
-	nft list chain netdev pilot_usage down 2>/dev/null | awk '/comment "vol"/ {
-		for (i = 1; i <= NF; i++) if ($i == "daddr") m = tolower($(i + 1))
-		for (i = 1; i <= NF; i++) if ($i == "bytes") b = $(i + 1) + 0
-		if (m != "") print m, b
-	}' > "$nft_dn"
 	nft_map=/tmp/pilot-client-usage-nftmap.$$
 	awk '
-		FILENAME==ARGV[1] { up[$1]=$2+0; next }
-		{ dn[$1]=$2+0 }
-		END { for (m in up) print m, up[m], (m in dn)?dn[m]:0 }
-	' "$nft_snap" "$nft_dn" > "$nft_map"
-	rm -f "$nft_dn"
+		FILENAME==ARGV[1] { up[$1]=$2+0; seen[$1]=1; next }
+		{ dn[$1]=$2+0; seen[$1]=1 }
+		END { for (m in seen) printf "%s\t%s\t%s\n", m, (m in up)?up[m]:0, (m in dn)?dn[m]:0 }
+	' "$nft_up" "$nft_dn" > "$nft_map"
+	rm -f "$nft_up_raw" "$nft_dn_raw" "$nft_up" "$nft_dn"
 	out=/tmp/pilot-client-usage-out.$$
 	awk -F'\t' -v day="$day" -v snap_f="$SNAP" -v daily_f="$DAILY" -v nft_f="$nft_map" -v filter="$filter_mac" '
 		function delta(cur, prev) { d = cur - prev; if (d < 0) return cur; return d }
-		function esc(s,   t) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
-		function dayhist(d, m,   k) {
-			k = d SUBSEP m
-			if ((d SUBSEP m) in hist) return hist[k]
-			return 0
-		}
 		BEGIN {
 			while ((getline < snap_f) > 0) {
 				split($0, a, "\t")
@@ -3100,9 +3134,6 @@ client-usage)
 				if (length(a) < 4) continue
 				if (a[1] == day && a[2] != "") {
 					todayrx[a[2]] = a[3] + 0; todaytx[a[2]] = a[4] + 0
-				} else if (a[2] != "") {
-					hist[a[1] SUBSEP a[2]] = a[3] + 0
-					histtx[a[1] SUBSEP a[2]] = a[4] + 0
 				}
 			}
 			close(daily_f)
@@ -3128,15 +3159,15 @@ client-usage)
 				}
 				todayrx[m] = (m in todayrx ? todayrx[m] : 0) + drx
 				todaytx[m] = (m in todaytx ? todaytx[m] : 0) + dtx
-				swifirx[m] = wr; swifitx[m] = wt; snftup[m] = nu; snftdn[m] = nd
 				printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%d\n", m, (m in ip ? ip[m] : ""), todayrx[m], todaytx[m], wr, wt, nu, nd, ((m in has_wifi) ? 1 : 0)
 			}
 		}
 	' "$cur" > "$out.snap"
-	awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\n", $1, $5, $6, $7, $8 > "'"$SNAP"'" }' "$out.snap"
-	awk -F'\t' -v day="$day" '{ printf "%s\t%s\t%.0f\t%.0f\n", day, $1, $3, $4 }' "$out.snap" > /tmp/pilot-client-usage-daily.$$
-	awk -F'\t' -v day="$day" '$1!=day { print }' "$DAILY" >> /tmp/pilot-client-usage-daily.$$
-	mv /tmp/pilot-client-usage-daily.$$ "$DAILY"
+	awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\n", $1, $5, $6, $7, $8 }' "$out.snap" > "$SNAP.tmp.$$" && mv -f "$SNAP.tmp.$$" "$SNAP"
+	{
+		awk -F'\t' -v day="$day" '$1!=day && NF>=4 { print }' "$DAILY" | sort -r | awk -F'\t' '{ if (!sd[$1]++) nd++; if (nd <= 30) print }' | sort
+		awk -F'\t' -v day="$day" '{ printf "%s\t%s\t%.0f\t%.0f\n", day, $1, $3, $4 }' "$out.snap"
+	} > "$DAILY.tmp.$$" && mv -f "$DAILY.tmp.$$" "$DAILY"
 	awk -F'\t' -v day="$day" -v filter="$filter_mac" -v snap_f="$out.snap" -v daily_f="$DAILY" '
 		function emit_hist(mac,   cnt, i) {
 			cnt = 0
@@ -3167,7 +3198,7 @@ client-usage)
 					exit
 				}
 				if (!found) {
-					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"rx_total\":null,\"tx_total\":null,\"wired\":true,\"partial\":true,\"history\":[]}\n", day, filter
+					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"rx_total\":null,\"tx_total\":null,\"wired\":null,\"partial\":true,\"history\":[]}\n", day, filter
 				}
 				exit
 			}
@@ -3180,11 +3211,15 @@ client-usage)
 				first = 0
 				printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s}",
 					$1, $2, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false"
-				}
+			}
 			printf "]}\n"
 		}
 	'
-	rm -f "$cur" "$out.snap" "$nft_snap" "$nft_map"
+	rm -f "$cur" "$out.snap" "$nft_map"
+	_cu_owner=$(cat "$USAGE_LOCK/pid" 2>/dev/null || true)
+	if [ -z "$_cu_owner" ] || [ "$_cu_owner" = "$$" ]; then
+		rm -rf "$USAGE_LOCK" 2>/dev/null || true
+	fi
 	;;
 
 set-self-model)

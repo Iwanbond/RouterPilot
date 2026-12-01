@@ -2372,8 +2372,19 @@ class HelperTests(unittest.TestCase):
         self.assertGreaterEqual(data2['rx_total'], 8192)
         wired = self.run_helper('client-usage', '11:22:33:44:55:66').stdout
         data_w = json.loads(wired)
-        self.assertTrue(data_w['wired'])
-        self.assertGreaterEqual(data_w['rx_total'], 0)
+        self.assertEqual(data_w['wired'], True)
+        self.assertEqual(data_w['rx_total'], 10000)
+        self.assertEqual(data_w['tx_total'], 8000)
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 15000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 11000 comment "vol"'
+        wired2 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(wired2['rx_total'], 15000)
+        self.assertEqual(wired2['tx_total'], 11000)
+        unknown = json.loads(self.run_helper('client-usage', '00:11:22:33:44:55').stdout)
+        self.assertIsNone(unknown['rx_total'])
+        self.assertIsNone(unknown['tx_total'])
+        self.assertIsNone(unknown['wired'])
+        self.assertTrue(unknown['partial'])
 
     def _state_line(self, name, ts, proto, **fields):
         base = {

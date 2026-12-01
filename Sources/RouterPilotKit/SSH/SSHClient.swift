@@ -65,11 +65,11 @@ struct SSHClient {
     var validateSession: (@MainActor @Sendable () throws -> Void)? = nil
     var commandRunner: (@MainActor (String, Data?, Int, Bool) async throws -> SSHResult)? = nil
 
-    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates", "client-usage"]
+    private static let statsLaneSubcommands: Set<String> = ["stats", "client-rates"]
     /// iface-live is intentionally absent: a full iface-list on this lane can take 20 s
     /// and would starve the short live-port read used after Apply.
     private static let pollLaneSubcommands: Set<String> = [
-        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
+        "health", "status", "safe-status", "probe", "stats", "client-rates", "client-usage", "iface-list",
     ]
     /// Running these twice after a channel-open timeout or exit 255 is not safe.
     /// Includes all state-changing helper subcommands so a mid-execution timeout

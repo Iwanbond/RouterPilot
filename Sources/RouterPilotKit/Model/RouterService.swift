@@ -387,10 +387,17 @@ public final class RouterService {
     var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
     let telemetry = TelemetryCoordinator()
+    enum ClientUsageLoadState: Equatable, Sendable {
+        case loading
+        case loaded(ClientUsageResponse)
+        case failed(String)
+    }
+
     var rates: [RatePoint] = []
     var deviceRates: [String: DeviceRate] = [:]
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
     var deviceUsage: [String: ClientUsageResponse] = [:]
+    var deviceUsageState: [String: ClientUsageLoadState] = [:]
     static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
@@ -595,6 +602,7 @@ public final class RouterService {
         domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         deviceRates = [:]; deviceRateHistory = [:]
+        deviceUsage = [:]; deviceUsageState = [:]
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
@@ -1414,6 +1422,7 @@ public final class RouterService {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
+            deviceUsage = [:]; deviceUsageState = [:]
             domains = []; vpnDomains = []; builtinDomains = []
             restoreCache()
         }
@@ -1891,19 +1900,54 @@ public final class RouterService {
 
     func loadClientUsage(for device: LANDevice) async {
         let mac = device.mac.lowercased()
-        guard !mac.isEmpty else { return }
+        guard !mac.isEmpty else {
+            deviceUsageState[device.id] = .failed(L("Устройство не передало MAC-адрес."))
+            return
+        }
+        let expectedSession = sessionID
+        let expectedHost = host
+        if clientUsage(for: device) == nil {
+            setClientUsageState(.loading, for: device)
+        }
         do {
-            let out = try await ssh.helper("client-usage", mac, timeout: 6, lane: "stats")
-            guard let parsed = ClientUsageResponse.parse(out) else { return }
+            let out = try await ssh.helper("client-usage", mac, timeout: 8, lane: "poll")
+            guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
+            guard let parsed = ClientUsageResponse.parse(out) else {
+                setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), for: device)
+                return
+            }
             deviceUsage[device.id] = parsed
-            if !mac.isEmpty { deviceUsage["mac:\(mac)"] = parsed }
+            deviceUsage["mac:\(mac)"] = parsed
+            setClientUsageState(.loaded(parsed), for: device)
+        } catch is CancellationError {
+            return
         } catch {
-            // Non-fatal: usage accounting may be unavailable on older helpers.
+            guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
+            let msg = redactSecrets(friendly(error.localizedDescription))
+            setClientUsageState(.failed(msg), for: device)
+        }
+    }
+
+    private func setClientUsageState(_ state: ClientUsageLoadState, for device: LANDevice) {
+        deviceUsageState[device.id] = state
+        let mac = device.mac.lowercased()
+        if !mac.isEmpty {
+            deviceUsageState["mac:\(mac)"] = state
         }
     }
 
     func clientUsage(for device: LANDevice) -> ClientUsageResponse? {
         deviceUsage[device.id] ?? (!device.mac.isEmpty ? deviceUsage["mac:\(device.mac.lowercased())"] : nil)
+    }
+
+    func clientUsageState(for device: LANDevice) -> ClientUsageLoadState? {
+        if let state = deviceUsageState[device.id] ?? (!device.mac.isEmpty ? deviceUsageState["mac:\(device.mac.lowercased())"] : nil) {
+            return state
+        }
+        if let cached = clientUsage(for: device) {
+            return .loaded(cached)
+        }
+        return nil
     }
 
     public func loadClientRates() async {
