@@ -551,7 +551,8 @@ struct DesktopDeviceDetail: View {
     }
 
     private var usageCard: some View {
-        DeviceUsageView(device: d)
+        DeviceUsageView(deviceID: d.id, mac: d.mac)
+            .equatable()
     }
 
     private func monoRow(_ key: String, _ value: String) -> some View {

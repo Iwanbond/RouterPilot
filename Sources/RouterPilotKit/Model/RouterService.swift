@@ -1921,52 +1921,66 @@ public final class RouterService {
     }
 
     func loadClientUsage(for device: LANDevice) async {
-        let mac = device.mac.lowercased()
+        await loadClientUsage(deviceID: device.id, mac: device.mac)
+    }
+
+    func loadClientUsage(deviceID: String, mac rawMAC: String) async {
+        let mac = rawMAC.lowercased()
         guard !mac.isEmpty else {
-            deviceUsageState[device.id] = .failed(L("Устройство не передало MAC-адрес."))
+            deviceUsageState[deviceID] = .failed(L("Устройство не передало MAC-адрес."))
             return
         }
         let expectedSession = sessionID
         let expectedHost = host
-        if clientUsage(for: device) == nil {
-            setClientUsageState(.loading, for: device)
+        if clientUsage(deviceID: deviceID, mac: mac) == nil {
+            setClientUsageState(.loading, deviceID: deviceID, mac: mac)
         }
         do {
             let out = try await ssh.helper("client-usage", mac, timeout: 8, lane: "poll")
             guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
             guard let parsed = ClientUsageResponse.parse(out) else {
-                setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), for: device)
+                setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), deviceID: deviceID, mac: mac)
                 return
             }
-            deviceUsage[device.id] = parsed
+            deviceUsage[deviceID] = parsed
             deviceUsage["mac:\(mac)"] = parsed
-            setClientUsageState(.loaded(parsed), for: device)
+            setClientUsageState(.loaded(parsed), deviceID: deviceID, mac: mac)
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled, sessionID == expectedSession, host == expectedHost else { return }
             let msg = redactSecrets(friendly(error.localizedDescription))
-            setClientUsageState(.failed(msg), for: device)
+            setClientUsageState(.failed(msg), deviceID: deviceID, mac: mac)
         }
     }
 
-    private func setClientUsageState(_ state: ClientUsageLoadState, for device: LANDevice) {
-        deviceUsageState[device.id] = state
-        let mac = device.mac.lowercased()
+    private func setClientUsageState(_ state: ClientUsageLoadState, deviceID: String, mac rawMAC: String) {
+        deviceUsageState[deviceID] = state
+        let mac = rawMAC.lowercased()
         if !mac.isEmpty {
             deviceUsageState["mac:\(mac)"] = state
         }
     }
 
     func clientUsage(for device: LANDevice) -> ClientUsageResponse? {
-        deviceUsage[device.id] ?? (!device.mac.isEmpty ? deviceUsage["mac:\(device.mac.lowercased())"] : nil)
+        clientUsage(deviceID: device.id, mac: device.mac)
+    }
+
+    func clientUsage(deviceID: String, mac rawMAC: String) -> ClientUsageResponse? {
+        let mac = rawMAC.lowercased()
+        return deviceUsage[deviceID] ?? (!mac.isEmpty ? deviceUsage["mac:\(mac)"] : nil)
     }
 
     func clientUsageState(for device: LANDevice) -> ClientUsageLoadState? {
-        if let state = deviceUsageState[device.id] ?? (!device.mac.isEmpty ? deviceUsageState["mac:\(device.mac.lowercased())"] : nil) {
+        clientUsageState(deviceID: device.id, mac: device.mac)
+    }
+
+    func clientUsageState(deviceID: String, mac rawMAC: String) -> ClientUsageLoadState? {
+        let mac = rawMAC.lowercased()
+        if let state = deviceUsageState[deviceID] ?? (!mac.isEmpty ? deviceUsageState["mac:\(mac)"] : nil) {
             return state
         }
-        if let cached = clientUsage(for: device) {
+        if let cached = clientUsage(deviceID: deviceID, mac: mac) {
             return .loaded(cached)
         }
         return nil
