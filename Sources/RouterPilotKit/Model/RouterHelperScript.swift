@@ -1477,30 +1477,33 @@ list_wifi_aps() {
 	done
 }
 
-# Emit per-station Wi-Fi counters from client perspective: mac<TAB>client_rx<TAB>client_tx.
+# Emit per-station Wi-Fi counters from client perspective: mac<TAB>client_rx<TAB>client_tx<TAB>bitrate_mbps.
 # On AP interfaces, iw `tx bytes` is traffic sent to the client (download) and `rx bytes` is upload.
 dump_wifi_stations() {
 	for _dws_ap in $(list_wifi_aps); do
 		[ -n "$_dws_ap" ] || continue
 		iw dev "$_dws_ap" station dump 2>/dev/null | awk '
-			function flush_sta() {
+			function flush_sta(   br) {
 				if (mac != "" && (has_rx || has_tx)) {
-					printf "%s\t%.0f\t%.0f\n", mac, tx + 0, rx + 0
+					br = (tx_br > rx_br) ? tx_br : rx_br
+					printf "%s\t%.0f\t%.0f\t%d\n", mac, tx + 0, rx + 0, br + 0
 				}
 			}
-			/^Station/ { flush_sta(); mac=tolower($2); rx=0; tx=0; has_rx=0; has_tx=0; next }
+			/^Station/ { flush_sta(); mac=tolower($2); rx=0; tx=0; has_rx=0; has_tx=0; rx_br=0; tx_br=0; next }
 			/rx bytes64:/ { rx=$3+0; has_rx=1; next }
 			/tx bytes64:/ { tx=$3+0; has_tx=1; next }
 			/rx bytes:/ { if (!has_rx) { rx=$3+0; has_rx=1 } next }
 			/tx bytes:/ { if (!has_tx) { tx=$3+0; has_tx=1 } next }
+			/tx bitrate:/ { tx_br=int($3); next }
+			/rx bitrate:/ { rx_br=int($3); next }
 			END { flush_sta() }
 		'
 	done
 }
 
 # Emit single-client wired LAN port hardware counters (works across Qualcomm & MediaTek and bypasses flow_offload).
-# When $1 == "states", emits E<TAB>mac<TAB>port<TAB>rx<TAB>tx and M<TAB>port<TAB>cnt (for >1 MAC ports).
-# Otherwise emits mac<TAB>port_name<TAB>client_rx<TAB>client_tx for single-MAC non-Wi-Fi bridge ports.
+# When $1 == "states", emits E<TAB>mac<TAB>port<TAB>rx<TAB>tx<TAB>speed_mbps and M<TAB>port<TAB>cnt (for >1 MAC ports).
+# Otherwise emits mac<TAB>port_name<TAB>client_rx<TAB>client_tx<TAB>speed_mbps for single-MAC non-Wi-Fi bridge ports.
 dump_wired_port_counters() {
 	[ -d /sys/class/net/br-lan/brif ] || return 0
 	_dwp_mode=${1:-}
@@ -1524,7 +1527,9 @@ dump_wired_port_counters() {
 			case "$_dwp_prx$_dwp_ptx" in
 				""|*[!0-9]*) continue ;;
 			esac
-			printf 'P\t%d\t%s\t%s\t%s\n' "$_dwp_pno" "$_dwp_n" "$_dwp_ptx" "$_dwp_prx"
+			_dwp_spd=$(cat "/sys/class/net/$_dwp_n/speed" 2>/dev/null || echo 0)
+			case "$_dwp_spd" in ""|-*|*[!0-9]*) _dwp_spd=0 ;; esac
+			printf 'P\t%d\t%s\t%s\t%s\t%s\n' "$_dwp_pno" "$_dwp_n" "$_dwp_ptx" "$_dwp_prx" "$_dwp_spd"
 		done
 		_dwp_fdb=""
 		if command -v brctl >/dev/null 2>&1; then
@@ -1541,6 +1546,7 @@ dump_wired_port_counters() {
 			pno_by_name[$3] = pno
 			crx[pno] = $4 + 0
 			ctx[pno] = $5 + 0
+			spd[pno] = $6 + 0
 			has_p[pno] = 1
 			next
 		}
@@ -1562,13 +1568,16 @@ dump_wired_port_counters() {
 		}
 		END {
 			for (pno in has_p) {
+				if (mode == "states") {
+					printf "PP\t%s\n", pname[pno]
+				}
 				if (cnt[pno] == 1) {
 					mac = only_mac[pno]
 					if (mac_ports[mac] == 1) {
 						if (mode == "states") {
-							printf "E\t%s\t%s\t%.0f\t%.0f\n", mac, pname[pno], crx[pno], ctx[pno]
+							printf "E\t%s\t%s\t%.0f\t%.0f\t%d\n", mac, pname[pno], crx[pno], ctx[pno], spd[pno]
 						} else {
-							printf "%s\t%s\t%.0f\t%.0f\n", mac, pname[pno], crx[pno], ctx[pno]
+							printf "%s\t%s\t%.0f\t%.0f\t%d\n", mac, pname[pno], crx[pno], ctx[pno], spd[pno]
 						}
 					} else if (mode == "states") {
 						printf "M\t%s\t2\n", pname[pno]
@@ -1577,8 +1586,1511 @@ dump_wired_port_counters() {
 					printf "M\t%s\t%d\n", pname[pno], cnt[pno]
 				}
 			}
+			if (mode == "states") {
+				for (pm_k in seen_pm) {
+					split(pm_k, parts, SUBSEP)
+					printf "PF\t%s\t%s\n", parts[2], pname[parts[1]]
+				}
+			}
 		}
 	'
+}
+
+# Resolve WAN interface name from table main / probe file (never a tunnel).
+resolve_wan_dev() {
+	_rwd_tuns=${1:-}
+	_rwd_route=$(ip route show table main 2>/dev/null | awk -v tuns=" $_rwd_tuns " '
+		$1=="default" || $1=="0.0.0.0/0" {
+			dev=""
+			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
+			if (dev != "" && index(tuns, " " dev " ") == 0) { print dev; exit }
+		}')
+	_rwd_out=""
+	if valid_ifname "$_rwd_route"; then
+		case " $_rwd_tuns " in
+			*" $_rwd_route "*) ;;
+			*) _rwd_out=$_rwd_route ;;
+		esac
+	fi
+	if [ -z "$_rwd_out" ] && [ -f "$PROBE_FILE" ]; then
+		_rwd_probe=$(awk -F= '$1=="wan_dev" && $2!="" { print $2; exit }' "$PROBE_FILE" 2>/dev/null | tr -d '\r')
+		if valid_ifname "$_rwd_probe"; then
+			case " $_rwd_tuns " in
+				*" $_rwd_probe "*) ;;
+				*) _rwd_out=$_rwd_probe ;;
+			esac
+		fi
+	fi
+	[ -n "$_rwd_out" ] || _rwd_out=wan
+	printf '%s\n' "$_rwd_out"
+}
+
+# Read uptime_s and WAN rx/tx byte counters atomically from /proc/uptime + /proc/net/dev (with sysfs fallback).
+read_wan_uptime_counters() {
+	_rwu_dev=${1:-wan}
+	_RWU_UPTIME=""
+	_RWU_RX=0
+	_RWU_TX=0
+	if [ -r /proc/uptime ] && [ -r "${PILOT_PROC_NET_DEV:-/proc/net/dev}" ]; then
+		_rwu_res=$(awk -v want="$_rwu_dev" '
+			NR==FNR { if (FNR==1 && $1 != "") up = $1; next }
+			FNR>2 {
+				gsub(/:/, " ", $0)
+				if ($1 == want) { rx = $2 + 0; tx = $10 + 0; got = 1 }
+			}
+			END { printf "%s\t%.0f\t%.0f\t%d\n", up, rx, tx, got }
+		' /proc/uptime "${PILOT_PROC_NET_DEV:-/proc/net/dev}" 2>/dev/null)
+		_RWU_UPTIME=${_rwu_res%%	*}
+		_rwu_rest=${_rwu_res#*	}
+		_RWU_RX=${_rwu_rest%%	*}
+		_rwu_rest=${_rwu_rest#*	}
+		_RWU_TX=${_rwu_rest%%	*}
+		_rwu_got=${_rwu_rest#*	}
+		if [ "${_rwu_got:-0}" -ne 1 ] && [ -d "/sys/class/net/$_rwu_dev" ]; then
+			_RWU_RX=$(cat "/sys/class/net/$_rwu_dev/statistics/rx_bytes" 2>/dev/null || echo 0)
+			_RWU_TX=$(cat "/sys/class/net/$_rwu_dev/statistics/tx_bytes" 2>/dev/null || echo 0)
+		fi
+	else
+		_RWU_UPTIME=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo "")
+		if [ -d "/sys/class/net/$_rwu_dev" ]; then
+			_RWU_RX=$(cat "/sys/class/net/$_rwu_dev/statistics/rx_bytes" 2>/dev/null || echo 0)
+			_RWU_TX=$(cat "/sys/class/net/$_rwu_dev/statistics/tx_bytes" 2>/dev/null || echo 0)
+		fi
+	fi
+	case "$_RWU_RX" in ""|*[!0-9]*) _RWU_RX=0 ;; esac
+	case "$_RWU_TX" in ""|*[!0-9]*) _RWU_TX=0 ;; esac
+}
+
+# Acquire mkdir lock when flock is absent.
+usage_lock_acquire_mkdir() {
+	_ul_dir=/tmp/pilot-client-usage.lock
+	_ul_i=0
+	while [ "$_ul_i" -lt 8 ]; do
+		if mkdir "$_ul_dir" 2>/dev/null; then
+			echo "$$" > "$_ul_dir/pid" 2>/dev/null || true
+			return 0
+		fi
+		_ul_now=$(date +%s)
+		_ul_then=$(date -r "$_ul_dir" +%s 2>/dev/null || echo "$_ul_now")
+		if [ $((_ul_now - _ul_then)) -gt 20 ]; then
+			rm -rf "$_ul_dir" 2>/dev/null || true
+		fi
+		_ul_i=$((_ul_i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+usage_lock_release_mkdir() {
+	_ul_dir=/tmp/pilot-client-usage.lock
+	_ul_owner=$(cat "$_ul_dir/pid" 2>/dev/null || true)
+	if [ -z "$_ul_owner" ] || [ "$_ul_owner" = "$$" ]; then
+		rm -rf "$_ul_dir" 2>/dev/null || true
+	fi
+}
+
+# Read-only platform & offload detection (never touches settings or PPE debugfs).
+usage_detect_platform() {
+	_ud_wan=${1:-wan}
+	_ud_tuns=${2:-}
+	_ud_mode=${3:-usage}
+	_ud_fw_conf=${PILOT_FIREWALL_CONF:-/etc/config/firewall}
+	_UD_FO=0
+	_UD_FO_HW=0
+	if [ -s "$_ud_fw_conf" ]; then
+		_ud_fo_pair=$(awk '
+			/^[ \t]*config[ \t]+defaults\b/ { in_def=1; next }
+			/^[ \t]*config[ \t]+/ { in_def=0 }
+			in_def {
+				if ($1 == "option" && $2 == "flow_offloading") {
+					v=$3; gsub(/['\''"]/, "", v); fo=v
+				} else if ($1 == "option" && $2 == "flow_offloading_hw") {
+					v=$3; gsub(/['\''"]/, "", v); fohw=v
+				}
+			}
+			END { printf "%d|%d\n", fo+0, fohw+0 }
+		' "$_ud_fw_conf" 2>/dev/null)
+		_UD_FO=${_ud_fo_pair%%|*}
+		_UD_FO_HW=${_ud_fo_pair#*|}
+	else
+		_ud_fo_cache=/tmp/pilot-usage-fo.cache
+		_ud_fo_now=$(date +%s 2>/dev/null || echo 0)
+		_ud_use_cache=0
+		if [ "$_ud_mode" = "stats" ] && [ -s "$_ud_fo_cache" ]; then
+			read -r _ud_fc_ts _ud_fc_fo _ud_fc_fohw < "$_ud_fo_cache" 2>/dev/null || true
+			case "$_ud_fc_ts" in
+				*[!0-9]*|"") ;;
+				*)
+					if [ $((_ud_fo_now - _ud_fc_ts)) -lt 60 ]; then
+						_UD_FO=${_ud_fc_fo:-0}
+						_UD_FO_HW=${_ud_fc_fohw:-0}
+						_ud_use_cache=1
+					fi
+					;;
+			esac
+		fi
+		if [ "$_ud_use_cache" != "1" ]; then
+			_UD_FO=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
+			_UD_FO_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
+			printf '%s %s %s\n' "$_ud_fo_now" "$_UD_FO" "$_UD_FO_HW" > "${_ud_fo_cache}.tmp.$$" 2>/dev/null && mv -f "${_ud_fo_cache}.tmp.$$" "$_ud_fo_cache" 2>/dev/null || true
+		fi
+	fi
+	_ud_ft=$(nft list flowtables 2>/dev/null || true)
+	_UD_FT_HW=0
+	_UD_FT_LAN_DEVS=""
+	if [ -n "$_ud_ft" ]; then
+		_ud_ft_info=$(printf '%s\n' "$_ud_ft" | awk -v wan="$_ud_wan" -v tuns=" $_ud_tuns " '
+			/flags[ \t]+offload/ { hw = 1 }
+			/devices[ \t]*=/ { in_d = 1 }
+			in_d {
+				line = $0
+				sub(/^.*devices[ \t]*=[ \t]*/, "", line)
+				gsub(/[{}"'\'',]/, " ", line)
+				n = split(line, a, /[ \t]+/)
+				for (i = 1; i <= n; i++) {
+					d = a[i]
+					if (d == "" || d == "wan" || d == wan || d == "lo") continue
+					if (d ~ /^(pppoe-|awg|wg|tun|tap)/) continue
+					if (index(tuns, " " d " ") > 0) continue
+					if (!(d in seen)) { seen[d] = 1; devs = (devs == "" ? d : devs " " d) }
+				}
+				if ($0 ~ /\}/) in_d = 0
+			}
+			END { printf "%d|%s\n", hw + 0, devs }
+		')
+		_UD_FT_HW=${_ud_ft_info%%|*}
+		_UD_FT_LAN_DEVS=${_ud_ft_info#*|}
+	fi
+	_ud_krel=${PILOT_KERNEL_RELEASE:-$(uname -r 2>/dev/null || echo 6.1)}
+	_UD_EGRESS_OK=$(printf '%s\n' "$_ud_krel" | awk -F. '{ maj=$1+0; min=$2+0; print ((maj > 5) || (maj == 5 && min >= 16)) ? 1 : 0 }')
+
+	_ud_sysmod=${PILOT_SYS_MODULE:-/sys/module}
+	_ud_mods=${PILOT_PROC_MODULES:-/proc/modules}
+	_UD_ECM=0
+	if [ "${PILOT_ECM_ACTIVE:-0}" = "1" ] || [ -d "$_ud_sysmod/qca_nss_ecm" ] || [ -d "$_ud_sysmod/ecm" ]; then
+		_UD_ECM=1
+	elif [ -r "$_ud_mods" ] && grep -qE '^(qca_nss_ecm|ecm) ' "$_ud_mods" 2>/dev/null; then
+		_UD_ECM=1
+	fi
+
+	_UD_WIFI_NSS=0
+	if [ -n "${PILOT_NSS_OFFLOAD:-}" ]; then
+		_ud_nv=$(cat "$PILOT_NSS_OFFLOAD" 2>/dev/null || echo 0)
+		case "$_ud_nv" in 1|Y|y) _UD_WIFI_NSS=1 ;; esac
+	else
+		for _ud_f in "$_ud_sysmod/ath11k/parameters/nss_offload" "$_ud_sysmod/ath12k/parameters/nss_offload"; do
+			[ -r "$_ud_f" ] || continue
+			_ud_nv=$(cat "$_ud_f" 2>/dev/null || echo 0)
+			case "$_ud_nv" in 1|Y|y) _UD_WIFI_NSS=1; break ;; esac
+		done
+	fi
+
+	_UD_MTK_WED=0
+	if [ -n "${PILOT_MTK_WED:-}" ]; then
+		_ud_wv=$(cat "$PILOT_MTK_WED" 2>/dev/null || echo 0)
+		case "$_ud_wv" in 1|Y|y) _UD_MTK_WED=1 ;; esac
+	else
+		for _ud_f in "$_ud_sysmod/mt7915e/parameters/wed_enable" "$_ud_sysmod/mt7996e/parameters/wed_enable"; do
+			[ -r "$_ud_f" ] || continue
+			_ud_wv=$(cat "$_ud_f" 2>/dev/null || echo 0)
+			case "$_ud_wv" in 1|Y|y) _UD_MTK_WED=1; break ;; esac
+		done
+	fi
+
+	_UD_MTK_PPE=0
+	if [ "${PILOT_MTK_PPE:-0}" = "1" ] || [ -d "$_ud_sysmod/mtk_ppe" ]; then
+		_UD_MTK_PPE=1
+	elif [ -r "$_ud_mods" ] && grep -q '^mtk_ppe ' "$_ud_mods" 2>/dev/null; then
+		_UD_MTK_PPE=1
+	fi
+	_ud_board=$(cat "${PILOT_BOARD_NAME:-/tmp/sysinfo/board_name}" 2>/dev/null || true)
+	_UD_IS_MTK=0
+	if [ "${PILOT_IS_MTK:-0}" = "1" ] || [ "$_UD_MTK_PPE" = "1" ] || [ "$_UD_MTK_WED" = "1" ]; then
+		_UD_IS_MTK=1
+	elif printf '%s\n' "$_ud_board" | grep -qiE 'mediatek|mt79|filogic'; then
+		_UD_IS_MTK=1
+		[ "$_UD_FO_HW" = "1" ] || [ "$_UD_FT_HW" = "1" ] && _UD_MTK_PPE=1
+	fi
+
+	_UD_HW_OFFLOAD=0
+	case "$_UD_FO_HW:$_UD_FT_HW:$_UD_ECM:$_UD_MTK_PPE:$_UD_MTK_WED" in *1*) _UD_HW_OFFLOAD=1 ;; esac
+	_UD_SW_OFFLOAD=0
+	[ "$_UD_FO" = "1" ] && _UD_SW_OFFLOAD=1
+
+	_UD_CT_ACCT=$(cat "${PILOT_CT_ACCT_FILE:-/proc/sys/net/netfilter/nf_conntrack_acct}" 2>/dev/null || echo 0)
+	case "$_UD_CT_ACCT" in 1) ;; *) _UD_CT_ACCT=0 ;; esac
+	_UD_CT_AVAIL=0
+	if [ "$_UD_CT_ACCT" = "1" ]; then
+		if [ -r "${PILOT_CONNTRACK_FILE:-}" ]; then
+			_UD_CT_AVAIL=1
+		elif [ -r "${PILOT_NF_CONNTRACK:-/proc/net/nf_conntrack}" ] || command -v conntrack >/dev/null 2>&1; then
+			_UD_CT_AVAIL=1
+		fi
+	fi
+}
+
+# Build/rebuild netdev pilot_usage hooks on flowtable LAN devices (priority -160 < 0),
+# failing silently if egress hook is unsupported (< 5.16), and emit N<TAB>mac<TAB>dn<TAB>up.
+usage_collect_netdev() {
+	_ucn_allow_create=${1:-0}
+	_ucn_mac_list=${2:-}
+	_UCN_REBASED=0
+	_UCN_EGRESS_FAIL=0
+	_UCN_TARGET_DEVS=${_UD_FT_LAN_DEVS:-br-lan}
+	[ -n "$_UCN_TARGET_DEVS" ] || _UCN_TARGET_DEVS=br-lan
+
+	_ucn_dev_sig=""
+	_ucn_sorted_devs=$(printf '%s\n' $_UCN_TARGET_DEVS | sort -u)
+	for _ucn_d in $_ucn_sorted_devs; do
+		_ucn_idx=$(cat "/sys/class/net/$_ucn_d/ifindex" 2>/dev/null || echo 0)
+		_ucn_dev_sig="${_ucn_dev_sig:+${_ucn_dev_sig},}${_ucn_d}:${_ucn_idx}"
+	done
+
+	_ucn_tbl_ok=0
+	nft list table netdev pilot_usage >/dev/null 2>&1 && _ucn_tbl_ok=1
+	if [ "$_ucn_allow_create" != "1" ] && [ "$_ucn_tbl_ok" != "1" ]; then
+		return 0
+	fi
+
+	_ucn_devs_file=/tmp/pilot-usage-devs
+	_ucn_prev_sig=$(cat "$_ucn_devs_file" 2>/dev/null || true)
+	_ucn_need_rebuild=0
+	if [ "$_ucn_allow_create" = "1" ]; then
+		if [ "$_ucn_tbl_ok" != "1" ]; then
+			_ucn_need_rebuild=1
+		elif [ -n "$_ucn_prev_sig" ] && [ "$_ucn_prev_sig" != "$_ucn_dev_sig" ]; then
+			_ucn_need_rebuild=1
+		elif [ -z "$_ucn_prev_sig" ] && [ "$_UCN_TARGET_DEVS" != "br-lan" ]; then
+			_ucn_need_rebuild=1
+		fi
+	fi
+
+	if [ "$_ucn_need_rebuild" = "1" ]; then
+		nft delete table netdev pilot_usage 2>/dev/null || true
+		if ! nft add table netdev pilot_usage 2>/dev/null; then
+			_UCN_EGRESS_FAIL=1
+			return 1
+		fi
+		_ucn_ci=0
+		for _ucn_d in $_ucn_sorted_devs; do
+			if [ "$_UCN_TARGET_DEVS" = "br-lan" ]; then
+				_ucn_cu="up"; _ucn_cd="down"
+			else
+				_ucn_cu="up_${_ucn_ci}"; _ucn_cd="down_${_ucn_ci}"
+			fi
+			if ! nft add chain netdev pilot_usage "$_ucn_cu" "{ type filter hook ingress device \"$_ucn_d\" priority -160; policy accept; }" 2>/dev/null; then
+				nft delete table netdev pilot_usage 2>/dev/null || true
+				rm -f "$_ucn_devs_file" 2>/dev/null || true
+				_UCN_EGRESS_FAIL=1
+				return 1
+			fi
+			if ! nft add chain netdev pilot_usage "$_ucn_cd" "{ type filter hook egress device \"$_ucn_d\" priority -160; policy accept; }" 2>/dev/null; then
+				nft delete table netdev pilot_usage 2>/dev/null || true
+				rm -f "$_ucn_devs_file" 2>/dev/null || true
+				_UCN_EGRESS_FAIL=1
+				return 1
+			fi
+			_ucn_ci=$((_ucn_ci + 1))
+		done
+		printf '%s\n' "$_ucn_dev_sig" > "$_ucn_devs_file" 2>/dev/null || true
+		_UCN_REBASED=1
+	elif [ "$_ucn_allow_create" = "1" ] && [ -z "$_ucn_prev_sig" ]; then
+		printf '%s\n' "$_ucn_dev_sig" > "$_ucn_devs_file" 2>/dev/null || true
+	fi
+
+	_ucn_raw=/tmp/pilot-client-usage-nftraw.$$
+	if [ "$_UCN_TARGET_DEVS" = "br-lan" ]; then
+		{
+			echo "chain up {"
+			nft list chain netdev pilot_usage up 2>/dev/null
+			echo "}"
+			echo "chain down {"
+			nft list chain netdev pilot_usage down 2>/dev/null
+			echo "}"
+		} > "$_ucn_raw"
+	else
+		nft list table netdev pilot_usage 2>/dev/null > "$_ucn_raw"
+	fi
+
+	if [ "$_ucn_allow_create" = "1" ] && [ -n "$_ucn_mac_list" ]; then
+		_ucn_noglob=0
+		case "$-" in *f*) _ucn_noglob=1 ;; esac
+		set -f
+		_ucn_added=0
+		_ucn_ci=0
+		for _ucn_d in $_ucn_sorted_devs; do
+			if [ "$_UCN_TARGET_DEVS" = "br-lan" ]; then
+				_ucn_cu="up"; _ucn_cd="down"
+			else
+				_ucn_cu="up_${_ucn_ci}"; _ucn_cd="down_${_ucn_ci}"
+			fi
+			for m in $_ucn_mac_list; do
+				case "$m" in *[!0-9a-f:]*) continue ;; esac
+				if ! tr -d '\n\t' < "$_ucn_raw" | grep -q "ether saddr $m counter"; then
+					nft add rule netdev pilot_usage "$_ucn_cu" ether saddr "$m" counter comment \"vol\" 2>/dev/null && _ucn_added=1
+				fi
+				if ! tr -d '\n\t' < "$_ucn_raw" | grep -q "ether daddr $m counter"; then
+					nft add rule netdev pilot_usage "$_ucn_cd" ether daddr "$m" counter comment \"vol\" 2>/dev/null && _ucn_added=1
+				fi
+			done
+			_ucn_ci=$((_ucn_ci + 1))
+		done
+		[ "$_ucn_noglob" = 0 ] && set +f
+		if [ "$_ucn_added" -eq 1 ]; then
+			if [ "$_UCN_TARGET_DEVS" = "br-lan" ]; then
+				{
+					echo "chain up {"
+					nft list chain netdev pilot_usage up 2>/dev/null
+					echo "}"
+					echo "chain down {"
+					nft list chain netdev pilot_usage down 2>/dev/null
+					echo "}"
+				} > "$_ucn_raw"
+			else
+				nft list table netdev pilot_usage 2>/dev/null > "$_ucn_raw"
+			fi
+		fi
+	fi
+
+	awk '
+		/chain up/ { dir = "up"; next }
+		/chain down/ { dir = "dn"; next }
+		/comment "vol"/ {
+			m = ""; b = 0
+			for (i = 1; i <= NF; i++) {
+				if (dir == "up" && $i == "saddr") m = tolower($(i + 1))
+				if (dir == "dn" && $i == "daddr") m = tolower($(i + 1))
+				if ($i == "bytes") b = $(i + 1) + 0
+			}
+			if (m != "") {
+				seen[m] = 1
+				if (dir == "dn") dn[m] += b
+				else if (dir == "up") up[m] += b
+			}
+		}
+		END {
+			for (m in seen) printf "N\t%s\t%.0f\t%.0f\n", m, dn[m] + 0, up[m] + 0
+		}
+	' "$_ucn_raw"
+	rm -f "$_ucn_raw"
+}
+
+# Collect conntrack byte deltas per MAC (IPv4 + IPv6 via neigh, SNAT + DNAT,
+# MediaTek 2^32 outlier filter, and 120s flow cache against /proc bucket skips).
+usage_collect_conntrack() {
+	_ucc_cur=${1}
+	_ucc_dt=${2:-0}
+	_ucc_now=${3:-0}
+	_ucc_mtk=${4:-0}
+	_ucc_ct_cache=/tmp/pilot-usage-ct
+	_ucc_ram=/tmp/pilot-usage-ram
+	_ucc_dump=/tmp/pilot-usage-ctdump.$$
+	_ucc_aux=/tmp/pilot-usage-ctaux.$$
+
+	if [ -n "${PILOT_CONNTRACK_FILE:-}" ] && [ -r "$PILOT_CONNTRACK_FILE" ]; then
+		cat "$PILOT_CONNTRACK_FILE" > "$_ucc_dump"
+	elif command -v conntrack >/dev/null 2>&1; then
+		conntrack -L -o id 2>/dev/null > "$_ucc_dump"
+		if [ ! -s "$_ucc_dump" ] && [ -r "${PILOT_NF_CONNTRACK:-/proc/net/nf_conntrack}" ]; then
+			cat "${PILOT_NF_CONNTRACK:-/proc/net/nf_conntrack}" 2>/dev/null > "$_ucc_dump"
+		fi
+	elif [ -r "${PILOT_NF_CONNTRACK:-/proc/net/nf_conntrack}" ]; then
+		cat "${PILOT_NF_CONNTRACK:-/proc/net/nf_conntrack}" 2>/dev/null > "$_ucc_dump"
+	else
+		: > "$_ucc_dump"
+	fi
+
+	{
+		_ucc_lan=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+		_ucc_lan=${_ucc_lan%%/*}
+		[ -n "$_ucc_lan" ] && printf 'R\t%s\n' "$_ucc_lan"
+		ip -o addr show dev br-lan 2>/dev/null | awk '{
+			for (i = 1; i < NF; i++) {
+				if ($i == "inet" || $i == "inet6") {
+					ip = $(i + 1); sub(/\/.*$/, "", ip)
+					if (ip != "") printf "R\t%s\n", tolower(ip)
+				}
+			}
+		}'
+		awk -F'\t' '$1=="L" || $1=="A" { printf "I\t%s\t%s\n", tolower($3), tolower($2) }' "$_ucc_cur"
+		ip -6 neigh show dev br-lan 2>/dev/null | awk '
+			{
+				ip = tolower($1)
+				if (ip ~ /^fe80:/ || ip ~ /^ff/) next
+				for (i = 2; i < NF; i++) {
+					if ($i == "lladdr" && $(i + 1) ~ /^[0-9a-fA-F:]{17}$/) {
+						printf "I\t%s\t%s\n", ip, tolower($(i + 1))
+						break
+					}
+				}
+			}
+		'
+		awk -F'\t' '
+			$1=="W" { s = $5 + 0; if (s > spd[$2]) spd[$2] = s }
+			$1=="E" { s = $6 + 0; if (s > spd[$2]) spd[$2] = s }
+			END { for (m in spd) if (spd[m] > 0) printf "S\t%s\t%d\n", m, spd[m] }
+		' "$_ucc_cur"
+	} > "$_ucc_aux"
+
+	awk -v dt="$_ucc_dt" -v now="$_ucc_now" -v is_mtk="$_ucc_mtk" \
+	    -v ct_cache="$_ucc_ct_cache" -v next_cache="${_ucc_ct_cache}.tmp.$$" \
+	    -v ram_f="$_ucc_ram" -v aux_f="$_ucc_aux" '
+		function is_multicast_or_ll(addr) {
+			if (addr == "" || addr ~ /^(22[4-9]|23[0-9]|255\.|127\.)/) return 1
+			if (addr ~ /^(fe80:|ff|::1$)/) return 1
+			return 0
+		}
+		function max_flow_cap(mac,   mbps, eff_dt) {
+			mbps = (mac in link_mbps && link_mbps[mac] > 0) ? link_mbps[mac] : 2500
+			eff_dt = (dt >= 1) ? dt : 5
+			return mbps * 125000 * eff_dt * 1.25
+		}
+		function outlier_reject(d, prev_v, mac,   cap) {
+			if (d <= 0) return 0
+			cap = max_flow_cap(mac)
+			if (d > cap) return 1
+			if (is_mtk + 0 == 1 && prev_v > 0 && d >= 4290000000 && dt <= 60) return 1
+			return 0
+		}
+		BEGIN {
+			FS = "\t"
+			while ((getline < aux_f) > 0) {
+				if ($1 == "R" && $2 != "") router_ip[$2] = 1
+				else if ($1 == "I" && $2 != "" && $3 != "" && !($2 in ip2mac)) ip2mac[$2] = $3
+				else if ($1 == "S" && $2 != "") link_mbps[$2] = $3 + 0
+			}
+			close(aux_f)
+			has_ct_prev = 0
+			while ((getline < ct_cache) > 0) {
+				if (NF >= 4 && $1 != "") {
+					has_ct_prev = 1
+					prev_o[$1] = $2 + 0
+					prev_r[$1] = $3 + 0
+					prev_ts[$1] = $4 + 0
+				}
+			}
+			close(ct_cache)
+			while ((getline < ram_f) > 0) {
+				if ($1 ~ /^#/) continue
+				if (NF >= 12 && $1 != "") {
+					cum_rx[$1] = $11 + 0
+					cum_tx[$1] = $12 + 0
+				}
+			}
+			close(ram_f)
+			FS = "[ \t]+"
+		}
+		{
+			if (NF < 6) next
+			fam = ($1 == "ipv4" || $1 == "ipv6") ? $1 : "ip"
+			proto = ""
+			for (i = 1; i <= 5 && i <= NF; i++) {
+				if ($i == "tcp" || $i == "udp" || $i == "icmp" || $i == "icmpv6" || $i == "gre") { proto = $i; break }
+			}
+			if (proto == "") proto = $1
+			o_src = ""; o_dst = ""; o_sp = ""; o_dp = ""; o_b = -1
+			r_src = ""; r_dst = ""; r_sp = ""; r_dp = ""; r_b = -1
+			fid = ""
+			t = 0
+			for (i = 1; i <= NF; i++) {
+				tok = $i
+				if (tok ~ /^src=/) {
+					t++
+					v = tolower(substr(tok, 5))
+					if (t == 1) o_src = v
+					else if (t == 2) r_src = v
+				} else if (tok ~ /^dst=/) {
+					v = tolower(substr(tok, 5))
+					if (t == 1) o_dst = v
+					else if (t == 2) r_dst = v
+				} else if (tok ~ /^sport=/) {
+					v = substr(tok, 7)
+					if (t == 1) o_sp = v
+					else if (t == 2) r_sp = v
+				} else if (tok ~ /^dport=/) {
+					v = substr(tok, 7)
+					if (t == 1) o_dp = v
+					else if (t == 2) r_dp = v
+				} else if (tok ~ /^bytes=/) {
+					v = substr(tok, 7) + 0
+					if (t == 1) o_b = v
+					else if (t == 2) r_b = v
+				} else if (tok ~ /^id=/) {
+					fid = substr(tok, 4)
+				}
+			}
+			if (t < 2 || o_b < 0 || r_b < 0) next
+			if (is_multicast_or_ll(o_src) || is_multicast_or_ll(o_dst)) next
+			o_is_local = ((o_src in ip2mac) || (o_src in router_ip))
+			d_is_local = ((o_dst in ip2mac) || (o_dst in router_ip))
+			if (o_is_local && d_is_local) next
+
+			mac = ""; dir = 0
+			if ((o_src in ip2mac) && !d_is_local) {
+				mac = ip2mac[o_src]; dir = 1
+			} else if (!o_is_local && (r_src in ip2mac)) {
+				mac = ip2mac[r_src]; dir = 2
+			}
+			if (mac == "") next
+
+			fkey = (fid != "") ? (fid ":" proto ":" o_src ":" o_sp ":" o_dp) : (fam ":" proto ":" o_src ":" o_dst ":" o_sp ":" o_dp ":" r_src ":" r_dst ":" r_sp ":" r_dp)
+			seen_flow[fkey] = 1
+			cur_o[fkey] = o_b; cur_r[fkey] = r_b
+
+			if (fkey in prev_o) {
+				d_o = (o_b >= prev_o[fkey]) ? (o_b - prev_o[fkey]) : 0
+				d_r = (r_b >= prev_r[fkey]) ? (r_b - prev_r[fkey]) : 0
+				po = prev_o[fkey]; pr = prev_r[fkey]
+			} else if (has_ct_prev) {
+				d_o = o_b; d_r = r_b
+				po = 0; pr = 0
+			} else {
+				# Cold start of CT cache: baseline pre-existing flows with 0 delta.
+				d_o = 0; d_r = 0
+				po = 0; pr = 0
+			}
+			if (outlier_reject(d_o, po, mac)) d_o = 0
+			if (outlier_reject(d_r, pr, mac)) d_r = 0
+
+			has_mac[mac] = 1
+			if (dir == 1) {
+				drx[mac] += d_r
+				dtx[mac] += d_o
+			} else {
+				drx[mac] += d_o
+				dtx[mac] += d_r
+			}
+		}
+		END {
+			for (k in seen_flow) {
+				printf "%s\t%.0f\t%.0f\t%d\n", k, cur_o[k], cur_r[k], now > next_cache
+			}
+			for (k in prev_o) {
+				if (!(k in seen_flow) && (now - prev_ts[k]) <= 120) {
+					printf "%s\t%.0f\t%.0f\t%d\n", k, prev_o[k], prev_r[k], prev_ts[k] > next_cache
+				}
+			}
+			close(next_cache)
+			for (m in has_mac) {
+				cum_rx[m] += drx[m]
+				cum_tx[m] += dtx[m]
+				printf "CTD\t%s\t%.0f\t%.0f\n", m, drx[m], dtx[m]
+			}
+			for (m in cum_rx) {
+				printf "CTC\t%s\t%.0f\t%.0f\n", m, cum_rx[m], cum_tx[m]
+			}
+		}
+	' "$_ucc_dump"
+	mv -f "${_ucc_ct_cache}.tmp.$$" "$_ucc_ct_cache" 2>/dev/null || rm -f "${_ucc_ct_cache}.tmp.$$"
+	rm -f "$_ucc_dump" "$_ucc_aux"
+}
+
+# Prepare v1->v2 migration without writing schema.ver=2 before snaps.tsv has #v2.
+# Preserves daily.tsv / monthly.tsv column order when cur_schema == 2 (1e10ae8e upgrade without #v2 headers).
+usage_prepare_migration() {
+	_upm_snap=$1
+	_upm_daily=$2
+	_upm_monthly=$3
+	_upm_schema=$4
+	_upm_cur=$(cat "$_upm_schema" 2>/dev/null || echo 1)
+	_UPM_MIGRATING=0
+	if [ "$_upm_cur" != "2" ]; then
+		if [ -s "$_upm_daily" ]; then
+			_upm_d1=$(head -n 1 "$_upm_daily" 2>/dev/null || true)
+			if [ "$_upm_d1" != "#v2" ]; then
+				{
+					printf '#v2\n'
+					awk -F'\t' '/^#/ { next } NF>=4 { printf "%s\t%s\t%s\t%s\n", $1, $2, $4, $3 }' "$_upm_daily"
+				} > "${_upm_daily}.mig.$$" && mv -f "${_upm_daily}.mig.$$" "$_upm_daily"
+			fi
+		fi
+		if [ -s "$_upm_monthly" ]; then
+			_upm_m1=$(head -n 1 "$_upm_monthly" 2>/dev/null || true)
+			if [ "$_upm_m1" != "#v2" ]; then
+				{
+					printf '#v2\n'
+					awk -F'\t' '/^#/ { next } NF>=5 { printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $5, $4 }' "$_upm_monthly"
+				} > "${_upm_monthly}.mig.$$" && mv -f "${_upm_monthly}.mig.$$" "$_upm_monthly"
+			fi
+		fi
+	fi
+	if [ -s "$_upm_snap" ]; then
+		_upm_s1=$(head -n 1 "$_upm_snap" 2>/dev/null || true)
+		[ "$_upm_s1" != "#v2" ] && _UPM_MIGRATING=1
+	fi
+}
+
+# Flush pending RAM accumulator from a previous calendar day before starting the new day.
+usage_flush_previous_day() {
+	_ufp_pday=$1
+	_ufp_pmonth=${_ufp_pday%??}
+	mkdir -p "$USAGE_DIR"
+	touch "$DAILY" "$MONTHLY"
+	awk -F'\t' -v pday="$_ufp_pday" -v ram_f="$RAM_STATE" -v daily_f="$DAILY" '
+		BEGIN {
+			while ((getline line < ram_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 14 && a[1] != "" && a[10] == pday) {
+					prx[a[1]] = a[13] + 0
+					ptx[a[1]] = a[14] + 0
+					if (prx[a[1]] > 0 || ptx[a[1]] > 0) has_p[a[1]] = 1
+				}
+			}
+			close(ram_f)
+			printf "#v2\n"
+			while ((getline line < daily_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n < 4 || a[2] == "") continue
+				if (a[1] == pday) {
+					drx[a[2]] = a[3] + 0; dtx[a[2]] = a[4] + 0; seen[a[2]] = 1
+				} else {
+					print line
+				}
+			}
+			close(daily_f)
+			for (m in has_p) seen[m] = 1
+			for (m in seen) {
+				printf "%s\t%s\t%.0f\t%.0f\n", pday, m, drx[m] + prx[m], dtx[m] + ptx[m]
+			}
+		}
+	' > "${DAILY}.roll.$$" && mv -f "${DAILY}.roll.$$" "$DAILY"
+	awk -F'\t' -v pday="$_ufp_pday" -v pmon="$_ufp_pmonth" -v ram_f="$RAM_STATE" -v monthly_f="$MONTHLY" '
+		BEGIN {
+			while ((getline line < ram_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 14 && a[1] != "" && a[10] == pday) {
+					prx[a[1]] = a[13] + 0; ptx[a[1]] = a[14] + 0
+					if (prx[a[1]] > 0 || ptx[a[1]] > 0) has_p[a[1]] = 1
+				}
+			}
+			close(ram_f)
+			printf "#v2\n"
+			while ((getline line < monthly_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 5 && a[1] ~ /^[0-9]{6}$/ && a[2] != "") {
+					k = a[1] SUBSEP a[2]
+					ip_m[k] = a[3]; rx_m[k] += a[4] + 0; tx_m[k] += a[5] + 0; row_k[k] = a[1] "\t" a[2]
+				}
+			}
+			close(monthly_f)
+			for (m in has_p) {
+				k = pmon SUBSEP m
+				if (!(k in row_k)) row_k[k] = pmon "\t" m
+				rx_m[k] += prx[m]; tx_m[k] += ptx[m]
+			}
+			for (k in row_k) {
+				split(row_k[k], p, "\t")
+				printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], p[2], ip_m[k], rx_m[k], tx_m[k]
+			}
+		}
+	' > "${MONTHLY}.roll.$$" && mv -f "${MONTHLY}.roll.$$" "$MONTHLY"
+}
+
+# Unified read-only counter & tiered accounting engine shared by stats, client-rates, client-usage, and cron.
+# Modes: stats | rates | usage | cron_ram
+usage_run_tick() {
+	_urt_mode=${1:-stats}
+	_urt_wan_dev=${2:-wan}
+	_urt_wan_rx=${3:-0}
+	_urt_wan_tx=${4:-0}
+	_urt_uptime=${5:-0}
+	_urt_filter_mac=${6:-}
+	_urt_tuns=${7:-}
+
+	USAGE_DIR=/etc/vpnsplit/client-usage
+	SNAP=$USAGE_DIR/snaps.tsv
+	DAILY=$USAGE_DIR/daily.tsv
+	MONTHLY=$USAGE_DIR/monthly.tsv
+	PORTS=$USAGE_DIR/ports.tsv
+	SCHEMA_VER=$USAGE_DIR/schema.ver
+	RAM_STATE=/tmp/pilot-usage-ram
+	WAN_STATE=/tmp/pilot-usage-wan
+
+	if command -v flock >/dev/null 2>&1; then
+		(
+			_ul_i=0
+			_ul_got=0
+			while [ "$_ul_i" -lt 25 ]; do
+				if flock -x -n 9 2>/dev/null; then
+					_ul_got=1
+					break
+				fi
+				_ul_i=$((_ul_i + 1))
+				sleep 0.2 2>/dev/null || sleep 1
+			done
+			if [ "$_ul_got" != "1" ]; then
+				[ "$_urt_mode" = "usage" ] && echo "client-usage lock busy" >&2
+				exit 1
+			fi
+			usage_run_tick_locked
+			_urt_rc=$?
+			flock -u 9 2>/dev/null || true
+			exit $_urt_rc
+		) 9>"/tmp/pilot-usage.lock"
+		return $?
+	fi
+
+	if ! usage_lock_acquire_mkdir; then
+		[ "$_urt_mode" = "usage" ] && echo "client-usage lock busy" >&2
+		return 1
+	fi
+	usage_run_tick_locked
+	_urt_rc=$?
+	usage_lock_release_mkdir
+	return $_urt_rc
+}
+
+usage_run_tick_locked() {
+	umask 077
+	day=$(date +%Y%m%d)
+	month=${day%??}
+	now_ts=$(date +%s)
+
+	_urt_prev_day=""
+	_urt_prev_ts=0
+	_urt_prev_up=0
+	if [ -s "$RAM_STATE" ]; then
+		read -r _urt_hdr < "$RAM_STATE" || true
+		case "$_urt_hdr" in
+			"#ram "*)
+				set -- $_urt_hdr
+				_urt_prev_ts=${2:-0}
+				_urt_prev_day=${3:-}
+				_urt_prev_up=${4:-0}
+				;;
+		esac
+	fi
+
+	_urt_dt=0
+	if [ -n "$_urt_uptime" ] && [ -n "$_urt_prev_up" ]; then
+		_urt_dt=$(awk -v cu="$_urt_uptime" -v pu="$_urt_prev_up" 'BEGIN { d = cu - pu; if (pu > 0 && d > 0 && d <= 120) printf "%.3f", d; else print 0 }')
+	fi
+	if [ "$_urt_dt" = "0" ] && [ "$_urt_prev_ts" -gt 0 ] 2>/dev/null && [ "$now_ts" -gt "$_urt_prev_ts" ]; then
+		_urt_dsec=$((now_ts - _urt_prev_ts))
+		[ "$_urt_dsec" -le 120 ] && _urt_dt=$_urt_dsec
+	fi
+
+	_urt_snap_v2=1
+	if [ -s "$SNAP" ]; then
+		_urt_s1=$(head -n 1 "$SNAP" 2>/dev/null || true)
+		[ "$_urt_s1" != "#v2" ] && _urt_snap_v2=0
+	fi
+
+	if [ -n "$_urt_prev_day" ] && [ "$_urt_prev_day" != "$day" ] && [ -s "$RAM_STATE" ] && [ "$_urt_snap_v2" = "1" ]; then
+		usage_flush_previous_day "$_urt_prev_day"
+	fi
+
+	_urt_flush=0
+	[ "$_urt_mode" = "usage" ] && _urt_flush=1
+	if [ -n "$_urt_prev_day" ] && [ "$_urt_prev_day" != "$day" ] && [ -s "$RAM_STATE" ]; then
+		_urt_flush=1
+	fi
+
+	_UPM_MIGRATING=0
+	if [ "$_urt_flush" = "1" ]; then
+		mkdir -p "$USAGE_DIR"
+		usage_prepare_migration "$SNAP" "$DAILY" "$MONTHLY" "$SCHEMA_VER"
+		[ "$_UPM_MIGRATING" = "1" ] && _urt_snap_v2=0
+	fi
+
+	usage_detect_platform "$_urt_wan_dev" "$_urt_tuns" "$_urt_mode"
+
+	_urt_tier_override=""
+	_urt_wan_inacc=0
+	_urt_wan_reason=""
+	if [ -s "$WAN_STATE" ]; then
+		_urt_wline=$(head -n 1 "$WAN_STATE" 2>/dev/null || true)
+		case "$_urt_wline" in
+			"#wan"*) ;;
+			*)
+				_urt_tier_override=$(printf '%s\n' "$_urt_wline" | awk -F'\t' '{print $1}')
+				_urt_wan_inacc=$(printf '%s\n' "$_urt_wline" | awk -F'\t' '{print $2+0}')
+				_urt_wan_reason=$(printf '%s\n' "$_urt_wline" | awk -F'\t' '{print $3}')
+				;;
+		esac
+	fi
+
+	_urt_cur=/tmp/pilot-usage-cur.$$
+	: > "$_urt_cur"
+	dump_wifi_stations | awk -F'\t' '{ printf "W\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' >> "$_urt_cur"
+	dump_wired_port_counters states >> "$_urt_cur"
+	awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null >> "$_urt_cur"
+	{
+		awk 'NR>1 && $6=="br-lan" && $4!="00:00:00:00:00:00" { print "A\t" tolower($4) "\t" $1 }' "${PILOT_PROC_NET_ARP:-/proc/net/arp}" 2>/dev/null
+		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" && $1 ~ /^[0-9.]+$/ { print "A\t" tolower($3) "\t" $1 }'
+	} >> "$_urt_cur"
+
+	_urt_mac_list=$(awk -F'\t' '$1=="L" || $1=="W" || $1=="E" { print $2 }' "$_urt_cur" | sort -u | head -n 64)
+
+	# Decide fallback tier for clients without direct Wi-Fi / single-MAC port counters.
+	_urt_fb_tier="netdev"
+	if [ "$_UD_HW_OFFLOAD" = "1" ] || [ "$_urt_tier_override" = "ct" ]; then
+		if [ "$_UD_CT_AVAIL" = "1" ]; then
+			_urt_fb_tier="ct"
+		elif [ "$_UD_EGRESS_OK" = "1" ]; then
+			_urt_fb_tier="netdev"
+		else
+			_urt_fb_tier="none"
+		fi
+	elif [ "$_UD_EGRESS_OK" != "1" ]; then
+		if [ "$_UD_CT_AVAIL" = "1" ]; then
+			_urt_fb_tier="ct"
+		else
+			_urt_fb_tier="none"
+		fi
+	fi
+
+	_UCN_REBASED=0
+	_UCN_EGRESS_FAIL=0
+	if [ "$_urt_fb_tier" = "netdev" ]; then
+		_urt_allow_create=1
+		[ "$_urt_mode" = "rates" ] && _urt_allow_create=0
+		if usage_collect_netdev "$_urt_allow_create" "$_urt_mac_list" >> "$_urt_cur"; then
+			:
+		else
+			if [ "$_UD_CT_AVAIL" = "1" ]; then
+				_urt_fb_tier="ct"
+			else
+				_urt_fb_tier="none"
+			fi
+		fi
+	fi
+
+	_urt_need_ct=0
+	[ "$_urt_fb_tier" = "ct" ] && _urt_need_ct=1
+	if [ "$_UD_CT_AVAIL" = "1" ] && { [ "$_UD_WIFI_NSS" = "1" ] || [ "$_UD_MTK_WED" = "1" ]; }; then
+		_urt_need_ct=1
+	fi
+	if [ "$_urt_need_ct" = "1" ] && [ "$_UD_CT_AVAIL" = "1" ]; then
+		usage_collect_conntrack "$_urt_cur" "$_urt_dt" "$now_ts" "$_UD_IS_MTK" >> "$_urt_cur"
+	fi
+
+	_urt_out=/tmp/pilot-usage-out.$$
+	awk -F'\t' \
+		-v mode="$_urt_mode" \
+		-v flush="$_urt_flush" \
+		-v day="$day" \
+		-v month="$month" \
+		-v now_ts="$now_ts" \
+		-v dt="$_urt_dt" \
+		-v uptime_s="$_urt_uptime" \
+		-v wan_rx="$_urt_wan_rx" \
+		-v wan_tx="$_urt_wan_tx" \
+		-v filter="$_urt_filter_mac" \
+		-v snap_f="$SNAP" \
+		-v daily_f="$DAILY" \
+		-v monthly_f="$MONTHLY" \
+		-v ports_f="$PORTS" \
+		-v ram_f="$RAM_STATE" \
+		-v wan_f="$WAN_STATE" \
+		-v next_ram="${RAM_STATE}.tmp.$$" \
+		-v next_wan="${WAN_STATE}.tmp.$$" \
+		-v next_ports="${_urt_out}.ports" \
+		-v next_snap="${_urt_out}.snap" \
+		-v migrating="$_UPM_MIGRATING" \
+		-v snap_v2="$_urt_snap_v2" \
+		-v fb_tier="$_urt_fb_tier" \
+		-v sw_offload="$_UD_SW_OFFLOAD" \
+		-v hw_offload="$_UD_HW_OFFLOAD" \
+		-v wifi_nss="$_UD_WIFI_NSS" \
+		-v mtk_wed="$_UD_MTK_WED" \
+		-v is_mtk="$_UD_IS_MTK" \
+		-v ct_acct="$_UD_CT_ACCT" \
+		-v ct_avail="$_UD_CT_AVAIL" \
+		-v egress_ok="$_UD_EGRESS_OK" \
+		-v egress_fail="$_UCN_EGRESS_FAIL" \
+		-v nd_rebased="$_UCN_REBASED" \
+		-v ft_devs="${_UD_FT_LAN_DEVS:-br-lan}" \
+	'
+		function delta(cur_v, prev_v,   before, w) {
+			if (cur_v >= prev_v) return cur_v - prev_v
+			if (prev_v >= 4286967296 && prev_v < 4294967296 && cur_v < 8000000) {
+				before = 4294967296 - prev_v
+				w = before + cur_v
+				if (cur_v >= 65536 || before <= cur_v + 65536) {
+					if (w <= 8000000) return w
+				}
+			}
+			return cur_v
+		}
+		function rate_delta(cur_v, prev_v,   before, w) {
+			if (cur_v >= prev_v) return cur_v - prev_v
+			if (prev_v >= 4286967296 && prev_v < 4294967296 && cur_v < 8000000) {
+				before = 4294967296 - prev_v
+				w = before + cur_v
+				if (cur_v >= 65536 || before <= cur_v + 65536) {
+					if (w <= 8000000) return w
+				}
+			}
+			return 0
+		}
+		function add_mac(m) {
+			if (m != "" && !(m in seen)) {
+				seen[m] = 1
+				mac_order[++num_mac] = m
+			}
+		}
+		function jesc(s,   t) {
+			t = s
+			gsub(/\\/, "\\\\", t)
+			gsub(/"/, "\\\"", t)
+			return t
+		}
+		function api_source(src) {
+			if (src == "W") return "wifi"
+			if (src ~ /^E:/) return "port"
+			if (src == "N") return "netdev"
+			if (src == "CT") return "conntrack"
+			return "none"
+		}
+		BEGIN {
+			if (snap_v2 + 0 == 1) {
+				while ((getline line < snap_f) > 0) {
+					if (line ~ /^#/) continue
+					n = split(line, a, "\t")
+					if (n < 5 || a[1] == "") continue
+					has_snap[a[1]] = 1
+					swifirx[a[1]] = a[2] + 0; swifitx[a[1]] = a[3] + 0
+					snftrx[a[1]] = a[4] + 0; snfttx[a[1]] = a[5] + 0
+					if (n >= 8) {
+						sportif[a[1]] = a[6]; sportrx[a[1]] = a[7] + 0; sporttx[a[1]] = a[8] + 0
+					}
+					if (n >= 11) {
+						s_src[a[1]] = a[9]; s_ctrx[a[1]] = a[10] + 0; s_cttx[a[1]] = a[11] + 0
+					}
+				}
+				close(snap_f)
+			}
+			while ((getline line < ports_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 4 && a[1] != "" && a[2] != "") {
+					pmac[a[1]] = a[2]; prx_prev[a[1]] = a[3] + 0; ptx_prev[a[1]] = a[4] + 0
+				}
+			}
+			close(ports_f)
+			while ((getline line < daily_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n < 4) continue
+				if (a[1] == day && a[2] != "") {
+					todayrx[a[2]] = a[3] + 0; todaytx[a[2]] = a[4] + 0
+				}
+			}
+			close(daily_f)
+
+			has_ram = 0
+			while ((getline line < ram_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 12 && a[1] != "") {
+					has_ram = 1
+					m = a[1]
+					r_src[m] = a[2]
+					rwifirx[m] = a[3] + 0; rwifitx[m] = a[4] + 0
+					rnftrx[m] = a[5] + 0; rnfttx[m] = a[6] + 0
+					rportif[m] = a[7]; rportrx[m] = a[8] + 0; rporttx[m] = a[9] + 0
+					if (rportif[m] != "") ram_pmac[rportif[m]] = m
+					if (n >= 14 && a[10] == day && migrating + 0 == 0 && snap_v2 + 0 == 1) {
+						pend_rx[m] = a[13] + 0; pend_tx[m] = a[14] + 0
+					}
+				}
+			}
+			close(ram_f)
+
+			while ((getline line < wan_f) > 0) {
+				if (line ~ /^#/) continue
+				n = split(line, a, "\t")
+				if (n >= 9) {
+					tier_override = a[1]
+					wan_inacc = a[2] + 0
+					wan_reason = a[3]
+					miss_streak = a[4] + 0
+					acc_wan = a[5] + 0
+					acc_cli = a[6] + 0
+					p_wan_rx = a[7] + 0
+					p_wan_tx = a[8] + 0
+					p_wan_up = a[9] + 0
+					has_wan_prev = 1
+				}
+			}
+			close(wan_f)
+		}
+		$1=="W" {
+			add_mac($2)
+			wifi_rx[$2] += $3 + 0; wifi_tx[$2] += $4 + 0; has_wifi[$2] = 1
+			if ($5 + 0 > wifi_spd[$2]) wifi_spd[$2] = $5 + 0
+			next
+		}
+		$1=="E" {
+			add_mac($2)
+			port_if[$2] = $3; port_rx[$2] = $4 + 0; port_tx[$2] = $5 + 0; has_port[$2] = 1
+			port_spd[$2] = $6 + 0
+			next
+		}
+		$1=="M" { multi_port[$2] = 1; next }
+		$1=="PP" { port_present[$2] = 1; next }
+		$1=="PF" { live_fdb_any[$2] = 1; next }
+		$1=="L" { add_mac($2); if (!($2 in lip) && $3 != "") lip[$2] = $3; next }
+		$1=="A" { if (!($2 in nip) && $3 != "") nip[$2] = $3; next }
+		$1=="N" { add_mac($2); nftrx[$2] += $3 + 0; nfttx[$2] += $4 + 0; has_nd[$2] = 1; next }
+		$1=="CTD" { add_mac($2); ct_drx[$2] += $3 + 0; ct_dtx[$2] += $4 + 0; has_ctd[$2] = 1; next }
+		$1=="CTC" { add_mac($2); ct_crx[$2] = $3 + 0; ct_ctx[$2] = $4 + 0; has_ctc[$2] = 1; next }
+		END {
+			for (mp in multi_port) { delete pmac[mp]; delete ram_pmac[mp] }
+			for (m in has_port) {
+				pif0 = port_if[m]
+				if (pif0 != "" && !(pif0 in multi_port)) {
+					live_port_owner[pif0] = m
+				}
+			}
+			for (m in todayrx) add_mac(m)
+			for (m in pend_rx) add_mac(m)
+			for (m in sportif) {
+				if (sportif[m] != "" && !(sportif[m] in multi_port) && pmac[sportif[m]] == m && !(sportif[m] in live_port_owner)) {
+					add_mac(m)
+				}
+			}
+
+			printf "#ram %d %s %s\n", now_ts, day, uptime_s > next_ram
+			total_cli_delta = 0
+			best_busy = 0; second_busy = 0; busy_mac = ""; busy_rx = 0; busy_tx = 0
+
+			for (i = 1; i <= num_mac; i++) {
+				m = mac_order[i]
+				wr = (m in wifi_rx) ? wifi_rx[m] : 0
+				wt = (m in wifi_tx) ? wifi_tx[m] : 0
+				nr = (m in nftrx) ? nftrx[m] : 0
+				nt = (m in nfttx) ? nfttx[m] : 0
+				cr = (m in ct_crx) ? ct_crx[m] : 0
+				ct_t = (m in ct_ctx) ? ct_ctx[m] : 0
+				dev_ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
+
+				b_src = (has_ram && (m in r_src)) ? r_src[m] : ((m in s_src) ? s_src[m] : "")
+				b_wrx = (has_ram && (m in rwifirx)) ? rwifirx[m] : swifirx[m]
+				b_wtx = (has_ram && (m in rwifitx)) ? rwifitx[m] : swifitx[m]
+				b_nrx = (has_ram && (m in rnftrx)) ? rnftrx[m] : snftrx[m]
+				b_ntx = (has_ram && (m in rnfttx)) ? rnfttx[m] : snfttx[m]
+				b_pif = (has_ram && (m in rportif)) ? rportif[m] : sportif[m]
+				b_prx = (has_ram && (m in rportrx) && rportif[m] != "") ? rportrx[m] : sportrx[m]
+				b_ptx = (has_ram && (m in rporttx) && rportif[m] != "") ? rporttx[m] : sporttx[m]
+
+				drx = 0; dtx = 0
+				rdrx = 0; rdtx = 0
+				csrc = ""; scope = "all"; is_partial = 0; reason = ""
+				is_wired = (m in has_wifi) ? 0 : 1
+				pif_out = ""; pr_out = 0; pt_out = 0
+				has_val = 0; out_rx = 0; out_tx = 0
+
+				use_wifi = (m in has_wifi) && (wifi_nss + 0 == 0 || ct_avail + 0 == 0) && (mtk_wed + 0 == 0 || ct_avail + 0 == 0) && (tier_override != "ct" || ct_avail + 0 == 0)
+
+				idle_pif = (has_ram && (m in rportif) && rportif[m] != "") ? rportif[m] : sportif[m]
+				idle_owner = ""
+				if (idle_pif != "") {
+					idle_owner = (has_ram && (idle_pif in ram_pmac)) ? ram_pmac[idle_pif] : ((idle_pif in pmac) ? pmac[idle_pif] : "")
+				}
+				idle_port_valid = (idle_pif != "" && (idle_pif in port_present) && !(idle_pif in multi_port) && idle_owner == m && !(idle_pif in live_port_owner) && !(m in live_fdb_any))
+
+				if (migrating + 0 == 1) {
+					drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					if (m in has_port) {
+						pif_out = port_if[m]; pr_out = port_rx[m]; pt_out = port_tx[m]
+						csrc = "E:" pif_out; has_val = 1; out_rx = pr_out; out_tx = pt_out
+					} else if (m in has_wifi) {
+						csrc = "W"; has_val = 1; out_rx = wr; out_tx = wt
+					} else if (m in has_nd) {
+						csrc = "N"; has_val = 1; out_rx = nr; out_tx = nt
+					}
+				} else if (use_wifi) {
+					csrc = "W"; scope = "all"
+					has_val = 1; out_rx = wr; out_tx = wt
+					if (snap_v2 + 0 == 0) {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					} else if (b_src == "" || b_src == "W") {
+						drx = delta(wr, b_wrx); dtx = delta(wt, b_wtx)
+						rdrx = rate_delta(wr, b_wrx); rdtx = rate_delta(wt, b_wtx)
+					} else {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					}
+					if (wifi_nss + 0 == 1) { is_partial = 1; reason = "wifi_nss_offload" }
+					else if (mtk_wed + 0 == 1) { is_partial = 1; reason = "wifi_wed_offload" }
+					else if (wan_inacc) { is_partial = 1; reason = (wan_reason != "" ? wan_reason : "wan_mismatch") }
+				} else if (m in has_port) {
+					pif = port_if[m]; pr = port_rx[m]; pt = port_tx[m]
+					csrc = "E:" pif; scope = "all"
+					has_val = 1; out_rx = pr; out_tx = pt
+					p_owner = (has_ram && (pif in ram_pmac)) ? ram_pmac[pif] : ((pif in pmac) ? pmac[pif] : "")
+					if (snap_v2 + 0 == 1 && pif != "" && !(pif in multi_port) && p_owner == m && b_pif == pif && (b_src == "" || b_src == csrc)) {
+						base_rx = (has_ram && (m in rportrx) && rportif[m] == pif) ? rportrx[m] : ((pif in prx_prev) ? prx_prev[pif] : b_prx)
+						base_tx = (has_ram && (m in rporttx) && rportif[m] == pif) ? rporttx[m] : ((pif in ptx_prev) ? ptx_prev[pif] : b_ptx)
+						drx = delta(pr, base_rx); dtx = delta(pt, base_tx)
+						rdrx = rate_delta(pr, base_rx); rdtx = rate_delta(pt, base_tx)
+					} else {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					}
+					pif_out = pif; pr_out = pr; pt_out = pt
+				} else if (idle_port_valid && fb_tier != "ct") {
+					pif_out = idle_pif
+					pr_out = (has_ram && (m in rportrx) && rportif[m] == idle_pif) ? rportrx[m] : ((idle_pif in prx_prev) ? prx_prev[idle_pif] : b_prx)
+					pt_out = (has_ram && (m in rporttx) && rportif[m] == idle_pif) ? rporttx[m] : ((idle_pif in ptx_prev) ? ptx_prev[idle_pif] : b_ptx)
+					csrc = "E:" idle_pif; scope = "all"
+					if (sw_offload + 0 == 1 || hw_offload + 0 == 1) { is_partial = 1; reason = "idle_port_offload" }
+				} else if (fb_tier == "ct" && ct_avail + 0 == 1) {
+					csrc = "CT"; scope = "internet"
+					has_val = 1; out_rx = cr; out_tx = ct_t
+					if (snap_v2 + 0 == 0 || (b_src != "" && b_src != "CT")) {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					} else {
+						drx = (m in ct_drx) ? ct_drx[m] : 0
+						dtx = (m in ct_dtx) ? ct_dtx[m] : 0
+						rdrx = drx; rdtx = dtx
+					}
+					if (wan_inacc) { is_partial = 1; reason = (wan_reason != "" ? wan_reason : "wan_mismatch") }
+				} else if ((m in has_nd) && fb_tier == "netdev") {
+					csrc = "N"; scope = "all"
+					has_val = 1; out_rx = nr; out_tx = nt
+					if (snap_v2 + 0 == 0 || nd_rebased + 0 == 1) {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					} else if (b_src == "" || b_src == "N" || ((b_nrx > 0 || b_ntx > 0) && b_src != "NONE")) {
+						drx = delta(nr, b_nrx); dtx = delta(nt, b_ntx)
+						rdrx = rate_delta(nr, b_nrx); rdtx = rate_delta(nt, b_ntx)
+					} else {
+						drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+					}
+					if (hw_offload + 0 == 1) {
+						is_partial = 1
+						reason = (ct_acct + 0 == 0 ? "conntrack_acct_disabled" : "wan_mismatch")
+					} else if (sw_offload + 0 == 1 && ft_devs == "br-lan") {
+						is_partial = 1; reason = "offload_br_lan_fallback"
+					} else if (wan_inacc) {
+						is_partial = 1; reason = (wan_reason != "" ? wan_reason : "wan_mismatch")
+					}
+				} else if (idle_port_valid) {
+					pif_out = idle_pif
+					pr_out = (has_ram && (m in rportrx) && rportif[m] == idle_pif) ? rportrx[m] : ((idle_pif in prx_prev) ? prx_prev[idle_pif] : b_prx)
+					pt_out = (has_ram && (m in rporttx) && rportif[m] == idle_pif) ? rporttx[m] : ((idle_pif in ptx_prev) ? ptx_prev[idle_pif] : b_ptx)
+					csrc = "E:" idle_pif; scope = "all"
+					if (sw_offload + 0 == 1 || hw_offload + 0 == 1) { is_partial = 1; reason = "idle_port_offload" }
+				} else {
+					csrc = "NONE"; scope = "all"
+					is_partial = 1
+					if (egress_ok + 0 == 0 || egress_fail + 0 == 1) {
+						reason = (ct_acct + 0 == 0 ? "no_netdev_egress_no_acct" : "no_netdev_egress")
+					} else if (hw_offload + 0 == 1 && ct_acct + 0 == 0) {
+						reason = "conntrack_acct_disabled"
+					} else if ((nr + nt) == 0 && (todayrx[m] + todaytx[m] + pend_rx[m] + pend_tx[m]) == 0) {
+						reason = "no_counters"
+					} else if (wan_inacc) {
+						reason = (wan_reason != "" ? wan_reason : "wan_mismatch")
+					}
+				}
+
+				if (is_mtk + 0 == 1 && csrc != "CT" && (drx >= 4290000000 || dtx >= 4290000000) && dt <= 60) {
+					drx = 0; dtx = 0; rdrx = 0; rdtx = 0
+				}
+
+				if (pif_out != "" && !(pif_out in multi_port)) {
+					next_pmac[pif_out] = m
+					next_prx[pif_out] = pr_out
+					next_ptx[pif_out] = pt_out
+				}
+
+				total_cli_delta += drx + dtx
+				if (has_val) {
+					sum_d = drx + dtx
+					if (sum_d > best_busy) { second_busy = best_busy; best_busy = sum_d; busy_mac = m; busy_rx = drx; busy_tx = dtx }
+					else if (sum_d > second_busy) second_busy = sum_d
+				}
+
+				pend_r = (snap_v2 + 0 == 1 && migrating + 0 == 0) ? (pend_rx[m] + drx) : 0
+				pend_t = (snap_v2 + 0 == 1 && migrating + 0 == 0) ? (pend_tx[m] + dtx) : 0
+				day_rx = todayrx[m] + pend_r
+				day_tx = todaytx[m] + pend_t
+
+				ram_pend_r = (flush + 0 == 1) ? 0 : pend_r
+				ram_pend_t = (flush + 0 == 1) ? 0 : pend_t
+				printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%.0f\t%.0f\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\n",
+					m, csrc, wr, wt, nr, nt, pif_out, pr_out, pt_out, day, cr, ct_t, ram_pend_r, ram_pend_t, drx, dtx > next_ram
+
+				res_ip[m] = dev_ip
+				res_day_rx[m] = day_rx; res_day_tx[m] = day_tx
+				res_drx[m] = drx; res_dtx[m] = dtx
+				res_rdrx[m] = rdrx; res_rdtx[m] = rdtx
+				res_pend_r[m] = pend_r; res_pend_t[m] = pend_t
+				res_wr[m] = wr; res_wt[m] = wt
+				res_nr[m] = nr; res_nt[m] = nt
+				res_pif[m] = pif_out; res_pr[m] = pr_out; res_pt[m] = pt_out
+				res_cr[m] = cr; res_ct[m] = ct_t
+				res_wired[m] = is_wired
+				res_partial[m] = is_partial
+				res_src[m] = csrc
+				res_scope[m] = scope
+				res_reason[m] = reason
+				res_has_val[m] = has_val
+				res_out_rx[m] = out_rx; res_out_tx[m] = out_tx
+			}
+			close(next_ram)
+
+			if (has_wan_prev && uptime_s + 0 > p_wan_up && (uptime_s + 0 - p_wan_up) >= 1 && (uptime_s + 0 - p_wan_up) <= 20 && wan_rx + 0 >= p_wan_rx && wan_tx + 0 >= p_wan_tx) {
+				wan_d = (wan_rx + 0 - p_wan_rx) + (wan_tx + 0 - p_wan_tx)
+				acc_wan += wan_d * 0.90
+				acc_cli += total_cli_delta
+				if (acc_wan >= 2097152) {
+					if (acc_cli * 100 < acc_wan * 65) {
+						miss_streak++
+						if (miss_streak >= 2) {
+							if (fb_tier != "ct" && ct_avail + 0 == 1) {
+								tier_override = "ct"
+								miss_streak = 0
+								wan_inacc = 0
+								wan_reason = ""
+							} else {
+								wan_inacc = 1
+								wan_reason = (ct_acct + 0 == 0 ? "conntrack_acct_disabled" : "wan_mismatch")
+								for (ui = 1; ui <= num_mac; ui++) {
+									um = mac_order[ui]
+									if (!res_partial[um]) {
+										res_partial[um] = 1
+										res_reason[um] = wan_reason
+									}
+								}
+							}
+						}
+					} else {
+						miss_streak = 0
+						wan_inacc = 0
+						wan_reason = ""
+					}
+					acc_wan = 0; acc_cli = 0
+				}
+			}
+			printf "%s\t%d\t%s\t%d\t%.0f\t%.0f\t%.0f\t%.0f\t%s\n",
+				tier_override, wan_inacc, wan_reason, miss_streak, acc_wan, acc_cli, wan_rx + 0, wan_tx + 0, uptime_s > next_wan
+			close(next_wan)
+
+			if (flush + 0 == 1) {
+				printf "#v2\n" > next_snap
+				for (i = 1; i <= num_mac; i++) {
+					m = mac_order[i]
+					printf "%s\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%.0f\t%.0f\t%s\t%.0f\t%.0f\n",
+						m, res_wr[m], res_wt[m], res_nr[m], res_nt[m], res_pif[m], res_pr[m], res_pt[m], res_src[m], res_cr[m], res_ct[m] > next_snap
+					printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%d\t%d\t%s\t%s\t%s\n",
+						m, res_ip[m], res_day_rx[m], res_day_tx[m], res_pend_r[m], res_pend_t[m], res_wired[m], res_partial[m], api_source(res_src[m]), res_scope[m], res_reason[m] > (next_snap ".daily")
+				}
+				close(next_snap)
+				close(next_snap ".daily")
+				for (p in next_pmac) {
+					printf "%s\t%s\t%.0f\t%.0f\n", p, next_pmac[p], next_prx[p], next_ptx[p] > next_ports
+				}
+				close(next_ports)
+			}
+
+			if (mode == "stats") {
+				for (i = 1; i <= num_mac; i++) {
+					m = mac_order[i]
+					if (!res_has_val[m]) continue
+					printf "dev_counter=%s|%.0f|%.0f|%s\n", m, res_out_rx[m], res_out_tx[m], res_src[m]
+					printf "dev_meta=%s|%s|%d|%s\n", m, res_scope[m], res_partial[m], (res_reason[m] != "" ? res_reason[m] : "none")
+				}
+				if (best_busy > 0 && best_busy > second_busy) {
+					printf "wifi_busy_mac=%s\nwifi_busy_rx=%.0f\nwifi_busy_tx=%.0f\n", busy_mac, busy_rx, busy_tx
+				}
+			} else if (mode == "rates") {
+				printf "{\"timestamp\":%d,\"rates\":[", now_ts
+				for (i = 1; i <= num_mac; i++) {
+					m = mac_order[i]
+					if (i > 1) printf ","
+					asrc = api_source(res_src[m])
+					rsn_json = (res_reason[m] != "" ? ("\"" jesc(res_reason[m]) "\"") : "null")
+					if (res_has_val[m]) {
+						if (dt + 0 > 0) {
+							rx_r = sprintf("%.1f", res_rdrx[m] / dt)
+							tx_r = sprintf("%.1f", res_rdtx[m] / dt)
+						} else {
+							rx_r = "null"; tx_r = "null"
+						}
+						printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"rx_rate\":%s,\"tx_rate\":%s,\"source\":\"%s\",\"scope\":\"%s\",\"partial\":%s,\"accuracy_reason\":%s}",
+							m, jesc(res_ip[m]), res_out_rx[m], res_out_tx[m], rx_r, tx_r, asrc, res_scope[m], (res_partial[m] ? "true" : "false"), rsn_json
+					} else {
+						printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":null,\"tx_bytes\":null,\"rx_rate\":null,\"tx_rate\":null,\"source\":\"%s\",\"scope\":\"%s\",\"partial\":%s,\"accuracy_reason\":%s}",
+							m, jesc(res_ip[m]), asrc, res_scope[m], (res_partial[m] ? "true" : "false"), rsn_json
+					}
+				}
+				print "]}"
+			}
+		}
+	' "$_urt_cur"
+
+	mv -f "${RAM_STATE}.tmp.$$" "$RAM_STATE" 2>/dev/null || rm -f "${RAM_STATE}.tmp.$$"
+	mv -f "${WAN_STATE}.tmp.$$" "$WAN_STATE" 2>/dev/null || rm -f "${WAN_STATE}.tmp.$$"
+
+	if [ "$_urt_flush" = "1" ]; then
+		if [ ! -s "$MONTHLY" ] && [ -s "$DAILY" ]; then
+			{
+				printf '#v2\n'
+				awk -F'\t' -v cur_f="$_urt_cur" '
+					BEGIN {
+						while ((getline < cur_f) > 0) {
+							if ($1 == "L" && $2 != "" && $3 != "" && !($2 in lip)) lip[$2] = $3
+							else if ($1 == "A" && $2 != "" && $3 != "" && !($2 in nip)) nip[$2] = $3
+						}
+						close(cur_f)
+					}
+					/^#/ { next }
+					NF>=4 && $1 ~ /^[0-9]{6}/ && $2 != "" {
+						ym = substr($1, 1, 6)
+						k = ym SUBSEP $2
+						mrx[k] += $3 + 0; mtx[k] += $4 + 0
+						keys[k] = ym "\t" $2
+					}
+					END {
+						for (k in keys) {
+							split(keys[k], p, "\t")
+							m = p[2]
+							ip_v = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
+							printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], m, ip_v, mrx[k], mtx[k]
+						}
+					}
+				' "$DAILY" | sort
+			} > "$MONTHLY.seed.$$" && mv -f "$MONTHLY.seed.$$" "$MONTHLY"
+		fi
+		touch "$SNAP" "$DAILY" "$MONTHLY" "$PORTS"
+		mv -f "${_urt_out}.snap" "$SNAP.tmp.$$" && mv -f "$SNAP.tmp.$$" "$SNAP"
+		if [ -f "${_urt_out}.ports" ]; then
+			mv -f "${_urt_out}.ports" "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
+		else
+			: > "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
+		fi
+		{
+			printf '#v2\n'
+			awk -F'\t' -v day="$day" '/^#/ { next } $1!=day && NF>=4 { print }' "$DAILY" | sort -r | awk -F'\t' '{ if (!sd[$1]++) nd++; if (nd <= 30) print }' | sort
+			[ -f "${_urt_out}.snap.daily" ] && awk -F'\t' -v day="$day" '{ printf "%s\t%s\t%.0f\t%.0f\n", day, $1, $3, $4 }' "${_urt_out}.snap.daily"
+		} > "$DAILY.tmp.$$" && mv -f "$DAILY.tmp.$$" "$DAILY"
+		{
+			printf '#v2\n'
+			awk -F'\t' -v month="$month" -v snap_d="${_urt_out}.snap.daily" '
+				BEGIN {
+					while ((getline < snap_d) > 0) {
+						split($0, s, "\t")
+						if (s[1] != "") {
+							snap_ip[s[1]] = s[2]
+							snap_drx[s[1]] = s[5] + 0
+							snap_dtx[s[1]] = s[6] + 0
+							has_snap[s[1]] = 1
+						}
+					}
+					close(snap_d)
+				}
+				/^#/ { next }
+				NF>=5 && $1 ~ /^[0-9]{6}$/ && $2 != "" {
+					ym = $1; mac = $2
+					k = ym SUBSEP mac
+					ip_m[k] = $3; rx_m[k] += $4 + 0; tx_m[k] += $5 + 0
+					row_k[k] = ym "\t" mac
+				}
+				END {
+					for (mac in has_snap) {
+						k = month SUBSEP mac
+						if (!(k in row_k)) row_k[k] = month "\t" mac
+						if (snap_ip[mac] != "") ip_m[k] = snap_ip[mac]
+						rx_m[k] += snap_drx[mac]; tx_m[k] += snap_dtx[mac]
+					}
+					for (k in row_k) {
+						split(row_k[k], p, "\t")
+						printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], p[2], ip_m[k], rx_m[k], tx_m[k]
+					}
+				}
+			' "$MONTHLY" | sort -r | awk -F'\t' '{ if (!sm[$1]++) nm++; if (nm <= 12) print }' | sort
+		} > "$MONTHLY.tmp.$$" && mv -f "$MONTHLY.tmp.$$" "$MONTHLY"
+		# Only mark schema.ver=2 after snaps.tsv, ports.tsv, daily.tsv, and monthly.tsv all carry #v2.
+		printf '2\n' > "$SCHEMA_VER.tmp.$$" && mv -f "$SCHEMA_VER.tmp.$$" "$SCHEMA_VER"
+
+		if [ "$_urt_mode" = "usage" ]; then
+			awk -F'\t' -v day="$day" -v now_ts="$now_ts" -v filter="$_urt_filter_mac" -v snap_d="${_urt_out}.snap.daily" -v daily_f="$DAILY" -v monthly_f="$MONTHLY" '
+				function emit_hist(mac,   cnt, i, line, a) {
+					cnt = 0
+					while ((getline line < daily_f) > 0) {
+						if (line ~ /^#/) continue
+						split(line, a, "\t")
+						if (a[2] == mac) { cnt++; d[cnt]=a[1]; r[cnt]=a[3]+0; t[cnt]=a[4]+0 }
+					}
+					close(daily_f)
+					printf ",\"history\":["
+					for (i = cnt; i > 0 && i > cnt - 31; i--) {
+						if (i < cnt) printf ","
+						printf "{\"day\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f}", d[i], r[i], t[i]
+					}
+					printf "]"
+				}
+				function emit_monthly(mac,   mcnt, i, line, a, mip) {
+					mcnt = 0
+					while ((getline line < monthly_f) > 0) {
+						if (line ~ /^#/) continue
+						split(line, a, "\t")
+						if (a[2] == mac) {
+							mcnt++; mm[mcnt] = a[1]; mip = a[3]
+							gsub(/[^0-9A-Fa-f.:]/, "", mip)
+							mi[mcnt] = mip; mr[mcnt] = a[4] + 0; mt[mcnt] = a[5] + 0
+						}
+					}
+					close(monthly_f)
+					printf ",\"monthly\":["
+					for (i = mcnt; i > 0 && i > mcnt - 12; i--) {
+						if (i < mcnt) printf ","
+						printf "{\"month\":\"%s\",\"ip\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f}", mm[i], mi[i], mr[i], mt[i]
+					}
+					printf "]"
+				}
+				function jesc(s,   t) { t = s; gsub(/\\/, "\\\\", t); gsub(/"/, "\\\"", t); return t }
+				BEGIN {
+					if (filter != "") {
+						found = 0
+						while ((getline < snap_d) > 0) {
+							if ($1 != filter) continue
+							found = 1
+							wired = $7 + 0
+							partial = $8 + 0
+							src = ($9 != "" ? $9 : "none")
+							scp = ($10 != "" ? $10 : "all")
+							rsn = ($11 != "" ? ("\"" jesc($11) "\"") : "null")
+							printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s,\"source\":\"%s\",\"scope\":\"%s\",\"accuracy_reason\":%s",
+								day, filter, now_ts, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false", jesc(src), jesc(scp), rsn
+							emit_hist(filter)
+							emit_monthly(filter)
+							printf "}\n"
+							exit
+						}
+						if (!found) {
+							printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":null,\"tx_total\":null,\"wired\":null,\"partial\":true,\"source\":\"none\",\"scope\":\"all\",\"accuracy_reason\":\"no_counters\",\"history\":[]", day, filter, now_ts
+							emit_monthly(filter)
+							printf "}\n"
+						}
+						exit
+					}
+					printf "{\"day\":\"%s\",\"updated_at\":%d,\"devices\":[", day, now_ts
+					first = 1
+					while ((getline < snap_d) > 0) {
+						wired = $7 + 0
+						partial = $8 + 0
+						src = ($9 != "" ? $9 : "none")
+						scp = ($10 != "" ? $10 : "all")
+						rsn = ($11 != "" ? ("\"" jesc($11) "\"") : "null")
+						if (!first) printf ","
+						first = 0
+						printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s,\"source\":\"%s\",\"scope\":\"%s\",\"accuracy_reason\":%s}",
+							$1, jesc($2), $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false", jesc(src), jesc(scp), rsn
+					}
+					printf "]}\n"
+				}
+			'
+		fi
+	fi
+
+	rm -f "$_urt_cur" "${_urt_out}.snap" "${_urt_out}.snap.daily" "${_urt_out}.ports"
 }
 
 # True while the device is associated to Wi‑Fi or talks on the LAN.
@@ -2563,29 +4075,7 @@ stats)
 	# The default route is the tunnel while the house is on VPN. "Direct"
 	# speed is the ISP interface in table main, never a tunnel.
 	tuns=$(list_tunnels_cached)
-	_route_dev=$(ip route show table main 2>/dev/null | awk -v tuns=" $tuns " '
-		$1=="default" || $1=="0.0.0.0/0" {
-			dev=""
-			for (i=1;i<=NF;i++) if ($i=="dev") dev=$(i+1)
-			if (dev != "" && index(tuns, " " dev " ") == 0) { print dev; exit }
-		}')
-	wan_dev=""
-	if valid_ifname "$_route_dev"; then
-		case " $tuns " in
-			*" $_route_dev "*) ;;
-			*) wan_dev=$_route_dev ;;
-		esac
-	fi
-	if [ -z "$wan_dev" ] && [ -f "$PROBE_FILE" ]; then
-		_probe_dev=$(awk -F= '$1=="wan_dev" && $2!="" { print $2; exit }' "$PROBE_FILE" 2>/dev/null | tr -d '\r')
-		if valid_ifname "$_probe_dev"; then
-			case " $tuns " in
-				*" $_probe_dev "*) ;;
-				*) wan_dev=$_probe_dev ;;
-			esac
-		fi
-	fi
-	[ -n "$wan_dev" ] || wan_dev=wan
+	wan_dev=$(resolve_wan_dev "$tuns")
 	echo "wan_dev=$wan_dev"
 	extra_wan=""
 	[ "$wan_dev" != "wan" ] && extra_wan="$wan_dev"
@@ -2597,7 +4087,10 @@ stats)
 	done
 	# Sample /proc/uptime and /proc/net/dev together in one awk pass so dt matches counter read instant.
 	_emitted_ifs=""
-	if [ -r /proc/uptime ] && [ -r /proc/net/dev ]; then
+	_st_up=""
+	_st_wan_rx=0
+	_st_wan_tx=0
+	if [ -r /proc/uptime ] && [ -r "${PILOT_PROC_NET_DEV:-/proc/net/dev}" ]; then
 		_snap=$(awk -v want=" $want_ifs " '
 			NR==FNR {
 				if (FNR==1 && $1 != "") print "uptime_s=" $1
@@ -2610,72 +4103,36 @@ stats)
 					printf "if_%s_rx=%.0f\nif_%s_tx=%.0f\n", dev, $2+0, dev, $10+0
 				}
 			}
-		' /proc/uptime /proc/net/dev 2>/dev/null)
+		' /proc/uptime "${PILOT_PROC_NET_DEV:-/proc/net/dev}" 2>/dev/null)
 		if [ -n "$_snap" ]; then
 			printf '%s\n' "$_snap"
 			_emitted_ifs=$(printf '%s\n' "$_snap" | awk '/^if_.*_rx=/ { sub(/^if_/, ""); sub(/_rx=.*$/, ""); print }')
+			_st_up=$(printf '%s\n' "$_snap" | awk -F= '$1=="uptime_s"{print $2; exit}')
+			_st_wan_rx=$(printf '%s\n' "$_snap" | awk -F= -v w="if_${wan_dev}_rx" '$1==w{print $2; exit}')
+			_st_wan_tx=$(printf '%s\n' "$_snap" | awk -F= -v w="if_${wan_dev}_tx" '$1==w{print $2; exit}')
 		fi
 	else
-		uptime_s=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
-		[ -n "$uptime_s" ] && echo "uptime_s=$uptime_s"
+		_st_up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null)
+		[ -n "$_st_up" ] && echo "uptime_s=$_st_up"
 	fi
 	# Fallback to sysfs for any interface not present in /proc/net/dev (e.g. test fixtures).
 	for i in $want_ifs; do
 		case " $_emitted_ifs " in *" $i "*) continue ;; esac
 		[ -d "/sys/class/net/$i" ] || continue
-		echo "if_${i}_rx=$(cat "/sys/class/net/$i/statistics/rx_bytes" 2>/dev/null)"
-		echo "if_${i}_tx=$(cat "/sys/class/net/$i/statistics/tx_bytes" 2>/dev/null)"
+		_srx=$(cat "/sys/class/net/$i/statistics/rx_bytes" 2>/dev/null || echo 0)
+		_stx=$(cat "/sys/class/net/$i/statistics/tx_bytes" 2>/dev/null || echo 0)
+		echo "if_${i}_rx=$_srx"
+		echo "if_${i}_tx=$_stx"
+		if [ "$i" = "$wan_dev" ]; then
+			_st_wan_rx=$_srx
+			_st_wan_tx=$_stx
+		fi
 	done
+	case "$_st_wan_rx" in ""|*[!0-9]*) _st_wan_rx=0 ;; esac
+	case "$_st_wan_tx" in ""|*[!0-9]*) _st_wan_tx=0 ;; esac
 	echo "state=$(read_ifname_file /tmp/vpnsplit.active)"
-	# Per-device counters (Wi-Fi stations across any chipset + single-client wired LAN ports)
-	# and busy-station delta for the previous 3 s stats window.
-	prev=/tmp/pilot-wifi-prev
-	cur=/tmp/pilot-wifi-cur.$$
-	: > "$cur"
-	dump_wifi_stations | awk -F'\t' '{ printf "W\t%s\t%s\t%s\n", $1, $2, $3 }' >> "$cur"
-	dump_wired_port_counters | awk -F'\t' '{ printf "E\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' >> "$cur"
-	# Single-pass aggregation + emission + busy-station diff (avoids extra awk forks every 3 s).
-	awk -F'\t' -v prev_file="$prev" -v out_file="${cur}.agg" '
-		BEGIN {
-			while ((getline line < prev_file) > 0) {
-				n = split(line, f, "\t")
-				if (n >= 4 && f[1] != "") {
-					psrc[f[1]] = f[2]; prx[f[1]] = f[3] + 0; ptx[f[1]] = f[4] + 0; has_prev = 1
-				} else {
-					n = split(line, f, /[ \t]+/)
-					if (f[1] != "") { psrc[f[1]] = "LEGACY"; prx[f[1]] = f[2] + 0; ptx[f[1]] = f[3] + 0; has_prev = 1 }
-				}
-			}
-			close(prev_file)
-		}
-		$1=="W" { wrx[$2] += $3 + 0; wtx[$2] += $4 + 0; has_w[$2] = 1; all_m[$2] = 1; next }
-		$1=="E" { esrc[$2] = "E:" $3; erx[$2] = $4 + 0; etx[$2] = $5 + 0; has_e[$2] = 1; all_m[$2] = 1; next }
-		END {
-			for (m in all_m) {
-				if (m in has_w) {
-					csrc = "W"; crx = wrx[m]; ctx = wtx[m]
-				} else {
-					csrc = esrc[m]; crx = erx[m]; ctx = etx[m]
-				}
-				printf "%s\t%s\t%.0f\t%.0f\n", m, csrc, crx, ctx > out_file
-				printf "dev_counter=%s|%.0f|%.0f|%s\n", m, crx, ctx, csrc
-				if (has_prev && (m in psrc) && psrc[m] == csrc) {
-					drx = crx - prx[m]; dtx = ctx - ptx[m]
-					if (drx < 0) drx = 0
-					if (dtx < 0) dtx = 0
-					sum = drx + dtx
-					if (sum > best) { second = best; best = sum; bmac = m; brx = drx; btx = dtx }
-					else if (sum > second) second = sum
-				}
-			}
-			close(out_file)
-			if (has_prev && best > 0 && best > second) {
-				printf "wifi_busy_mac=%s\nwifi_busy_rx=%.0f\nwifi_busy_tx=%.0f\n", bmac, brx, btx
-			}
-		}
-	' "$cur" 2>/dev/null
-	rm -f "$cur"
-	mv -f "${cur}.agg" "$prev" 2>/dev/null || rm -f "${cur}.agg"
+	# Unified tiered per-device counters (same source & RAM accumulator as client-usage).
+	usage_run_tick stats "$wan_dev" "$_st_wan_rx" "$_st_wan_tx" "${_st_up:-0}" "" "$tuns" 2>/dev/null || true
 	;;
 
 health)
@@ -2734,6 +4191,11 @@ probe)
 		if [ $((_cu_now - _cu_last)) -ge 300 ]; then
 			echo "$_cu_now" > /tmp/pilot-client-usage-at 2>/dev/null || true
 			sh "$0" client-usage >/dev/null 2>&1 || true
+		else
+			_cr_tuns=$(list_tunnels_cached)
+			_cr_wan=$(resolve_wan_dev "$_cr_tuns")
+			read_wan_uptime_counters "$_cr_wan"
+			usage_run_tick cron_ram "$_cr_wan" "$_RWU_RX" "$_RWU_TX" "${_RWU_UPTIME:-0}" "" "$_cr_tuns" >/dev/null 2>&1 || true
 		fi
 	fi
 	[ "$PILOT_CLIENT" != "cron" ] && [ -f "$PROBE_FILE" ] && cat "$PROBE_FILE"
@@ -3155,552 +4617,23 @@ clients-json)
 	;;
 
 client-rates)
-	# Per-device client-perspective rx/tx traffic counters and computed rates (B/s).
+	# Per-device client-perspective rx/tx traffic counters and computed rates (B/s) from unified engine.
 	# Safe, read-only: does not alter routing, offload settings, bypass, or limits.
-	now=$(date +%s)
-	prev=/tmp/pilot-client-rates-prev
-	cur=/tmp/pilot-client-rates-cur.$$
-	: > "$cur"
-	dump_wifi_stations | awk -F'\t' '{ printf "W\t%s\t%s\t%s\n", $1, $2, $3 }' >> "$cur"
-	dump_wired_port_counters | awk -F'\t' '{ printf "E\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4 }' >> "$cur"
-	{
-		awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null
-		awk 'NR>1 && $6=="br-lan" && $4!="00:00:00:00:00:00" { print "A\t" tolower($4) "\t" $1 }' /proc/net/arp 2>/dev/null
-		ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" { print "N\t" tolower($3) "\t" $1 }'
-	} >> "$cur"
-	prev_ts=0
-	if [ -s "$prev" ]; then
-		read -r pheader < "$prev"
-		case "$pheader" in
-			"#"*) prev_ts=$(echo "$pheader" | awk '{print $2}') ;;
-		esac
-	fi
-	awk -F'\t' -v now="$now" -v prev_ts="$prev_ts" -v prev_file="$prev" -v next_prev="${prev}.tmp.$$" '
-		function rate_delta(cur_v, prev_v,   d, before, w) {
-			if (cur_v >= prev_v) return cur_v - prev_v
-			# Guarded 32-bit wrap (~4 GiB) only when prev was near 2^32 and cur restarted near 0.
-			if (prev_v >= 4286967296 && prev_v < 4294967296 && cur_v < 8000000) {
-				before = 4294967296 - prev_v
-				w = before + cur_v
-				if (cur_v < 65536 && before > cur_v + 65536) return 0
-				if (w <= 8000000) return w
-			}
-			return 0
-		}
-		BEGIN {
-			dt = (prev_ts > 0 && now > prev_ts && (now - prev_ts) <= 120) ? (now - prev_ts) : 0
-			if (prev_file != "" && dt > 0) {
-				while ((getline line < prev_file) > 0) {
-					if (line ~ /^#/) continue
-					n = split(line, a, "\t")
-					if (a[1] != "") {
-						if (n >= 4) {
-							psrc[a[1]] = a[2]; prx[a[1]] = a[3] + 0; ptx[a[1]] = a[4] + 0; has_p[a[1]] = 1
-						} else if (n >= 3) {
-							psrc[a[1]] = "LEGACY"; prx[a[1]] = a[2] + 0; ptx[a[1]] = a[3] + 0; has_p[a[1]] = 1
-						}
-					}
-				}
-				close(prev_file)
-			}
-			printf "# %d\n", now > next_prev
-		}
-		function add_mac(m) {
-			if (m != "" && !(m in seen_mac)) {
-				seen_mac[m] = 1
-				mac_list[++num_mac] = m
-			}
-		}
-		$1=="W" {
-			m = $2
-			add_mac(m)
-			cur_rx[m] += $3 + 0
-			cur_tx[m] += $4 + 0
-			has_wifi[m] = 1
-			next
-		}
-		$1=="E" {
-			m = $2
-			add_mac(m)
-			port_src[m] = "E:" $3
-			port_rx[m] = $4 + 0
-			port_tx[m] = $5 + 0
-			has_port[m] = 1
-			next
-		}
-		$1=="L" || $1=="A" || $1=="N" {
-			m = $2
-			add_mac(m)
-			if (ip[m] == "" && $3 != "") ip[m] = $3
-			next
-		}
-		END {
-			printf "{\"timestamp\":%d,\"rates\":[", now
-			for (i = 1; i <= num_mac; i++) {
-				m = mac_list[i]
-				dev_ip = (m in ip) ? ip[m] : ""
-				use_c = 0; csrc = ""; rx_b = 0; tx_b = 0
-				if (m in has_wifi) {
-					use_c = 1; csrc = "W"; rx_b = cur_rx[m]; tx_b = cur_tx[m]
-				} else if (m in has_port) {
-					use_c = 1; csrc = port_src[m]; rx_b = port_rx[m]; tx_b = port_tx[m]
-				}
-				if (use_c) {
-					printf "%s\t%s\t%.0f\t%.0f\n", m, csrc, rx_b, tx_b > next_prev
-					if (dt > 0 && (m in has_p) && psrc[m] == csrc) {
-						drx = rate_delta(rx_b, prx[m])
-						dtx = rate_delta(tx_b, ptx[m])
-						rx_r = sprintf("%.1f", drx / dt)
-						tx_r = sprintf("%.1f", dtx / dt)
-					} else if (dt > 0) {
-						rx_r = "0.0"
-						tx_r = "0.0"
-					} else {
-						rx_r = "null"
-						tx_r = "null"
-					}
-					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"rx_rate\":%s,\"tx_rate\":%s}",
-						(i > 1 ? "," : ""), m, dev_ip, rx_b, tx_b, rx_r, tx_r
-				} else {
-					printf "%s{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_bytes\":null,\"tx_bytes\":null,\"rx_rate\":null,\"tx_rate\":null}",
-						(i > 1 ? "," : ""), m, dev_ip
-				}
-			}
-			close(next_prev)
-			print "]}"
-		}
-	' "$cur"
-	mv -f "${prev}.tmp.$$" "$prev" 2>/dev/null || rm -f "${prev}.tmp.$$"
-	rm -f "$cur" 2>/dev/null
+	_cr_tuns=$(list_tunnels_cached)
+	_cr_wan=$(resolve_wan_dev "$_cr_tuns")
+	read_wan_uptime_counters "$_cr_wan"
+	usage_run_tick rates "$_cr_wan" "$_RWU_RX" "$_RWU_TX" "${_RWU_UPTIME:-0}" "" "$_cr_tuns" || exit $?
 	;;
 
 client-usage)
-	# Per-device daily (31d) and monthly (12m) client-perspective byte totals:
-	# Wi-Fi station counters -> single-client LAN port hw counters (bypass flow_offload) -> netdev pilot_usage fallback.
+	# Per-device daily (31d) and monthly (12m) client-perspective byte totals from unified tiered engine.
 	# Optional arg: filter one MAC for the device screen.
 	filter_mac=$(echo "${1:-}" | tr 'A-Z' 'a-z')
 	case "$filter_mac" in *[!0-9a-f:]*|"") filter_mac="" ;; esac
-	USAGE_DIR=/etc/vpnsplit/client-usage
-	USAGE_LOCK=/tmp/pilot-client-usage.lock
-	SNAP=$USAGE_DIR/snaps.tsv
-	DAILY=$USAGE_DIR/daily.tsv
-	MONTHLY=$USAGE_DIR/monthly.tsv
-	PORTS=$USAGE_DIR/ports.tsv
-	SCHEMA_VER=$USAGE_DIR/schema.ver
-	umask 077
-	mkdir -p "$USAGE_DIR"
-	_cu_lock_ok=0
-	_cu_i=0
-	while [ "$_cu_i" -lt 8 ]; do
-		if mkdir "$USAGE_LOCK" 2>/dev/null; then
-			echo "$$" > "$USAGE_LOCK/pid" 2>/dev/null || true
-			_cu_lock_ok=1
-			break
-		fi
-		_cu_now=$(date +%s)
-		_cu_then=$(date -r "$USAGE_LOCK" +%s 2>/dev/null || echo "$_cu_now")
-		if [ $((_cu_now - _cu_then)) -gt 20 ]; then
-			rm -rf "$USAGE_LOCK" 2>/dev/null || true
-		fi
-		_cu_i=$((_cu_i + 1))
-		sleep 1
-	done
-	if [ "$_cu_lock_ok" -ne 1 ]; then
-		echo "client-usage lock busy" >&2
-		exit 1
-	fi
-	day=$(date +%Y%m%d)
-	month=${day%??}
-	now_ts=$(date +%s)
-	cur_schema=$(cat "$SCHEMA_VER" 2>/dev/null || echo 1)
-	migrating_v1=0
-	# Crash-safe one-time v1->v2 migration: mark output files with #v2 line 1 and write schema.ver=2 immediately.
-	if [ "$cur_schema" != "2" ]; then
-		if [ -s "$DAILY" ]; then
-			_cu_d1=$(head -n 1 "$DAILY" 2>/dev/null || true)
-			if [ "$_cu_d1" != "#v2" ]; then
-				{
-					printf '#v2\n'
-					awk -F'\t' '/^#/ { next } NF>=4 { printf "%s\t%s\t%s\t%s\n", $1, $2, $4, $3 }' "$DAILY"
-				} > "$DAILY.mig.$$" && mv -f "$DAILY.mig.$$" "$DAILY"
-			fi
-		fi
-		if [ -s "$MONTHLY" ]; then
-			_cu_m1=$(head -n 1 "$MONTHLY" 2>/dev/null || true)
-			if [ "$_cu_m1" != "#v2" ]; then
-				{
-					printf '#v2\n'
-					awk -F'\t' '/^#/ { next } NF>=5 { printf "%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $5, $4 }' "$MONTHLY"
-				} > "$MONTHLY.mig.$$" && mv -f "$MONTHLY.mig.$$" "$MONTHLY"
-			fi
-		fi
-		if [ -s "$SNAP" ]; then
-			_cu_s1=$(head -n 1 "$SNAP" 2>/dev/null || true)
-			[ "$_cu_s1" != "#v2" ] && migrating_v1=1
-		fi
-		printf '2\n' > "$SCHEMA_VER.tmp.$$" && mv -f "$SCHEMA_VER.tmp.$$" "$SCHEMA_VER"
-	fi
-	# Read-only offload detection to set `partial: true` honestly when counters miss offloaded traffic.
-	_cu_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)
-	_cu_fo_hw=$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || echo 0)
-	_cu_nss=$(cat "${PILOT_NSS_OFFLOAD:-/sys/module/ath11k/parameters/nss_offload}" 2>/dev/null || echo 0)
-	_cu_offload=0
-	case "$_cu_fo:$_cu_fo_hw" in *1*) _cu_offload=1 ;; esac
-	_cu_wifi_nss=0
-	case "$_cu_nss" in 1|Y|y) _cu_wifi_nss=1 ;; esac
-	cur=/tmp/pilot-client-usage-cur.$$
-	: > "$cur"
-	dump_wifi_stations | awk -F'\t' '{ printf "W\t%s\t%s\t%s\n", $1, $2, $3 }' >> "$cur"
-	dump_wired_port_counters states >> "$cur"
-	awk 'NF>=3 { print "L\t" tolower($2) "\t" $3 }' "${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}" 2>/dev/null >> "$cur"
-	ip -4 neigh show dev br-lan 2>/dev/null | awk '$2=="lladdr" && $1 ~ /^[0-9.]+$/ { print "N\t" tolower($3) "\t" $1 }' >> "$cur"
-	# pilot_usage: netdev counters for leased/Wi-Fi MACs (fallback when >1 MAC shares a wired switch port).
-	if nft list table netdev pilot_usage >/dev/null 2>&1; then :; else
-		nft add table netdev pilot_usage 2>/dev/null
-		nft add chain netdev pilot_usage up "{ type filter hook ingress device \"br-lan\" priority -160; policy accept; }" 2>/dev/null
-		nft add chain netdev pilot_usage down "{ type filter hook egress device \"br-lan\" priority -160; policy accept; }" 2>/dev/null
-	fi
-	nft_up_raw=/tmp/pilot-client-usage-upraw.$$
-	nft_dn_raw=/tmp/pilot-client-usage-dnraw.$$
-	nft list chain netdev pilot_usage up 2>/dev/null > "$nft_up_raw"
-	nft list chain netdev pilot_usage down 2>/dev/null > "$nft_dn_raw"
-	mac_list=$(awk -F'\t' '$1=="L" || $1=="W" || $1=="E" { print $2 }' "$cur" | sort -u | head -n 64)
-	_cu_noglob=0
-	case "$-" in *f*) _cu_noglob=1 ;; esac
-	set -f
-	_cu_added=0
-	for m in $mac_list; do
-		case "$m" in *[!0-9a-f:]*) continue ;; esac
-		if ! tr -d '\n\t' < "$nft_up_raw" | grep -q "ether saddr $m counter"; then
-			nft add rule netdev pilot_usage up ether saddr "$m" counter comment \"vol\" 2>/dev/null && _cu_added=1
-		fi
-		if ! tr -d '\n\t' < "$nft_dn_raw" | grep -q "ether daddr $m counter"; then
-			nft add rule netdev pilot_usage down ether daddr "$m" counter comment \"vol\" 2>/dev/null && _cu_added=1
-		fi
-	done
-	[ "$_cu_noglob" = 0 ] && set +f
-	if [ "$_cu_added" -eq 1 ]; then
-		nft list chain netdev pilot_usage up 2>/dev/null > "$nft_up_raw"
-		nft list chain netdev pilot_usage down 2>/dev/null > "$nft_dn_raw"
-	fi
-	nft_up=/tmp/pilot-client-usage-nu.$$
-	nft_dn=/tmp/pilot-client-usage-nd.$$
-	awk '/comment "vol"/ {
-		m = ""; b = 0
-		for (i = 1; i <= NF; i++) {
-			if ($i == "saddr") m = tolower($(i + 1))
-			if ($i == "bytes") b = $(i + 1) + 0
-		}
-		if (m != "") print m, b
-	}' "$nft_up_raw" > "$nft_up"
-	awk '/comment "vol"/ {
-		m = ""; b = 0
-		for (i = 1; i <= NF; i++) {
-			if ($i == "daddr") m = tolower($(i + 1))
-			if ($i == "bytes") b = $(i + 1) + 0
-		}
-		if (m != "") print m, b
-	}' "$nft_dn_raw" > "$nft_dn"
-	touch "$SNAP" "$DAILY" "$MONTHLY" "$PORTS"
-	# Seed persistent 12-month ledger from existing 31-day daily.tsv on first activation or after v1 migration.
-	if [ ! -s "$MONTHLY" ] && [ -s "$DAILY" ]; then
-		{
-			printf '#v2\n'
-			awk -F'\t' -v cur_f="$cur" '
-				BEGIN {
-					while ((getline < cur_f) > 0) {
-						if ($1 == "L" && $2 != "" && $3 != "" && !( $2 in lip )) lip[$2] = $3
-						else if ($1 == "N" && $2 != "" && $3 != "" && !( $2 in nip )) nip[$2] = $3
-					}
-					close(cur_f)
-				}
-				/^#/ { next }
-				NF>=4 && $1 ~ /^[0-9]{6}/ && $2 != "" {
-					ym = substr($1, 1, 6)
-					k = ym SUBSEP $2
-					mrx[k] += $3 + 0
-					mtx[k] += $4 + 0
-					keys[k] = ym "\t" $2
-				}
-				END {
-					for (k in keys) {
-						split(keys[k], p, "\t")
-						m = p[2]
-						ip_v = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
-						printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], m, ip_v, mrx[k], mtx[k]
-					}
-				}
-			' "$DAILY" | sort
-		} > "$MONTHLY.seed.$$" && mv -f "$MONTHLY.seed.$$" "$MONTHLY"
-	fi
-	nft_map=/tmp/pilot-client-usage-nftmap.$$
-	# Client perspective for nft: down (ether daddr) = client rx, up (ether saddr) = client tx.
-	awk '
-		FILENAME==ARGV[1] { up[$1]=$2+0; seen[$1]=1; next }
-		{ dn[$1]=$2+0; seen[$1]=1 }
-		END { for (m in seen) printf "%s\t%s\t%s\n", m, (m in dn)?dn[m]:0, (m in up)?up[m]:0 }
-	' "$nft_up" "$nft_dn" > "$nft_map"
-	rm -f "$nft_up_raw" "$nft_dn_raw" "$nft_up" "$nft_dn"
-	out=/tmp/pilot-client-usage-out.$$
-	awk -F'\t' -v day="$day" -v snap_f="$SNAP" -v daily_f="$DAILY" -v nft_f="$nft_map" -v ports_f="$PORTS" -v next_ports_f="$out.ports" -v migrating="$migrating_v1" -v offload="$_cu_offload" -v wifi_nss="$_cu_wifi_nss" '
-		function delta(cur_v, prev_v,   before, w) {
-			if (cur_v >= prev_v) return cur_v - prev_v
-			if (prev_v >= 4286967296 && prev_v < 4294967296 && cur_v < 8000000) {
-				before = 4294967296 - prev_v
-				w = before + cur_v
-				if (cur_v >= 65536 || before <= cur_v + 65536) {
-					if (w <= 8000000) return w
-				}
-			}
-			return cur_v
-		}
-		BEGIN {
-			while ((getline < snap_f) > 0) {
-				if ($0 ~ /^#/) continue
-				n = split($0, a, "\t")
-				if (n < 5) continue
-				swifirx[a[1]] = a[2] + 0; swifitx[a[1]] = a[3] + 0
-				snftrx[a[1]] = a[4] + 0; snfttx[a[1]] = a[5] + 0
-				if (n >= 8) {
-					sportif[a[1]] = a[6]; sportrx[a[1]] = a[7] + 0; sporttx[a[1]] = a[8] + 0
-				} else {
-					sportif[a[1]] = ""; sportrx[a[1]] = 0; sporttx[a[1]] = 0
-				}
-			}
-			close(snap_f)
-			while ((getline < ports_f) > 0) {
-				if ($0 ~ /^#/) continue
-				n = split($0, a, "\t")
-				if (n >= 4 && a[1] != "" && a[2] != "") {
-					pmac[a[1]] = a[2]; prx_prev[a[1]] = a[3] + 0; ptx_prev[a[1]] = a[4] + 0
-				}
-			}
-			close(ports_f)
-			while ((getline < daily_f) > 0) {
-				if ($0 ~ /^#/) continue
-				split($0, a, "\t")
-				if (length(a) < 4) continue
-				if (a[1] == day && a[2] != "") {
-					todayrx[a[2]] = a[3] + 0; todaytx[a[2]] = a[4] + 0
-				}
-			}
-			close(daily_f)
-			while ((getline < nft_f) > 0) {
-				nftrx[$1] = $2 + 0; nfttx[$1] = $3 + 0
-			}
-			close(nft_f)
-		}
-		$1=="W" { wifi_rx[$2] += $3 + 0; wifi_tx[$2] += $4 + 0; has_wifi[$2] = 1; seen[$2] = 1; next }
-		$1=="E" { port_if[$2] = $3; port_rx[$2] = $4 + 0; port_tx[$2] = $5 + 0; has_port[$2] = 1; seen[$2] = 1; next }
-		$1=="M" { multi_port[$2] = 1; next }
-		$1=="L" { if (!( $2 in lip )) lip[$2] = $3; seen[$2] = 1; next }
-		$1=="N" { if (!( $2 in nip )) nip[$2] = $3; next }
-		END {
-			for (mp in multi_port) {
-				delete pmac[mp]
-			}
-			for (m in nftrx) seen[m] = 1
-			for (m in todayrx) seen[m] = 1
-			for (m in sportif) {
-				if (sportif[m] != "" && !(sportif[m] in multi_port) && pmac[sportif[m]] == m) {
-					seen[m] = 1
-				}
-			}
-			for (m in seen) {
-				wr = (m in wifi_rx) ? wifi_rx[m] : 0
-				wt = (m in wifi_tx) ? wifi_tx[m] : 0
-				nr = (m in nftrx) ? nftrx[m] : 0
-				nt = (m in nfttx) ? nfttx[m] : 0
-				dev_ip = (m in lip) ? lip[m] : ((m in nip) ? nip[m] : "")
-				drx = 0; dtx = 0
-				is_wired = (m in has_wifi) ? 0 : 1
-				is_partial = 0
-				pif_out = ""; pr_out = 0; pt_out = 0
-
-				if (migrating + 0 == 1) {
-					# One-time v1->v2 baseline refresh: avoid spurious delta against swapped v1 snapshots.
-					drx = 0; dtx = 0
-					if (m in has_port) {
-						pif_out = port_if[m]; pr_out = port_rx[m]; pt_out = port_tx[m]
-					}
-				} else if (m in has_wifi) {
-					drx = delta(wr, swifirx[m]); dtx = delta(wt, swifitx[m])
-					if (wifi_nss + 0 == 1) is_partial = 1
-				} else if (m in has_port) {
-					pif = port_if[m]; pr = port_rx[m]; pt = port_tx[m]
-					if (pif != "" && !(pif in multi_port) && pmac[pif] == m && sportif[m] == pif) {
-						base_rx = (pif in prx_prev) ? prx_prev[pif] : sportrx[m]
-						base_tx = (pif in ptx_prev) ? ptx_prev[pif] : sporttx[m]
-						drx = delta(pr, base_rx); dtx = delta(pt, base_tx)
-					} else {
-						# First observation on this port, port moved, or previous MAC differed: baseline cleanly with 0 delta.
-						drx = 0; dtx = 0
-					}
-					pif_out = pif; pr_out = pr; pt_out = pt
-				} else if (sportif[m] != "" && !(sportif[m] in multi_port) && pmac[sportif[m]] == m) {
-					# Wired device temporarily idle / aged out of FDB: preserve port baseline without losing delta.
-					pif_idle = sportif[m]
-					pif_out = pif_idle
-					pr_out = (pif_idle in prx_prev) ? prx_prev[pif_idle] : sportrx[m]
-					pt_out = (pif_idle in ptx_prev) ? ptx_prev[pif_idle] : sporttx[m]
-					if (offload + 0 == 1) is_partial = 1
-				} else {
-					drx = delta(nr, snftrx[m]); dtx = delta(nt, snfttx[m])
-					if (offload + 0 == 1 || ((nr + nt) == 0 && (todayrx[m] + todaytx[m]) == 0)) is_partial = 1
-				}
-
-				if (pif_out != "" && !(pif_out in multi_port)) {
-					next_pmac[pif_out] = m
-					next_prx[pif_out] = pr_out
-					next_ptx[pif_out] = pt_out
-				}
-				todayrx[m] = (m in todayrx ? todayrx[m] : 0) + drx
-				todaytx[m] = (m in todaytx ? todaytx[m] : 0) + dtx
-				printf "%s\t%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%.0f\t%s\t%.0f\t%.0f\t%d\t%d\t%.0f\t%.0f\n",
-					m, dev_ip, todayrx[m], todaytx[m], wr, wt, nr, nt, pif_out, pr_out, pt_out, is_wired, is_partial, drx, dtx
-			}
-			for (p in next_pmac) {
-				printf "%s\t%s\t%.0f\t%.0f\n", p, next_pmac[p], next_prx[p], next_ptx[p] > next_ports_f
-			}
-			close(next_ports_f)
-		}
-	' "$cur" > "$out.snap"
-	{
-		printf '#v2\n'
-		awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", $1, $5, $6, $7, $8, $9, $10, $11 }' "$out.snap"
-	} > "$SNAP.tmp.$$" && mv -f "$SNAP.tmp.$$" "$SNAP"
-	if [ -f "$out.ports" ]; then
-		mv -f "$out.ports" "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
-	else
-		: > "$PORTS.tmp.$$" && mv -f "$PORTS.tmp.$$" "$PORTS"
-	fi
-	{
-		printf '#v2\n'
-		awk -F'\t' -v day="$day" '/^#/ { next } $1!=day && NF>=4 { print }' "$DAILY" | sort -r | awk -F'\t' '{ if (!sd[$1]++) nd++; if (nd <= 30) print }' | sort
-		awk -F'\t' -v day="$day" '{ printf "%s\t%s\t%.0f\t%.0f\n", day, $1, $3, $4 }' "$out.snap"
-	} > "$DAILY.tmp.$$" && mv -f "$DAILY.tmp.$$" "$DAILY"
-	{
-		printf '#v2\n'
-		awk -F'\t' -v month="$month" -v snap_f="$out.snap" '
-			BEGIN {
-				while ((getline < snap_f) > 0) {
-					split($0, s, "\t")
-					if (s[1] != "") {
-						snap_ip[s[1]] = s[2]
-						snap_drx[s[1]] = s[14] + 0
-						snap_dtx[s[1]] = s[15] + 0
-						has_snap[s[1]] = 1
-					}
-				}
-				close(snap_f)
-			}
-			/^#/ { next }
-			NF>=5 && $1 ~ /^[0-9]{6}$/ && $2 != "" {
-				ym = $1; mac = $2
-				months[ym] = 1
-				k = ym SUBSEP mac
-				ip_m[k] = $3
-				rx_m[k] += $4 + 0
-				tx_m[k] += $5 + 0
-				row_k[k] = ym "\t" mac
-			}
-			END {
-				months[month] = 1
-				for (mac in has_snap) {
-					k = month SUBSEP mac
-					if (!(k in row_k)) {
-						row_k[k] = month "\t" mac
-					}
-					if (snap_ip[mac] != "") ip_m[k] = snap_ip[mac]
-					rx_m[k] += snap_drx[mac]
-					tx_m[k] += snap_dtx[mac]
-				}
-				for (k in row_k) {
-					split(row_k[k], p, "\t")
-					printf "%s\t%s\t%s\t%.0f\t%.0f\n", p[1], p[2], ip_m[k], rx_m[k], tx_m[k]
-				}
-			}
-		' "$MONTHLY" | sort -r | awk -F'\t' '{ if (!sm[$1]++) nm++; if (nm <= 12) print }' | sort
-	} > "$MONTHLY.tmp.$$" && mv -f "$MONTHLY.tmp.$$" "$MONTHLY"
-	awk -F'\t' -v day="$day" -v now_ts="$now_ts" -v filter="$filter_mac" -v snap_f="$out.snap" -v daily_f="$DAILY" -v monthly_f="$MONTHLY" '
-		function emit_hist(mac,   cnt, i, line, a) {
-			cnt = 0
-			while ((getline line < daily_f) > 0) {
-				if (line ~ /^#/) continue
-				split(line, a, "\t")
-				if (a[2] == mac) { cnt++; d[cnt]=a[1]; r[cnt]=a[3]+0; t[cnt]=a[4]+0 }
-			}
-			close(daily_f)
-			printf ",\"history\":["
-			for (i = cnt; i > 0 && i > cnt - 31; i--) {
-				if (i < cnt) printf ","
-				printf "{\"day\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f}", d[i], r[i], t[i]
-			}
-			printf "]"
-		}
-		function emit_monthly(mac,   mcnt, i, line, a, mip) {
-			mcnt = 0
-			while ((getline line < monthly_f) > 0) {
-				if (line ~ /^#/) continue
-				split(line, a, "\t")
-				if (a[2] == mac) {
-					mcnt++
-					mm[mcnt] = a[1]
-					mip = a[3]
-					gsub(/[^0-9A-Fa-f.:]/, "", mip)
-					mi[mcnt] = mip
-					mr[mcnt] = a[4] + 0
-					mt[mcnt] = a[5] + 0
-				}
-			}
-			close(monthly_f)
-			printf ",\"monthly\":["
-			for (i = mcnt; i > 0 && i > mcnt - 12; i--) {
-				if (i < mcnt) printf ","
-				printf "{\"month\":\"%s\",\"ip\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f}", mm[i], mi[i], mr[i], mt[i]
-			}
-			printf "]"
-		}
-		BEGIN {
-			if (filter != "") {
-				found = 0
-				while ((getline < snap_f) > 0) {
-					if ($1 != filter) continue
-					found = 1
-					wired = $12 + 0
-					partial = $13 + 0
-					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s",
-						day, filter, now_ts, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false"
-					emit_hist(filter)
-					emit_monthly(filter)
-					printf "}\n"
-					exit
-				}
-				if (!found) {
-					printf "{\"day\":\"%s\",\"mac\":\"%s\",\"updated_at\":%d,\"rx_total\":null,\"tx_total\":null,\"wired\":null,\"partial\":true,\"history\":[]", day, filter, now_ts
-					emit_monthly(filter)
-					printf "}\n"
-				}
-				exit
-			}
-			printf "{\"day\":\"%s\",\"updated_at\":%d,\"devices\":[", day, now_ts
-			first = 1
-			while ((getline < snap_f) > 0) {
-				wired = $12 + 0
-				partial = $13 + 0
-				if (!first) printf ","
-				first = 0
-				printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"rx_total\":%.0f,\"tx_total\":%.0f,\"wired\":%s,\"partial\":%s}",
-					$1, $2, $3+0, $4+0, wired ? "true" : "false", partial ? "true" : "false"
-			}
-			printf "]}\n"
-		}
-	'
-	rm -f "$cur" "$out.snap" "$nft_map" "$out.ports"
-	_cu_owner=$(cat "$USAGE_LOCK/pid" 2>/dev/null || true)
-	if [ -z "$_cu_owner" ] || [ "$_cu_owner" = "$$" ]; then
-		rm -rf "$USAGE_LOCK" 2>/dev/null || true
-	fi
+	_cu_tuns=$(list_tunnels_cached)
+	_cu_wan=$(resolve_wan_dev "$_cu_tuns")
+	read_wan_uptime_counters "$_cu_wan"
+	usage_run_tick usage "$_cu_wan" "$_RWU_RX" "$_RWU_TX" "${_RWU_UPTIME:-0}" "$filter_mac" "$_cu_tuns" || exit $?
 	;;
 
 set-self-model)

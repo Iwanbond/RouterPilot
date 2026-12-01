@@ -18,7 +18,7 @@ MAC = "aa:bb:cc:dd:ee:ff"
 ROOT = Path(__file__).resolve().parents[1]
 WORK = None
 MOCK = r'''#!/usr/bin/env python3
-import datetime,json,os,re,sys,time,zoneinfo
+import datetime,fcntl,json,os,re,sys,time,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
@@ -156,7 +156,82 @@ elif name=='ps':
     elif 'crond' in set(os.environ.get('PIDOF_ALIVE','crond').split()) or (root/'crond-restarted').exists():
         print('100 root crond -f')
     sys.exit(0)
+elif name=='flock':
+    op = 0
+    fd = None
+    nonblock = False
+    for a in args:
+        if a.startswith('-'):
+            for ch in a[1:]:
+                if ch == 'x': op = fcntl.LOCK_EX
+                elif ch == 's': op = fcntl.LOCK_SH
+                elif ch == 'u': op = fcntl.LOCK_UN
+                elif ch == 'n': nonblock = True
+        else:
+            try: fd = int(a)
+            except ValueError: pass
+    if fd is None: sys.exit(1)
+    if nonblock and op in (fcntl.LOCK_EX, fcntl.LOCK_SH): op |= fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, op)
+        sys.exit(0)
+    except OSError:
+        sys.exit(1)
+elif name=='conntrack':
+    ct_file = root / 'conntrack.txt'
+    if os.environ.get('PILOT_CONNTRACK_FAIL'):
+        sys.exit(1)
+    if ct_file.exists():
+        sys.stdout.write(ct_file.read_text())
+        sys.exit(0)
+    sys.exit(1)
 elif name=='nft':
+    if args[:2]==['list','flowtables']:
+        ft_file = root / 'nft_flowtables.txt'
+        if os.environ.get('PILOT_NFT_FLOWTABLES'):
+            print(os.environ['PILOT_NFT_FLOWTABLES'])
+        elif ft_file.exists():
+            sys.stdout.write(ft_file.read_text())
+        sys.exit(0)
+    if os.environ.get('PILOT_NFT_STATEFUL'):
+        st_file = root / 'nft_pilot_usage.json'
+        def load_st():
+            if st_file.exists(): return json.loads(st_file.read_text())
+            return {'exists': False, 'chains': {}, 'rules': {}}
+        def save_st(st): st_file.write_text(json.dumps(st))
+        st = load_st()
+        if args[:4]==['list','table','netdev','pilot_usage']:
+            if not st['exists']: sys.exit(1)
+            print('table netdev pilot_usage {')
+            for cname, spec in st['chains'].items():
+                print(f'\tchain {cname} {{')
+                print(f'\t\t{spec}')
+                for rl in st['rules'].get(cname, []):
+                    print(f'\t\t{rl}')
+                print('\t}')
+            print('}')
+            sys.exit(0)
+        if args[:2]==['delete','table'] and len(args)>=4 and args[3]=='pilot_usage':
+            save_st({'exists': False, 'chains': {}, 'rules': {}})
+            sys.exit(0)
+        if args[:2]==['add','table'] and len(args)>=4 and args[3]=='pilot_usage':
+            st['exists'] = True; save_st(st); sys.exit(0)
+        if args[:2]==['add','chain'] and len(args)>=5 and args[3]=='pilot_usage':
+            cname = args[4]
+            spec = ' '.join(args[5:])
+            if 'egress' in spec and os.environ.get('MOCK_EGRESS_FAIL'):
+                sys.stderr.write('Error: Could not process rule: Operation not supported\n')
+                sys.exit(1)
+            st['exists'] = True
+            st['chains'][cname] = spec
+            st['rules'].setdefault(cname, [])
+            save_st(st)
+            sys.exit(0)
+        if args[:2]==['add','rule'] and len(args)>=5 and args[3]=='pilot_usage':
+            cname = args[4]
+            st['rules'].setdefault(cname, []).append(' '.join(args[5:]))
+            save_st(st)
+            sys.exit(0)
     if os.environ.get('TEST_FULL'):
         chain=root/'full-chain'
         if args[:4]==['list','chain','inet','fw4']:
@@ -171,7 +246,9 @@ elif name=='nft':
     if args[:5]==['list','chain','netdev','pilot_ctl','up']:
         print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
     if args[:4]==['list','table','netdev','pilot_usage']:
-        sys.exit(0 if os.environ.get('USAGE_TABLE') else 1)
+        if not os.environ.get('USAGE_TABLE'): sys.exit(1)
+        print('table netdev pilot_usage {\n\tchain up {\n\t\t' + os.environ.get('USAGE_NFT_UP', 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 5000 comment "vol"') + '\n\t}\n\tchain down {\n\t\t' + os.environ.get('USAGE_NFT_DN', 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 3000 comment "vol"') + '\n\t}\n}')
+        sys.exit(0)
     if args[:5]==['list','chain','netdev','pilot_usage','up']:
         print(os.environ.get('USAGE_NFT_UP', 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 5000 comment "vol"'))
         sys.exit(0)
@@ -290,7 +367,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -2536,7 +2613,9 @@ class HelperTests(unittest.TestCase):
         )
         self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 1300 comment "vol"'
         self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 2700 comment "vol"'
-        self.assertNotIn('dev_counter=11:22:33:44:55:66|', self.run_helper('stats').stdout)
+        stats_shared = self.run_helper('stats').stdout
+        self.assertNotIn('|E:lan3', stats_shared)
+        self.assertIn('dev_counter=11:22:33:44:55:66|2700|1300|N\n', stats_shared)
         u_shared = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
         # Only client-a's own post-transition nft delta (+700 rx, +300 tx), never the 50 MB switch traffic
         self.assertEqual(u_shared['rx_total'], 2700)
@@ -3899,6 +3978,346 @@ echo "wan=$w"
         res_missing = self.run_helper('iface-live', 'guest')
         self.assertIn('netifd_present=0', res_missing.stdout)
         self.assertIn('netifd_up=0', res_missing.stdout)
+
+    def test_part_a1_post_1e10ae8e_migration_schema2_without_v2_snaps_rebases_without_double_flip(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        usage_dir = self.router / 'client-usage'
+        usage_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate router upgraded from 1e10ae8e: schema.ver=2 is already set and daily/monthly
+        # are already flipped (client download=9000, upload=1000) WITHOUT #v2 headers, while snaps.tsv
+        # has no #v2 header (legacy un-tagged snap counters from before migration).
+        (usage_dir / 'schema.ver').write_text('2\n')
+        (usage_dir / 'daily.tsv').write_text("20261022\taa:bb:cc:dd:ee:ff\t8000\t2000\n20261023\taa:bb:cc:dd:ee:ff\t9000\t1000\n")
+        (usage_dir / 'monthly.tsv').write_text("202610\taa:bb:cc:dd:ee:ff\t198.51.100.25\t17000\t3000\n")
+        (usage_dir / 'snaps.tsv').write_text("aa:bb:cc:dd:ee:ff\t1000\t5000\t0\t0\n")
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1500\n\ttx bytes: 7000\n"
+        )
+
+        # Remove schema.ver temporarily to ensure helper only writes schema.ver=2 AFTER snaps.tsv gets #v2,
+        # OR verify when schema.ver=2 is already present without #v2 snaps it rebases with 0 delta cleanly.
+        out1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out1['rx_total'], 9000, 'daily.tsv must NOT be double-flipped when schema.ver==2')
+        self.assertEqual(out1['tx_total'], 1000, 'daily.tsv tx must NOT be double-flipped')
+        self.assertTrue((usage_dir / 'snaps.tsv').read_text().startswith('#v2\n'))
+        self.assertEqual((usage_dir / 'schema.ver').read_text().strip(), '2')
+        m_oct = next(m for m in out1['monthly'] if m['month'] == '202610')
+        self.assertEqual(m_oct['rx_total'], 17000)
+        self.assertEqual(m_oct['tx_total'], 3000)
+
+        # Next tick accumulates cleanly (+2000 download, +500 upload)
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 2000\n\ttx bytes: 9000\n"
+        )
+        out2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out2['rx_total'], 11000)
+        self.assertEqual(out2['tx_total'], 1500)
+
+    def test_part_a2_wired_port_live_mac_evicts_idle_mac_permanently(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 client-a *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 client-b *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=50_000)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+        self.run_helper('client-usage', '11:22:33:44:55:66')
+
+        # client-b is plugged into lan2 while client-a disappeared -> live client-b evicts idle client-a
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t22:33:44:55:66:77\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=12_000, tx_bytes=58_000)
+        b1 = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77').stdout)
+        self.assertEqual(b1['rx_total'], 0)
+        self.assertEqual(b1['tx_total'], 0)
+
+        # Tick 2: client-b accumulates its own delta; client-a does NOT reclaim lan2 even if FDB goes quiet next
+        self._setup_bridge_port('lan2', 2, rx_bytes=13_000, tx_bytes=63_000)
+        b2 = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77').stdout)
+        self.assertEqual(b2['rx_total'], 5000)
+        self.assertEqual(b2['tx_total'], 1000)
+        ports_txt = (self.router / 'client-usage' / 'ports.tsv').read_text()
+        self.assertIn('lan2\t22:33:44:55:66:77\t', ports_txt)
+        self.assertNotIn('11:22:33:44:55:66', ports_txt)
+
+        (self.root / 'brctl_showmacs.txt').write_text(hdr)
+        self.run_helper('stats')
+        a_idle = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(a_idle['rx_total'], 0)
+        ports_after = (self.router / 'client-usage' / 'ports.tsv').read_text()
+        self.assertIn('lan2\t22:33:44:55:66:77\t', ports_after)
+
+    def test_part_b_netdev_flowtable_devices_priority_and_rebuild_on_change(self):
+        self.env['PILOT_NFT_STATEFUL'] = '1'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_FT_FLOW'] = '0'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "phy1-ap0", "wan" }\n\t}\n}\n'
+        )
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+
+        self.run_helper('stats')
+        st = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        self.assertTrue(st['exists'])
+        specs = ' '.join(st['chains'].values())
+        self.assertIn('priority -160', specs)
+        self.assertIn('"br-lan"', specs)
+        self.assertIn('"phy1-ap0"', specs)
+        self.assertNotIn('"wan"', specs)
+
+        # Flowtable device list changes (adds lan4): pilot_usage must rebuild chains
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        nft_cmds = self.logged_commands('nft')
+        self.assertTrue(any(c[:4] == ['delete', 'table', 'netdev', 'pilot_usage'] for c in nft_cmds))
+        st2 = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        specs2 = ' '.join(st2['chains'].values())
+        self.assertIn('"lan4"', specs2)
+        self.assertNotIn('"phy1-ap0"', specs2)
+
+    def test_part_b_kernel_below_516_or_egress_fail_falls_back_silently_to_conntrack(self):
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'ip-neigh').write_text('198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4     2 tcp      6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=500 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=2000 [ASSURED] mark=0 id=101\n'
+        )
+
+        # Case 1: kernel 5.15 (< 5.16) -> never installs netdev egress, falls back silently to conntrack
+        self.env['PILOT_KERNEL_RELEASE'] = '5.15.140'
+        self.env['PILOT_NFT_STATEFUL'] = '1'
+        res = self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertEqual(res.stderr.strip(), '')
+        self.assertEqual(self.logged_commands('logger'), [])
+        u = json.loads(res.stdout)
+        self.assertEqual(u['source'], 'conntrack')
+        self.assertEqual(u['scope'], 'internet')
+        self.assertFalse((self.root / 'nft_pilot_usage.json').exists() and json.loads((self.root / 'nft_pilot_usage.json').read_text()).get('exists'))
+
+        # Case 2: kernel 6.1 claims egress support, but nft add chain egress fails -> cleans up table cleanly and falls back without error
+        self.env['PILOT_KERNEL_RELEASE'] = '6.1.80'
+        self.env['MOCK_EGRESS_FAIL'] = '1'
+        res2 = self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertEqual(res2.stderr.strip(), '')
+        u2 = json.loads(res2.stdout)
+        self.assertEqual(u2['source'], 'conntrack')
+        self.assertEqual(u2['scope'], 'internet')
+        st = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        self.assertFalse(st['exists'])
+
+    def test_part_b_conntrack_new_closed_ipv6_and_dnat_direction(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_IS_MTK'] = '1'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '1',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tflags offload\n\t\tdevices = { "br-lan", "wan" }\n\t}\n}\n'
+        )
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 apple-tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        (self.root / 'ip-neigh').write_text(
+            '198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+            '2001:db8:1::30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+        )
+        # Flow 201: outbound SNAT (orig src=client, reply src=remote)
+        # Flow 202: inbound DNAT (orig src=remote, reply src=client)
+        # Flow 203: IPv6
+        # Flow 204: LAN<->LAN (MUST be ignored!)
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=1000 [ASSURED] id=201\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=198.51.100.40 sport=50001 dport=8080 packets=10 bytes=999999 src=198.51.100.40 dst=198.51.100.30 sport=8080 dport=50001 packets=10 bytes=999999 [ASSURED] id=204\n'
+        )
+        u0 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u0['source'], 'conntrack')
+        self.assertEqual(u0['scope'], 'internet')
+        self.assertEqual(u0['rx_total'], 0)
+        self.assertEqual(u0['tx_total'], 0)
+
+        # Tick 2: flow 201 grows (+2000 rx, +300 tx), DNAT flow 202 opens (orig=400 rx from WAN -> reply=150 tx from client),
+        # IPv6 flow 203 opens (+5000 rx, +200 tx); MTK 2^32 outlier flow 205 MUST be filtered out!
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        self.env['TEST_NOW'] = '2026-10-23T12:00:03+00:00'
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=2 bytes=400 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=4 bytes=3000 [ASSURED] id=201\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.99 dst=203.0.113.2 sport=40000 dport=8443 packets=1 bytes=400 src=198.51.100.30 dst=198.51.100.99 sport=8443 dport=40000 packets=1 bytes=150 [ASSURED] id=202\n'
+            'ipv6 10 udp 17 60 src=2001:db8:1::30 dst=2001:4860:4860::8888 sport=5353 dport=443 packets=1 bytes=200 src=2001:4860:4860::8888 dst=2001:db8:1::30 sport=443 dport=5353 packets=2 bytes=5000 [ASSURED] id=203\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=1.1.1.1 sport=60000 dport=443 packets=1 bytes=4294967200 src=1.1.1.1 dst=203.0.113.2 sport=443 dport=60000 packets=1 bytes=4294967200 [ASSURED] id=205\n'
+        )
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('dev_counter=33:44:55:66:77:88|', stats_out)
+        self.assertIn('|CT\n', stats_out)
+        self.assertIn('dev_meta=33:44:55:66:77:88|internet|0|none\n', stats_out)
+        u1 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u1['rx_total'], 2000 + 400 + 5000)
+        self.assertEqual(u1['tx_total'], 300 + 150 + 200)
+
+        # Tick 3: flow 201 disappears (closed / missed bucket), then reappears next tick unchanged -> NO double count and NO loss!
+        (self.root / 'proc' / 'uptime').write_text('1006.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.99 dst=203.0.113.2 sport=40000 dport=8443 packets=1 bytes=400 src=198.51.100.30 dst=198.51.100.99 sport=8443 dport=40000 packets=1 bytes=150 [ASSURED] id=202\n'
+        )
+        u2 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u2['rx_total'], 7400)
+
+        (self.root / 'proc' / 'uptime').write_text('1009.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=3 bytes=500 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=5 bytes=3600 [ASSURED] id=201\n'
+        )
+        u3 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u3['rx_total'], 7400 + 600)
+        self.assertEqual(u3['tx_total'], 650 + 100)
+
+    def test_part_b_wan_reconciliation_threshold_cron_gap_and_lan_traffic(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('0\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        self.env['USAGE_TABLE'] = '1'
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 100000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 10000 comment "vol"'
+
+        # Tick 0 baseline
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        self.run_helper('stats')
+
+        # Coarse cron gap (dt = 25s > 20s) even with huge WAN delta MUST NOT trigger mismatch
+        (self.root / 'proc' / 'uptime').write_text('1025.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('6000000\n')
+        self.run_helper('stats')
+        u_gap = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_gap['partial'], False)
+
+        # LAN<->LAN excess traffic on netdev (client delta > WAN delta) MUST NOT trigger mismatch
+        (self.root / 'proc' / 'uptime').write_text('1028.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('9000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 100 bytes 5000100000 comment "vol"'
+        self.run_helper('stats')
+        u_lan = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_lan['partial'], False)
+
+        # Now two consecutive active windows (dt=3s, WAN >= 2 MiB) where netdev is < 65% of WAN:
+        # Since ct_acct=0, helper marks partial=True with accuracy_reason='conntrack_acct_disabled'.
+        (self.root / 'proc' / 'uptime').write_text('1031.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('13000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 101 bytes 5000200000 comment "vol"'
+        self.run_helper('stats')  # streak 1
+
+        (self.root / 'proc' / 'uptime').write_text('1034.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('17000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 102 bytes 5000300000 comment "vol"'
+        s2 = self.run_helper('stats').stdout  # streak 2 -> partial
+        self.assertIn('dev_meta=33:44:55:66:77:88|all|1|conntrack_acct_disabled\n', s2)
+        u_bad = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_bad['partial'], True)
+        self.assertEqual(u_bad['accuracy_reason'], 'conntrack_acct_disabled')
+
+    def test_part_b_flock_shared_lock_and_wan_escalates_to_conntrack(self):
+        import fcntl
+        lock_path = self.root / 'pilot-usage.lock'
+        with lock_path.open('w') as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            blocked = self.run_helper('client-usage', '33:44:55:66:77:88', ok=False)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn('lock busy', blocked.stderr)
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+        # Now verify WAN mismatch escalates from netdev -> conntrack when ct_acct=1
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'ip-neigh').write_text('198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=500 [ASSURED] id=301\n'
+        )
+        self.env['USAGE_TABLE'] = '1'
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 100000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 10000 comment "vol"'
+
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        self.run_helper('stats')
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('5000000\n')
+        self.run_helper('stats')  # streak 1
+        (self.root / 'proc' / 'uptime').write_text('1006.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('9000000\n')
+        self.run_helper('stats')  # streak 2 -> tier_override=ct saved in pilot-usage-wan
+
+        wan_txt = (self.root / 'pilot-usage-wan').read_text()
+        self.assertTrue(wan_txt.startswith('ct\t0\t\t0\t'))
+        (self.root / 'proc' / 'uptime').write_text('1009.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=2 bytes=200 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=5 bytes=4500 [ASSURED] id=301\n'
+        )
+        u_esc = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_esc['source'], 'conntrack')
+        self.assertEqual(u_esc['scope'], 'internet')
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
