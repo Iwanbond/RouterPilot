@@ -126,14 +126,23 @@ public final class RouterService {
         hostKeyProbeRevision += 1
     }
 
+    /// Skips unstubbed Keychain queries when a mock `commandRunner` is active so unit tests cannot hang on macOS Keychain prompts.
+    private var canReadKeychainInCurrentContext: Bool {
+        commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil
+    }
+
     /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
     public var currentHostKeyFingerprint: String? {
-        SSHSessionPool.hostKeyFingerprint(host: host)
+        hostKeyFingerprint(for: host)
     }
 
     /// Returns the SHA256 host key fingerprint for the given host or current router.
     public func hostKeyFingerprint(for targetHost: String? = nil) -> String? {
-        SSHSessionPool.hostKeyFingerprint(host: targetHost ?? host)
+        let resolvedHost = targetHost ?? host
+        guard canReadKeychainInCurrentContext else {
+            return SSHSessionPool.presentedHostKeyFingerprint(host: resolvedHost)
+        }
+        return SSHSessionPool.hostKeyFingerprint(host: resolvedHost)
     }
 
     /// True when the user has completed at least one successful authenticated root session with this router.
@@ -2530,7 +2539,7 @@ public final class RouterService {
         let unknown = status?.reading.shown == HousePath.unknown || status?.internetState == .unknown || (status?.isProbeFresh == false)
         LocalAlerts.shared.consider(
             host: host,
-            hostKey: SSHSessionPool.pinnedHostKey(host: host),
+            hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
             internetDown: badInternet >= 2,
             vpnDown: badVPN >= 2,
             unreachable: healthFailures >= 2,
@@ -2605,7 +2614,7 @@ public final class RouterService {
             devicesConfirmed = true
             LocalAlerts.shared.considerDevices(
                 host: host,
-                hostKey: SSHSessionPool.pinnedHostKey(host: host),
+                hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
                 devices: devices,
                 fromCache: statusFromCache,
                 confirmed: devicesConfirmed
@@ -4039,7 +4048,7 @@ public final class RouterService {
         status?.interfaces = merged
         _ = warmKnownSecretsIfAllowed()
         remember("iface-list", out)
-        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
+        if let fp = currentHostKeyFingerprint {
             InterfaceCache.saveAsync(merged, forFingerprint: fp)
         }
     }
@@ -4580,7 +4589,7 @@ public final class RouterService {
 
     @discardableResult
     private func warmKnownSecretsIfAllowed() -> Task<Void, Never>? {
-        guard commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil else { return nil }
+        guard canReadKeychainInCurrentContext else { return nil }
         return warmKnownSecrets()
     }
 
