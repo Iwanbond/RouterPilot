@@ -1728,4 +1728,11 @@ final class ModelRegressionTests: XCTestCase {
         // Default (omitted): preserves [.auto, .full, .direct]
         XCTAssertEqual(PathMode.availableModes(), [.auto, .full, .direct])
     }
+
+    func testSavedKeyIsUnassignedReflectsActiveTunnels() {
+        let unassigned = SavedKey(file: "a.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
+        let assigned = SavedKey(file: "b.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.3/32", activeOn: ["awg0"], modified: nil)
+        XCTAssertTrue(unassigned.isUnassigned)
+        XCTAssertFalse(assigned.isUnassigned)
+    }
 }

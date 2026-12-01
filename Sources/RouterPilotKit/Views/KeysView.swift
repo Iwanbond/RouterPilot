@@ -193,6 +193,10 @@ struct KeysView: View {
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
                 Text(loaded ? L("Пока ничего не сохранено.") : L("Загружаю…")).foregroundStyle(.secondary)
+            } else if (service.status?.tunnels ?? []).isEmpty {
+                Text(L("На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»."))
+                    .font(.callout)
+                    .foregroundStyle(.orange)
             }
             ForEach(service.savedKeys) { k in
                 Group {
@@ -237,11 +241,19 @@ struct KeysView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(k.title).fontWeight(.medium)
-                ForEach(k.activeOn, id: \.self) { i in
-                    Text(ifaceName(i))
+                if k.isUnassigned {
+                    Text(L("Сохранена, не назначена"))
                         .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.green.opacity(0.18), in: Capsule())
+                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                } else {
+                    ForEach(k.activeOn, id: \.self) { i in
+                        Text(ifaceName(i))
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                    }
                 }
             }
             ViewThatFits(in: .horizontal) {
