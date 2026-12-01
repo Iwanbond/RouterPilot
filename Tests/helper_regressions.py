@@ -3023,6 +3023,36 @@ echo "wan=$w"
         self.assertIn('direct:vk.com', res_get.stdout)
         self.assertIn('vpn:netflix.com', res_get.stdout)
 
+    def test_set_domains_routes_ipv4_and_cidr_in_nft_and_roundtrips(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        res_set = self.run_helper(
+            'set-domains',
+            stdin='direct=yandex.ru\ndirect=203.0.113.10\ndirect=198.51.100.0/24\nvpn=netflix.com\nvpn=192.0.2.0/24\n'
+        )
+        self.assertIn('ok', res_set.stdout)
+
+        direct_dns = (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text()
+        vpn_dns = (self.root / 'dnsmasq.d' / 'user-vpn.conf').read_text()
+        self.assertIn('yandex.ru', direct_dns)
+        self.assertNotIn('203.0.113.10', direct_dns)
+        self.assertNotIn('198.51.100.0/24', direct_dns)
+        self.assertIn('netflix.com', vpn_dns)
+        self.assertNotIn('192.0.2.0/24', vpn_dns)
+
+        self.assertEqual((self.router / 'user-direct-ips').read_text().splitlines(), ['203.0.113.10', '198.51.100.0/24'])
+        self.assertEqual((self.router / 'user-vpn-ips').read_text().splitlines(), ['192.0.2.0/24'])
+
+        nft_cmds = self.logged_commands('nft')
+        self.assertTrue(any('direct4' in args and '203.0.113.10,198.51.100.0/24' in ' '.join(args) for args in nft_cmds), nft_cmds)
+        self.assertTrue(any('vpn4' in args and '192.0.2.0/24' in ' '.join(args) for args in nft_cmds), nft_cmds)
+
+        res_get = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('direct:yandex.ru', res_get)
+        self.assertIn('direct:203.0.113.10', res_get)
+        self.assertIn('direct:198.51.100.0/24', res_get)
+        self.assertIn('vpn:netflix.com', res_get)
+        self.assertIn('vpn:192.0.2.0/24', res_get)
+
     def test_wifi_air_validation_and_reporting(self):
         res_bad = self.run_helper('wifi-air', '15', ok=False)
         self.assertIn('seconds must be 1..10', res_bad.stderr)

@@ -1,13 +1,13 @@
 import Foundation
 
-/// User routing-policy tokens stored in `user-direct.conf` / `user-vpn.conf` on the router.
+/// User routing-policy tokens stored in `user-direct.conf` / `user-vpn.conf` and `user-*-ips` on the router.
 enum RoutingRuleEntry {
-    /// Normalizes a domain or IPv4 literal for lists sent via `set-domains`.
+    /// Normalizes a domain, IPv4 literal, or IPv4/CIDR subnet for lists sent via `set-domains`.
     static func normalize(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.lowercased().contains("://") { return nil }
-        if isIPv4Literal(trimmed) {
+        if isIPv4OrCIDR(trimmed) {
             return trimmed
         }
         var d = trimmed.lowercased()
@@ -21,22 +21,38 @@ enum RoutingRuleEntry {
     /// User-visible reason when `normalize` fails, or when the input is unsupported.
     static func validationError(for raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return L("Введите домен или адрес IPv4.") }
+        guard !trimmed.isEmpty else { return L("Введите домен, адрес IPv4 или подсеть.") }
         if trimmed.lowercased().contains("://") {
             return L("Для загрузки списка по ссылке или из файла используйте «Импорт правил…».")
         }
-        if trimmed.contains("/") {
-            return L("Подсети пока не поддерживаются — укажите домен или один адрес IPv4.")
-        }
         if normalize(trimmed) != nil { return nil }
-        return L("Введите домен вида example.com или адрес IPv4 (без пути и протокола).")
+        if trimmed.contains("/") {
+            return L("Укажите подсеть IPv4 вида 192.0.2.0/24 (маска 0–32).")
+        }
+        return L("Введите домен вида example.com, адрес IPv4 или подсеть (без пути и протокола).")
+    }
+
+    private static func isIPv4OrCIDR(_ s: String) -> Bool {
+        if let slash = s.firstIndex(of: "/") {
+            let ipPart = String(s[..<slash])
+            let prefixPart = String(s[s.index(after: slash)...])
+            guard !prefixPart.isEmpty,
+                  prefixPart.allSatisfy({ $0.isNumber }),
+                  let prefix = Int(prefixPart),
+                  (0...32).contains(prefix) else {
+                return false
+            }
+            return isIPv4Literal(ipPart)
+        }
+        return isIPv4Literal(s)
     }
 
     private static func isIPv4Literal(_ s: String) -> Bool {
         let parts = s.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return false }
         for part in parts {
-            guard let n = Int(part), (0...255).contains(n) else { return false }
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }),
+                  let n = Int(part), (0...255).contains(n) else { return false }
         }
         return true
     }

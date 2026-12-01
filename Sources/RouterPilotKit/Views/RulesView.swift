@@ -96,7 +96,7 @@ struct RulesView: View {
     private var domains: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(L("Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4. На Wi‑Fi роутере списки хранятся как «напрямую» и «через туннель» — ниже они привязаны к интерфейсу WAN или туннеля. Проверить путь для сайта можно в разделе «\(diagnosticsPlace)»."))
+                Text(L("Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4 или подсеть (например, 192.0.2.0/24). На Wi‑Fi роутере списки хранятся как «напрямую» и «через туннель» — ниже они привязаны к интерфейсу WAN или туннеля. Проверить путь для сайта можно в разделе «\(diagnosticsPlace)»."))
                     .font(.callout).foregroundStyle(.secondary)
                     .padding(.trailing, compact ? 0 : 30)
                 if isRulesEmpty && !showLists {
