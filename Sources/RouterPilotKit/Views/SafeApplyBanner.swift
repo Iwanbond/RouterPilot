@@ -547,7 +547,7 @@ private struct CommandStatusAlerts: ViewModifier {
     func body(content: Content) -> some View {
         let desired = desiredAlert
         let visible = desired.flatMap { $0.kind == coordinator.shown ? $0 : nil }
-        let visibleAlert = visible.flatMap { alert in
+        let visibleAlert: PresentedAlert? = visible.flatMap { alert -> PresentedAlert? in
             switch alert.kind {
             case .command(.progress), .command(.confirm), .command(.routerWillRevert):
                 return nil
@@ -555,7 +555,7 @@ private struct CommandStatusAlerts: ViewModifier {
                 return alert
             }
         }
-        let visibleOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert in
+        let visibleOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert -> CommandOverlaySheet? in
             guard case .command(let dialog) = alert, alert.kind.isCommandOverlaySheet else { return nil }
             return CommandOverlaySheet(dialog: dialog)
         }
