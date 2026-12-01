@@ -1378,6 +1378,10 @@ struct SavedKey: Identifiable, Hashable {
     }
 
     var id: String { file }
+
+    /// Router `delete-key` rejects configs whose private key is still on a tunnel iface.
+    var requiresDetachBeforeDelete: Bool { !activeOn.isEmpty }
+
     var title: String {
         let name = file.hasSuffix(".conf") ? String(file.dropLast(5)) : file
         // The unique storage suffix is not part of the user's configuration name.

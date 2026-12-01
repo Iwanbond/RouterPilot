@@ -204,6 +204,13 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNotNil(DeviceArt.image(named: "iPhone17,1"))
     }
 
+    func testSavedKeyRequiresDetachBeforeDeleteWhenAssigned() {
+        let free = SavedKey(file: "free.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
+        XCTAssertFalse(free.requiresDetachBeforeDelete)
+        let inUse = SavedKey(file: "in-use.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: ["awg0"], modified: nil)
+        XCTAssertTrue(inUse.requiresDetachBeforeDelete)
+    }
+
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {
         let suffix = UUID().uuidString
         XCTAssertEqual(SavedKey(file: "my-vpn-\(suffix).conf", endpoint: "", address: "", activeOn: [], modified: nil).title, "my-vpn")

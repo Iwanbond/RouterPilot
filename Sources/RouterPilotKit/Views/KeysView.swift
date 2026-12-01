@@ -13,6 +13,7 @@ struct KeysView: View {
     @State private var readError: String?
     @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
+    @State private var deleteBlockedKey: SavedKey?
     @State private var loaded = false
 
     struct PendingImport: Identifiable {
@@ -123,6 +124,23 @@ struct KeysView: View {
             Button(L("Отмена"), role: .cancel) {}
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
+        }
+        .alert(
+            deleteBlockedKey.map { L("«\($0.title)» используется") } ?? "",
+            isPresented: Binding(
+                get: { deleteBlockedKey != nil },
+                set: { if !$0 { deleteBlockedKey = nil } }
+            ),
+            presenting: deleteBlockedKey
+        ) { _ in
+            Button(L("Понятно"), role: .cancel) {
+                deleteBlockedKey = nil
+            }
+        } message: { key in
+            let tunnels = key.activeOn.map { ifaceName($0) }.joined(separator: ", ")
+            Text(
+                L("Конфигурация назначена на туннель \(tunnels). Сначала переключите туннель на другую сохранённую конфигурацию кнопкой →, затем удалите файл.")
+            )
         }
     }
 
@@ -243,13 +261,20 @@ struct KeysView: View {
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
-            confirmDelete = k
+            if k.requiresDetachBeforeDelete {
+                deleteBlockedKey = k
+            } else {
+                confirmDelete = k
+            }
         } label: {
             Image(systemName: "trash")
         }
         .buttonStyle(.borderless)
-        .disabled(!k.activeOn.isEmpty)
-        .help(k.activeOn.isEmpty ? L("Удалить с Wi‑Fi роутера") : L("Используется — удалить нельзя"))
+        .help(
+            k.requiresDetachBeforeDelete
+                ? L("Сначала переключите туннель на другую конфигурацию")
+                : L("Удалить с Wi‑Fi роутера")
+        )
     }
 
     // MARK: Helpers
