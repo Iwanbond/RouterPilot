@@ -461,6 +461,16 @@
         }
       }
     },
+    "%lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld"
+          }
+        }
+      }
+    },
     "%lld Б": {
       "localizations": {
         "en": {
@@ -594,12 +604,6 @@
         "ru": {
           "variations": {
             "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld сеть"
-                }
-              },
               "few": {
                 "stringUnit": {
                   "state": "translated",
@@ -610,6 +614,12 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld сетей"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld сеть"
                 }
               },
               "other": {
@@ -646,12 +656,6 @@
         "ru": {
           "variations": {
             "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld устр."
-                }
-              },
               "few": {
                 "stringUnit": {
                   "state": "translated",
@@ -659,6 +663,12 @@
                 }
               },
               "many": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld устр."
+                }
+              },
+              "one": {
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld устр."
@@ -698,12 +708,6 @@
         "ru": {
           "variations": {
             "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld устройство"
-                }
-              },
               "few": {
                 "stringUnit": {
                   "state": "translated",
@@ -714,6 +718,12 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "%lld устройств"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld устройство"
                 }
               },
               "other": {
@@ -783,6 +793,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "0 B/s"
+          }
+        }
+      }
+    },
+    "0 — без ограничения. Значения в Мбит/с.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 — no limit. Values in Mbps."
           }
         }
       }
@@ -1827,6 +1847,16 @@
         }
       }
     },
+    "Wi‑Fi роутер не смог сверить время правила с поясом устройства. Проверьте расписание и сохраните заново.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Wi‑Fi router could not verify the rule time against the device timezone. Check the schedule and save again."
+          }
+        }
+      }
+    },
     "Wi‑Fi роутер: %@": {
       "localizations": {
         "en": {
@@ -1907,12 +1937,32 @@
         }
       }
     },
+    "«%@» используется": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@” is in use"
+          }
+        }
+      }
+    },
     "«Всегда напрямую» — исключение устройства: оно идёт мимо туннеля, даже если дом в режиме «Всё через туннель». Оранжевая стрелка в списке — это исключение, не выключенный туннель. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются.": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "\"Always Direct\" is a per-device bypass: it avoids the tunnel even when the home is in \"All via Tunnel\" mode. An orange arrow in the list means bypassed, not a disabled tunnel. Disabling internet access leaves only local network access. Both switches take effect immediately and reset open connections."
+          }
+        }
+      }
+    },
+    "«Добавить конфигурацию…» только сохраняет файл на роутере — туннель сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного туннеля.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“Add Config…” only saves the file on the router—the tunnel will not start automatically. Assign the configuration with → next to a tunnel to bring it up."
           }
         }
       }
@@ -2300,12 +2350,6 @@
         "ru": {
           "variations": {
             "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "Блокировка рекламы: включена, %lld список"
-                }
-              },
               "few": {
                 "stringUnit": {
                   "state": "translated",
@@ -2316,6 +2360,12 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "Блокировка рекламы: включена, списков %lld"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Блокировка рекламы: включена, %lld список"
                 }
               },
               "other": {
@@ -2379,6 +2429,16 @@
         }
       }
     },
+    "В день %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ per day"
+          }
+        }
+      }
+    },
     "В сети": {
       "localizations": {
         "en": {
@@ -2425,6 +2485,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enter a domain like example.com (ASCII only, without path or protocol)."
+          }
+        }
+      }
+    },
+    "Введите домен вида example.com, адрес IPv4 или подсеть (без пути и протокола).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a domain like example.com, an IPv4 address, or a subnet (without protocol or path)."
+          }
+        }
+      }
+    },
+    "Введите домен, адрес IPv4 или подсеть.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a domain, IPv4 address, or subnet."
           }
         }
       }
@@ -2629,6 +2709,16 @@
         }
       }
     },
+    "Включён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enabled"
+          }
+        }
+      }
+    },
     "Владивосток (UTC+10)": {
       "localizations": {
         "en": {
@@ -2765,6 +2855,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Lease Time"
+          }
+        }
+      }
+    },
+    "Время и отбой": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Time & Bedtime"
           }
         }
       }
@@ -3019,6 +3119,16 @@
         }
       }
     },
+    "Выберите текстовый или JSON-файл со списком (до 1 МБ).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a text or JSON list file (up to 1 MB)."
+          }
+        }
+      }
+    },
     "Выберите устройство": {
       "localizations": {
         "en": {
@@ -3075,6 +3185,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Select Wi‑Fi Router"
+          }
+        }
+      }
+    },
+    "Выбрать файл…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose File…"
           }
         }
       }
@@ -3279,6 +3399,36 @@
         }
       }
     },
+    "Действует отбой до полуночи по поясу правила.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bedtime is active until midnight in the rule timezone."
+          }
+        }
+      }
+    },
+    "Действует отбой с %@ до полуночи по поясу правила (%@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bedtime is active from %@ until midnight in the rule timezone (%@)."
+          }
+        }
+      }
+    },
+    "День": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Day"
+          }
+        }
+      }
+    },
     "Диагностика": {
       "localizations": {
         "en": {
@@ -3359,6 +3509,16 @@
         }
       }
     },
+    "Для проводного устройства Wi‑Fi роутер только начал вести учёт через pilot_usage — данные появятся после трафика.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "For a wired device, the Wi‑Fi router has just started accounting via pilot_usage—data will appear once traffic flows."
+          }
+        }
+      }
+    },
     "Для проводных устройств аппаратный подсчёт трафика не поддерживается": {
       "localizations": {
         "en": {
@@ -3389,6 +3549,16 @@
         }
       }
     },
+    "Дневной лимит %@ исчерпан (сегодня %@). Интернет включится завтра или после снятия лимита.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daily limit of %@ reached (used today: %@). Internet will resume tomorrow or after removing the limit."
+          }
+        }
+      }
+    },
     "До 32 символов. Пустое поле вернёт автоматическое имя. Имя хранится на Wi‑Fi роутере и видно на всех ваших устройствах.": {
       "localizations": {
         "en": {
@@ -3405,6 +3575,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add"
+          }
+        }
+      }
+    },
+    "Добавить интерфейс…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Interface…"
           }
         }
       }
@@ -3869,6 +4049,16 @@
         }
       }
     },
+    "Загрузите список по ссылке, выберите файл или вставьте текст для расчета изменений.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load a list from a URL, choose a file, or paste text to calculate changes."
+          }
+        }
+      }
+    },
     "Загрузить": {
       "localizations": {
         "en": {
@@ -3905,6 +4095,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wi‑Fi Channel Load"
+          }
+        }
+      }
+    },
+    "Загрузка расхода…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading usage…"
           }
         }
       }
@@ -4189,6 +4389,16 @@
         }
       }
     },
+    "Зона firewall": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Firewall zone"
+          }
+        }
+      }
+    },
     "Зонд": {
       "localizations": {
         "en": {
@@ -4219,6 +4429,16 @@
         }
       }
     },
+    "Из файла": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From File"
+          }
+        }
+      }
+    },
     "Из файла…": {
       "localizations": {
         "en": {
@@ -4239,12 +4459,32 @@
         }
       }
     },
+    "Изменения в этом списке действуют для каждого туннеля в режиме «Автоматически».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changes to this list apply to every tunnel in Automatic mode."
+          }
+        }
+      }
+    },
     "Изменения оставлены: %@": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Changes kept: %@"
+          }
+        }
+      }
+    },
+    "Изменить": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit"
           }
         }
       }
@@ -4265,6 +4505,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Or run dropbearkey -y to view the active host key fingerprint."
+          }
+        }
+      }
+    },
+    "Имена и адреса, которые принудительно отправляются через туннель, даже если попали бы в прямой доступ.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hostnames and addresses forced through the tunnel even if they would otherwise go direct."
+          }
+        }
+      }
+    },
+    "Импорт в этот путь…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Import into This Path…"
           }
         }
       }
@@ -4629,6 +4889,16 @@
         }
       }
     },
+    "Интерфейс %@: новый интерфейс. %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interface %@: new interface. %@"
+          }
+        }
+      }
+    },
     "Интерфейс не поднят": {
       "localizations": {
         "en": {
@@ -4722,12 +4992,6 @@
         "ru": {
           "variations": {
             "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "К сети Wi‑Fi роутера подключено %lld устройство."
-                }
-              },
               "few": {
                 "stringUnit": {
                   "state": "translated",
@@ -4738,6 +5002,12 @@
                 "stringUnit": {
                   "state": "translated",
                   "value": "К сети Wi‑Fi роутера подключено %lld устройств."
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "К сети Wi‑Fi роутера подключено %lld устройство."
                 }
               },
               "other": {
@@ -5391,6 +5661,16 @@
         }
       }
     },
+    "Конфигурация назначена на туннель %@. Сначала переключите туннель на другую сохранённую конфигурацию кнопкой →, затем удалите файл.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This configuration is assigned to tunnel %@. Switch the tunnel to another saved configuration with → first, then delete the file."
+          }
+        }
+      }
+    },
     "Копировать текст": {
       "localizations": {
         "en": {
@@ -5777,6 +6057,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "miniupnpd is not installed on the Wi‑Fi router."
+          }
+        }
+      }
+    },
+    "На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no tunnel interfaces on the Wi‑Fi router yet—create or configure one in Interfaces, assign this configuration with →, pick a firewall zone, and configure Internet Mode and Rules."
           }
         }
       }
@@ -6291,6 +6581,16 @@
         }
       }
     },
+    "Не удалось прочитать данные расхода.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read usage data."
+          }
+        }
+      }
+    },
     "Не удалось прочитать файл.": {
       "localizations": {
         "en": {
@@ -6307,6 +6607,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Could not read file: %@"
+          }
+        }
+      }
+    },
+    "Не удалось создать интерфейс": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not create interface"
           }
         }
       }
@@ -6721,6 +7031,16 @@
         }
       }
     },
+    "Новый интерфейс": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Interface"
+          }
+        }
+      }
+    },
     "Новый ключ": {
       "localizations": {
         "en": {
@@ -6971,6 +7291,36 @@
         }
       }
     },
+    "Общий список «через туннель» — тот же, что у интерфейса выше. Wi‑Fi роутер хранит один файл для всех туннелей.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared “Via Tunnel” list—the same list as the interface above. The Wi‑Fi router stores one list for all tunnels."
+          }
+        }
+      }
+    },
+    "Объём": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Volume"
+          }
+        }
+      }
+    },
+    "Ограничений нет — интернет доступен, пока не сработают другие правила.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No limits—internet stays available unless other rules apply."
+          }
+        }
+      }
+    },
     "Ограничения и расписание": {
       "localizations": {
         "en": {
@@ -7021,6 +7371,16 @@
         }
       }
     },
+    "Окна, отбой и начало суток — в поясе устройства при сохранении правила: %@.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedule windows, bedtime, and day start use the device timezone saved with the rule: %@."
+          }
+        }
+      }
+    },
     "Окна, отбой и начало суток — в поясе устройства при сохранении правила: %@. Пояс Wi‑Fi роутера для туннеля на них не влияет.": {
       "localizations": {
         "en": {
@@ -7047,6 +7407,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No windows configured — schedule isn't restricting access."
+          }
+        }
+      }
+    },
+    "Окон расписания: %lld": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedule windows: %lld"
           }
         }
       }
@@ -7221,6 +7591,16 @@
         }
       }
     },
+    "Отбой %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bedtime %@"
+          }
+        }
+      }
+    },
     "Отброшенные строки (⚠️ %lld)": {
       "localizations": {
         "en": {
@@ -7237,6 +7617,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Upload"
+          }
+        }
+      }
+    },
+    "Отдача: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload: %@"
           }
         }
       }
@@ -8691,6 +9081,16 @@
         }
       }
     },
+    "После создания интерфейс появится в списке. Параметры адресов и PPPoE можно задать в редакторе.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After creation, the interface will appear in the list. Addresses and PPPoE options can be configured in the editor."
+          }
+        }
+      }
+    },
     "Поставить": {
       "localizations": {
         "en": {
@@ -8777,6 +9177,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Routing Rules"
+          }
+        }
+      }
+    },
+    "Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4 или подсеть (например, 192.0.2.0/24). На Wi‑Fi роутере списки хранятся как «напрямую» и «через туннель» — ниже они привязаны к интерфейсу WAN или туннеля. Проверить путь для сайта можно в разделе «%@».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rules apply to all devices. A domain covers subdomains; you can also add an IPv4 address or subnet (for example, 192.0.2.0/24). On the Wi‑Fi router, lists are stored as direct and tunnel lists—below they are mapped to your WAN or tunnel interface. Check a site’s route in %@."
           }
         }
       }
@@ -9001,6 +9411,16 @@
         }
       }
     },
+    "Приём: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download: %@"
+          }
+        }
+      }
+    },
     "Приём: —": {
       "localizations": {
         "en": {
@@ -9097,6 +9517,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Checking Wi‑Fi router reachability"
+          }
+        }
+      }
+    },
+    "Проверьте имя, протокол и зону.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the name, protocol, and zone."
           }
         }
       }
@@ -9331,6 +9761,16 @@
         }
       }
     },
+    "Пути и правила": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paths & Rules"
+          }
+        }
+      }
+    },
     "Путь": {
       "localizations": {
         "en": {
@@ -9521,6 +9961,16 @@
         }
       }
     },
+    "Расписание": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schedule"
+          }
+        }
+      }
+    },
     "Расписание доступа": {
       "localizations": {
         "en": {
@@ -9537,6 +9987,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Schedule, bedtime, and daily limit follow the saved time zone (%@), including daylight saving shifts."
+          }
+        }
+      }
+    },
+    "Расход за сегодня": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today’s Usage"
+          }
+        }
+      }
+    },
+    "Расход за сегодня пока неизвестен — счётчики ещё не накопились.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Today’s usage is unknown—counters have not accumulated yet."
           }
         }
       }
@@ -9597,6 +10067,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Edit Interface"
+          }
+        }
+      }
+    },
+    "Редактировать список": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit List"
           }
         }
       }
@@ -9831,6 +10311,16 @@
         }
       }
     },
+    "Сайты и адреса, которые идут через WAN, минуя туннель (банки, маркетплейсы, региональный стриминг).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sites and addresses routed via WAN, bypassing the tunnel (banks, marketplaces, regional streaming)."
+          }
+        }
+      }
+    },
     "Сайты и правила": {
       "localizations": {
         "en": {
@@ -9937,6 +10427,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Wi‑Fi router details updated %@; refreshes automatically after firmware or package updates"
+          }
+        }
+      }
+    },
+    "Сверните и разверните блоки «Скорость», «Время и отбой» и «Расписание». Сохранение — через «Сохранить» с подтверждением на Wi‑Fi роутере.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand or collapse “Speed”, “Time & Bedtime”, and “Schedule”. Save using “Save” with router confirmation."
           }
         }
       }
@@ -10117,6 +10617,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "No Tunnel mode is active: traffic is currently going direct."
+          }
+        }
+      }
+    },
+    "Сейчас вне разрешённых окон расписания. Интернет появится в ближайшем окне или после правки правил.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Currently outside allowed schedule windows. Internet will resume at the next window or after editing the rules."
           }
         }
       }
@@ -10511,6 +11021,26 @@
         }
       }
     },
+    "Скорость — по радиомодулю Wi‑Fi (обновление ~3 с). Расход за день: счётчики Wi‑Fi и pilot_usage на br-lan для проводных клиентов; данные на роутере в /etc/vpnsplit/client-usage/.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed comes from Wi‑Fi radio counters (~3 s updates). Daily usage uses Wi‑Fi counters and pilot_usage on br-lan for wired clients, stored on the router in /etc/vpnsplit/client-usage/."
+          }
+        }
+      }
+    },
+    "Скорость ≤ %@ / %@ Мбит/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed ≤ %@ / %@ Mbps"
+          }
+        }
+      }
+    },
     "Скорость, дневной лимит и расписание снова станут без ограничений. Доступ в интернет этим не включается — за него отвечает переключатель выше.": {
       "localizations": {
         "en": {
@@ -10597,6 +11127,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Enter the current password first."
+          }
+        }
+      }
+    },
+    "Сначала переключите туннель на другую конфигурацию": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch the tunnel to another configuration first"
           }
         }
       }
@@ -10697,6 +11237,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Connections"
+          }
+        }
+      }
+    },
+    "Создать": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create"
           }
         }
       }
@@ -10857,6 +11407,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Saved configuration \"%@\""
+          }
+        }
+      }
+    },
+    "Сохранена, не назначена": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved, unassigned"
           }
         }
       }
@@ -11091,6 +11651,16 @@
         }
       }
     },
+    "Список сохранён, но в режиме «Всё через туннель» не действует. Верните «Автоматически» — раздельное туннелирование включится с этим же списком.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The list is saved, but inactive in “All via Tunnel” mode. Switch back to “Automatic” to re-enable split tunneling with this list."
+          }
+        }
+      }
+    },
     "Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком.": {
       "localizations": {
         "en": {
@@ -11251,6 +11821,16 @@
         }
       }
     },
+    "Статический IPv4": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Static IPv4"
+          }
+        }
+      }
+    },
     "Статический IPv6": {
       "localizations": {
         "en": {
@@ -11341,12 +11921,32 @@
         }
       }
     },
+    "Такая запись уже есть в списке.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This entry is already in the list."
+          }
+        }
+      }
+    },
     "Таких устройств нет": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "No matching devices"
+          }
+        }
+      }
+    },
+    "Текущая конфигурация туннеля перед заменой сохраняется автоматически. Если туннель «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The tunnel’s current configuration is backed up automatically before replacement. If the tunnel shows “Not responding”, check its handshake and firewall zone; manage routes in Rules."
           }
         }
       }
@@ -11993,6 +12593,16 @@
         }
       }
     },
+    "Укажите подсеть IPv4 вида 192.0.2.0/24 (маска 0–32).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter an IPv4 subnet like 192.0.2.0/24 (prefix 0–32)."
+          }
+        }
+      }
+    },
     "Укажите приватный ключ": {
       "localizations": {
         "en": {
@@ -12163,6 +12773,16 @@
         }
       }
     },
+    "Устройство не передало MAC-адрес.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The device did not report a MAC address."
+          }
+        }
+      }
+    },
     "Устройство не сообщило своё имя. Дайте ему понятное, чтобы узнавать его в списках.": {
       "localizations": {
         "en": {
@@ -12239,6 +12859,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "File exceeds the 1 MB limit"
+          }
+        }
+      }
+    },
+    "Файл пуст или кодировка не распознана.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is empty or its encoding is not recognized."
           }
         }
       }
@@ -12353,6 +12983,16 @@
         }
       }
     },
+    "Часть данных недоступна: счётчики Wi‑Fi или netdev ещё не переданы.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some data is unavailable: Wi‑Fi or netdev counters have not been reported yet."
+          }
+        }
+      }
+    },
     "Часы": {
       "localizations": {
         "en": {
@@ -12419,6 +13059,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Via Tunnel"
+          }
+        }
+      }
+    },
+    "Через туннель · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Via Tunnel · %@"
           }
         }
       }
@@ -12909,6 +13559,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "selected"
+          }
+        }
+      }
+    },
+    "выкл.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "off"
           }
         }
       }
@@ -13853,6 +14513,16 @@
         }
       }
     },
+    "поднят": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "up"
+          }
+        }
+      }
+    },
     "понедельник": {
       "localizations": {
         "en": {
@@ -14389,6 +15059,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "tunnels stopped"
+          }
+        }
+      }
+    },
+    "туннель": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tunnel"
           }
         }
       }
