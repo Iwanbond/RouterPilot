@@ -74,6 +74,20 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(DeviceLimitsEditor.summary(full).isEmpty)
     }
 
+    func testClockDifferenceNoteIsNeutralAndOnlyShownWhenClocksDiffer() throws {
+        let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+        let tzPlus3 = try XCTUnwrap(TimeZone(secondsFromGMT: 3 * 3600))
+        let tzUTC = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertNil(DeviceLimitsEditor.clockDifferenceNote(phone: tzPlus3, router: tzPlus3, now: fixed))
+
+        let note = DeviceLimitsEditor.clockDifferenceNote(phone: tzPlus3, router: tzUTC, now: fixed)
+        let unwrapped = try XCTUnwrap(note)
+        XCTAssertTrue(unwrapped.contains("+3 ч"))
+        XCTAssertFalse(unwrapped.contains("Europe"))
+        XCTAssertFalse(unwrapped.contains("Moscow"))
+        XCTAssertFalse(unwrapped.contains("GMT"))
+    }
+
     func testClientUsageResponseParsesDevicePayload() {
         let json = """
         {"day":"20251201","mac":"aa:bb:cc:dd:ee:ff","rx_total":100,"tx_total":50,"wired":false,"partial":false,"history":[{"day":"20251130","rx_total":10,"tx_total":5}]}

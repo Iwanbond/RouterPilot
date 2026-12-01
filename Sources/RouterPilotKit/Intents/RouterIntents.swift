@@ -8,6 +8,9 @@ public struct GetConnectedDevicesCountIntent: AppIntent {
     public static let title: LocalizedStringResource = "Сколько устройств подключено"
     public static let description = IntentDescription("Показывает количество активных устройств, подключённых к сети Wi‑Fi роутера")
 
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
+
     public init() {}
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int?> {
@@ -26,6 +29,9 @@ public struct GetConnectedDevicesCountIntent: AppIntent {
 public struct GetTodayTrafficIntent: AppIntent {
     public static let title: LocalizedStringResource = "Расход трафика за сегодня"
     public static let description = IntentDescription("Показывает суммарный объём трафика, прошедшего через Wi‑Fi роутер за сегодня")
+
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
 
     public init() {}
 
@@ -47,6 +53,9 @@ public struct GetTunnelStatusIntent: AppIntent {
     public static let title: LocalizedStringResource = "Состояние туннеля"
     public static let description = IntentDescription("Показывает текущее состояние туннеля и страну выхода")
 
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
+
     public init() {}
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
@@ -64,6 +73,9 @@ public struct GetTunnelStatusIntent: AppIntent {
 public struct GetRouterStatusIntent: AppIntent {
     public static let title: LocalizedStringResource = "Состояние Wi‑Fi роутера"
     public static let description = IntentDescription("Показывает модель, версию прошивки и статус Wi‑Fi роутера")
+
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
 
     public init() {}
 
