@@ -435,6 +435,10 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertFalse(askDialog.usesSafeApplySheet)
         XCTAssertFalse(PresentedAlertKind.command(.ask).isSafeApplySheet)
         XCTAssertFalse(PresentedAlertKind.command(.progress).isSafeApplySheet)
+        XCTAssertTrue(PresentedAlertKind.command(.progress).isProgressOrbSheet)
+        XCTAssertTrue(CommandDialog(kind: .progress, title: L("Выполняю…"), message: "x", allowsConfirm: false).usesProgressOrbSheet)
+        XCTAssertEqual(OrbSheetMotion.appearSpringDuration, 0.48)
+        XCTAssertEqual(OrbSheetMotion.dismissScale, 0.35)
         XCTAssertFalse(PresentedAlertKind.command(.success).isSafeApplySheet)
         XCTAssertFalse(PresentedAlertKind.command(.error).isSafeApplySheet)
 
