@@ -1889,7 +1889,7 @@ public final class RouterService {
         deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
     }
 
-    public func loadClientUsage(for device: LANDevice) async {
+    func loadClientUsage(for device: LANDevice) async {
         let mac = device.mac.lowercased()
         guard !mac.isEmpty else { return }
         do {
