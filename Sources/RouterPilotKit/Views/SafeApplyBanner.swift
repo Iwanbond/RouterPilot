@@ -543,6 +543,8 @@ private struct CommandStatusAlerts: ViewModifier {
     @State private var exitingProgressDialog: CommandDialog?
     @State private var failureReport: DiagnosticReport?
     @State private var showFailureReportSheet = false
+    @State private var pendingReportEvent: ErrorJournalEvent?
+    @State private var reportTask: Task<Void, Never>?
 
     private var activeScopeID: UUID? {
         inSheet ? scopeID : nil
@@ -624,7 +626,9 @@ private struct CommandStatusAlerts: ViewModifier {
             .background {
                 Color.clear
                     .allowsHitTesting(false)
-                    .sheet(isPresented: $showFailureReportSheet) {
+                    .sheet(isPresented: $showFailureReportSheet, onDismiss: {
+                        failureReport = nil
+                    }) {
                         if let report = failureReport {
                             DiagnosticReportSheet(report: report)
                         }
@@ -636,6 +640,9 @@ private struct CommandStatusAlerts: ViewModifier {
                 }
                 show(kind)
             }
+            .onChange(of: visibleAlert != nil) { _, isAlertVisible in
+                schedulePendingFailureReportIfReady(alertVisible: isAlertVisible)
+            }
             .onAppear {
                 if inSheet {
                     service.pushAlertScope(scopeID)
@@ -646,6 +653,9 @@ private struct CommandStatusAlerts: ViewModifier {
                 switchTask = nil
                 exitTask?.cancel()
                 exitTask = nil
+                reportTask?.cancel()
+                reportTask = nil
+                pendingReportEvent = nil
                 exitingProgressDialog = nil
                 coordinator.reset()
                 if inSheet {
@@ -670,9 +680,9 @@ private struct CommandStatusAlerts: ViewModifier {
         switch alert {
         case .failureReport(let failure):
             Button(L("Создать отчёт")) {
-                failureReport = service.generateDiagnosticReport(for: failure.event)
+                pendingReportEvent = failure.event
                 service.pendingActionFailure = nil
-                showFailureReportSheet = true
+                schedulePendingFailureReportIfReady(alertVisible: false)
             }
             Button(L("Отмена"), role: .cancel) {
                 service.dismissPendingFailure()
@@ -783,6 +793,20 @@ private struct CommandStatusAlerts: ViewModifier {
         }
         if service.pendingActionFailure != nil {
             service.pendingActionFailure = nil
+        }
+    }
+
+    private func schedulePendingFailureReportIfReady(alertVisible: Bool) {
+        guard !alertVisible, pendingReportEvent != nil, reportTask == nil else { return }
+        reportTask = Task { @MainActor in
+            let delayMs = Int((CommandDialog.switchGapInterval * 1000).rounded(.up))
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            reportTask = nil
+            guard let event = pendingReportEvent, desiredAlert == nil else { return }
+            pendingReportEvent = nil
+            failureReport = service.generateDiagnosticReport(for: event)
+            showFailureReportSheet = true
         }
     }
 }

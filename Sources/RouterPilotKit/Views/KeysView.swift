@@ -302,7 +302,7 @@ struct KeysView: View {
         readError = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
             readError = L("Не удалось прочитать файл.")
             return
         }

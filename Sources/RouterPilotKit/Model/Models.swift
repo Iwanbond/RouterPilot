@@ -1226,13 +1226,19 @@ public enum InterfaceCreateRule {
         "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard",
     ]
 
+    /// Fallback protocols before router `iface-create-options` arrive (omits `wireguard`
+    /// so it only appears when explicitly reported as installed by the router).
+    public static let defaultFallbackProtocols: [String] = [
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg",
+    ]
+
     public static let reservedNames: Set<String> = ["loopback", "globals"]
 
     public static func availableProtocols(from options: InterfaceCreateOptions?) -> [String] {
-        guard let options, !options.protocols.isEmpty else { return supportedProtocols }
+        guard let options, !options.protocols.isEmpty else { return defaultFallbackProtocols }
         let installed = Set(options.protocols.map { $0.lowercased() })
         let matched = supportedProtocols.filter { installed.contains($0) }
-        return matched.isEmpty ? supportedProtocols : matched
+        return matched.isEmpty ? defaultFallbackProtocols : matched
     }
 
     public static func isTunnelProtocol(_ proto: String) -> Bool {

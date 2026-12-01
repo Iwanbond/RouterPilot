@@ -219,6 +219,7 @@ public struct InterfaceCreateView: View {
                 reconcileProtocolSelection(for: newProto)
             }
         }
+        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 580)
         #endif
@@ -473,7 +474,7 @@ public struct InterfaceCreateView: View {
         confReadError = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
             confReadError = L("Не удалось прочитать файл.")
             return
         }

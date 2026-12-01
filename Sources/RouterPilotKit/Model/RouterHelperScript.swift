@@ -732,9 +732,44 @@ devinfo_refresh() {
 }
 
 # Parse once, rejecting ambiguous consumed fields before any privileged writes.
-# Match AWGConfig: LF/CRLF, ASCII space/tab around '=', exact recognized keys.
+# Match AWGConfig: LF/CRLF, UTF-8/UTF-16 BOM, ASCII space/tab around '=', exact recognized keys.
 parse_awg() {
-	LC_ALL=C awk '
+	_pa_mode="utf8"
+	_pa_head=$(dd if="$1" bs=1 count=4 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \t\r\n')
+	case "$_pa_head" in
+		fffe*) _pa_mode="utf16le" ;;
+		feff*) _pa_mode="utf16be" ;;
+		*)
+			if tr -d '\000' < "$1" 2>/dev/null | wc -c | awk -v orig="$(wc -c < "$1" 2>/dev/null || echo 0)" '{exit ($1 + 0 < orig + 0) ? 0 : 1}'; then
+				_pa_mode=$(dd if="$1" bs=1 count=2 2>/dev/null | od -An -tx1 2>/dev/null | awk '{ if ($2 == "00" && $1 != "00") print "utf16le"; else if ($1 == "00" && $2 != "00") print "utf16be"; else print "utf16le" }')
+			fi
+			;;
+	esac
+	{
+		if [ "$_pa_mode" = "utf8" ]; then
+			cat "$1"
+		else
+			od -An -tx1 -v "$1" 2>/dev/null | LC_ALL=C awk -v mode="$_pa_mode" '
+				BEGIN {
+					for (i = 0; i < 128; i++) ch[sprintf("%02x", i)] = sprintf("%c", i)
+					pair = 0; have_prev = 0
+				}
+				{
+					for (i = 1; i <= NF; i++) {
+						b = tolower($i)
+						if (!have_prev) { prev = b; have_prev = 1; continue }
+						lo = (mode == "utf16le") ? prev : b
+						hi = (mode == "utf16le") ? b : prev
+						have_prev = 0
+						pair++
+						if (pair == 1 && ((prev == "ff" && b == "fe") || (prev == "fe" && b == "ff"))) continue
+						if (hi == "00" && (lo in ch)) printf "%s", ch[lo]
+						else printf "?"
+					}
+				}
+			'
+		fi
+	} | LC_ALL=C awk '
 		BEGIN {
 			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
 			for(i=1;i<=n;i++) known[order[i]]=1
@@ -743,6 +778,7 @@ parse_awg() {
 			split("Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive ContentPaddingAddition", nums, " ")
 			for(i in nums) is_num[nums[i]]=1
 		}
+		NR == 1 { sub(/^\357\273\277/, "") }
 		{ sub(/\r$/, ""); line=$0; sub(/^[ \t]+/, "", line); sub(/[ \t]+$/, "", line)
 		  if (line ~ /^[#;]/) {
 		    if (line ~ /[$][(]|`/) { bad=1; next }
@@ -759,28 +795,33 @@ parse_awg() {
 		  }
 		  if (!(k in known)) next
 		  v=substr(line,eq+1); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
-		  if (v ~ /[^ -~]/ || k in seen) { bad=1; next }
+		  if (k ~ /^I[1-5]$/ && v == "") next
+		  if (v ~ /[^ -~]/ || (k != "Address" && k in seen)) { bad=1; next }
 		  fmt_ok=1
 		  if (k in is_key) {
 		    if (v !~ /^[A-Za-z0-9+\/=]+$/) fmt_ok=0
 		  } else if (k in is_num) {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
 		  } else if (k ~ /^I[1-5]$/) {
-		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>])[ ]*)+$/) fmt_ok=0
+		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>]|[<]c[>])[ ]*)+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
 		  } else if (k == "Endpoint") {
-		    if (v !~ /^[A-Za-z0-9.:-]+$/) fmt_ok=0
+		    if (v !~ /^[A-Za-z0-9.:\[\]-]+$/) fmt_ok=0
 		  }
 		  if (!fmt_ok) {
 		    printf "invalid format for %s\n", k > "/dev/stderr"
 		    bad=1
 		    next
 		  }
-		  seen[k]=1; values[k]=v
+		  if (k == "Address" && k in seen && values[k] != "") {
+		    values[k]=values[k] ", " v
+		  } else {
+		    seen[k]=1; values[k]=v
+		  }
 		}
 		END { if (bad) exit 1; for(i=1;i<=n;i++) if(order[i] in seen) printf "%s\t%s\n", order[i], values[order[i]] }
-	' "$1"
+	'
 }
 
 # CFG is an immutable parsed snapshot, not another read of the input file.
@@ -796,7 +837,42 @@ uci_set_safe() {
 valid_endpoint() {
 	# awk -v interprets backslash escapes. Reject them before crossing that
 	# representation boundary, not only after awk has decoded the value.
-	case "$1" in ""|*[!A-Za-z0-9.:-]*) return 1 ;; esac
+	case "$1" in ""|*[!A-Za-z0-9.:\[\]-]*) return 1 ;; esac
+	case "$1" in
+		\[*\]:*)
+			_ve_h=${1%%\]:*}
+			_ve_h=${_ve_h#\[}
+			_ve_p=${1##*:}
+			case "$_ve_p" in ""|*[!0-9]*) return 1 ;; esac
+			[ ${#_ve_p} -le 5 ] && [ "$_ve_p" -ge 1 ] && [ "$_ve_p" -le 65535 ] 2>/dev/null || return 1
+			valid_ipv6 "$_ve_h" || return 1
+			# Reject unspecified (::) and loopback (::1) IPv6 endpoints.
+			LC_ALL=C awk -v ip="$_ve_h" 'BEGIN {
+				split(ip, halves, "::")
+				n1 = split(halves[1], left, ":")
+				n2 = (length(halves) > 1) ? split(halves[2], right, ":") : 0
+				for (i = 1; i <= n1; i++) if (left[i] != "") seg[++k] = left[i]
+				if (length(halves) > 1) {
+					missing = 8 - (n1 + n2)
+					if (halves[1] == "") missing++
+					if (halves[2] == "") missing++
+					for (i = 1; i <= missing; i++) seg[++k] = "0"
+				}
+				for (i = 1; i <= n2; i++) if (right[i] != "") seg[++k] = right[i]
+				all_zero = 1; last_one = 1
+				for (i = 1; i <= k; i++) {
+					v = seg[i] + 0
+					is_hex_zero = (seg[i] ~ /^0+$/)
+					is_hex_one = (seg[i] ~ /^0*1$/)
+					if (!is_hex_zero) all_zero = 0
+					if (i < k && !is_hex_zero) last_one = 0
+					if (i == k && !is_hex_one) last_one = 0
+				}
+				if (all_zero || last_one) exit 1
+			}'
+			return $?
+			;;
+	esac
 	LC_ALL=C awk -v ep="$1" 'BEGIN {
 		n=split(ep,p,":"); if(n!=2 || p[2]!~/^[0-9]+$/ || length(p[2])>5 || p[2]+0<1 || p[2]+0>65535) exit 1
 		h=p[1]; if(length(h)<1 || length(h)>253) exit 1
@@ -4147,9 +4223,18 @@ apply-key)
 	CFG=$(parse_awg "$CONF") || { echo "invalid or duplicate config field" >&2; exit 1; }
 	ADDR=$(kv Address)
 	EP=$(kv Endpoint)
-	EP_HOST=${EP%:*}
-	EP_PORT=${EP##*:}
-	valid_endpoint "$EP" || { echo "Endpoint requires an IPv4/DNS host and port 1..65535" >&2; exit 1; }
+	case "$EP" in
+		\[*\]:*)
+			EP_HOST=${EP%%\]:*}
+			EP_HOST=${EP_HOST#\[}
+			EP_PORT=${EP##*:}
+			;;
+		*)
+			EP_HOST=${EP%:*}
+			EP_PORT=${EP##*:}
+			;;
+	esac
+	valid_endpoint "$EP" || { echo "Endpoint requires an IPv4, [IPv6] or DNS host and port 1..65535" >&2; exit 1; }
 	for item in "$ADDR" "$EP_HOST" "$EP_PORT" "$(kv PrivateKey)" "$(kv PublicKey)" "$(kv Jc)"; do
 		[ -n "$item" ] || { echo "config is missing a required field" >&2; exit 1; }
 	done
@@ -4232,7 +4317,7 @@ apply-key)
 	uci commit network
 	chmod 755 "$ROUTES_TMP" && mv "$ROUTES_TMP" "$ROUTES" || { _ak_rollback; exit 1; }
 	EXCL=/opt/zapret2/ipset/zapret-hosts-user-exclude.txt
-	[ -f "$EXCL" ] && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
+	[ -f "$EXCL" ] && ! printf '%s' "$EP_HOST" | grep -q ':' && ! grep -qFx "$EP_HOST/32" "$EXCL" && printf '%s/32\n' "$EP_HOST" >> "$EXCL"
 	_w_info=$(wan_ifstatus 2>/dev/null || true)
 	_w_rest=${_w_info#*|}
 	_w_dev=${_w_rest%%|*}; _w_rest=${_w_rest#*|}
@@ -4256,7 +4341,10 @@ apply-key)
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
 	echo "hs_age=$age"
 	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
-	echo "endpoint=$EP_HOST:$EP_PORT"
+	case "$EP_HOST" in
+		*:*) echo "endpoint=[$EP_HOST]:$EP_PORT" ;;
+		*) echo "endpoint=$EP_HOST:$EP_PORT" ;;
+	esac
 	echo "address=$ADDR"
 	;;
 
@@ -4331,7 +4419,12 @@ export-key)
 		echo "PublicKey = $(uci -q get "network.${IF}_peer.public_key")"
 		psk=$(uci -q get "network.${IF}_peer.preshared_key"); [ -n "$psk" ] && echo "PresharedKey = $psk"
 		echo "AllowedIPs = 0.0.0.0/0"
-		echo "Endpoint = $(uci -q get "network.${IF}_peer.endpoint_host"):$(uci -q get "network.${IF}_peer.endpoint_port")"
+		_ex_ep_h=$(uci -q get "network.${IF}_peer.endpoint_host")
+		_ex_ep_p=$(uci -q get "network.${IF}_peer.endpoint_port")
+		case "$_ex_ep_h" in
+			*:*) echo "Endpoint = [$_ex_ep_h]:$_ex_ep_p" ;;
+			*) echo "Endpoint = $_ex_ep_h:$_ex_ep_p" ;;
+		esac
 		ka=$(uci -q get "network.${IF}_peer.persistent_keepalive"); [ -n "$ka" ] && echo "PersistentKeepalive = $ka"
 	} > "$OUT"
 	echo "$(basename "$OUT")"

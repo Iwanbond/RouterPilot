@@ -81,15 +81,59 @@ public struct AWGConfig {
         if address.isEmpty { p.append(L("нет Address")) }
         if endpoint.isEmpty { p.append(L("нет Endpoint")) }
         if jc.isEmpty { p.append(L("нет параметров AmneziaWG (Jc)")) }
-        if !endpoint.isEmpty, !Self.validEndpoint(endpoint) { p.append(L("Endpoint: нужен IPv4 или DNS-сервер и порт 1–65535")) }
+        if !endpoint.isEmpty, !Self.validEndpoint(endpoint) { p.append(L("Endpoint: нужен IPv4, [IPv6] или DNS-сервер и порт 1–65535")) }
         return p
     }
 
+    /// Decodes UTF-8 (with or without BOM) and UTF-16 (LE/BE with BOM, or BOM-less with NUL pattern).
+    public static func decodeText(from data: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        let bytes = [UInt8](data)
+        let text: String?
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF {
+            text = String(data: data.dropFirst(3), encoding: .utf8)
+        } else if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] == 0xFE {
+            text = String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        } else if bytes.count >= 2, bytes[0] == 0xFE, bytes[1] == 0xFF {
+            text = String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        } else if bytes.contains(0), bytes.count >= 2, bytes.count % 2 == 0 {
+            let evenZero = stride(from: 0, to: bytes.count, by: 2).filter { bytes[$0] == 0 }.count
+            let oddZero = stride(from: 1, to: bytes.count, by: 2).filter { bytes[$0] == 0 }.count
+            if oddZero >= evenZero {
+                text = String(data: data, encoding: .utf16LittleEndian)
+            } else {
+                text = String(data: data, encoding: .utf16BigEndian)
+            }
+        } else {
+            text = String(data: data, encoding: .utf8)
+        }
+        guard let decoded = text else { return nil }
+        return decoded.hasPrefix("\u{feff}") ? String(decoded.dropFirst()) : decoded
+    }
+
+    static func parse(data: Data) -> AWGConfig {
+        guard let text = decodeText(from: data) else {
+            return AWGConfig(
+                address: "",
+                endpoint: "",
+                jc: "",
+                hasPrivateKey: false,
+                hasPublicKey: false,
+                hasPresharedKey: false,
+                hasHeaderKey: false,
+                raw: "",
+                parseProblems: [L("не удалось прочитать файл")]
+            )
+        }
+        return parse(text)
+    }
+
     static func parse(_ text: String) -> AWGConfig {
+        let normalizedText = text.hasPrefix("\u{feff}") ? String(text.dropFirst()) : text
         var kv: [String: String] = [:]
         var errors: [String] = []
         let whitespace = CharacterSet(charactersIn: " \t")
-        for bytes in text.utf8.split(separator: 10, omittingEmptySubsequences: false) {
+        for bytes in normalizedText.utf8.split(separator: 10, omittingEmptySubsequences: false) {
             let line = String(decoding: bytes, as: UTF8.self)
             let unixLine = line.hasSuffix("\r") ? line.dropLast() : line[...]
             let t = unixLine.trimmingCharacters(in: whitespace)
@@ -104,16 +148,19 @@ public struct AWGConfig {
                 continue
             }
             guard let eq = t.firstIndex(of: "=") else { continue }
-            let key = t[..<eq].trimmingCharacters(in: whitespace)
+            let key = String(t[..<eq].trimmingCharacters(in: whitespace))
             let normalizedKey = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
             if forbiddenCommandDirectives.contains(normalizedKey) {
-                errors.append(L("запрещённая директива выполнения команд: \(String(key))"))
+                errors.append(L("запрещённая директива выполнения команд: \(key)"))
                 continue
             }
             guard fields.contains(key) else { continue }
-            let val = t[t.index(after: eq)...].trimmingCharacters(in: whitespace)
+            let val = String(t[t.index(after: eq)...].trimmingCharacters(in: whitespace))
+            if initPacketFields.contains(key) && val.isEmpty {
+                continue
+            }
             guard val.utf8.allSatisfy({ (32...126).contains($0) }) else {
-                errors.append(L("недопустимые символы в \(String(key))")); continue
+                errors.append(L("недопустимые символы в \(key)")); continue
             }
             let valid: Bool
             if keyFields.contains(key) {
@@ -121,19 +168,23 @@ public struct AWGConfig {
             } else if numberFields.contains(key) {
                 valid = val.range(of: #"^[0-9]+(-[0-9]+)?$"#, options: .regularExpression) != nil
             } else if initPacketFields.contains(key) {
-                valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<r[dc]? [0-9]+>|<t>)[ ]*)+$"#, options: .regularExpression) != nil
+                valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<r[dc]? [0-9]+>|<t>|<c>)[ ]*)+$"#, options: .regularExpression) != nil
             } else if key == "Address" {
                 valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.:/ ,]+$"#, options: .regularExpression) != nil
             } else if key == "Endpoint" {
-                valid = !val.isEmpty && val.range(of: #"^[A-Za-z0-9.:-]+$"#, options: .regularExpression) != nil
+                valid = !val.isEmpty && val.range(of: #"^[A-Za-z0-9.:\[\]-]+$"#, options: .regularExpression) != nil
             } else {
                 valid = true
             }
             guard valid else {
-                errors.append(L("недопустимый формат \(String(key))")); continue
+                errors.append(L("недопустимый формат \(key)")); continue
             }
-            if kv[key] != nil { errors.append(L("повторное поле \(String(key))")) }
-            kv[key] = val
+            if key == "Address", let existing = kv[key], !existing.isEmpty {
+                kv[key] = "\(existing), \(val)"
+            } else {
+                if kv[key] != nil { errors.append(L("повторное поле \(key)")) }
+                kv[key] = val
+            }
         }
         let summary = awgParamKeys.compactMap { key -> String? in
             guard let val = kv[key], !val.isEmpty else { return nil }
@@ -149,7 +200,7 @@ public struct AWGConfig {
             hasPublicKey: !(kv["PublicKey"] ?? "").isEmpty,
             hasPresharedKey: !(kv["PresharedKey"] ?? "").isEmpty,
             hasHeaderKey: !(kv["HeaderProtectionKey"] ?? "").isEmpty,
-            raw: text,
+            raw: normalizedText,
             parseProblems: errors
         )
     }
@@ -163,6 +214,23 @@ public struct AWGConfig {
     }
 
     static func validEndpoint(_ value: String) -> Bool {
+        if value.hasPrefix("[") {
+            guard let close = value.firstIndex(of: "]"),
+                  close > value.index(after: value.startIndex) else { return false }
+            let afterBracket = value.index(after: close)
+            guard afterBracket < value.endIndex, value[afterBracket] == ":" else { return false }
+            let portStr = value[value.index(after: afterBracket)...]
+            guard !portStr.isEmpty, portStr.count <= 5,
+                  portStr.utf8.allSatisfy({ (48...57).contains($0) }),
+                  let port = Int(portStr), (1...65535).contains(port) else { return false }
+            let host = String(value[value.index(after: value.startIndex)..<close])
+            var sin6 = in6_addr()
+            guard host.withCString({ inet_pton(AF_INET6, $0, &sin6) }) == 1 else { return false }
+            let bytes = withUnsafeBytes(of: sin6) { Array($0) }
+            let isUnspecified = bytes.allSatisfy { $0 == 0 }
+            let isLoopback = bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1
+            return !isUnspecified && !isLoopback
+        }
         let parts = value.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[1].isEmpty, parts[1].count <= 5,
               parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
