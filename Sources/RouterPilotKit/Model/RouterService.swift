@@ -2910,8 +2910,9 @@ public final class RouterService {
 
     // MARK: Keys
 
-    func applyKey(_ config: AWGConfig, to iface: String, originalName: String) async {
-        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return }
+    @discardableResult
+    func applyKey(_ config: AWGConfig, to iface: String, originalName: String) async -> Bool {
+        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return false }
         keyResult = nil
         let stamp = Self.stamp()
         let base = originalName
@@ -2933,6 +2934,7 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
         }
         if ok { noteTunnelResult(iface, handshake: handshake, title: L("Новая конфигурация для \(iface) из \(originalName)"), result: applied) }
+        return ok
     }
 
     /// Stores a config on the router without applying it to any tunnel.
@@ -2963,7 +2965,8 @@ public final class RouterService {
     }
 
     /// Switches a tunnel to a config already stored on the router.
-    func useKey(_ key: SavedKey, on iface: String) async {
+    @discardableResult
+    func useKey(_ key: SavedKey, on iface: String) async -> Bool {
         keyResult = nil
         var handshake = false
         var applied: KeyApplyResult?
@@ -2981,6 +2984,7 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
         }
         if ok { noteTunnelResult(iface, handshake: handshake, title: "\(iface) ← «\(key.title)»", result: applied) }
+        return ok
     }
 
     func deleteKey(_ key: SavedKey) async {

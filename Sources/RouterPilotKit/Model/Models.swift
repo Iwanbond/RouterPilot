@@ -1165,7 +1165,7 @@ public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
 /// LuCI compatibility rules for interface creation (`iface-set create=1`) (#55).
 public enum InterfaceCreateRule {
     public static let supportedProtocols: [String] = [
-        "dhcp", "dhcpv6", "static", "pppoe", "none",
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard",
     ]
 
     public static let reservedNames: Set<String> = ["loopback", "globals"]
@@ -1177,6 +1177,10 @@ public enum InterfaceCreateRule {
         return matched.isEmpty ? supportedProtocols : matched
     }
 
+    public static func isTunnelProtocol(_ proto: String) -> Bool {
+        proto == "amneziawg" || proto == "wireguard"
+    }
+
     public static func protocolTitle(_ proto: String) -> String {
         switch proto {
         case "dhcp": return L("DHCP-клиент")
@@ -1184,6 +1188,8 @@ public enum InterfaceCreateRule {
         case "static": return L("Статический адрес")
         case "pppoe": return L("PPPoE")
         case "none": return L("Неуправляемый (Unmanaged)")
+        case "amneziawg": return L("AmneziaWG (туннель)")
+        case "wireguard": return L("WireGuard (туннель)")
         default: return proto.uppercased()
         }
     }
@@ -1200,13 +1206,17 @@ public enum InterfaceCreateRule {
             return L("Подключение к провайдеру с логином и паролем поверх физического порта или VLAN.")
         case "none":
             return L("Интерфейс без назначения IP-адреса на уровне OpenWrt (например, порт моста или мониторинга).")
+        case "amneziawg":
+            return L("Туннель AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки.")
+        case "wireguard":
+            return L("Туннель WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту.")
         default:
             return ""
         }
     }
 
     public static func usesDevice(proto: String) -> Bool {
-        supportedProtocols.contains(proto)
+        supportedProtocols.contains(proto) && !isTunnelProtocol(proto)
     }
 
     public static func requiresDevice(proto: String) -> Bool {
@@ -1232,7 +1242,7 @@ public enum InterfaceCreateRule {
 
     public static func isCustomDeviceCompatible(_ raw: String, proto: String) -> Bool {
         let dev = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !dev.isEmpty, usesDevice(proto: proto) else { return false }
+        guard !dev.isEmpty, usesDevice(proto: proto) else { return !usesDevice(proto: proto) && dev.isEmpty }
         guard !dev.hasPrefix("-"),
               dev.range(of: "^[A-Za-z0-9_.@-]{1,32}$", options: .regularExpression) != nil,
               dev != "lo" else { return false }
@@ -1270,7 +1280,7 @@ public enum InterfaceCreateRule {
         username: String = ""
     ) -> String? {
         guard supportedProtocols.contains(proto) else {
-            return L("Выбранный протокол создаётся через раздел ключей туннеля.")
+            return L("Неподдерживаемый протокол интерфейса.")
         }
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.hasPrefix("-"), InterfaceStateRow.isOnePort(name) else {
@@ -1287,11 +1297,17 @@ public enum InterfaceCreateRule {
         }
 
         let dev = rawDevice.trimmingCharacters(in: .whitespacesAndNewlines)
-        if requiresDevice(proto: proto) && dev.isEmpty {
-            return L("Для PPPoE выберите физическое устройство или VLAN.")
-        }
-        if !dev.isEmpty && !isCustomDeviceCompatible(dev, proto: proto) {
-            return L("Устройство «\(dev)» несовместимо с выбранным протоколом.")
+        if !usesDevice(proto: proto) {
+            if !dev.isEmpty {
+                return L("Туннельный протокол не использует отдельное физическое устройство.")
+            }
+        } else {
+            if requiresDevice(proto: proto) && dev.isEmpty {
+                return L("Для PPPoE выберите физическое устройство или VLAN.")
+            }
+            if !dev.isEmpty && !isCustomDeviceCompatible(dev, proto: proto) {
+                return L("Устройство «\(dev)» несовместимо с выбранным протоколом.")
+            }
         }
 
         if proto == "static" {

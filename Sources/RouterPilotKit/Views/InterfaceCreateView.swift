@@ -1,9 +1,27 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// LuCI-faithful interface creation sheet backed by real router protocol/device/zone discovery (#55).
+/// LuCI-faithful interface creation sheet backed by real router protocol/device/zone discovery (#55),
+/// supporting standard L2/L3 interfaces as well as AmneziaWG/WireGuard tunnels with inline config import.
 public struct InterfaceCreateView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
+
+    enum TunnelConfigMode: String, CaseIterable, Identifiable {
+        case file
+        case saved
+        case later
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .file: return L("Файл .conf")
+            case .saved: return L("Сохранённый")
+            case .later: return L("Позже")
+            }
+        }
+    }
 
     @State private var name = ""
     @State private var proto = "dhcp"
@@ -22,6 +40,16 @@ public struct InterfaceCreateView: View {
     @State private var enabled = true
     @State private var zone = ""
 
+    // AmneziaWG tunnel config state
+    @State private var tunnelMode: TunnelConfigMode = .file
+    @State private var pickingConfFile = false
+    @State private var pickedConfName = ""
+    @State private var parsedConf: AWGConfig?
+    @State private var pastedConfText = ""
+    @State private var showPasteConf = false
+    @State private var confReadError: String?
+    @State private var selectedSavedKeyID = ""
+
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
     @State private var isSaving = false
@@ -33,7 +61,8 @@ public struct InterfaceCreateView: View {
     /// Basic structural validation preserving protocol & zone compatibility rules.
     public static func canCreate(name: String, proto: String, zone: String, existingNames: Set<String>) -> Bool {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard InterfaceStateRow.isOnePort(trimmed),
+        guard !trimmed.hasPrefix("-"),
+              InterfaceStateRow.isOnePort(trimmed),
               !InterfaceCreateRule.reservedNames.contains(trimmed.lowercased()),
               !existingNames.contains(trimmed),
               InterfaceCreateRule.supportedProtocols.contains(proto),
@@ -64,8 +93,12 @@ public struct InterfaceCreateView: View {
         Set((service.status?.interfaces ?? []).map(\.name))
     }
 
+    private var selectedSavedKey: SavedKey? {
+        service.savedKeys.first { $0.id == selectedSavedKeyID }
+    }
+
     private var validationError: String? {
-        InterfaceCreateRule.validate(
+        if let base = InterfaceCreateRule.validate(
             name: name,
             proto: proto,
             device: effectiveDevice,
@@ -74,18 +107,44 @@ public struct InterfaceCreateView: View {
             ipaddr: ipaddr,
             netmask: netmask,
             username: username
-        )
+        ) {
+            return base
+        }
+        if proto == "amneziawg" {
+            switch tunnelMode {
+            case .file:
+                if let parsedConf {
+                    if !parsedConf.isComplete {
+                        return L("В конфиге не хватает полей: \(parsedConf.problems.joined(separator: ", ")).")
+                    }
+                } else {
+                    return L("Выберите файл .conf, вставьте текст конфига или переключитесь на «Позже».")
+                }
+            case .saved:
+                if selectedSavedKey == nil {
+                    return L("Выберите сохранённую конфигурацию на Wi‑Fi роутере.")
+                }
+            case .later:
+                break
+            }
+        }
+        return nil
     }
 
     public var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(L("Например: wan2 или dmz"), text: $name)
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
+                    TextField(
+                        proto == "amneziawg" || proto == "wireguard"
+                            ? L("Например: awg2 или vpn0")
+                            : L("Например: wan2 или dmz"),
+                        text: $name
+                    )
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
 
                     Picker(L("Протокол"), selection: $proto) {
                         ForEach(availableProtocols, id: \.self) { p in
@@ -104,8 +163,6 @@ public struct InterfaceCreateView: View {
                             ProgressView().controlSize(.mini)
                             Text(L("Загрузка протоколов, устройств и зон с Wi‑Fi роутера…"))
                         }
-                    } else if options?.protocols.contains(where: { $0 == "amneziawg" || $0 == "wireguard" }) == true {
-                        Text(L("Для добавления нового туннеля с ключами используйте раздел ключей в настройках."))
                     }
                 }
 
@@ -147,15 +204,23 @@ public struct InterfaceCreateView: View {
                     .disabled(validationError != nil || isSaving || service.isBusy)
                 }
             }
+            .fileImporter(isPresented: $pickingConfFile, allowedContentTypes: [.item]) { result in
+                switch result {
+                case .success(let url):
+                    readConfFile(url)
+                case .failure(let err):
+                    confReadError = err.localizedDescription
+                }
+            }
             .task {
                 await loadOptions()
             }
             .onChange(of: proto) { _, newProto in
-                reconcileDeviceSelection(for: newProto)
+                reconcileProtocolSelection(for: newProto)
             }
         }
         #if os(macOS)
-        .frame(minWidth: 480, minHeight: 540)
+        .frame(minWidth: 500, minHeight: 580)
         #endif
     }
 
@@ -202,6 +267,20 @@ public struct InterfaceCreateView: View {
     @ViewBuilder
     private var protocolParametersSection: some View {
         switch proto {
+        case "amneziawg":
+            amneziawgSection
+        case "wireguard":
+            Section {
+                TextField(L("MTU (необязательно)"), text: $mtu)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                Toggle(L("Автозапуск при старте"), isOn: $enabled)
+            } header: {
+                Text(L("Параметры туннеля"))
+            } footer: {
+                Text(L("Ключи и пиры WireGuard настраиваются после создания в параметрах интерфейса."))
+            }
         case "static":
             Section(L("Параметры статического IPv4")) {
                 TextField(L("IPv4-адрес (192.168.2.1)"), text: $ipaddr)
@@ -238,20 +317,96 @@ public struct InterfaceCreateView: View {
             Section(L("Параметры")) {
                 Toggle(L("Поднимать устройство при старте"), isOn: $enabled)
             }
-        case "amneziawg", "wireguard":
-            Section(L("Параметры туннеля")) {
-                TextField(L("MTU (необязательно)"), text: $mtu)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
-            }
         default:
             Section(L("Параметры DHCP")) {
                 TextField(L("DNS через пробел (необязательно)"), text: $dns)
                     .autocorrectionDisabled()
                 Toggle(L("Автозапуск при старте"), isOn: $enabled)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var amneziawgSection: some View {
+        Section {
+            Picker(L("Ключ и конфигурация"), selection: $tunnelMode) {
+                ForEach(TunnelConfigMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch tunnelMode {
+            case .file:
+                Button {
+                    pickingConfFile = true
+                } label: {
+                    Label(
+                        pickedConfName.isEmpty ? L("Выбрать файл .conf…") : L("Заменить: \(pickedConfName)"),
+                        systemImage: "doc.badge.plus"
+                    )
+                }
+                Toggle(L("Вставить конфиг текстом"), isOn: $showPasteConf)
+                if showPasteConf {
+                    TextEditor(text: $pastedConfText)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(minHeight: 110, maxHeight: 160)
+                        .onChange(of: pastedConfText) { _, newText in
+                            let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else {
+                                if pickedConfName == "pasted.conf" {
+                                    parsedConf = nil
+                                    pickedConfName = ""
+                                }
+                                return
+                            }
+                            let cfg = AWGConfig.parse(trimmed)
+                            parsedConf = cfg
+                            pickedConfName = "pasted.conf"
+                            confReadError = cfg.isComplete ? nil : L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
+                        }
+                }
+                if let confReadError {
+                    Text(confReadError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if let parsedConf, parsedConf.isComplete {
+                    LabeledContent(L("Сервер"), value: parsedConf.endpoint)
+                        .font(.caption)
+                    LabeledContent(L("Адрес в туннеле"), value: parsedConf.address)
+                        .font(.caption)
+                }
+
+            case .saved:
+                if service.savedKeys.isEmpty {
+                    Text(L("На Wi‑Fi роутере пока нет сохранённых конфигураций. Выберите файл .conf или «Позже»."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker(L("Конфигурация"), selection: $selectedSavedKeyID) {
+                        ForEach(service.savedKeys) { k in
+                            Text("\(k.title) (\(k.endpoint))").tag(k.id)
+                        }
+                    }
+                    if let selectedSavedKey {
+                        LabeledContent(L("Адрес в туннеле"), value: selectedSavedKey.address)
+                            .font(.caption)
+                    }
+                }
+
+            case .later:
+                TextField(L("MTU (необязательно)"), text: $mtu)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                Toggle(L("Автозапуск при старте"), isOn: $enabled)
+                Text(L("Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «Туннели»."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(L("Конфигурация туннеля"))
         }
     }
 
@@ -279,20 +434,30 @@ public struct InterfaceCreateView: View {
     private func loadOptions() async {
         isLoadingOptions = true
         defer { isLoadingOptions = false }
-        if let loaded = await service.loadInterfaceCreateOptions() {
+        async let optsLoad = service.loadInterfaceCreateOptions()
+        await service.loadKeys()
+        if let loaded = await optsLoad {
             options = loaded
             if !availableProtocols.contains(proto), let first = availableProtocols.first {
                 proto = first
             }
-            reconcileDeviceSelection(for: proto)
+            reconcileProtocolSelection(for: proto)
+        }
+        if selectedSavedKeyID.isEmpty, let firstKey = service.savedKeys.first {
+            selectedSavedKeyID = firstKey.id
         }
     }
 
-    private func reconcileDeviceSelection(for targetProto: String) {
+    private func reconcileProtocolSelection(for targetProto: String) {
         if !InterfaceCreateRule.usesDevice(proto: targetProto) {
             selectedDevice = ""
             useCustomDevice = false
             customDevice = ""
+            if targetProto == "amneziawg",
+               selectedSavedKeyID.isEmpty,
+               let firstKey = service.savedKeys.first {
+                selectedSavedKeyID = firstKey.id
+            }
             return
         }
         let validNames = Set(InterfaceCreateRule.compatibleDevices(from: effectiveOptions.devices, proto: targetProto).map(\.name))
@@ -304,9 +469,61 @@ public struct InterfaceCreateView: View {
         }
     }
 
+    private func readConfFile(_ url: URL) {
+        confReadError = nil
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+            confReadError = L("Не удалось прочитать файл.")
+            return
+        }
+        let cfg = AWGConfig.parse(text)
+        guard cfg.isComplete else {
+            parsedConf = nil
+            pickedConfName = url.lastPathComponent
+            confReadError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
+            return
+        }
+        parsedConf = cfg
+        pickedConfName = url.lastPathComponent
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var idx = 0
+            while existingNames.contains("awg\(idx)") { idx += 1 }
+            name = "awg\(idx)"
+        }
+    }
+
     private func create() async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard validationError == nil else { return }
+
+        isSaving = true
+        defer { isSaving = false }
+
+        if proto == "amneziawg", tunnelMode == .file, let parsedConf {
+            let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
+            let ok = await service.applyKey(parsedConf, to: trimmed, originalName: fileName)
+            if ok {
+                if !zone.isEmpty {
+                    _ = await service.ifaceSet(trimmed, params: ["zone": zone])
+                }
+                await service.loadInterfaces()
+                dismiss()
+            }
+            return
+        }
+
+        if proto == "amneziawg", tunnelMode == .saved, let selectedSavedKey {
+            let ok = await service.useKey(selectedSavedKey, on: trimmed)
+            if ok {
+                if !zone.isEmpty {
+                    _ = await service.ifaceSet(trimmed, params: ["zone": zone])
+                }
+                await service.loadInterfaces()
+                dismiss()
+            }
+            return
+        }
 
         var params: [String: String] = [
             "proto": proto,
@@ -347,9 +564,7 @@ public struct InterfaceCreateView: View {
             params["zone"] = zone
         }
 
-        isSaving = true
         let ok = await service.createInterface(name: trimmed, params: params)
-        isSaving = false
         if ok {
             dismiss()
         }

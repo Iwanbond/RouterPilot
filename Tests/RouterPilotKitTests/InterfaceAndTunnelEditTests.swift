@@ -697,9 +697,11 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
 
     func testInterfaceCreateValidationRejectsDuplicatesLeadingDashAndBadZones() {
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "awg2", proto: "amneziawg", zone: "vpn", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "wg0", proto: "wireguard", zone: "", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "wan", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "-bad", proto: "static", zone: "lan", existingNames: []))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
-        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "amneziawg", zone: "lan", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "pptp", zone: "lan", existingNames: []))
     }
 }
