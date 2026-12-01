@@ -496,7 +496,7 @@ extension SafeApplyConfirmContent {
                     Text(L("Отменить"))
                         .frame(maxWidth: .infinity)
                 }
-                .cancelActionButtonStyle()
+                .cancelActionButtonStyle(controlSize: .large)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("safeApply.revert")
 

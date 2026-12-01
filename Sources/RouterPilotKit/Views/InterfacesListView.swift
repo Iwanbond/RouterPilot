@@ -466,47 +466,176 @@ public struct InterfacesListView: View {
         )
         let showStart = iface.upState == false
 
-        HStack(spacing: 8) {
-            Button {
-                Task { await openInterfaceEditor(for: iface) }
-            } label: {
-                if loadingInterfaceName == iface.name {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(L("Загрузка…"))
-                    }
-                } else {
-                    Label(L("Редактировать интерфейс"), systemImage: "pencil")
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
-
-            Button {
-                Task { await restartOrStartInterface(iface) }
-            } label: {
-                Label(
-                    showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"),
-                    systemImage: showStart ? "play.circle" : "arrow.clockwise"
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: false
                 )
-            }
-            .buttonStyle(.bordered)
-            .tint(.yellow)
-            .disabled(restartDisabled)
+                .fixedSize(horizontal: true, vertical: true)
 
-            if !showStart {
-                Button {
-                    confirmingDown = iface
-                } label: {
-                    Label(L("Остановить интерфейс"), systemImage: "stop.circle")
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапустить"),
+                    disabled: restartDisabled,
+                    compact: false
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Остановить"),
+                        disabled: stopDisabled,
+                        compact: false
+                    )
+                    .fixedSize(horizontal: true, vertical: true)
                 }
-                .buttonStyle(.bordered)
-                .tint(.red)
-                .disabled(stopDisabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            HStack(spacing: 6) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: true
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапуск"),
+                    disabled: restartDisabled,
+                    compact: true
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Стоп"),
+                        disabled: stopDisabled,
+                        compact: true
+                    )
+                    .fixedSize(horizontal: true, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            VStack(alignment: .trailing, spacing: 6) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: false,
+                    fillWidth: true
+                )
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапустить"),
+                    disabled: restartDisabled,
+                    compact: false,
+                    fillWidth: true
+                )
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Остановить"),
+                        disabled: stopDisabled,
+                        compact: false,
+                        fillWidth: true
+                    )
+                }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder
+    private func editActionButton(
+        for iface: NetworkInterfaceInfo,
+        title: String,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            Task { await openInterfaceEditor(for: iface) }
+        } label: {
+            Group {
+                if loadingInterfaceName == iface.name {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(L("Загрузка…"))
+                            .lineLimit(1)
+                    }
+                } else {
+                    Label(title, systemImage: "pencil")
+                        .lineLimit(1)
+                }
+            }
+            .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .accessibilityLabel(L("Редактировать интерфейс"))
+        .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
+    }
+
+    @ViewBuilder
+    private func restartActionButton(
+        for iface: NetworkInterfaceInfo,
+        showStart: Bool,
+        title: String,
+        disabled: Bool,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            Task { await restartOrStartInterface(iface) }
+        } label: {
+            Label(
+                title,
+                systemImage: showStart ? "play.circle" : "arrow.clockwise"
+            )
+            .lineLimit(1)
+            .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.yellow)
+        .accessibilityLabel(showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"))
+        .disabled(disabled)
+    }
+
+    @ViewBuilder
+    private func stopActionButton(
+        for iface: NetworkInterfaceInfo,
+        title: String,
+        disabled: Bool,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            confirmingDown = iface
+        } label: {
+            Label(title, systemImage: "stop.circle")
+                .lineLimit(1)
+                .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.red)
+        .accessibilityLabel(L("Остановить интерфейс"))
+        .disabled(disabled)
     }
 
     private func restartOrStartInterface(_ iface: NetworkInterfaceInfo) async {

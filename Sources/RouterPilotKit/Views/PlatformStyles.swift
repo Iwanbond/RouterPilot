@@ -81,9 +81,9 @@ extension View {
         #endif
     }
 
-    /// Red cancel action style so «Отменить» / «Отмена» match Liquid Glass sign-in sheets.
+    /// Red cancel action style matching `primaryActionButtonStyle` dimensions at the same `controlSize`.
     @ViewBuilder
-    func cancelActionButtonStyle(controlSize: ControlSize = .large) -> some View {
+    func cancelActionButtonStyle(controlSize: ControlSize = .regular) -> some View {
         #if os(iOS)
         self
             .font(controlSize == .large ? .headline : .subheadline.weight(.semibold))
