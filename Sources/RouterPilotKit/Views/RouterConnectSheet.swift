@@ -358,10 +358,10 @@ struct RouterConnectSheet: View {
     private func transitionFromOrb(to next: RouterConnectStep) async {
         guard next != step else { return }
         if !reduceMotion && !RouterConnectFlow.isRunningTests && (step == .checking || step == .connecting) {
-            withAnimation(.easeIn(duration: 0.24)) {
+            withAnimation(.easeIn(duration: OrbSheetMotion.dismissEaseDuration)) {
                 isOrbExiting = true
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: OrbSheetMotion.dismissSettle)
             guard !Task.isCancelled else { return }
         }
         isOrbExiting = false

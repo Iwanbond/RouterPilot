@@ -320,12 +320,13 @@ private struct CommandOverlaySheet: Identifiable {
 /// «Выполняю…» orb content (#49).
 private struct CommandProgressContent: View {
     let dialog: CommandDialog
+    let isExiting: Bool
 
     var body: some View {
         VStack(spacing: 20) {
             Spacer(minLength: 8)
 
-            AnimatedOrbView(state: .working, label: dialog.title, isExiting: false)
+            AnimatedOrbView(state: .working, label: dialog.title, isExiting: isExiting)
 
             VStack(spacing: 8) {
                 Text(dialog.title)
@@ -353,9 +354,11 @@ private struct CommandOverlaySheetHost: View {
     @Environment(RouterService.self) private var service
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let seedDialog: CommandDialog
+    let isExiting: Bool
     let onRevert: (UUID?) -> Void
     let onConfirm: (UUID?) -> Void
     let onAcknowledgeOffline: () -> Void
+    @State private var lastOverlayDialog: CommandDialog?
 
     private var phaseTransition: AnyTransition {
         .asymmetric(
@@ -365,11 +368,17 @@ private struct CommandOverlaySheetHost: View {
     }
 
     var body: some View {
-        let live = service.commandDialog() ?? seedDialog
+        let current = service.commandDialog()
+        let live: CommandDialog = {
+            if let current, current.usesCommandOverlaySheet {
+                return current
+            }
+            return lastOverlayDialog ?? seedDialog
+        }()
         Group {
             switch live.kind {
             case .progress:
-                CommandProgressContent(dialog: live)
+                CommandProgressContent(dialog: live, isExiting: isExiting)
                     .transition(phaseTransition)
             case .confirm, .routerWillRevert:
                 SafeApplyConfirmContent(
@@ -380,7 +389,12 @@ private struct CommandOverlaySheetHost: View {
                 )
                 .transition(phaseTransition)
             default:
-                CommandProgressContent(dialog: seedDialog)
+                CommandProgressContent(dialog: lastOverlayDialog ?? seedDialog, isExiting: isExiting)
+            }
+        }
+        .onChange(of: current, initial: true) { _, next in
+            if let next, next.usesCommandOverlaySheet {
+                lastOverlayDialog = next
             }
         }
         .animation(reduceMotion ? .default : .easeInOut(duration: 0.35), value: live.kind)
@@ -390,11 +404,11 @@ private struct CommandOverlaySheetHost: View {
         .hdrDynamicRange()
         .interactiveDismissDisabled(true)
         #if os(iOS)
-        .presentationDetents([.height(420), .medium])
+        .presentationDetents([.height(460), .medium])
         .presentationDragIndicator(.hidden)
         #else
         .frame(width: 400)
-        .frame(minHeight: 420)
+        .frame(minHeight: 460)
         #endif
     }
 }
@@ -413,7 +427,7 @@ struct SafeApplyConfirmContent: View {
             let countdown = countdownDetails(at: ctx.date, fallback: live)
 
             VStack(spacing: 16) {
-                AnimatedOrbView(state: .working, label: live.title, isExiting: false)
+                AnimatedOrbView(state: .working, label: live.title, isExiting: false, animateAppear: false)
 
                 VStack(spacing: 8) {
                     Text(live.title)
@@ -518,11 +532,15 @@ extension SafeApplyConfirmContent {
 /// so UIKit never drops colliding alert/sheet transitions.
 private struct CommandStatusAlerts: ViewModifier {
     @Environment(RouterService.self) private var service
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let inSheet: Bool
     let deferConfirm: Bool
     @State private var scopeID = UUID()
     @State private var coordinator = CommandAlertCoordinator()
     @State private var switchTask: Task<Void, Never>?
+    @State private var exitTask: Task<Void, Never>?
+    @State private var lastProgressDialog: CommandDialog?
+    @State private var exitingProgressDialog: CommandDialog?
     @State private var failureReport: DiagnosticReport?
     @State private var showFailureReportSheet = false
 
@@ -555,10 +573,13 @@ private struct CommandStatusAlerts: ViewModifier {
                 return alert
             }
         }
-        let visibleOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert -> CommandOverlaySheet? in
+        let activeOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert -> CommandOverlaySheet? in
             guard case .command(let dialog) = alert, alert.kind.isCommandOverlaySheet else { return nil }
             return CommandOverlaySheet(dialog: dialog)
         }
+        let visibleOverlaySheet: CommandOverlaySheet? = activeOverlaySheet
+            ?? exitingProgressDialog.map { CommandOverlaySheet(dialog: $0) }
+        let isOverlayExiting = activeOverlaySheet == nil && exitingProgressDialog != nil
 
         content
             .alert(
@@ -588,6 +609,7 @@ private struct CommandStatusAlerts: ViewModifier {
             ) { presentation in
                 CommandOverlaySheetHost(
                     seedDialog: presentation.dialog,
+                    isExiting: isOverlayExiting,
                     onRevert: { id in
                         Task { await service.revertPending(id: id) }
                     },
@@ -609,6 +631,9 @@ private struct CommandStatusAlerts: ViewModifier {
                     }
             }
             .onChange(of: desired?.kind, initial: true) { _, kind in
+                if case .command(let d) = desired, d.kind == .progress {
+                    lastProgressDialog = d
+                }
                 show(kind)
             }
             .onAppear {
@@ -619,6 +644,9 @@ private struct CommandStatusAlerts: ViewModifier {
             .onDisappear {
                 switchTask?.cancel()
                 switchTask = nil
+                exitTask?.cancel()
+                exitTask = nil
+                exitingProgressDialog = nil
                 coordinator.reset()
                 if inSheet {
                     service.popAlertScope(scopeID)
@@ -690,6 +718,20 @@ private struct CommandStatusAlerts: ViewModifier {
     private func show(_ kind: PresentedAlertKind?) {
         switchTask?.cancel()
         switchTask = nil
+        exitTask?.cancel()
+        exitTask = nil
+        let wasProgress = coordinator.shown == .command(.progress)
+        let leavingProgressToNonOverlay = wasProgress && !(kind?.isCommandOverlaySheet ?? false)
+        if leavingProgressToNonOverlay && !reduceMotion, let prev = lastProgressDialog {
+            exitingProgressDialog = prev
+            exitTask = Task { @MainActor in
+                try? await Task.sleep(for: OrbSheetMotion.dismissSettle)
+                guard !Task.isCancelled else { return }
+                exitingProgressDialog = nil
+            }
+        } else {
+            exitingProgressDialog = nil
+        }
         let now = Date()
         let previousClosedAt = coordinator.closedAt
         let decision = coordinator.sync(to: kind, now: now, externalClosedAt: service.lastAlertTransitionAt)

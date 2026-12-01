@@ -18,16 +18,17 @@ struct AnimatedOrbView: View {
     let state: OrbState
     let label: String
     let isExiting: Bool
+    var animateAppear: Bool = true
     @State private var appeared = false
 
     private var currentScale: CGFloat {
         if isExiting { return OrbSheetMotion.dismissScale }
-        return (appeared || reduceMotion) ? 1.0 : OrbSheetMotion.appearScale
+        return (appeared || !animateAppear || reduceMotion) ? 1.0 : OrbSheetMotion.appearScale
     }
 
     private var currentOpacity: Double {
         if isExiting { return 0.0 }
-        return (appeared || reduceMotion) ? 1.0 : 0.0
+        return (appeared || !animateAppear || reduceMotion) ? 1.0 : 0.0
     }
 
     var body: some View {
@@ -40,8 +41,9 @@ struct AnimatedOrbView: View {
         .accessibilityLabel(label)
         .scaleEffect(currentScale)
         .opacity(currentOpacity)
+        .animation(reduceMotion ? nil : .easeIn(duration: OrbSheetMotion.dismissEaseDuration), value: isExiting)
         .task {
-            if reduceMotion {
+            if reduceMotion || !animateAppear {
                 appeared = true
                 return
             }

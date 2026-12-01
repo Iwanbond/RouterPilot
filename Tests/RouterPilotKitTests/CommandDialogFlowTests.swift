@@ -489,4 +489,15 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertTrue(offlineDetails.statusText.contains("через 42 с."))
         XCTAssertTrue(offlineDetails.statusText.contains("Подтвердить без связи нельзя"))
     }
+
+    func testOrbSheetMotionMatchesSpec() {
+        XCTAssertEqual(OrbSheetMotion.appearDelay, .milliseconds(160))
+        XCTAssertEqual(OrbSheetMotion.appearSpringDuration, 0.48)
+        XCTAssertEqual(OrbSheetMotion.appearBounce, 0.08)
+        XCTAssertEqual(OrbSheetMotion.appearScale, 0.35)
+        XCTAssertEqual(OrbSheetMotion.dismissScale, 0.35)
+        XCTAssertEqual(OrbSheetMotion.dismissEaseDuration, 0.24)
+        XCTAssertEqual(OrbSheetMotion.dismissSettle, .milliseconds(250))
+        XCTAssertEqual(OrbSheetMotion.standardDisplaySize, 204)
+    }
 }
