@@ -33,15 +33,6 @@ public struct InterfacesListView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if service.connection == .connected {
-                    Button {
-                        showingCreateInterface = true
-                    } label: {
-                        Label(L("Добавить интерфейс…"), systemImage: "plus")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(service.isBusy)
-                }
                 if service.status == nil && service.connection != .connected {
                     PagePlaceholder(icon: "rectangle.stack")
                 } else if interfaces.isEmpty && service.isLoadingInterfaces {
@@ -89,6 +80,17 @@ public struct InterfacesListView: View {
         }
         .sheet(isPresented: $showingCreateInterface) {
             InterfaceCreateView()
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingCreateInterface = true
+                } label: {
+                    Label(L("Добавить интерфейс"), systemImage: "plus")
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+                .accessibilityIdentifier("interfaces.addButton")
+            }
         }
     }
 

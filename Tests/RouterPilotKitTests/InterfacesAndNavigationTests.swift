@@ -572,4 +572,45 @@ final class InterfacesAndNavigationTests: XCTestCase {
         await service.loadInterfaces()
         XCTAssertEqual(service.status?.interfaces.first?.isStale, false, "CancellationError must not mark valid live interfaces stale")
     }
+
+    func testInterfaceCreateOptionsParsingAndCompatibilityRules() throws {
+        let json = """
+        {
+          "protocols": ["static", "none", "dhcp", "pppoe", "amneziawg"],
+          "devices": [
+            {"name": "eth0", "kind": "ethernet", "usedBy": ["wan"]},
+            {"name": "br-lan", "kind": "bridge", "usedBy": ["lan"]},
+            {"name": "awg0", "kind": "tunnel", "usedBy": ["awg0"]},
+            {"name": "@wan", "kind": "alias", "usedBy": ["wan"]}
+          ],
+          "zones": ["lan", "wan"]
+        }
+        """
+        let opts = try XCTUnwrap(InterfaceCreateOptions.parse(json))
+        XCTAssertEqual(opts.zones, ["lan", "wan"])
+        XCTAssertEqual(InterfaceCreateRule.availableProtocols(from: opts), ["dhcp", "static", "pppoe", "none"])
+
+        XCTAssertTrue(InterfaceCreateRule.usesDevice(proto: "pppoe"))
+
+        let pppoeDevs = InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "pppoe").map(\.name)
+        XCTAssertEqual(pppoeDevs, ["eth0", "br-lan"])
+        XCTAssertFalse(pppoeDevs.contains("@wan"))
+        XCTAssertFalse(pppoeDevs.contains("awg0"))
+
+        let dhcpDevs = InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "dhcp").map(\.name)
+        XCTAssertTrue(dhcpDevs.contains("@wan"))
+        XCTAssertFalse(dhcpDevs.contains("awg0"))
+
+        let existing: Set<String> = ["lan", "wan"]
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "loopback", proto: "dhcp", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "wan", proto: "dhcp", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "@wan", existingNames: existing, username: "u"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: ""))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "bad"))
+
+        XCTAssertNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "192.168.10.1", netmask: "255.255.255.0"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: "user1"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "portmon", proto: "none", device: "eth0", existingNames: existing))
+    }
 }

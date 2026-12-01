@@ -3120,6 +3120,83 @@ echo "wan=$w"
         self.assertFalse(tuns_cache.exists(), '/tmp/pilot-tuns.cache must be removed on safe-rollback')
         self.assertFalse(iface_file.exists(), '/tmp/pilot-ifaces must be removed on safe-rollback')
 
+    def test_iface_create_options_and_impossible_combinations(self):
+        proto_dir = self.root / 'proto'
+        proto_dir.mkdir()
+        for p in ('dhcp', 'dhcpv6', 'pppoe', 'amneziawg', 'wireguard'):
+            (proto_dir / f'{p}.sh').write_text('#!/bin/sh\n')
+        self.env['PILOT_NETIFD_PROTO_DIR'] = str(proto_dir)
+
+        for d in ('eth0', 'br-lan', 'awg0', 'lo'):
+            (self.root / 'sys-net' / d).mkdir(parents=True, exist_ok=True)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth0',
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'lan',
+            'firewall.z1': 'zone',
+            'firewall.z1.name': 'wan',
+        }))
+
+        opts = json.loads(self.run_helper('iface-create-options').stdout)
+        for p in ('static', 'none', 'dhcp', 'dhcpv6', 'pppoe', 'amneziawg', 'wireguard'):
+            self.assertIn(p, opts['protocols'])
+        self.assertEqual(opts['zones'], ['lan', 'wan'])
+
+        devs = {d['name']: d for d in opts['devices']}
+        self.assertNotIn('lo', devs)
+        self.assertEqual(devs['eth0']['kind'], 'ethernet')
+        self.assertEqual(devs['eth0']['usedBy'], ['wan'])
+        self.assertEqual(devs['br-lan']['kind'], 'bridge')
+        self.assertEqual(devs['awg0']['kind'], 'tunnel')
+        self.assertEqual(devs['@wan']['kind'], 'alias')
+        self.assertEqual(devs['@lan']['kind'], 'alias')
+
+        # Impossible combinations must fail cleanly before touching UCI
+        res_reserved = self.run_helper('iface-set', 'loopback', stdin='create=1\nproto=static\n', ok=False)
+        self.assertIn('reserved', res_reserved.stderr)
+
+        res_tun_dev = self.run_helper('iface-set', 'awg1', stdin='create=1\nproto=amneziawg\ndevice=eth0\n', ok=False)
+        self.assertIn('virtual device', res_tun_dev.stderr)
+
+        res_pppoe_empty = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_empty.stderr)
+
+        res_pppoe_alias = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\ndevice=@wan\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_alias.stderr)
+
+        res_pppoe_tun = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\ndevice=awg0\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_tun.stderr)
+
+        res_dhcp_tun = self.run_helper('iface-set', 'bad1', stdin='create=1\nproto=dhcp\ndevice=awg0\n', ok=False)
+        self.assertIn('invalid device', res_dhcp_tun.stderr)
+
+        res_static_lo = self.run_helper('iface-set', 'bad2', stdin='create=1\nproto=static\ndevice=lo\nipaddr=192.168.5.1\n', ok=False)
+        self.assertIn('invalid device', res_static_lo.stderr)
+
+        # Valid combinations succeed and persist expected UCI keys
+        res_ok = self.run_helper(
+            'iface-set', 'dmz',
+            stdin='create=1\nproto=static\ndevice=eth0.10\nipaddr=192.168.10.1\nnetmask=255.255.255.0\nzone=lan\n'
+        )
+        self.assertIn('ok', res_ok.stdout)
+        res_none = self.run_helper('iface-set', 'portmon', stdin='create=1\nproto=none\ndevice=eth0\n')
+        self.assertIn('ok', res_none.stdout)
+        res_awg = self.run_helper('iface-set', 'awg1', stdin='create=1\nproto=amneziawg\n')
+        self.assertIn('ok', res_awg.stdout)
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['network.dmz.proto'], 'static')
+        self.assertEqual(db['network.dmz.device'], 'eth0.10')
+        self.assertEqual(db['network.portmon.proto'], 'none')
+        self.assertEqual(db['network.portmon.device'], 'eth0')
+        self.assertEqual(db['network.awg1.proto'], 'amneziawg')
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

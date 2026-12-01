@@ -37,7 +37,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options)
 			: ;;
 		iface-state)
 			if [ $# -gt 0 ]; then
@@ -5568,6 +5568,127 @@ iface-delete)
 	echo "ok"
 	;;
 
+iface-create-options)
+	_ic_noglob=0
+	case "$-" in *f*) _ic_noglob=1 ;; esac
+	set -f
+
+	_protos="static none"
+	_pdir="${PILOT_NETIFD_PROTO_DIR:-/lib/netifd/proto}"
+	if [ -d "$_pdir" ]; then
+		set +f
+		for _pf in "$_pdir"/*.sh; do
+			[ -e "$_pf" ] || continue
+			_pn=$(basename "$_pf" .sh)
+			valid_ifname "$_pn" || continue
+			case " $_protos " in *" $_pn "*) ;; *) _protos="${_protos:+$_protos }$_pn" ;; esac
+		done
+		set -f
+	fi
+
+	_uci_show=$(uci -q show network 2>/dev/null | tr -d "'")
+	_uci_ifaces=""
+	_dev_map=""
+	for _ul in $(printf '%s\n' "$_uci_show" | grep '=interface$'); do
+		_ifn=${_ul#network.}
+		_ifn=${_ifn%%=*}
+		valid_ifname "$_ifn" || continue
+		[ "$_ifn" = "loopback" ] && continue
+		[ "$_ifn" = "globals" ] && continue
+		case " $_uci_ifaces " in *" $_ifn "*) ;; *) _uci_ifaces="${_uci_ifaces:+$_uci_ifaces }$_ifn" ;; esac
+		_dev=$(uci -q get "network.$_ifn.device" 2>/dev/null)
+		[ -z "$_dev" ] && _dev=$(uci -q get "network.$_ifn.ifname" 2>/dev/null)
+		for _d1 in $_dev; do
+			_dev_map="${_dev_map}${_d1}|${_ifn}
+"
+		done
+	done
+
+	_zones=""
+	_zi=0
+	while :; do
+		_zn=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+		[ -z "$_zn" ] && break
+		if printf '%s\n' "$_zn" | grep -qE '^[A-Za-z0-9_.-]{1,16}$'; then
+			case " $_zones " in *" $_zn "*) ;; *) _zones="${_zones:+$_zones }$_zn" ;; esac
+		fi
+		_zi=$((_zi + 1))
+	done
+
+	_sys_devs=""
+	if [ -d /sys/class/net ]; then
+		set +f
+		for _sp in /sys/class/net/*; do
+			[ -e "$_sp" ] || continue
+			_dn=$(basename "$_sp")
+			[ "$_dn" = "lo" ] && continue
+			printf '%s\n' "$_dn" | grep -qE '^[A-Za-z0-9_.@-]{1,32}$' || continue
+			case "$_dn" in
+				br-*) _dk="bridge" ;;
+				phy*-*|wlan*) _dk="wireless" ;;
+				awg*|wg*|tun*|tap*) _dk="tunnel" ;;
+				*.*) _dk="vlan" ;;
+				eth*|lan*|wan*) _dk="ethernet" ;;
+				*)
+					if [ -d "$_sp/wireless" ] || [ -d "$_sp/phy80211" ]; then
+						_dk="wireless"
+					elif [ -e "$_sp/device" ]; then
+						_dk="ethernet"
+					else
+						_dk="other"
+					fi
+					;;
+			esac
+			_sys_devs="${_sys_devs}${_dn}|${_dk}
+"
+		done
+		set -f
+	fi
+
+	printf '{"protocols":['
+	_first=1
+	for _pr in $_protos; do
+		[ "$_first" = 1 ] && _first=0 || printf ','
+		printf '"%s"' "$_pr"
+	done
+	printf '],"devices":['
+	_first=1
+	_saved_ifs=$IFS
+	IFS='
+'
+	for _sd in $_sys_devs; do
+		[ -z "$_sd" ] && continue
+		_dn=${_sd%%|*}
+		_dk=${_sd#*|}
+		[ "$_first" = 1 ] && _first=0 || printf ','
+		printf '{"name":"%s","kind":"%s","usedBy":[' "$_dn" "$_dk"
+		_uf=1
+		for _dm in $_dev_map; do
+			[ -z "$_dm" ] && continue
+			_dkey=${_dm%%|*}
+			_dif=${_dm#*|}
+			[ "$_dkey" = "$_dn" ] || continue
+			[ "$_uf" = 1 ] && _uf=0 || printf ','
+			printf '"%s"' "$_dif"
+		done
+		printf ']}'
+	done
+	IFS=$_saved_ifs
+	for _ifn in $_uci_ifaces; do
+		[ "$_first" = 1 ] && _first=0 || printf ','
+		printf '{"name":"@%s","kind":"alias","usedBy":["%s"]}' "$_ifn" "$_ifn"
+	done
+	printf '],"zones":['
+	_first=1
+	for _zn in $_zones; do
+		[ "$_first" = 1 ] && _first=0 || printf ','
+		printf '"%s"' "$_zn"
+	done
+	printf ']}\n'
+
+	[ "$_ic_noglob" = 0 ] && set +f
+	;;
+
 iface-set)
 	_name="$1"
 	if [ -z "$_name" ] || ! valid_ifname "$_name"; then
@@ -5575,6 +5696,8 @@ iface-set)
 		exit 1
 	fi
 	_create=0
+	_proto_val=""
+	_device_val=""
 
 	_pairs=""
 	while IFS= read -r _line || [ -n "$_line" ]; do
@@ -5588,7 +5711,7 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
+			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
 
@@ -5609,7 +5732,7 @@ iface-set)
 		case "$_k" in
 			proto)
 				case "$_v" in
-					dhcp|dhcpv6|static|pppoe|amneziawg|wireguard) ;;
+					dhcp|dhcpv6|static|pppoe|none|amneziawg|wireguard) ;;
 					*)
 						_cur_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
 						if [ "$_v" != "$_cur_proto" ]; then
@@ -5617,6 +5740,16 @@ iface-set)
 						fi
 						;;
 				esac
+				_proto_val="$_v"
+				;;
+			device)
+				if [ -n "$_v" ]; then
+					case "$_v" in
+						-*) echo "bad device: $_v" >&2; exit 1 ;;
+					esac
+					printf '%s\n' "$_v" | grep -qE '^[A-Za-z0-9_.@-]{1,32}$' || { echo "bad device: $_v" >&2; exit 1; }
+				fi
+				_device_val="$_v"
 				;;
 			ipaddr)
 				if [ -n "$_v" ]; then
@@ -5747,6 +5880,9 @@ iface-set)
 	done
 
 	if [ "$_create" = 1 ]; then
+		case "$_name" in
+			loopback|globals) echo "reserved interface name" >&2; exit 1 ;;
+		esac
 		if uci -q get "network.$_name" >/dev/null 2>&1; then
 			echo "interface exists" >&2
 			exit 1
@@ -5754,6 +5890,38 @@ iface-set)
 		case "$_pairs" in
 			*proto=*) ;;
 			*) echo "proto required" >&2; exit 1 ;;
+		esac
+		case "$_proto_val" in
+			amneziawg|wireguard)
+				if [ -n "$_device_val" ]; then
+					echo "tunnel protocol uses its own virtual device" >&2
+					exit 1
+				fi
+				;;
+			pppoe)
+				case "$_device_val" in
+					""|@*|lo|awg*|wg*|tun*|tap*)
+						echo "pppoe requires a non-tunnel L2 device" >&2
+						exit 1
+						;;
+				esac
+				;;
+			dhcp|dhcpv6|static)
+				case "$_device_val" in
+					lo|awg*|wg*|tun*|tap*)
+						echo "invalid device for protocol" >&2
+						exit 1
+						;;
+				esac
+				;;
+			none)
+				case "$_device_val" in
+					lo|@*)
+						echo "invalid device for protocol" >&2
+						exit 1
+						;;
+				esac
+				;;
 		esac
 		uci -q set "network.$_name=interface"
 	else
@@ -5774,6 +5942,13 @@ iface-set)
 		case "$_k" in
 			proto)
 				uci -q set "network.$_name.proto=$_v"
+				;;
+			device)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.device=$_v"
+				else
+					uci -q delete "network.$_name.device"
+				fi
 				;;
 			ipaddr)
 				if [ -n "$_v" ]; then

@@ -3972,6 +3972,16 @@ public final class RouterService {
     }
 
     @discardableResult
+    public func loadInterfaceCreateOptions() async -> InterfaceCreateOptions? {
+        guard connection == .connected else { return nil }
+        do {
+            let out = try await ssh.helper("iface-create-options", timeout: 6, lane: "poll")
+            return InterfaceCreateOptions.parse(out)
+        } catch {
+            return nil
+        }
+    }
+
     public func createInterface(name: String, params: [String: String]) async -> Bool {
         var merged = params
         merged["create"] = "1"

@@ -14,7 +14,7 @@ struct InterfaceStateRow: Equatable, Sendable {
 
     /// A rewrite names one port. Two names, or a name the helper would reject, are not a port.
     static func isOnePort(_ name: String) -> Bool {
-        name.range(of: "^[A-Za-z0-9_.-]{1,15}$", options: .regularExpression) != nil
+        !name.hasPrefix("-") && name.range(of: "^[A-Za-z0-9_.-]{1,15}$", options: .regularExpression) != nil
     }
 
     func matches(_ other: InterfaceStateRow) -> Bool {

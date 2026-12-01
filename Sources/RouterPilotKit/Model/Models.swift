@@ -1079,6 +1079,253 @@ public struct DeviceUsageSeries: Sendable, Equatable {
     }
 }
 
+/// Discovered OpenWrt LuCI interface creation options from `iface-create-options` (#55).
+public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
+    public struct DeviceOption: Codable, Sendable, Equatable, Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let kind: String
+        public let usedBy: [String]
+
+        public init(name: String, kind: String, usedBy: [String] = []) {
+            self.name = name
+            self.kind = kind
+            self.usedBy = usedBy
+        }
+
+        public var kindTitle: String {
+            switch kind {
+            case "ethernet": return L("Ethernet")
+            case "bridge": return L("Мост")
+            case "wireless": return L("Wi‑Fi")
+            case "tunnel": return L("Туннель")
+            case "vlan": return L("VLAN")
+            case "alias": return L("Псевдоним")
+            default: return L("Устройство")
+            }
+        }
+    }
+
+    public let protocols: [String]
+    public let devices: [DeviceOption]
+    public let zones: [String]
+
+    public init(protocols: [String], devices: [DeviceOption], zones: [String]) {
+        self.protocols = protocols
+        self.devices = devices
+        self.zones = zones
+    }
+
+    public static func parse(_ text: String) -> InterfaceCreateOptions? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(InterfaceCreateOptions.self, from: data)
+    }
+
+    public static func fallback(interfaces: [NetworkInterfaceInfo], zones: [String] = []) -> InterfaceCreateOptions {
+        var usedMap: [String: [String]] = [:]
+        var seenDevs: Set<String> = []
+        var devOptions: [DeviceOption] = []
+        var zoneSet = Set(zones.filter { !$0.isEmpty })
+
+        for iface in interfaces {
+            if let z = iface.zone, !z.isEmpty { zoneSet.insert(z) }
+            if let d = iface.device, !d.isEmpty, d != "lo" {
+                usedMap[d, default: []].append(iface.name)
+            }
+        }
+
+        for iface in interfaces {
+            if let d = iface.device, !d.isEmpty, d != "lo", seenDevs.insert(d).inserted {
+                let kind: String
+                if d.hasPrefix("br-") { kind = "bridge" }
+                else if d.hasPrefix("phy") || d.hasPrefix("wlan") { kind = "wireless" }
+                else if d.hasPrefix("awg") || d.hasPrefix("wg") || d.hasPrefix("tun") || d.hasPrefix("tap") { kind = "tunnel" }
+                else if d.contains(".") { kind = "vlan" }
+                else if d.hasPrefix("eth") || d.hasPrefix("lan") || d.hasPrefix("wan") { kind = "ethernet" }
+                else { kind = "other" }
+                devOptions.append(DeviceOption(name: d, kind: kind, usedBy: usedMap[d] ?? []))
+            }
+        }
+
+        for iface in interfaces where iface.name != "loopback" && iface.name != "globals" {
+            let alias = "@\(iface.name)"
+            if seenDevs.insert(alias).inserted {
+                devOptions.append(DeviceOption(name: alias, kind: "alias", usedBy: [iface.name]))
+            }
+        }
+
+        return InterfaceCreateOptions(
+            protocols: InterfaceCreateRule.supportedProtocols,
+            devices: devOptions,
+            zones: zoneSet.sorted()
+        )
+    }
+}
+
+/// LuCI compatibility rules for interface creation (`iface-set create=1`) (#55).
+public enum InterfaceCreateRule {
+    public static let supportedProtocols: [String] = [
+        "dhcp", "dhcpv6", "static", "pppoe", "none",
+    ]
+
+    public static let reservedNames: Set<String> = ["loopback", "globals"]
+
+    public static func availableProtocols(from options: InterfaceCreateOptions?) -> [String] {
+        guard let options, !options.protocols.isEmpty else { return supportedProtocols }
+        let installed = Set(options.protocols.map { $0.lowercased() })
+        let matched = supportedProtocols.filter { installed.contains($0) }
+        return matched.isEmpty ? supportedProtocols : matched
+    }
+
+    public static func protocolTitle(_ proto: String) -> String {
+        switch proto {
+        case "dhcp": return L("DHCP-клиент")
+        case "dhcpv6": return L("DHCPv6-клиент")
+        case "static": return L("Статический адрес")
+        case "pppoe": return L("PPPoE")
+        case "none": return L("Неуправляемый (Unmanaged)")
+        default: return proto.uppercased()
+        }
+    }
+
+    public static func protocolSubtitle(_ proto: String) -> String {
+        switch proto {
+        case "dhcp":
+            return L("Автоматическое получение IPv4-адреса и DNS от вышестоящей сети или провайдера.")
+        case "dhcpv6":
+            return L("Получение IPv6-адреса и префикса по протоколу DHCPv6.")
+        case "static":
+            return L("Ручное указание IPv4-адреса, маски подсети и, при необходимости, шлюза.")
+        case "pppoe":
+            return L("Подключение к провайдеру с логином и паролем поверх физического порта или VLAN.")
+        case "none":
+            return L("Интерфейс без назначения IP-адреса на уровне OpenWrt (например, порт моста или мониторинга).")
+        default:
+            return ""
+        }
+    }
+
+    public static func usesDevice(proto: String) -> Bool {
+        supportedProtocols.contains(proto)
+    }
+
+    public static func requiresDevice(proto: String) -> Bool {
+        proto == "pppoe"
+    }
+
+    public static func isTunnelDeviceName(_ name: String) -> Bool {
+        name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("tun") || name.hasPrefix("tap")
+    }
+
+    public static func isDeviceCompatible(_ dev: InterfaceCreateOptions.DeviceOption, proto: String) -> Bool {
+        guard usesDevice(proto: proto) else { return false }
+        if dev.name == "lo" { return false }
+        switch proto {
+        case "pppoe":
+            return !dev.name.hasPrefix("@") && dev.kind != "alias" && dev.kind != "tunnel" && !isTunnelDeviceName(dev.name)
+        case "none":
+            return !dev.name.hasPrefix("@") && dev.kind != "alias"
+        default:
+            return dev.kind != "tunnel" && !isTunnelDeviceName(dev.name)
+        }
+    }
+
+    public static func isCustomDeviceCompatible(_ raw: String, proto: String) -> Bool {
+        let dev = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dev.isEmpty, usesDevice(proto: proto) else { return false }
+        guard !dev.hasPrefix("-"),
+              dev.range(of: "^[A-Za-z0-9_.@-]{1,32}$", options: .regularExpression) != nil,
+              dev != "lo" else { return false }
+        switch proto {
+        case "pppoe":
+            return !dev.hasPrefix("@") && !isTunnelDeviceName(dev)
+        case "none":
+            return !dev.hasPrefix("@")
+        default:
+            return !isTunnelDeviceName(dev)
+        }
+    }
+
+    public static func compatibleDevices(
+        from devices: [InterfaceCreateOptions.DeviceOption],
+        proto: String
+    ) -> [InterfaceCreateOptions.DeviceOption] {
+        devices.filter { isDeviceCompatible($0, proto: proto) }
+    }
+
+    public static func isValidZone(_ zone: String) -> Bool {
+        let z = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !z.isEmpty else { return true }
+        return z.range(of: "^[A-Za-z0-9_]{1,16}$", options: .regularExpression) != nil
+    }
+
+    public static func validate(
+        name rawName: String,
+        proto: String,
+        device rawDevice: String,
+        existingNames: Set<String>,
+        zone: String = "",
+        ipaddr: String = "",
+        netmask: String = "",
+        username: String = ""
+    ) -> String? {
+        guard supportedProtocols.contains(proto) else {
+            return L("Выбранный протокол создаётся через раздел ключей туннеля.")
+        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.hasPrefix("-"), InterfaceStateRow.isOnePort(name) else {
+            return L("Имя: 1–15 символов (латиница, цифры, ., _, -), не начинается с «-».")
+        }
+        if reservedNames.contains(name.lowercased()) {
+            return L("Имя «\(name)» зарезервировано системой OpenWrt.")
+        }
+        if existingNames.contains(name) {
+            return L("Интерфейс с именем «\(name)» уже существует.")
+        }
+        if !isValidZone(zone) {
+            return L("Имя зоны firewall: только латиница, цифры и «_» (до 16 символов).")
+        }
+
+        let dev = rawDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+        if requiresDevice(proto: proto) && dev.isEmpty {
+            return L("Для PPPoE выберите физическое устройство или VLAN.")
+        }
+        if !dev.isEmpty && !isCustomDeviceCompatible(dev, proto: proto) {
+            return L("Устройство «\(dev)» несовместимо с выбранным протоколом.")
+        }
+
+        if proto == "static" {
+            let ipTrim = ipaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ipOnly = ipTrim.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            if !isValidIPv4(ipOnly) {
+                return L("Укажите корректный IPv4-адрес (например, 192.168.2.1).")
+            }
+            if !ipTrim.contains("/") {
+                let maskTrim = netmask.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !maskTrim.isEmpty && !isValidIPv4(maskTrim) {
+                    return L("Укажите корректную маску подсети (например, 255.255.255.0).")
+                }
+            }
+        }
+
+        if proto == "pppoe" {
+            if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return L("Укажите имя пользователя (логин) PPPoE.")
+            }
+        }
+
+        return nil
+    }
+
+    private static func isValidIPv4(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { p in
+            !p.isEmpty && p.allSatisfy(\.isNumber) && (0...255).contains(Int(p) ?? -1)
+        }
+    }
+}
+
 /// Response payload from helper subcommand `client-rates`.
 public struct ClientRatesResponse: Codable, Sendable {
     public struct Entry: Codable, Sendable {
