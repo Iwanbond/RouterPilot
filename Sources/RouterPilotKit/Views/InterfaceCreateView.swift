@@ -13,6 +13,7 @@ public struct InterfaceCreateView: View {
     @State private var enabled = false
     @State private var validationError: String?
     @State private var isSaving = false
+    @State private var isClosing = false
 
     private static let protocolOrder = ["dhcp", "static", "dhcpv6", "pppoe"]
 
@@ -37,10 +38,22 @@ public struct InterfaceCreateView: View {
         guard !isSaving,
               service.connection == .connected,
               !service.isBusy,
-              InterfaceStateRow.isOnePort(trimmedName),
-              !trimmedName.hasPrefix("-"),
-              !nameTaken,
-              Self.isValidZone(trimmedZone),
+              Self.canCreate(
+                name: trimmedName,
+                proto: proto,
+                zone: trimmedZone,
+                existingNames: (service.status?.interfaces ?? []).map(\.name)
+              ) else {
+            return false
+        }
+        return true
+    }
+
+    static func canCreate(name: String, proto: String, zone: String, existingNames: [String]) -> Bool {
+        guard InterfaceStateRow.isOnePort(name),
+              !name.hasPrefix("-"),
+              !existingNames.contains(name),
+              isValidZone(zone),
               InterfaceEditView.supportedProtocols.contains(proto) else {
             return false
         }
@@ -92,6 +105,7 @@ public struct InterfaceCreateView: View {
                 }
             }
         }
+        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
     }
 
     private func protoLabel(_ value: String) -> String {
@@ -104,7 +118,7 @@ public struct InterfaceCreateView: View {
         }
     }
 
-    private static func isValidZone(_ raw: String) -> Bool {
+    static func isValidZone(_ raw: String) -> Bool {
         guard !raw.isEmpty else { return false }
         return raw.range(of: "^[a-zA-Z0-9_]{1,16}$", options: .regularExpression) != nil
     }
@@ -116,6 +130,11 @@ public struct InterfaceCreateView: View {
             validationError = L("Проверьте имя, протокол и зону.")
             return
         }
+        let asked = await service.askToApply(
+            description: L("Интерфейс \(trimmedName): новый интерфейс. \(service.applyRollbackNote)")
+        )
+        guard asked else { return }
+
         isSaving = true
         defer { isSaving = false }
 
@@ -130,6 +149,7 @@ public struct InterfaceCreateView: View {
             return
         }
         await service.loadInterfaces()
+        isClosing = true
         onCreated(trimmedName)
         dismiss()
     }

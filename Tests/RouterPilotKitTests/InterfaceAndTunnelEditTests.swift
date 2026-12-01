@@ -694,4 +694,12 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         let second = InterfacesListView.InterfaceEditTarget(interface: iface, liveSeed: seed)
         XCTAssertNotEqual(first.id, second.id, "Reopening the same interface must produce a distinct sheet identity")
     }
+
+    func testInterfaceCreateValidationRejectsDuplicatesLeadingDashAndBadZones() {
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "wan", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "-bad", proto: "static", zone: "lan", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "amneziawg", zone: "lan", existingNames: []))
+    }
 }

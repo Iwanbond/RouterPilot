@@ -88,16 +88,8 @@ public struct InterfacesListView: View {
             TunnelEditView(tunnel: tunnel.id)
         }
         .sheet(isPresented: $showingCreateInterface) {
-            InterfaceCreateView { createdName in
-                Task { await openEditorAfterCreate(named: createdName) }
-            }
+            InterfaceCreateView()
         }
-    }
-
-    @MainActor
-    private func openEditorAfterCreate(named port: String) async {
-        guard let iface = service.status?.interfaces.first(where: { $0.name == port }) else { return }
-        await openInterfaceEditor(for: iface)
     }
 
     @MainActor
