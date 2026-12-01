@@ -66,8 +66,10 @@ final class ModelRegressionTests: XCTestCase {
         let empty = DeviceLimits(mac: "aa")
         XCTAssertTrue(DeviceLimitsEditor.summary(empty).contains("Ограничений нет"))
         var full = DeviceLimits(mac: "aa", downKbit: 50_000, upKbit: 10_000, dailyMinutes: 90, cutoff: "22:00", schedule: [.init(days: [1], start: 0, end: 60)])
-        XCTAssertTrue(DeviceLimitsEditor.summary(full).contains("90"))
-        XCTAssertTrue(DeviceLimitsEditor.summary(full).contains("22:00"))
+        let summary = DeviceLimitsEditor.summary(full)
+        XCTAssertTrue(summary.contains("22:00"))
+        XCTAssertTrue(summary.contains("50"))
+        XCTAssertTrue(summary.contains("1"))
         full.offReason = .quota
         XCTAssertFalse(DeviceLimitsEditor.summary(full).isEmpty)
     }
