@@ -2746,20 +2746,31 @@ public final class RouterService {
         builtinDomains = builtin
     }
 
-    func saveDomainLists(direct: [String], vpn: [String]) async {
+    func saveDomainLists(direct: [String], vpn: [String], builtin: [String]? = nil) async {
         func clean(_ l: [String]) -> [String] {
             var seen = Set<String>()
             return l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
                 .filter { !$0.isEmpty && seen.insert($0).inserted }
         }
         let d = clean(direct), v = clean(vpn).filter { !d.contains($0) }
+        let b = builtin.map(clean)
         var body = ""
         for x in d { body += "direct=\(x)\n" }
         for x in v { body += "vpn=\(x)\n" }
-        _ = await busy(L("Домены: напрямую \(d.count), через туннель \(v.count)"), L("Сохраняю списки доменов…")) {
+        if let b {
+            body += "builtin_managed=1\n"
+            for x in b { body += "builtin=\(x)\n" }
+        }
+        let desc = b.map {
+            L("Правила: напрямую \(d.count), через туннель \(v.count), исключения \( $0.count )")
+        } ?? L("Домены: напрямую \(d.count), через туннель \(v.count)")
+        _ = await busy(desc, L("Сохраняю правила маршрутизации…")) {
             _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
             domains = d
             vpnDomains = v
+            if let b {
+                builtinDomains = b
+            }
         }
     }
 

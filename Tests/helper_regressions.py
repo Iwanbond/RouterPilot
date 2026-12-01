@@ -3061,6 +3061,38 @@ echo "wan=$w"
         self.assertIn('vpn:netflix.com', res_get)
         self.assertIn('vpn:192.0.2.0/24', res_get)
 
+    def test_set_domains_manages_builtin_exceptions_when_requested_and_preserves_legacy_callers(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        psn = self.root / 'dnsmasq.d' / 'direct-psn.conf'
+        psn.write_text('server=/psn.net/192.168.1.1\nnftset=/psn.net/inet#fw4#direct4\n')
+
+        # Without builtin_managed=1, direct-psn.conf stays untouched.
+        res_legacy = self.run_helper('set-domains', stdin='direct=yandex.ru\n')
+        self.assertIn('ok', res_legacy.stdout)
+        self.assertIn('psn.net', psn.read_text())
+
+        # With builtin_managed=1, builtin rules update direct-psn.conf and builtin-direct-ips.
+        res_managed = self.run_helper(
+            'set-domains',
+            stdin='direct=yandex.ru\nbuiltin_managed=1\nbuiltin=custom.ru\nbuiltin=198.51.100.0/24\nbuiltin=bad/entry/99\n'
+        )
+        self.assertIn('ok', res_managed.stdout)
+        psn_text = psn.read_text()
+        self.assertIn('custom.ru', psn_text)
+        self.assertNotIn('psn.net', psn_text)
+        self.assertNotIn('198.51.100.0/24', psn_text)
+        self.assertEqual((self.router / 'builtin-direct-ips').read_text().splitlines(), ['198.51.100.0/24'])
+
+        listed = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('builtin:custom.ru', listed)
+        self.assertIn('builtin:198.51.100.0/24', listed)
+        self.assertNotIn('builtin:psn.net', listed)
+
+        # Clearing builtin rules empties direct-psn.conf and builtin-direct-ips.
+        self.run_helper('set-domains', stdin='builtin_managed=1\n')
+        listed_after = self.run_helper('domains').stdout.splitlines()
+        self.assertFalse(any(line.startswith('builtin:') for line in listed_after))
+
     def test_wifi_air_validation_and_reporting(self):
         res_bad = self.run_helper('wifi-air', '15', ok=False)
         self.assertIn('seconds must be 1..10', res_bad.stderr)

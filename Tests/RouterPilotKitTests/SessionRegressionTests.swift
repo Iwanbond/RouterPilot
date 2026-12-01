@@ -6093,6 +6093,36 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertNil(service.clientUsage(for: device))
         XCTAssertNil(service.clientUsageState(for: device))
     }
+
+    @MainActor
+    func testSaveDomainListsSupportsBuiltinExceptions() async {
+        final class StdinCapture: @unchecked Sendable { var text: String? }
+        let service = RouterService()
+        service.host = "router-a.local"
+        let capture = StdinCapture()
+        service.commandRunner = { _, cmd, stdinData in
+            if cmd.contains("set-domains"), let stdinData {
+                capture.text = String(data: stdinData, encoding: .utf8)
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        await service.saveDomainLists(
+            direct: ["ya.ru"],
+            vpn: ["example.org", "ya.ru"],
+            builtin: ["custom.ru", "198.51.100.0/24"]
+        )
+
+        let payload = try? XCTUnwrap(capture.text)
+        XCTAssertNotNil(payload)
+        XCTAssertTrue(payload?.contains("builtin_managed=1") ?? false)
+        XCTAssertTrue(payload?.contains("builtin=custom.ru") ?? false)
+        XCTAssertTrue(payload?.contains("builtin=198.51.100.0/24") ?? false)
+        XCTAssertEqual(service.domains, ["ya.ru"])
+        XCTAssertEqual(service.vpnDomains, ["example.org"])
+        XCTAssertEqual(service.builtinDomains, ["custom.ru", "198.51.100.0/24"])
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

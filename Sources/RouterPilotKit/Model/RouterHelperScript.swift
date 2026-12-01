@@ -3653,7 +3653,7 @@ domains)
 	# direct:<name>  — user list, bypasses the tunnel (user-direct.conf + user-direct-ips;
 	#                  the older hand-made bypass-vpn-domains.conf is shown too)
 	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf + user-vpn-ips)
-	# builtin:<name> — read-only rules that ship with the router (PSN etc.)
+	# builtin:<name> — router exceptions (direct-psn.conf + builtin-direct-ips)
 	{
 		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-direct.conf /etc/dnsmasq.d/bypass-vpn-domains.conf 2>/dev/null
 		[ -f /etc/vpnsplit/user-direct-ips ] && cat /etc/vpnsplit/user-direct-ips 2>/dev/null
@@ -3662,12 +3662,15 @@ domains)
 		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/user-vpn.conf 2>/dev/null
 		[ -f /etc/vpnsplit/user-vpn-ips ] && cat /etc/vpnsplit/user-vpn-ips 2>/dev/null
 	} | awk 'NF && !seen[$0]++ {print "vpn:" $0}'
-	sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null | awk '!seen[$0]++ {print "builtin:" $0}'
+	{
+		sed -n 's|^\(#fullvpn#\)*server=/\([^/]*\)/.*|\2|p' /etc/dnsmasq.d/direct-psn.conf 2>/dev/null
+		[ -f /etc/vpnsplit/builtin-direct-ips ] && cat /etc/vpnsplit/builtin-direct-ips 2>/dev/null
+	} | awk 'NF && !seen[$0]++ {print "builtin:" $0}'
 	;;
 
 set-domains)
-	# stdin: lines "direct=<name|ip|cidr>" and "vpn=<name|ip|cidr>".
-	# Domains go to dnsmasq user-{direct,vpn}.conf; IPv4/CIDR go to /etc/vpnsplit/user-{direct,vpn}-ips and nft sets.
+	# stdin: lines "direct=<name|ip|cidr>", "vpn=<name|ip|cidr>", and optional "builtin_managed=1" + "builtin=<name|ip|cidr>".
+	# Domains go to dnsmasq user-{direct,vpn}.conf / direct-psn.conf; IPv4/CIDR go to /etc/vpnsplit/{user-direct,user-vpn,builtin-direct}-ips and nft sets.
 	RU_DNS=""
 	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
@@ -3677,10 +3680,14 @@ set-domains)
 	gl1=${GLOBAL_DNS%% *}
 	ensure_backup_dir
 	mkdir -p /etc/vpnsplit
-	DL=""; VL=""; DL_IP=""; VL_IP=""
+	DL=""; VL=""; BL=""; DL_IP=""; VL_IP=""; BL_IP=""; BUILTIN_MANAGED=0
 	while IFS= read -r line; do
 		line=$(echo "$line" | tr -d ' \r\t')
 		k=${line%%=*}; d=${line#*=}
+		if [ "$k" = "builtin_managed" ] && [ "$d" = "1" ]; then
+			BUILTIN_MANAGED=1
+			continue
+		fi
 		[ -n "$d" ] || continue
 		_sd_is_ip=0
 		case "$d" in
@@ -3713,11 +3720,13 @@ set-domains)
 			case "$k" in
 				direct) DL_IP="$DL_IP $d" ;;
 				vpn) VL_IP="$VL_IP $d" ;;
+				builtin) BL_IP="$BL_IP $d" ;;
 			esac
 		else
 			case "$k" in
 				direct) DL="$DL $d" ;;
 				vpn) VL="$VL $d" ;;
+				builtin) BL="$BL $d" ;;
 			esac
 		fi
 	done
@@ -3732,7 +3741,7 @@ set-domains)
 		echo "# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point."
 		list=""
 		for d in $DL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
-		[ -n "$list" ] && echo "${pfx}nftset=$list/inet#fw4#direct4"
+		if [ -n "$list" ]; then echo "${pfx}nftset=$list/inet#fw4#direct4"; fi
 	} > $F.tmp && mv $F.tmp $F
 	F=/etc/dnsmasq.d/user-vpn.conf
 	{
@@ -3740,17 +3749,30 @@ set-domains)
 		echo "# even if they resolve into local / direct ranges."
 		list=""
 		for d in $VL; do [ -n "$gl1" ] && echo "server=/$d/$gl1"; list="$list/$d"; done
-		[ -n "$list" ] && echo "nftset=$list/inet#fw4#vpn4"
+		if [ -n "$list" ]; then echo "nftset=$list/inet#fw4#vpn4"; fi
 	} > $F.tmp && mv $F.tmp $F
 	{ for ip in $DL_IP; do echo "$ip"; done; } > /etc/vpnsplit/user-direct-ips.tmp.$$ && mv -f /etc/vpnsplit/user-direct-ips.tmp.$$ /etc/vpnsplit/user-direct-ips
 	{ for ip in $VL_IP; do echo "$ip"; done; } > /etc/vpnsplit/user-vpn-ips.tmp.$$ && mv -f /etc/vpnsplit/user-vpn-ips.tmp.$$ /etc/vpnsplit/user-vpn-ips
+	if [ "$BUILTIN_MANAGED" = 1 ]; then
+		F=/etc/dnsmasq.d/direct-psn.conf
+		{
+			echo "# Router direct exceptions managed by RouterPilot."
+			list=""
+			for d in $BL; do [ -n "$ru1" ] && echo "${pfx}server=/$d/$ru1"; list="$list/$d"; done
+			if [ -n "$list" ]; then echo "${pfx}nftset=$list/inet#fw4#direct4"; fi
+		} > $F.tmp && mv $F.tmp $F
+		{ for ip in $BL_IP; do echo "$ip"; done; } > /etc/vpnsplit/builtin-direct-ips.tmp.$$ && mv -f /etc/vpnsplit/builtin-direct-ips.tmp.$$ /etc/vpnsplit/builtin-direct-ips
+	elif [ -f /etc/vpnsplit/builtin-direct-ips ]; then
+		BL_IP=$(tr '\n' ' ' < /etc/vpnsplit/builtin-direct-ips 2>/dev/null)
+	fi
 	[ -f /etc/dnsmasq.d/bypass-vpn-domains.conf ] && mv /etc/dnsmasq.d/bypass-vpn-domains.conf /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null && chmod 600 /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null || true
 	nft list set inet fw4 vpn4 >/dev/null 2>&1 || fw4 reload >/dev/null 2>&1
 	# Drop cached answers so the new policy applies to the next lookup.
 	nft flush set inet fw4 direct4 2>/dev/null
 	nft flush set inet fw4 vpn4 2>/dev/null
-	if [ ! -f "$FULL_NFT" ] && [ -n "$DL_IP" ]; then
-		_dl_csv=$(echo $DL_IP | tr ' ' ',')
+	_all_direct_ip="$DL_IP $BL_IP"
+	if [ ! -f "$FULL_NFT" ] && [ -n "$(echo "$_all_direct_ip" | tr -d ' ')" ]; then
+		_dl_csv=$(echo $_all_direct_ip | tr ' ' ',')
 		nft add element inet fw4 direct4 "{ $_dl_csv }" 2>/dev/null || true
 	fi
 	if [ -n "$VL_IP" ]; then
