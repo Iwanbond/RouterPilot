@@ -52,7 +52,9 @@ public struct InterfaceCreateView: View {
             Form {
                 Section {
                     TextField(L("Имя интерфейса"), text: $name)
+                        #if os(iOS)
                         .textInputAutocapitalization(.never)
+                        #endif
                         .autocorrectionDisabled()
                     Picker(L("Протокол"), selection: $proto) {
                         ForEach(Self.protocolOrder, id: \.self) { value in
@@ -60,7 +62,9 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     TextField(L("Зона firewall"), text: $zone)
+                        #if os(iOS)
                         .textInputAutocapitalization(.never)
+                        #endif
                         .autocorrectionDisabled()
                     Toggle(L("Включён"), isOn: $enabled)
                 } footer: {

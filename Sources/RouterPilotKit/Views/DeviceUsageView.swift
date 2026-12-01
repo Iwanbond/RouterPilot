@@ -61,7 +61,7 @@ struct DeviceUsageView: View {
         }
         return Chart(points, id: \.id) { pt in
             BarMark(
-                x: .value(L("День"), pt.id.suffix(2)),
+                x: .value(L("День"), String(pt.id.suffix(2))),
                 y: .value(L("Объём"), pt.total)
             )
             .foregroundStyle(Color.accentColor.gradient)
