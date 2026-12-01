@@ -4190,8 +4190,14 @@ set-dns)
 	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
 	/etc/vpnsplit/dns-mode.sh $mode force </dev/null >/dev/null 2>&1
 	# User domain lists reference the first resolver of each list; refresh them.
-	[ -f /etc/dnsmasq.d/user-direct.conf ] && sed -i "s|^\(\(#fullvpn#\)*server=/.*\)/[^/]*$|\1/${RU%% *}|" /etc/dnsmasq.d/user-direct.conf
-	[ -f /etc/dnsmasq.d/user-vpn.conf ] && sed -i "s|^\(\(#fullvpn#\)*server=/.*\)/[^/]*$|\1/${GL%% *}|" /etc/dnsmasq.d/user-vpn.conf
+	for _dns_up_pair in "/etc/dnsmasq.d/user-direct.conf:${RU%% *}" "/etc/dnsmasq.d/user-vpn.conf:${GL%% *}"; do
+		_du_f=${_dns_up_pair%%:*}; _du_ip=${_dns_up_pair#*:}
+		[ -f "$_du_f" ] || continue
+		LC_ALL=C awk -v dns="$_du_ip" '
+			/^(#fullvpn#)*server=\/.*\/[^\/]*$/ { sub(/\/[^\/]*$/, "/" dns) }
+			{ print }
+		' "$_du_f" > "$_du_f.tmp.$$" && mv -f "$_du_f.tmp.$$" "$_du_f"
+	done
 	/etc/init.d/dnsmasq restart </dev/null >/dev/null 2>&1
 	echo ok
 	;;
@@ -5262,7 +5268,9 @@ safe-arm)
 		fi
 	done
 	head -c 300 | tr -d '\r' | grep . >> $SAFE_DIR/titles
-	chmod 600 "$SAFE_DIR"/* 2>/dev/null || true
+	for _sf_item in "$SAFE_DIR"/*; do
+		[ -d "$_sf_item" ] && chmod 700 "$_sf_item" || { [ -f "$_sf_item" ] && chmod 600 "$_sf_item"; }
+	done 2>/dev/null || true
 	# Migrate an active legacy epoch-based timer before switching to monotonic uptime.
 	if [ -f "$SAFE_DIR/deadline" ] && [ ! -f "$SAFE_DIR/deadline_mono" ]; then
 		rm -f "$SAFE_DIR/deadline" "$SAFE_DIR/timer"
@@ -5388,6 +5396,8 @@ safe-rollback)
 		if [ -d "$R/side.rule-sources" ]; then
 			rm -rf /etc/vpnsplit/rule-sources
 			cp -r "$R/side.rule-sources" /etc/vpnsplit/rule-sources
+			chmod 700 /etc/vpnsplit/rule-sources 2>/dev/null || true
+			chmod 600 /etc/vpnsplit/rule-sources/*.src 2>/dev/null || true
 		elif [ -f "$R/side.rule-sources.absent" ]; then
 			rm -rf /etc/vpnsplit/rule-sources
 		fi
