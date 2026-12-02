@@ -3400,7 +3400,9 @@ tunnel_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "cands=$cands"
 '''
-        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        probe_path = self.root / 'probe_wan_glob.sh'
+        probe_path.write_text(probe_script)
+        res = subprocess.run(['/bin/sh', str(probe_path), 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
         self.assertIn('wan=wan\n', res.stdout)
         self.assertIn('noglob_preserved=1\n', res.stdout)
         self.assertIn('glob_restored=1\n', res.stdout)
@@ -3427,7 +3429,9 @@ w=$(wan_if_name)
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "wan=$w"
 '''
-        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        probe_path = self.root / 'probe_fw_glob.sh'
+        probe_path.write_text(probe_script)
+        res = subprocess.run(['/bin/sh', str(probe_path), 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
         self.assertIn('wan=wan\n', res.stdout)
         self.assertIn('glob_restored=1\n', res.stdout)
 
