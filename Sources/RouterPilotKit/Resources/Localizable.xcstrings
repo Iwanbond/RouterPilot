@@ -17182,6 +17182,86 @@
           }
         }
       }
+    },
+    "МБ/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MB/s"
+          }
+        }
+      }
+    },
+    "ГБ/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GB/s"
+          }
+        }
+      }
+    },
+    "0 ГБ/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "0 GB/s"
+          }
+        }
+      }
+    },
+    "%.2f ГБ/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.2f GB/s"
+          }
+        }
+      }
+    },
+    "%.3f ГБ/с": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%.3f GB/s"
+          }
+        }
+      }
+    },
+    "Единицы скорости": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Speed units"
+          }
+        }
+      }
+    },
+    "Отображение": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Display"
+          }
+        }
+      }
+    },
+    "Трафик сейчас не передаётся (%@)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No traffic right now (%@)"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -4,7 +4,12 @@ import Charts
 /// Simplified live speed view matching OverviewSpeedCard's clean sparkline aesthetic (#53).
 struct DeviceTrafficView: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     let device: LANDevice
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     private var rate: DeviceRate? { service.rate(for: device) }
     private var history: [DeviceRatePoint] { service.rateHistory(for: device) }
@@ -54,14 +59,14 @@ struct DeviceTrafficView: View {
                     HStack(spacing: 12) {
                         rateFigure(
                             arrow: "↓",
-                            value: rate.formattedRxRate,
+                            value: rate.formattedRxRate(unit: speedUnit),
                             label: L("приём"),
                             color: .green,
                             stamp: rate.timestamp
                         )
                         rateFigure(
                             arrow: "↑",
-                            value: rate.formattedTxRate,
+                            value: rate.formattedTxRate(unit: speedUnit),
                             label: L("отдача"),
                             color: .blue,
                             stamp: rate.timestamp
@@ -88,7 +93,7 @@ struct DeviceTrafficView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     } else if rate.isZeroTraffic {
-                        Text(L("Трафик сейчас не передаётся (0 Б/с)"))
+                        Text(L("Трафик сейчас не передаётся (\(Format.speed(bytesPerSecond: 0, unit: speedUnit)))"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else if rate.isStale {

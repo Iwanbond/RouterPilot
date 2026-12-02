@@ -663,7 +663,12 @@ struct DesktopDeviceDetail: View {
 
 private struct DesktopDeviceRow: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     let device: LANDevice
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     var body: some View {
         let id = service.identity(for: device)
@@ -688,11 +693,11 @@ private struct DesktopDeviceRow: View {
             Spacer(minLength: 6)
             if let rate = service.rate(for: device), device.online {
                 if rate.hasActiveTraffic {
-                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                    Text("↓ \(rate.formattedRxRate(unit: speedUnit))  ↑ \(rate.formattedTxRate(unit: speedUnit))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if rate.isZeroTraffic {
-                    Text(L("0 Б/с"))
+                    Text(Format.speed(bytesPerSecond: 0, unit: speedUnit))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }

@@ -62,7 +62,12 @@ extension Array where Element == LANDevice {
 /// One line of a device list: the name and, at most, a small status mark.
 struct DeviceNameRow: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     let device: LANDevice
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     private var rowTitle: String {
         if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
@@ -83,9 +88,9 @@ struct DeviceNameRow: View {
         }
         if let rate = service.rate(for: device), device.online {
             if rate.hasActiveTraffic {
-                parts.append("↓ \(rate.formattedRxRate) ↑ \(rate.formattedTxRate)")
+                parts.append("↓ \(rate.formattedRxRate(unit: speedUnit)) ↑ \(rate.formattedTxRate(unit: speedUnit))")
             } else if rate.isZeroTraffic {
-                parts.append(L("0 Б/с"))
+                parts.append(Format.speed(bytesPerSecond: 0, unit: speedUnit))
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

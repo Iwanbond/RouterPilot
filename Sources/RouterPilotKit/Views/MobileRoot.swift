@@ -565,6 +565,7 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
 
     var body: some View {
         let s = service.settings
@@ -586,6 +587,16 @@ private struct RouterHome: View {
                          icon: Page.diagnostics.icon, detail: L("Куда идёт сайт, ping, трассировка"))
                 HomeLink(route: .page(.journal), id: "router.journal", title: L("Журнал"), icon: Page.journal.icon,
                          detail: L("Команды Wi‑Fi роутера и приложения"))
+            }
+            Section(L("Отображение")) {
+                Picker(selection: $speedUnitRaw) {
+                    ForEach(SpeedDisplayUnit.allCases) { unit in
+                        Text(unit.title).tag(unit.rawValue)
+                    }
+                } label: {
+                    Label(L("Единицы скорости"), systemImage: "speedometer")
+                }
+                .accessibilityIdentifier("router.speedUnit")
             }
             Section {
                 Button(role: .destructive) {

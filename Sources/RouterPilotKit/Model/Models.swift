@@ -954,13 +954,21 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
     }
 
     public var formattedRxRate: String {
-        guard let rxRate else { return "—" }
-        return Format.rate(rxRate)
+        formattedRxRate(unit: SpeedDisplayUnit.current)
     }
 
     public var formattedTxRate: String {
+        formattedTxRate(unit: SpeedDisplayUnit.current)
+    }
+
+    public func formattedRxRate(unit: SpeedDisplayUnit) -> String {
+        guard let rxRate else { return "—" }
+        return Format.speed(bytesPerSecond: rxRate, unit: unit)
+    }
+
+    public func formattedTxRate(unit: SpeedDisplayUnit) -> String {
         guard let txRate else { return "—" }
-        return Format.rate(txRate)
+        return Format.speed(bytesPerSecond: txRate, unit: unit)
     }
 
     public init(
@@ -3280,6 +3288,34 @@ struct ActivityEntry: Identifiable {
     let detail: String
 }
 
+/// Preferred display unit for live network speeds across Overview, Status, and Device cards.
+public enum SpeedDisplayUnit: String, CaseIterable, Identifiable, Sendable {
+    case mbps
+    case mbytes
+    case gbytes
+
+    public static let storageKey = "speedDisplayUnit"
+
+    public static var current: SpeedDisplayUnit {
+        resolve(rawValue: UserDefaults.standard.string(forKey: storageKey))
+    }
+
+    public static func resolve(rawValue: String?) -> SpeedDisplayUnit {
+        guard let rawValue, let parsed = SpeedDisplayUnit(rawValue: rawValue) else { return .mbps }
+        return parsed
+    }
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .mbps: return L("Мбит/с")
+        case .mbytes: return L("МБ/с")
+        case .gbytes: return L("ГБ/с")
+        }
+    }
+}
+
 public enum Format {
     public static func age(_ seconds: Int) -> String {
         if seconds < 60 { return L("\(seconds) с") }
@@ -3312,7 +3348,9 @@ public enum Format {
 
     public static func rate(_ bytesPerSecond: Double) -> String {
         let b = max(0, bytesPerSecond)
-        if b >= 1_048_576 {
+        if b >= 1_073_741_824 {
+            return String(format: L("%.2f ГБ/с"), b / 1_073_741_824)
+        } else if b >= 1_048_576 {
             return String(format: L("%.1f МБ/с"), b / 1_048_576)
         } else if b >= 1024 {
             return String(format: L("%.0f КБ/с"), b / 1024)
@@ -3320,6 +3358,33 @@ public enum Format {
             return L("\(Int(b)) Б/с")
         } else {
             return L("0 Б/с")
+        }
+    }
+
+    public static func speed(bytesPerSecond: Double, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
+        let b = max(0, bytesPerSecond)
+        switch unit {
+        case .mbps:
+            return mbit(b * 8 / 1_000_000)
+        case .mbytes:
+            return rate(b)
+        case .gbytes:
+            if b <= 0 { return L("0 ГБ/с") }
+            let gb = b / 1_073_741_824
+            if gb >= 1 {
+                return String(format: L("%.2f ГБ/с"), gb)
+            }
+            return String(format: L("%.3f ГБ/с"), gb)
+        }
+    }
+
+    public static func speedFromMbit(_ value: Double, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
+        let v = max(0, value)
+        switch unit {
+        case .mbps:
+            return mbit(v)
+        case .mbytes, .gbytes:
+            return speed(bytesPerSecond: v * 125_000, unit: unit)
         }
     }
 

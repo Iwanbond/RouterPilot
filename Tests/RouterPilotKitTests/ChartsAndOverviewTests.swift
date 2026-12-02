@@ -635,15 +635,20 @@ final class ChartsAndOverviewTests: XCTestCase {
 
     func testDeviceRateZeroVsMissingVsStale() {
         let now = Date()
+        UserDefaults.standard.removeObject(forKey: SpeedDisplayUnit.storageKey)
+        defer { UserDefaults.standard.removeObject(forKey: SpeedDisplayUnit.storageKey) }
 
-        // 1. Active traffic (>0)
+        // 1. Active traffic (>0) — default matches Overview (Мбит/с)
         let active = DeviceRate(mac: "aa:bb:cc:dd:ee:01", ip: "192.168.1.10", rxRate: 1_500_000, txRate: 250_000, timestamp: now, isStale: false)
         XCTAssertTrue(active.hasActiveTraffic)
         XCTAssertFalse(active.isZeroTraffic)
         XCTAssertFalse(active.isUnsupported)
         XCTAssertFalse(active.isStale)
-        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
-        XCTAssertEqual(active.formattedTxRate, "244 КБ/с")
+        XCTAssertEqual(active.formattedRxRate, "12.0 Мбит/с")
+        XCTAssertEqual(active.formattedTxRate, "2.00 Мбит/с")
+        XCTAssertEqual(active.formattedRxRate(unit: .mbytes), "1.4 МБ/с")
+        XCTAssertEqual(active.formattedTxRate(unit: .mbytes), "244 КБ/с")
+        XCTAssertEqual(active.formattedRxRate(unit: .gbytes), "0.001 ГБ/с")
 
         // 2. Zero traffic (0)
         let zero = DeviceRate(mac: "aa:bb:cc:dd:ee:02", ip: "192.168.1.11", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
@@ -651,10 +656,22 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(zero.isZeroTraffic)
         XCTAssertFalse(zero.isUnsupported)
         XCTAssertFalse(zero.isStale)
-        XCTAssertEqual(zero.formattedRxRate, "0 Б/с")
-        XCTAssertEqual(zero.formattedTxRate, "0 Б/с")
+        XCTAssertEqual(zero.formattedRxRate, "0 кбит/с")
+        XCTAssertEqual(zero.formattedTxRate, "0 кбит/с")
+        XCTAssertEqual(zero.formattedRxRate(unit: .mbytes), "0 Б/с")
+        XCTAssertEqual(zero.formattedRxRate(unit: .gbytes), "0 ГБ/с")
 
-        // 3. Unsupported / missing measurement (null)
+        // 3. Switching UserDefaults speed unit updates defaults cleanly across Overview & DeviceRate
+        UserDefaults.standard.set(SpeedDisplayUnit.mbytes.rawValue, forKey: SpeedDisplayUnit.storageKey)
+        XCTAssertEqual(SpeedDisplayUnit.current, .mbytes)
+        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
+        XCTAssertEqual(Format.speedFromMbit(100), "11.9 МБ/с")
+
+        UserDefaults.standard.set(SpeedDisplayUnit.gbytes.rawValue, forKey: SpeedDisplayUnit.storageKey)
+        XCTAssertEqual(SpeedDisplayUnit.current, .gbytes)
+        XCTAssertEqual(Format.speedFromMbit(100), "0.012 ГБ/с")
+
+        // 4. Unsupported / missing measurement (null)
         let missing = DeviceRate(mac: "aa:bb:cc:dd:ee:03", ip: "192.168.1.12", rxRate: nil, txRate: nil, timestamp: now, isStale: false)
         XCTAssertFalse(missing.hasActiveTraffic)
         XCTAssertFalse(missing.isZeroTraffic)
@@ -663,7 +680,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(missing.formattedRxRate, "—")
         XCTAssertEqual(missing.formattedTxRate, "—")
 
-        // 4. Stale measurement
+        // 5. Stale measurement
         let stale = DeviceRate(mac: "aa:bb:cc:dd:ee:04", ip: "192.168.1.13", rxRate: nil, txRate: nil, timestamp: now, isStale: true)
         XCTAssertTrue(stale.isStale)
     }

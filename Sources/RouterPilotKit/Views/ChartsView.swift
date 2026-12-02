@@ -501,6 +501,11 @@ private struct SpeedFilterCardContent: View {
     let revision: SpeedCardRevision
 
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     private var plotHeight: CGFloat { revision.compact ? 70 : 80 }
 
@@ -585,11 +590,11 @@ private struct SpeedFilterCardContent: View {
             if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
             return point.vpnDown
         }
-        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
-        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
-        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)."))
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
@@ -732,7 +737,7 @@ private struct SpeedFilterCardContent: View {
                 horizontalSpacing: 4
             ) {
                 if let d = v.as(Double.self) {
-                    Text(Format.mbit(d)).font(.caption2).lineLimit(1)
+                    Text(Format.speedFromMbit(d, unit: speedUnit)).font(.caption2).lineLimit(1)
                 }
             }
         }
