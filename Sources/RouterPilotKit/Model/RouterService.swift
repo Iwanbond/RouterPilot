@@ -1760,7 +1760,7 @@ public final class RouterService {
         let generation = sessionID
         let out: String
         do {
-            out = try await ssh.helper("stats", timeout: 4, lane: "stats")
+            out = try await ssh.helper("stats", timeout: 6, lane: "stats")
         } catch {
             if error is CancellationError { return }
             guard generation == sessionID else { return }
@@ -2011,7 +2011,7 @@ public final class RouterService {
 
     public func loadClientRates() async {
         do {
-            let out = try await ssh.helper("client-rates", timeout: 4, lane: "stats")
+            let out = try await ssh.helper("client-rates", timeout: 6, lane: "stats")
             guard let resp = ClientRatesResponse.parse(out) else { return }
             let now = Date(timeIntervalSince1970: resp.timestamp)
             for entry in resp.rates {

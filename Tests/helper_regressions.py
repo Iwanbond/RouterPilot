@@ -4323,6 +4323,55 @@ echo "wan=$w"
         self.assertEqual(u_esc['source'], 'conntrack')
         self.assertEqual(u_esc['scope'], 'internet')
 
+    def test_part_b_use_wifi_stays_on_iw_when_tier_override_ct(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'pilot-usage-wan').write_text('ct\t0\t\t0\t0\t0\t1000000\t100000\t1000.00\n')
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            '1700000000 aa:bb:cc:dd:ee:01 198.51.100.20 phone *\n'
+            '1700000000 33:44:55:66:77:88 198.51.100.30 switch-tv *\n'
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        (self.root / 'ip-neigh').write_text(
+            '198.51.100.20 dev br-lan lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+            '198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+        )
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=5000 [ASSURED] id=401\n'
+        )
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:01 (on phy0-ap0)\n\trx bytes: 1200\n\ttx bytes: 95000\n"
+        )
+        stats_out = self.run_helper('stats').stdout
+        # Wi-Fi without NSS/WED stays on W (all), while switch-tv escalates to CT (internet).
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:01|95000|1200|W\n', stats_out)
+        self.assertIn('dev_meta=aa:bb:cc:dd:ee:01|all|0|none\n', stats_out)
+        self.assertIn('dev_meta=33:44:55:66:77:88|internet|0|none\n', stats_out)
+        u_wifi = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:01').stdout)
+        self.assertEqual(u_wifi['source'], 'wifi')
+        self.assertEqual(u_wifi['scope'], 'all')
+
+    def test_part_b_sfe_shortcut_fe_prefers_netdev_over_conntrack(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_SFE_ACTIVE'] = '1'
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 80000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 12000 comment "vol"'
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        u_sfe = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_sfe['source'], 'netdev')
+        self.assertEqual(u_sfe['scope'], 'all')
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir
