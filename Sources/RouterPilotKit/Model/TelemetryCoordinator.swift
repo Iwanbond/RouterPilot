@@ -7,6 +7,7 @@ final class TelemetryCoordinator {
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
     var chartSegment: Int = 0
     var previousStats: StatsSample?
+    var previousClientStats: StatsSample?
     var lastStatsSampleGap: TimeInterval = 0
     var pendingDeviceSegmentBreak: Set<String> = []
 
@@ -24,6 +25,7 @@ final class TelemetryCoordinator {
         deviceRateHistory.removeAll()
         chartSegment = 0
         previousStats = nil
+        previousClientStats = nil
         lastStatsSampleGap = 0
         pendingDeviceSegmentBreak.removeAll()
     }
@@ -31,11 +33,13 @@ final class TelemetryCoordinator {
     func resetRates() {
         rates.removeAll()
         previousStats = nil
+        previousClientStats = nil
     }
 
     func resetDeviceRates() {
         deviceRates.removeAll()
         deviceRateHistory.removeAll()
+        previousClientStats = nil
         pendingDeviceSegmentBreak.removeAll()
     }
 
@@ -52,11 +56,11 @@ final class TelemetryCoordinator {
     }
 
     /// Safely handles 32-bit counter rollovers without creating hundreds of MB/s spikes.
-    static func counterDelta(_ now: Int?, _ then: Int?) -> Int? {
+    static func counterDelta(_ now: Int?, _ then: Int?, maxWindow: Int = 8_000_000) -> Int? {
         guard let now, let then else { return nil }
         if now >= then { return now - then }
         let wrap32 = 4_294_967_296
-        let window = 8_000_000
+        let window = max(8_000_000, maxWindow)
         guard then >= wrap32 - window, then < wrap32, now < window else { return nil }
         let before = wrap32 - then
         if now < 65_536 && before > now + 65_536 { return nil }
@@ -86,8 +90,62 @@ final class TelemetryCoordinator {
     }
 
     func updateDeviceRates(sample s: StatsSample, previous p: StatsSample, dt: TimeInterval, devices: [LANDevice], timestamp: Date? = nil) {
-        guard dt >= 0.5, dt <= 120 else { return }
         let now = timestamp ?? s.time
+        if s.devCountersCached {
+            // Lock-busy RAM fallback: keep prior RAM rates instead of differencing stale counters against fresh WAN time.
+            let onlineDevices = devices.filter(\.online)
+            let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
+            for d in devices where d.online {
+                let mac = d.mac.lowercased()
+                let id = d.id
+                let existing = deviceRates[id]
+                let cached = s.devCachedRates[mac]
+                let rx = existing?.rxRate ?? cached?.rxRate
+                let tx = existing?.txRate ?? cached?.txRate
+                let src = s.devCounterSources[mac] ?? existing?.source
+                let scp = s.devCounterScopes[mac] ?? existing?.scope
+                let isPartial = s.devCounterPartial[mac] ?? existing?.isPartial ?? false
+                let rsn = s.devCounterReasons[mac] ?? existing?.accuracyReason
+                deviceRates[id] = DeviceRate(
+                    mac: d.mac, ip: d.ip, rxRate: rx, txRate: tx, timestamp: now, isStale: existing?.isStale ?? false,
+                    source: src, scope: scp, isPartial: isPartial, accuracyReason: rsn
+                )
+                if let rx, let tx {
+                    appendDeviceRateHistory(id: id, rxRate: rx, txRate: tx, at: now)
+                }
+            }
+            for (mac, cached) in s.devCachedRates where !onlineMACs.contains(mac) {
+                let id = "mac:\(mac)"
+                let existing = deviceRates[id]
+                let rx = existing?.rxRate ?? cached.rxRate
+                let tx = existing?.txRate ?? cached.txRate
+                deviceRates[id] = DeviceRate(
+                    mac: mac, ip: "", rxRate: rx, txRate: tx, timestamp: now, isStale: existing?.isStale ?? false,
+                    source: s.devCounterSources[mac] ?? existing?.source,
+                    scope: s.devCounterScopes[mac] ?? existing?.scope,
+                    isPartial: s.devCounterPartial[mac] ?? existing?.isPartial ?? false,
+                    accuracyReason: s.devCounterReasons[mac] ?? existing?.accuracyReason
+                )
+                appendDeviceRateHistory(id: id, rxRate: rx, txRate: tx, at: now)
+            }
+            return
+        }
+
+        let cliPrev = previousClientStats ?? p
+        if !cliPrev.devCountersCached {
+            // Keep baseline synchronized on live ticks.
+        }
+        let rawCliDt: TimeInterval
+        if let cu = s.uptimeSeconds, let pu = cliPrev.uptimeSeconds, cu > pu {
+            rawCliDt = cu - pu
+        } else {
+            rawCliDt = dt
+        }
+        guard rawCliDt >= 0.5, rawCliDt <= 120 else {
+            previousClientStats = s
+            return
+        }
+        let clientWindow = min(268_435_456, max(16_000_000, Int(rawCliDt * 85_000_000)))
         let onlineDevices = devices.filter(\.online)
         let onlineMACs = Set(onlineDevices.map { $0.mac.lowercased() }.filter { !$0.isEmpty })
 
@@ -117,7 +175,7 @@ final class TelemetryCoordinator {
                 deviceRates[id] = rate
                 continue
             }
-            guard let prev = p.devCounters[mac] else {
+            guard let prev = cliPrev.devCounters[mac] else {
                 pendingDeviceSegmentBreak.insert(id)
                 let rate = DeviceRate(
                     mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false,
@@ -126,7 +184,7 @@ final class TelemetryCoordinator {
                 deviceRates[id] = rate
                 continue
             }
-            let prevSrc = p.devCounterSources[mac] ?? ""
+            let prevSrc = cliPrev.devCounterSources[mac] ?? ""
             if let curSrc, !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
                 let rate = DeviceRate(
                     mac: d.mac, ip: d.ip, rxRate: 0, txRate: 0, timestamp: now, isStale: false,
@@ -136,17 +194,20 @@ final class TelemetryCoordinator {
                 appendDeviceRateHistory(id: id, rxRate: 0, txRate: 0, at: now, forceNewSegment: true)
                 continue
             }
-            let rxDelta = Self.counterDelta(cur.rx, prev.rx)
-            let txDelta = Self.counterDelta(cur.tx, prev.tx)
-            let rxRate = Double(rxDelta ?? 0) / dt
-            let txRate = Double(txDelta ?? 0) / dt
+            let curConn = s.devWifiConnectedSeconds[mac] ?? 0
+            let prevConn = cliPrev.devWifiConnectedSeconds[mac] ?? 0
+            let isReconnectReset = curConn > 0 && prevConn > 0 && curConn < prevConn
+            let rxDelta = isReconnectReset ? nil : Self.counterDelta(cur.rx, prev.rx, maxWindow: clientWindow)
+            let txDelta = isReconnectReset ? nil : Self.counterDelta(cur.tx, prev.tx, maxWindow: clientWindow)
+            let rxRate = Double(rxDelta ?? 0) / rawCliDt
+            let txRate = Double(txDelta ?? 0) / rawCliDt
             let rate = DeviceRate(
                 mac: d.mac, ip: d.ip, rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false,
                 source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
             )
             deviceRates[id] = rate
-            let wrapped = rxDelta == nil || txDelta == nil
-            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
+            let wrappedOrReset = rxDelta == nil || txDelta == nil
+            appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrappedOrReset)
         }
 
         for (mac, cur) in s.devCounters where !onlineMACs.contains(mac) {
@@ -155,8 +216,8 @@ final class TelemetryCoordinator {
             let curScope = s.devCounterScopes[mac]
             let isPartial = s.devCounterPartial[mac] ?? false
             let rsn = s.devCounterReasons[mac]
-            if let prev = p.devCounters[mac] {
-                let prevSrc = p.devCounterSources[mac] ?? ""
+            if let prev = cliPrev.devCounters[mac] {
+                let prevSrc = cliPrev.devCounterSources[mac] ?? ""
                 if let curSrc, !curSrc.isEmpty, !prevSrc.isEmpty, curSrc != prevSrc {
                     deviceRates[id] = DeviceRate(
                         mac: mac, ip: "", rxRate: 0, txRate: 0, timestamp: now, isStale: false,
@@ -165,17 +226,20 @@ final class TelemetryCoordinator {
                     appendDeviceRateHistory(id: id, rxRate: 0, txRate: 0, at: now, forceNewSegment: true)
                     continue
                 }
-                let rxDelta = Self.counterDelta(cur.rx, prev.rx)
-                let txDelta = Self.counterDelta(cur.tx, prev.tx)
-                let wrapped = rxDelta == nil || txDelta == nil
-                let rxRate = Double(rxDelta ?? 0) / dt
-                let txRate = Double(txDelta ?? 0) / dt
+                let curConn = s.devWifiConnectedSeconds[mac] ?? 0
+                let prevConn = cliPrev.devWifiConnectedSeconds[mac] ?? 0
+                let isReconnectReset = curConn > 0 && prevConn > 0 && curConn < prevConn
+                let rxDelta = isReconnectReset ? nil : Self.counterDelta(cur.rx, prev.rx, maxWindow: clientWindow)
+                let txDelta = isReconnectReset ? nil : Self.counterDelta(cur.tx, prev.tx, maxWindow: clientWindow)
+                let wrappedOrReset = rxDelta == nil || txDelta == nil
+                let rxRate = Double(rxDelta ?? 0) / rawCliDt
+                let txRate = Double(txDelta ?? 0) / rawCliDt
                 let rate = DeviceRate(
                     mac: mac, ip: "", rxRate: rxRate, txRate: txRate, timestamp: now, isStale: false,
                     source: curSrc, scope: curScope, isPartial: isPartial, accuracyReason: rsn
                 )
                 deviceRates[id] = rate
-                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrapped)
+                appendDeviceRateHistory(id: id, rxRate: rxRate, txRate: txRate, at: now, forceNewSegment: wrappedOrReset)
             } else {
                 pendingDeviceSegmentBreak.insert(id)
                 deviceRates[id] = DeviceRate(
@@ -184,5 +248,6 @@ final class TelemetryCoordinator {
                 )
             }
         }
+        previousClientStats = s
     }
 }

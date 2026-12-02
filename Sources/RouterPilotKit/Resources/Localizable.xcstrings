@@ -12331,12 +12331,62 @@
         }
       }
     },
+    "Скорость — по conntrack (только интернет, обновление ~3 с).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live speed from conntrack (Internet only, ~3 s refresh)."
+          }
+        }
+      }
+    },
     "Скорость — по данным Wi‑Fi роутера (обновление ~3 с).": {
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
             "value": "Live speed from the Wi‑Fi router (~3 s refresh)."
+          }
+        }
+      }
+    },
+    "Скорость — по данным роутера (обновление ~3 с).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live speed from the router (~3 s refresh)."
+          }
+        }
+      }
+    },
+    "Скорость — по счётчикам Wi‑Fi (весь трафик, обновление ~3 с).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live speed from Wi‑Fi counters (All traffic, ~3 s refresh)."
+          }
+        }
+      }
+    },
+    "Скорость — по счётчикам сетевого интерфейса (весь трафик, обновление ~3 с).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live speed from network interface counters (All traffic, ~3 s refresh)."
+          }
+        }
+      }
+    },
+    "Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live speed from LAN port counters (All traffic, ~3 s refresh)."
           }
         }
       }

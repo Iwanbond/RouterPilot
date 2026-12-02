@@ -220,4 +220,68 @@ final class TelemetryCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.deviceRates[dev.id]?.isPartial, false)
         XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
     }
+
+    func testWide32BitWraparoundVsStationReconnectResetAndCachedLockFallback() {
+        let coordinator = TelemetryCoordinator()
+        let start = Date(timeIntervalSince1970: 1_796_160_000)
+        let wrap32 = 4_294_967_296
+        let dev = LANDevice(ip: "198.51.100.40", mac: "aa:bb:cc:dd:ee:09", bypass: false, blocked: false, online: true)
+
+        // 1) Station stays continuously connected (conn_s 100 -> 103) and wraps 37.5 MB across 2^32 in 3 s.
+        let s0 = StatsSample.parse("""
+        ts=1796160000
+        uptime_s=100.00
+        dev_counter=aa:bb:cc:dd:ee:09|\(wrap32 - 20_000_000)|1000|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|100
+        """)!
+        let s1 = StatsSample.parse("""
+        ts=1796160003
+        uptime_s=103.00
+        dev_counter=aa:bb:cc:dd:ee:09|17500000|2500|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|103
+        """)!
+        coordinator.updateDeviceRates(sample: s1, previous: s0, dt: 3, devices: [dev], timestamp: start.addingTimeInterval(3))
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate ?? 0, 12_500_000.0, accuracy: 1.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 0)
+
+        // 2) Busy lock fallback (`dev_cached=1`) keeps live rate in RAM instead of zeroing, and does not advance client baseline.
+        let sCached = StatsSample.parse("""
+        ts=1796160006
+        uptime_s=106.00
+        dev_cached=1
+        dev_counter=aa:bb:cc:dd:ee:09|17500000|2500|W
+        dev_rate=aa:bb:cc:dd:ee:09|12500000.0|500.0|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|103
+        """)!
+        coordinator.updateDeviceRates(sample: sCached, previous: s1, dt: 3, devices: [dev], timestamp: start.addingTimeInterval(6))
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate ?? 0, 12_500_000.0, accuracy: 1.0)
+
+        // 3) Unlocked tick at t=9s computes exact delta since s1 (dt_cli = 6s, +60 MB -> 10 MB/s), no 2x spike.
+        let s2 = StatsSample.parse("""
+        ts=1796160009
+        uptime_s=109.00
+        dev_counter=aa:bb:cc:dd:ee:09|77500000|5500|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|109
+        """)!
+        coordinator.updateDeviceRates(sample: s2, previous: sCached, dt: 3, devices: [dev], timestamp: start.addingTimeInterval(9))
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate ?? 0, 10_000_000.0, accuracy: 1.0)
+
+        // 4) Station near 2^32 disconnects and reconnects (conn_s drops from 500 to 2) -> reset, NOT wrap!
+        let sNear = StatsSample.parse("""
+        ts=1796160400
+        uptime_s=500.00
+        dev_counter=aa:bb:cc:dd:ee:09|\(wrap32 - 5_000_000)|10000|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|500
+        """)!
+        let sReconn = StatsSample.parse("""
+        ts=1796160403
+        uptime_s=503.00
+        dev_counter=aa:bb:cc:dd:ee:09|1000000|500|W
+        dev_meta=aa:bb:cc:dd:ee:09|all|0|none|2
+        """)!
+        coordinator.updateDeviceRates(sample: sNear, previous: s2, dt: 3, devices: [dev], timestamp: start.addingTimeInterval(12))
+        coordinator.updateDeviceRates(sample: sReconn, previous: sNear, dt: 3, devices: [dev], timestamp: start.addingTimeInterval(15))
+        XCTAssertEqual(coordinator.deviceRates[dev.id]?.rxRate, 0.0)
+        XCTAssertEqual(coordinator.deviceRateHistory[dev.id]?.last?.segment, 1)
+    }
 }

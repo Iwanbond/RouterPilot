@@ -888,6 +888,25 @@ public enum ClientTrafficAccuracy {
         return L("Весь трафик")
     }
 
+    public static func speedFooter(scope: String?, source: String?) -> String {
+        if scope == "internet" || source == "conntrack" || source == "CT" {
+            return L("Скорость — по conntrack (только интернет, обновление ~3 с).")
+        }
+        switch source {
+        case "wifi", "W":
+            return L("Скорость — по счётчикам Wi‑Fi (весь трафик, обновление ~3 с).")
+        case "port":
+            return L("Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с).")
+        case "netdev", "N":
+            return L("Скорость — по счётчикам сетевого интерфейса (весь трафик, обновление ~3 с).")
+        default:
+            if let source, source.hasPrefix("E:") {
+                return L("Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с).")
+            }
+            return L("Скорость — по данным роутера (обновление ~3 с).")
+        }
+    }
+
     public static func accuracyNote(reason: String?, wired: Bool?) -> String {
         switch reason {
         case "wifi_nss_offload":
@@ -946,6 +965,10 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
 
     public var scopeLabel: String {
         ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var speedFooter: String {
+        ClientTrafficAccuracy.speedFooter(scope: scope, source: source)
     }
 
     public var accuracyNote: String? {
@@ -1048,6 +1071,10 @@ public struct ClientUsageResponse: Codable, Sendable, Equatable {
 
     public var scopeLabel: String {
         ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var speedFooter: String {
+        ClientTrafficAccuracy.speedFooter(scope: scope, source: source)
     }
 
     public var accuracyNote: String? {
@@ -2256,6 +2283,9 @@ struct StatsSample {
     let devCounterScopes: [String: String]
     let devCounterPartial: [String: Bool]
     let devCounterReasons: [String: String]
+    let devCountersCached: Bool
+    let devCachedRates: [String: (rxRate: Double, txRate: Double)]
+    let devWifiConnectedSeconds: [String: Int]
     /// Monotonic kernel uptime in seconds from `/proc/uptime`, used for clock-jump-free `dt`.
     let uptimeSeconds: Double?
 
@@ -2280,6 +2310,9 @@ struct StatsSample {
         devCounterScopes: [String: String] = [:],
         devCounterPartial: [String: Bool] = [:],
         devCounterReasons: [String: String] = [:],
+        devCountersCached: Bool = false,
+        devCachedRates: [String: (rxRate: Double, txRate: Double)] = [:],
+        devWifiConnectedSeconds: [String: Int] = [:],
         uptimeSeconds: Double? = nil
     ) {
         self.time = time
@@ -2302,6 +2335,9 @@ struct StatsSample {
         self.devCounterScopes = devCounterScopes
         self.devCounterPartial = devCounterPartial
         self.devCounterReasons = devCounterReasons
+        self.devCountersCached = devCountersCached
+        self.devCachedRates = devCachedRates
+        self.devWifiConnectedSeconds = devWifiConnectedSeconds
         self.uptimeSeconds = uptimeSeconds
     }
 
@@ -2312,6 +2348,8 @@ struct StatsSample {
         var devCounterScopes: [String: String] = [:]
         var devCounterPartial: [String: Bool] = [:]
         var devCounterReasons: [String: String] = [:]
+        var devCachedRates: [String: (rxRate: Double, txRate: Double)] = [:]
+        var devWifiConnectedSeconds: [String: Int] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             let k = String(line[..<eq])
@@ -2327,6 +2365,21 @@ struct StatsSample {
                 }
                 continue
             }
+            if k == "dev_rate" {
+                let parts = v.split(separator: "|")
+                if parts.count >= 3, let rxRate = Double(parts[1]), let txRate = Double(parts[2]) {
+                    let mac = String(parts[0]).lowercased()
+                    devCachedRates[mac] = (rxRate: rxRate, txRate: txRate)
+                }
+                continue
+            }
+            if k == "dev_wconn" {
+                let parts = v.split(separator: "|")
+                if parts.count >= 2, let conn = Int(parts[1]), conn > 0 {
+                    devWifiConnectedSeconds[String(parts[0]).lowercased()] = conn
+                }
+                continue
+            }
             if k == "dev_meta" {
                 let parts = v.split(separator: "|", omittingEmptySubsequences: false)
                 if parts.count >= 3 {
@@ -2339,6 +2392,9 @@ struct StatsSample {
                         if !rsn.isEmpty && rsn != "none" {
                             devCounterReasons[mac] = rsn
                         }
+                    }
+                    if parts.count >= 5, let conn = Int(parts[4]), conn > 0 {
+                        devWifiConnectedSeconds[mac] = conn
                     }
                 }
                 continue
@@ -2372,6 +2428,9 @@ struct StatsSample {
             devCounterScopes: devCounterScopes,
             devCounterPartial: devCounterPartial,
             devCounterReasons: devCounterReasons,
+            devCountersCached: kv["dev_cached"] == "1",
+            devCachedRates: devCachedRates,
+            devWifiConnectedSeconds: devWifiConnectedSeconds,
             uptimeSeconds: Double(kv["uptime_s"] ?? "")
         )
     }

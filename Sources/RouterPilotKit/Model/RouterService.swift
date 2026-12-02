@@ -1760,7 +1760,7 @@ public final class RouterService {
         let generation = sessionID
         let out: String
         do {
-            out = try await ssh.helper("stats", timeout: 6, lane: "stats")
+            out = try await ssh.helper("stats", timeout: 4, lane: "stats")
         } catch {
             if error is CancellationError { return }
             guard generation == sessionID else { return }
@@ -1953,7 +1953,9 @@ public final class RouterService {
             do {
                 let lane = forceRefresh ? "main" : "poll"
                 let timeout = forceRefresh ? 15 : 10
-                let out = try await self.ssh.helper("client-usage", mac, timeout: timeout, lane: lane)
+                let out = forceRefresh
+                    ? try await self.ssh.helper("client-usage", mac, "force", timeout: timeout, lane: lane)
+                    : try await self.ssh.helper("client-usage", mac, timeout: timeout, lane: lane)
                 guard !Task.isCancelled, self.sessionID == expectedSession, self.host == expectedHost else { return }
                 guard let parsed = ClientUsageResponse.parse(out) else {
                     self.setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), deviceID: deviceID, mac: mac)
@@ -2011,7 +2013,7 @@ public final class RouterService {
 
     public func loadClientRates() async {
         do {
-            let out = try await ssh.helper("client-rates", timeout: 6, lane: "stats")
+            let out = try await ssh.helper("client-rates", timeout: 4, lane: "stats")
             guard let resp = ClientRatesResponse.parse(out) else { return }
             let now = Date(timeIntervalSince1970: resp.timestamp)
             for entry in resp.rates {

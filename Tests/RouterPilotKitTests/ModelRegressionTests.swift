@@ -211,6 +211,45 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(first.scope, "internet")
         XCTAssertEqual(first.partial, true)
         XCTAssertEqual(first.accuracy_reason, "wan_mismatch")
+
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "W"),
+            "Скорость — по счётчикам Wi‑Fi (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "E:lan2"),
+            "Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "N"),
+            "Скорость — по счётчикам сетевого интерфейса (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "internet", source: "CT"),
+            "Скорость — по conntrack (только интернет, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: nil, source: nil),
+            "Скорость — по данным роутера (обновление ~3 с)."
+        )
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "wifi"),
+                "Live speed from Wi‑Fi counters (All traffic, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "internet", source: "conntrack"),
+                "Live speed from conntrack (Internet only, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "port"),
+                "Live speed from LAN port counters (All traffic, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "netdev"),
+                "Live speed from network interface counters (All traffic, ~3 s refresh)."
+            )
+        }
     }
 
     func testEmptyWatchdogPathIsUnknown() {

@@ -1978,8 +1978,10 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         var counter = 0
         var shouldFail = false
+        var capturedCmds: [String] = []
         service.commandRunner = { _, cmd, _ in
             if cmd.contains("client-usage aa:bb:cc:dd:ee:01") {
+                capturedCmds.append(cmd)
                 if shouldFail {
                     return SSHResult(code: 1, out: "", err: "timeout")
                 }
@@ -2000,13 +2002,19 @@ final class ChartsAndOverviewTests: XCTestCase {
         _ = await (r1, r2)
 
         XCTAssertEqual(counter, 1, "Concurrent forceRefresh taps for the same MAC should deduplicate")
+        XCTAssertTrue(capturedCmds.last?.contains("'force'") == true || capturedCmds.last?.contains("force") == true, "forceRefresh must pass force flag to helper")
         XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 5000)
         XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.updated_at, 1_796_159_100)
 
+        // Default non-forced load must NOT pass force flag so flash stays clean.
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: false)
+        XCTAssertEqual(counter, 2)
+        XCTAssertFalse(capturedCmds.last?.contains("force") == true, "Passive loadClientUsage must not force flash flush")
+
         // A subsequent forceRefresh after completion runs a fresh recalculation.
         await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
-        XCTAssertEqual(counter, 2)
-        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 10000)
+        XCTAssertEqual(counter, 3)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 15000)
 
         // A failing refresh exposes `.failed` state (while keeping cached `clientUsage` available for display).
         shouldFail = true
@@ -2014,6 +2022,6 @@ final class ChartsAndOverviewTests: XCTestCase {
         if case .failed = service.clientUsageState(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01") {} else {
             XCTFail("Expected .failed state after refresh failure")
         }
-        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 10000)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 15000)
     }
 }

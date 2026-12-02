@@ -545,8 +545,12 @@ struct DesktopDeviceDetail: View {
     }
 
     private var speedCard: some View {
-        Card(title: L("Скорость")) {
+        let rate = service.rate(for: d)
+        return Card(title: L("Скорость")) {
             DeviceTrafficView(device: d)
+            Text(ClientTrafficAccuracy.speedFooter(scope: rate?.scope, source: rate?.source))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 

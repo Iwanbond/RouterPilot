@@ -582,12 +582,13 @@ struct DeviceScreen: View {
     }
 
     private func speedSection(_ d: LANDevice) -> some View {
-        DeviceGroupedSection(header: L("Скорость")) {
+        let rate = service.rate(for: d)
+        return DeviceGroupedSection(header: L("Скорость")) {
             DeviceTrafficView(device: d)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
         } footer: {
-            Text(L("Скорость — по данным Wi‑Fi роутера (обновление ~3 с)."))
+            Text(ClientTrafficAccuracy.speedFooter(scope: rate?.scope, source: rate?.source))
         }
     }
 
