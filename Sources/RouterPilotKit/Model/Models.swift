@@ -356,6 +356,31 @@ struct RouterStatus: Equatable {
         }
     }
 
+    /// UI display state for the Rules screen mode card. Unlike `routingPolicy` (kept nil for
+    /// empty `force` so traffic charts stay conservative), a loaded status with `full=0` and
+    /// empty/auto `force` is `.mode(.auto)`, missing status is `.notLoaded`, and a corrupt
+    /// `force` value is `.unknown`.
+    public enum RulesModeDisplay: Equatable, Sendable {
+        case notLoaded
+        case mode(PathMode)
+        case unknown
+    }
+
+    public static func rulesModeDisplay(for status: RouterStatus?) -> RulesModeDisplay {
+        guard let status else { return .notLoaded }
+        if status.fullVPN { return .mode(.full) }
+        switch status.forcedMode {
+        case "", "auto": return .mode(.auto)
+        case "direct": return .mode(.direct)
+        case "wan": return .mode(.wan)
+        case "full": return .mode(.full)
+        default:
+            guard isValidVPNName(status.forcedMode),
+                  let mode = PathMode(rawValue: status.forcedMode) else { return .unknown }
+            return .mode(mode)
+        }
+    }
+
     /// «Внешний» with the address, where it came from, and when it was checked.
     public func externalAddressLine(countryName: String? = nil, flag: String? = nil) -> String {
         let when: String

@@ -215,16 +215,16 @@ struct RulesView: View {
 
     @ViewBuilder
     private var modeContextCard: some View {
-        let mode = service.status?.routingPolicy
+        let display = RouterStatus.rulesModeDisplay(for: service.status)
         sectionCard {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: modeIcon(for: mode))
-                    .foregroundStyle(modeTint(for: mode))
+                Image(systemName: modeIcon(for: display))
+                    .foregroundStyle(modeTint(for: display))
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(modeTitle(for: mode))
+                    Text(modeTitle(for: display))
                         .font(.subheadline.weight(.semibold))
-                    Text(modeExplanation(for: mode))
+                    Text(modeExplanation(for: display))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -233,48 +233,67 @@ struct RulesView: View {
         }
     }
 
-    private func modeIcon(for mode: PathMode?) -> String {
-        switch mode {
-        case .direct, .wan: return "network"
-        case .auto: return "arrow.triangle.branch"
-        case .full: return "lock.shield.fill"
-        case nil: return "questionmark.circle"
-        default: return "lock.shield"
+    private func modeIcon(for display: RouterStatus.RulesModeDisplay) -> String {
+        switch display {
+        case .notLoaded, .unknown:
+            return "questionmark.circle"
+        case .mode(let mode):
+            switch mode {
+            case .direct, .wan: return "network"
+            case .auto: return "arrow.triangle.branch"
+            case .full: return "lock.shield.fill"
+            default: return "lock.shield"
+            }
         }
     }
 
-    private func modeTint(for mode: PathMode?) -> Color {
-        switch mode {
-        case .direct, .wan: return .secondary
-        case .auto: return .blue
-        case .full: return .green
-        case nil: return .secondary
-        default: return .green
+    private func modeTint(for display: RouterStatus.RulesModeDisplay) -> Color {
+        switch display {
+        case .notLoaded, .unknown:
+            return .secondary
+        case .mode(let mode):
+            switch mode {
+            case .direct, .wan: return .secondary
+            case .auto: return .blue
+            case .full: return .green
+            default: return .green
+            }
         }
     }
 
-    private func modeTitle(for mode: PathMode?) -> String {
-        switch mode {
-        case .direct, .wan: return L("Сейчас режим «Без VPN»")
-        case .auto: return L("Сейчас режим «Автоматически»")
-        case .full: return L("Сейчас режим «Всё через VPN»")
-        case nil: return L("Режим маршрутизации не определён")
-        default: return L("Сейчас режим «Через VPN»")
+    private func modeTitle(for display: RouterStatus.RulesModeDisplay) -> String {
+        switch display {
+        case .notLoaded:
+            return L("Режим маршрутизации ещё не загружен")
+        case .unknown:
+            return L("Режим маршрутизации не определён")
+        case .mode(let mode):
+            switch mode {
+            case .direct, .wan: return L("Сейчас режим «Без VPN»")
+            case .auto: return L("Сейчас режим «Автоматически»")
+            case .full: return L("Сейчас режим «Всё через VPN»")
+            default: return L("Сейчас режим «Через VPN»")
+            }
         }
     }
 
-    private func modeExplanation(for mode: PathMode?) -> String {
-        switch mode {
-        case .direct, .wan:
-            return L("Весь трафик идёт напрямую через провайдера. Правила сохраняются на роутере и начнут действовать при включении режима «Автоматически».")
-        case .auto:
-            return L("Списки «Напрямую», «Через VPN» и «Исключения на роутере» применяются сразу после сохранения.")
-        case .full:
-            return L("Всё идёт через VPN; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены.")
-        case nil:
+    private func modeExplanation(for display: RouterStatus.RulesModeDisplay) -> String {
+        switch display {
+        case .notLoaded:
+            return L("Статус Wi‑Fi роутера ещё загружается. Вы можете просматривать и редактировать правила — они хранятся на Wi‑Fi роутере.")
+        case .unknown:
             return L("Вы можете просматривать и редактировать правила — они хранятся на Wi‑Fi роутере.")
-        default:
-            return L("Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на роутере.")
+        case .mode(let mode):
+            switch mode {
+            case .direct, .wan:
+                return L("Весь трафик идёт напрямую через провайдера. Правила сохраняются на роутере и начнут действовать при включении режима «Автоматически».")
+            case .auto:
+                return L("Списки «Напрямую», «Через VPN» и «Исключения на роутере» применяются сразу после сохранения.")
+            case .full:
+                return L("Всё идёт через VPN; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены.")
+            default:
+                return L("Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на роутере.")
+            }
         }
     }
 

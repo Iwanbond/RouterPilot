@@ -869,4 +869,74 @@ final class RulesImportAndDNSTests: XCTestCase {
         }
         XCTAssertNotNil(service.lastError)
     }
+
+    // MARK: - Safe Apply rule list counters & Rules screen mode badge (#64)
+
+    @MainActor
+    func testSafeApplyRulesSummaryCountsMergedListFilesAndManualEntries() {
+        let zones = [
+            RoutingZoneFile(name: "russia", target: "direct", count: 8664, active: true),
+            RoutingZoneFile(name: "telegram", target: "vpn", count: 320, active: true),
+            RoutingZoneFile(name: "youtube", target: "vpn", count: 150, active: true),
+        ]
+        let names = [
+            RoutingNameFile(name: "telegram", target: "vpn", count: 24, active: true),
+            RoutingNameFile(name: "youtube", target: "vpn", count: 18, active: true),
+        ]
+
+        XCTAssertEqual(
+            RouterService.safeApplyRulesSummary(
+                directManualCount: 0,
+                vpnManualCount: 0,
+                builtinCount: 8,
+                zoneFiles: zones,
+                nameFiles: names
+            ),
+            "Правила: напрямую 1, через VPN 2, исключения 8"
+        )
+
+        XCTAssertEqual(
+            RouterService.safeApplyRulesSummary(
+                directManualCount: 3,
+                vpnManualCount: 4,
+                builtinCount: nil,
+                zoneFiles: zones,
+                nameFiles: names
+            ),
+            "Домены: напрямую 4, через VPN 6"
+        )
+    }
+
+    func testRulesModeDisplayDistinguishesLoadedAutoMissingStatusAndCorruptForce() {
+        // 1) Status missing -> notLoaded
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: nil), .notLoaded)
+
+        // 2) Loaded status with full=false and empty force -> auto (while routingPolicy stays nil for charts)
+        var autoStatus = RouterStatus()
+        autoStatus.fullVPN = false
+        autoStatus.forcedMode = ""
+        XCTAssertNil(autoStatus.routingPolicy)
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: autoStatus), .mode(.auto))
+
+        // 3) Loaded status with full=true -> full
+        var fullStatus = RouterStatus()
+        fullStatus.fullVPN = true
+        fullStatus.forcedMode = ""
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: fullStatus), .mode(.full))
+
+        // 4) Loaded status with corrupt force -> unknown
+        var badStatus = RouterStatus()
+        badStatus.fullVPN = false
+        badStatus.forcedMode = "bad;name"
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: badStatus), .unknown)
+
+        // 5) Loaded status with direct / wan / pinned vpn -> matching PathMode
+        var directStatus = RouterStatus()
+        directStatus.forcedMode = "direct"
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: directStatus), .mode(.direct))
+
+        var vpnStatus = RouterStatus()
+        vpnStatus.forcedMode = "awg0"
+        XCTAssertEqual(RouterStatus.rulesModeDisplay(for: vpnStatus), PathMode(rawValue: "awg0").map { .mode($0) })
+    }
 }

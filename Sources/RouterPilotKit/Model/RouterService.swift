@@ -3228,9 +3228,13 @@ public final class RouterService {
                 }
             }
         }
-        let desc = b.map {
-            L("Правила: напрямую \(d.count), через VPN \(v.count), исключения \( $0.count )")
-        } ?? L("Домены: напрямую \(d.count), через VPN \(v.count)")
+        let desc = Self.safeApplyRulesSummary(
+            directManualCount: d.count,
+            vpnManualCount: v.count,
+            builtinCount: b?.count,
+            zoneFiles: routingZoneFiles,
+            nameFiles: routingNameFiles
+        )
         let ok = await guarded(["rules"], desc, L("Сохраняю правила маршрутизации…")) {
             if managesSources, settings?.ruleSourcesSupported == false {
                 throw SSHError.failed(L("Скрипт на Wi‑Fi роутере не поддерживает управление импортированными файлами правил. Переподключитесь к роутеру, чтобы обновить скрипт."))
@@ -3249,6 +3253,21 @@ public final class RouterService {
             }
         }
         return ok
+    }
+
+    static func safeApplyRulesSummary(
+        directManualCount: Int,
+        vpnManualCount: Int,
+        builtinCount: Int?,
+        zoneFiles: [RoutingZoneFile],
+        nameFiles: [RoutingNameFile]
+    ) -> String {
+        let directCount = RouteListFile.merge(zones: zoneFiles, names: nameFiles, target: "direct").count + directManualCount
+        let vpnCount = RouteListFile.merge(zones: zoneFiles, names: nameFiles, target: "vpn").count + vpnManualCount
+        if let builtinCount {
+            return L("Правила: напрямую \(directCount), через VPN \(vpnCount), исключения \(builtinCount)")
+        }
+        return L("Домены: напрямую \(directCount), через VPN \(vpnCount)")
     }
 
     // MARK: DNS
