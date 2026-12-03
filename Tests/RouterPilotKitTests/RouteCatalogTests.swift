@@ -65,6 +65,17 @@ final class RouteCatalogTests: XCTestCase {
         XCTAssertEqual(zones.first?.displayTitle, "Россия")
         XCTAssertEqual(zones.first?.resources.first?.absoluteString, "https://www.ipdeny.com/ipblocks/data/aggregated/ru-aggregated.zone")
         XCTAssertEqual(RouteCatalogLabels.listTitle("re.zone"), "Реюньон")
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(RouteCatalogLabels.listTitle("ru-aggregated.zone"), "Russia")
+            XCTAssertEqual(
+                RouteCatalogLabels.sectionLetter(fileName: "ru-aggregated.zone", displayTitle: "Russia"),
+                "R"
+            )
+            XCTAssertEqual(RouteCatalogLabels.listTitle("de.zone"), "Germany")
+            XCTAssertFalse(RouteCatalogLabels.listTitle("jp.zone").contains(where: { "А"..."я" ~= $0 }))
+            XCTAssertEqual(RouteCatalog.Group.services.sourceName, "Services")
+            XCTAssertEqual(RouteCatalog.Group.names.sourceName, "Site names")
+        }
         XCTAssertEqual(RouteCatalogLabels.listTitle("svc-telegram"), "Telegram")
         let groups = RouteCatalog.lineGroups(["5.1.0.0/16", "5.2.0.0/16", "9.0.0.0/8", "cdn.telegram.org", "telegram.org"])
         XCTAssertEqual(groups.first { $0.id == "p:5" }?.lines.count, 2)

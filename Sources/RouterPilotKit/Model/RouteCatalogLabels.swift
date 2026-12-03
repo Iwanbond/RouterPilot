@@ -11,9 +11,22 @@ enum RouteCatalogLabels {
             return category(String(fileName.dropFirst(6)))
         }
         if let code = subnetCode(fileName) {
-            return countries[code] ?? "Подсети \(code.uppercased())"
+            return countryName(code)
         }
         return fileName
+    }
+
+    /// Country title in the app language. The letter index uses the first
+    /// letter of this title, so an English app groups countries by A–Z.
+    private static func countryName(_ code: String) -> String {
+        let region = code == "uk" ? "gb" : code
+        if RouterPilotLocalization.isEnglish {
+            if let name = Locale(identifier: "en").localizedString(forRegionCode: region) {
+                return name
+            }
+            return "Subnets \(code.uppercased())"
+        }
+        return countries[code] ?? "Подсети \(code.uppercased())"
     }
 
     /// Letter bucket. An unnamed subnet file is grouped by its code, so unknown
