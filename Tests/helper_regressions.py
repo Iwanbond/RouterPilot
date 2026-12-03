@@ -186,6 +186,20 @@ elif name=='conntrack':
         sys.exit(0)
     sys.exit(1)
 elif name=='nft':
+    if args[:4]==['list','table','inet','fw4']:
+        fw4 = root / 'nft_fw4.txt'
+        if fw4.exists():
+            sys.stdout.write(fw4.read_text())
+        sys.exit(0)
+    if args[:2]==['get','element'] and len(args) >= 6 and args[2:4]==['inet','fw4']:
+        blob = (root / 'nft_elements.txt').read_text() if (root / 'nft_elements.txt').exists() else ''
+        set_name = args[4]
+        elem = args[5].strip('{} ').strip()
+        for line in blob.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0] == set_name and parts[1] == elem:
+                sys.exit(0)
+        sys.exit(1)
     if args[:2]==['list','flowtables']:
         ft_file = root / 'nft_flowtables.txt'
         if os.environ.get('PILOT_NFT_FLOWTABLES'):
@@ -3503,6 +3517,150 @@ echo "wan=$w"
         self.assertIn('direct:vk.com', res_get.stdout)
         self.assertIn('vpn:netflix.com', res_get.stdout)
 
+    def test_domains_reports_prefix_files_without_a_fixed_name(self):
+        (self.router / 'ru.zone').write_text('2.56.24.0/22\n2.57.0.0/24\n\n')
+        (self.router / 'blocks.zone').write_text('203.0.113.0/24\n')
+        (self.router / 'readme.txt').write_text('not a prefix list\n')
+        out = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('zone_file:ru.zone|direct|2|0', out)
+        self.assertIn('zone_file:blocks.zone|direct|1|0', out)
+        self.assertFalse(any('readme.txt' in line for line in out))
+        self.assertFalse(any(line.startswith('direct:2.') or line.startswith('direct:203.') for line in out))
+
+    def test_zone_put_and_delete_roundtrip_any_name(self):
+        created = self.run_helper(
+            'zone-put', 'blocks.zone', 'direct',
+            stdin='203.0.113.0/24\n198.51.100.0/25\n#pilot-end 2\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        stored = self.router / 'prefix-files' / 'blocks.zone'
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_text().splitlines(), ['203.0.113.0/24', '198.51.100.0/25'])
+        meta = (self.router / 'prefix-files' / 'blocks.zone.meta').read_text()
+        self.assertIn('target=direct', meta)
+        self.assertNotIn('ru4', meta)
+        lines = self.run_helper('zone-lines', 'blocks.zone').stdout.splitlines()
+        self.assertEqual(lines, ['203.0.113.0/24', '198.51.100.0/25'])
+        listed = self.run_helper('domains').stdout
+        self.assertIn('zone_file:blocks.zone|direct|2|0', listed)
+        removed = self.run_helper('zone-del', 'blocks.zone')
+        self.assertIn('ok ', removed.stdout)
+        self.assertFalse(stored.exists())
+        self.assertNotIn('blocks.zone', self.run_helper('domains').stdout)
+
+    def test_zone_put_keeps_the_old_file_when_the_upload_is_cut(self):
+        self.run_helper('zone-put', 'blocks.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        rejected = self.run_helper(
+            'zone-put', 'blocks.zone', 'direct',
+            stdin='198.51.100.0/25\n203.0.113.5/32\n',
+            ok=False,
+        )
+        self.assertIn('incomplete list', rejected.stderr)
+        stored = self.router / 'prefix-files' / 'blocks.zone'
+        self.assertEqual(stored.read_text().splitlines(), ['203.0.113.0/24'])
+
+    def test_safe_rollback_removes_a_list_added_after_arm(self):
+        self.run_helper('zone-put', 'keep.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        self.run_helper('name-put', 'keep-names', 'direct', stdin='keep.example\n#pilot-end 1\n')
+        self.run_helper('safe-arm', '60', 'rules', stdin='Add a list\n')
+        self.run_helper('zone-put', 'extra.zone', 'vpn', stdin='198.51.100.0/25\n#pilot-end 1\n')
+        self.run_helper('name-put', 'extra-names', 'vpn', stdin='extra.example\n#pilot-end 1\n')
+        self.assertTrue((self.router / 'prefix-files' / 'extra.zone').is_file())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-extra-names.conf').is_file())
+        self.run_helper('safe-rollback')
+        self.assertTrue((self.router / 'prefix-files' / 'keep.zone').is_file())
+        self.assertTrue((self.router / 'name-files' / 'keep-names').is_file())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-keep-names.conf').is_file())
+        self.assertFalse((self.router / 'prefix-files' / 'extra.zone').exists())
+        self.assertFalse((self.router / 'prefix-files' / 'extra.zone.meta').exists())
+        self.assertFalse((self.router / 'name-files' / 'extra-names').exists())
+        self.assertFalse((self.root / 'dnsmasq.d' / 'pilot-name-extra-names.conf').exists())
+        rejected = self.run_helper('zone-put', '../etc/passwd', 'direct', stdin='203.0.113.0/24\n', ok=False)
+        self.assertIn('bad name', rejected.stderr)
+
+    def test_padded_direct_mark_keeps_prefix_file_on_direct_list(self):
+        (self.router / 'ru.zone').write_text('2.56.24.0/22\n2.57.0.0/24\n')
+        (self.root / 'nft_fw4.txt').write_text(
+            'table inet fw4 {\n'
+            '\tchain vpnsplit_mark {\n'
+            '\t\tiifname "br-lan" ip daddr @ru4 meta mark set 0x00000200\n'
+            '\t}\n'
+            '}\n'
+        )
+        (self.root / 'nft_elements.txt').write_text('ru4 2.56.24.0/22\n')
+        out = self.run_helper('domains').stdout
+        self.assertIn('zone_file:ru.zone|direct|2|1', out)
+
+        (self.root / 'nft_fw4.txt').write_text(
+            'table inet fw4 {\n'
+            '\tchain other {\n'
+            '\t\tiifname "br-lan" ip daddr @ru4 meta mark set 0x00000100\n'
+            '\t}\n'
+            '}\n'
+        )
+        moved = self.run_helper('domains').stdout
+        self.assertIn('zone_file:ru.zone|vpn|2|1', moved)
+
+    def test_name_put_reports_a_file_without_expanding_names(self):
+        created = self.run_helper(
+            'name-put', 'svc-telegram', 'vpn',
+            stdin='telegram.org\n# skip\ncdn-telegram.org\n#pilot-end 2\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        stored = self.router / 'name-files' / 'svc-telegram'
+        self.assertEqual(stored.read_text().splitlines(), ['telegram.org', 'cdn-telegram.org'])
+        meta = (self.router / 'name-files' / 'svc-telegram.meta').read_text()
+        self.assertIn('target=vpn', meta)
+        conf = (self.root / 'dnsmasq.d' / 'pilot-name-svc-telegram.conf').read_text()
+        self.assertIn('nftset=/telegram.org/cdn-telegram.org/inet#fw4#vpn4', conf)
+        lines = self.run_helper('name-lines', 'svc-telegram').stdout.splitlines()
+        self.assertEqual(lines, ['telegram.org', 'cdn-telegram.org'])
+        listed = self.run_helper('domains').stdout
+        self.assertIn('name_file:svc-telegram|vpn|2|1', listed)
+        self.assertNotIn('vpn:telegram.org', listed)
+        removed = self.run_helper('name-del', 'svc-telegram')
+        self.assertIn('ok ', removed.stdout)
+        self.assertFalse(stored.exists())
+        self.assertFalse((self.root / 'dnsmasq.d' / 'pilot-name-svc-telegram.conf').exists())
+        rejected = self.run_helper('name-put', '../etc/passwd', 'direct', stdin='example.org\n', ok=False)
+        self.assertIn('bad name', rejected.stderr)
+
+    def test_pkg_status_and_add_stay_on_the_allowlist(self):
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'args = sys.argv[1:]\n'
+            'root = os.environ["FIXTURE_ROOT"]\n'
+            'if args[:1] == ["status"] and len(args) > 1 and args[1] == "amneziawg-tools":\n'
+            '    print("Status: install ok installed")\n'
+            '    print("Version: 1.0.4")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["status"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    open(os.path.join(root, "installed.txt"), "a").write(" ".join(args[1:]) + "\\n")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        status = self.run_helper('pkg-status').stdout
+        self.assertIn('manager=opkg', status)
+        self.assertIn('pkg:amneziawg-tools|1|1.0.4', status)
+        self.assertIn('pkg:kmod-amneziawg|0|-', status)
+        self.assertIn('pkg:xray-core|0|-', status)
+        self.assertIn('pkg:adblock-fast|0|-', status)
+        self.assertIn('pkg:banip|0|-', status)
+        self.assertIn('pkg:https-dns-proxy|0|-', status)
+        refused = self.run_helper('pkg-add', 'busybox', ok=False)
+        self.assertIn('package not allowed', refused.stderr)
+        self.assertFalse((self.root / 'installed.txt').exists())
+        added = self.run_helper('pkg-add', 'kmod-amneziawg', 'amneziawg-tools')
+        self.assertIn('ok ', added.stdout)
+        self.assertEqual((self.root / 'installed.txt').read_text().strip(), 'kmod-amneziawg amneziawg-tools')
+
     def test_set_domains_routes_ipv4_and_cidr_in_nft_and_roundtrips(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res_set = self.run_helper(
@@ -3629,6 +3787,36 @@ echo "wan=$w"
         self.assertEqual(devs['@wan']['kind'], 'alias')
         self.assertEqual(devs['@lan']['kind'], 'alias')
 
+    def test_iface_create_options_wifi_ssid_labels_and_bridge_binding(self):
+        for d in ('phy0-ap0', 'phy1-ap0', 'br-lan'):
+            (self.root / 'sys-net' / d).mkdir(parents=True, exist_ok=True)
+        brif = self.root / 'sys-net' / 'br-lan' / 'brif'
+        brif.mkdir(parents=True, exist_ok=True)
+        (brif / 'phy1-ap0').mkdir(exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'wireless.ap0': 'wifi-iface',
+            'wireless.ap0.ifname': 'phy0-ap0',
+            'wireless.ap0.network': 'lan',
+            'wireless.ap0.mode': 'ap',
+            'wireless.ap0.ssid': 'Vision "2.4g"\\Guest',
+            'wireless.ap1': 'wifi-iface',
+            'wireless.ap1.device': 'radio1',
+            'wireless.ap1.network': 'lan',
+            'wireless.ap1.mode': 'ap',
+            'wireless.ap1.ssid': 'Vision 5g',
+        }))
+        opts = json.loads(self.run_helper('iface-create-options').stdout)
+        devs = {d['name']: d for d in opts['devices']}
+        self.assertEqual(devs['phy0-ap0']['kind'], 'wireless')
+        self.assertEqual(devs['phy0-ap0']['label'], 'Vision "2.4g"\\Guest')
+        self.assertEqual(devs['phy0-ap0']['usedBy'], ['lan'])
+        self.assertEqual(devs['phy1-ap0']['kind'], 'wireless')
+        self.assertEqual(devs['phy1-ap0']['label'], 'Vision 5g')
+        self.assertEqual(devs['phy1-ap0']['usedBy'], ['lan'])
+
         # Impossible combinations must fail cleanly before touching UCI
         res_reserved = self.run_helper('iface-set', 'loopback', stdin='create=1\nproto=static\n', ok=False)
         self.assertIn('reserved', res_reserved.stderr)
@@ -3668,6 +3856,61 @@ echo "wan=$w"
         self.assertEqual(db['network.portmon.proto'], 'none')
         self.assertEqual(db['network.portmon.device'], 'eth0')
         self.assertEqual(db['network.awg1.proto'], 'amneziawg')
+
+    def test_iface_set_pptp_and_l2tp_validation_and_creation(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'wan',
+        }))
+
+        # Reject physical device, missing server, bad server, and missing username
+        res_dev = self.run_helper(
+            'iface-set', 'pptp0',
+            stdin='create=1\nproto=pptp\ndevice=eth0\nserver=vpn.example.com\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('virtual device', res_dev.stderr)
+
+        res_nosrv = self.run_helper(
+            'iface-set', 'pptp0',
+            stdin='create=1\nproto=pptp\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('server', res_nosrv.stderr)
+
+        res_badsrv = self.run_helper(
+            'iface-set', 'l2tp0',
+            stdin='create=1\nproto=l2tp\nserver=-evil\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('bad server', res_badsrv.stderr)
+
+        res_nouser = self.run_helper(
+            'iface-set', 'l2tp0',
+            stdin='create=1\nproto=l2tp\nserver=vpn.example.com\n',
+            ok=False
+        )
+        self.assertIn('username', res_nouser.stderr)
+
+        # Create valid PPTP and L2TP interfaces
+        self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\nzone=wan\n'
+        )
+        self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\npassword=p4ss!\n'
+        )
+        uci = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci['network.pptp0.proto'], 'pptp')
+        self.assertEqual(uci['network.pptp0.server'], 'vpn.example.com')
+        self.assertEqual(uci['network.pptp0.username'], 'alice')
+        self.assertEqual(uci['network.pptp0.password'], 's3cr3t')
+        self.assertEqual(uci['network.l2tp0.proto'], 'l2tp')
+        self.assertEqual(uci['network.l2tp0.server'], '203.0.113.10')
+        self.assertEqual(uci['network.l2tp0.username'], 'bob')
 
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

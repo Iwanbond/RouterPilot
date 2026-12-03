@@ -818,3 +818,85 @@ struct AdminCard: View {
         return nil
     }
 }
+
+/// Own screen on the router settings tab. Not a card inside System.
+struct PackagesView: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.isCompactWidth) private var compact
+
+    var body: some View {
+        ScrollView {
+            PackagesCard()
+                .padding(compact ? 16 : 20)
+        }
+        .screenRefreshable()
+        .loadWhenConnected { await service.loadPackages() }
+    }
+}
+
+/// Packages the router can install. Installed and missing stay separate; an unread status is neither.
+struct PackagesCard: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        Card(title: L("Приложения")) {
+            if service.packageManager == "none" {
+                Text(L("На роутере нет opkg и apk, установить пакет нельзя."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if service.packageManager.isEmpty {
+                Text(L("Состояние пакетов неизвестно."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                packageSection(title: L("Установленные"), offers: installedOffers, installing: false)
+                packageSection(title: L("Не установленные"), offers: missingOffers, installing: true)
+            }
+            Text(L("Установка идёт средствами Wi‑Fi роутера. Программа ставится, но сама не включается и маршруты не меняет."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityIdentifier("system.packages")
+    }
+
+    private var installedOffers: [RouterAppOffer] {
+        RouterAppOffer.all.filter { $0.installed(service.packageReports) == true }
+    }
+
+    private var missingOffers: [RouterAppOffer] {
+        RouterAppOffer.all.filter { $0.installed(service.packageReports) == false }
+    }
+
+    @ViewBuilder
+    private func packageSection(title: String, offers: [RouterAppOffer], installing: Bool) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+        if offers.isEmpty {
+            Text(L("Нет пакетов в этом разделе."))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            ForEach(offers) { offer in
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(offer.heading)
+                            .font(.subheadline.weight(.medium))
+                        Text(offer.detail)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    if installing {
+                        Button(L("Установить")) {
+                            Task { await service.installPackages(offer.packages) }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(service.connection != .connected || service.isBusy)
+                        .accessibilityIdentifier("system.install.\(offer.id)")
+                    }
+                }
+            }
+        }
+    }
+}

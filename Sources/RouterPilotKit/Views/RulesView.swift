@@ -24,13 +24,33 @@ struct RulesView: View {
     @State private var filterText = ""
     @State private var expandedLists: Set<RuleListKind> = [.direct, .vpn]
     @State private var showHowItWorks = false
-    @State private var showImport = false
-    @State private var importTarget: TargetList = .direct
+    @State private var catalogRequest: CatalogRequest?
     @State private var editing: EntryEdit?
     @State private var editText = ""
     @State private var domainError: String?
     @State private var domainErrorList: RuleListKind?
     @State private var pendingSourceDelete: PendingSourceDelete?
+    @State private var pendingZoneDelete: RouteListFile?
+    @State private var zoneEditor: ZoneFileEditor?
+    @State private var zoneLines: [String] = []
+    @State private var zoneQuery = ""
+    @State private var zoneDraft = ""
+    @State private var zoneEditText = ""
+    @State private var zoneLineEdit: String?
+    @State private var zoneOpenGroups: Set<String> = []
+    @State private var zoneGroupShown: [String: Int] = [:]
+
+    private struct CatalogRequest: Identifiable {
+        let kind: RuleListKind
+        var id: String { kind.rawValue }
+    }
+
+    private struct ZoneFileEditor: Identifiable {
+        let name: String
+        let target: String
+        var lines: [String]
+        var id: String { name }
+    }
 
     private struct PendingSourceDelete: Identifiable {
         let id = UUID()
@@ -71,9 +91,9 @@ struct RulesView: View {
         var subtitle: String {
             switch self {
             case .direct:
-                return L("Эти домены, IP-адреса и подсети всегда идут напрямую, минуя туннель.")
+                return L("Файлы списков, которые идут напрямую, минуя туннель.")
             case .vpn:
-                return L("Эти домены, IP-адреса и подсети всегда направляются через активный туннель.")
+                return L("Файлы списков, которые идут через туннель.")
             case .builtin:
                 return L("Встроенный список обхода туннеля на Wi‑Fi роутере (direct-psn). Можно добавлять и убирать записи.")
             }
@@ -110,7 +130,8 @@ struct RulesView: View {
                 if service.connection != .connected,
                    service.domains.isEmpty,
                    service.vpnDomains.isEmpty,
-                   service.builtinDomains.isEmpty {
+                   service.builtinDomains.isEmpty,
+                   service.routingZoneFiles.isEmpty {
                     PagePlaceholder(icon: "list.bullet.rectangle")
                 } else {
                     modeContextCard
@@ -131,18 +152,6 @@ struct RulesView: View {
             }
             .pagePadding()
         }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    importTarget = .direct
-                    showImport = true
-                } label: {
-                    Label(L("Импорт"), systemImage: "square.and.arrow.down")
-                }
-                .disabled(service.connection != .connected || service.isBusy)
-                .accessibilityIdentifier("rules.importButton")
-            }
-        }
         .screenRefreshable()
         .loadWhenConnected { await service.loadSplit() }
         .onAppear(perform: syncFromService)
@@ -158,27 +167,23 @@ struct RulesView: View {
         .onChange(of: service.ruleSources) { _, _ in
             if !hasChanges { syncFromService() }
         }
-        .sheet(isPresented: $showImport) {
-            RulesImportSheet(
-                directCurrent: directDraft,
-                vpnCurrent: vpnDraft,
-                initialTarget: importTarget,
-                onApply: { merged, target in
-                    switch target {
-                    case .direct:
-                        directDraft = merged
-                        vpnDraft.removeAll { merged.contains($0) }
-                        expandedLists.insert(.direct)
-                    case .vpn:
-                        vpnDraft = merged
-                        directDraft.removeAll { merged.contains($0) }
-                        expandedLists.insert(.vpn)
-                    }
-                },
-                onApplySource: { source, mode in
-                    applyImportedSource(source, mode: mode)
-                }
-            )
+        .sheet(item: $catalogRequest) { request in
+            RouteCatalogSheet(target: request.kind == .vpn ? "vpn" : "direct")
+        }
+        .confirmationDialog(
+            pendingZoneDelete.map { L("Удалить файл списка «\($0.name)»?") } ?? "",
+            item: $pendingZoneDelete,
+            titleVisibility: .visible
+        ) { file in
+            Button(L("Удалить"), role: .destructive) {
+                Task { _ = await service.deleteRouteList(name: file.name) }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: { _ in
+            Text(L("Файл списка и его правила будут удалены с Wi‑Fi роутера."))
+        }
+        .sheet(item: $zoneEditor) { editor in
+            zoneEditSheet(editor)
         }
         .confirmationDialog(
             pendingSourceDelete.map { L("Удалить «\($0.source.name)»?") } ?? "",
@@ -309,7 +314,8 @@ struct RulesView: View {
     ) -> some View {
         let isExpanded = expandedLists.contains(kind)
         let entries = filteredEntries(draft.wrappedValue)
-        let fullCount = draft.wrappedValue.count
+        let files = visibleRouteFiles(for: kind)
+        let fullCount = draft.wrappedValue.count + files.count
 
         return sectionCard {
             VStack(alignment: .leading, spacing: 10) {
@@ -331,7 +337,7 @@ struct RulesView: View {
                                 .font(.headline)
                                 .foregroundStyle(.primary)
                             if !isExpanded {
-                                Text(kind.subtitle)
+                                Text(collapsedSubtitle(for: kind))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -361,21 +367,48 @@ struct RulesView: View {
                         tunnelPillsRow
                     }
 
-                    HStack(spacing: 8) {
-                        TextField(L("example.com или 192.0.2.0/24"), text: field)
-                            .inputField(.domain)
-                            .onSubmit { add(from: field, to: draft, list: kind) }
-                        Button(L("Добавить")) {
-                            add(from: field, to: draft, list: kind)
+                    if kind == .builtin {
+                        HStack(spacing: 8) {
+                            TextField(L("example.com или 192.0.2.0/24"), text: field)
+                                .inputField(.domain)
+                                .onSubmit { add(from: field, to: draft, list: kind) }
+                            Button(L("Добавить")) {
+                                add(from: field, to: draft, list: kind)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(field.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        if let domainError, domainErrorList == kind, !field.wrappedValue.isEmpty {
+                            Text(domainError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    } else {
+                        Button {
+                            catalogRequest = CatalogRequest(kind: kind)
+                        } label: {
+                            Label(L("Добавить список…"), systemImage: "text.badge.plus")
                         }
                         .buttonStyle(.bordered)
-                        .disabled(field.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(service.connection != .connected || service.isBusy)
+                        .accessibilityIdentifier(kind == .direct ? "rules.addList.direct" : "rules.addList.vpn")
                     }
 
-                    if let domainError, domainErrorList == kind, !field.wrappedValue.isEmpty {
-                        Text(domainError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
+                    if !files.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(L("Файл на роутере"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ForEach(files) { file in
+                                ZoneFileRow(
+                                    file: file,
+                                    tint: kind.tint,
+                                    onDelete: { pendingZoneDelete = file },
+                                    onEdit: { Task { await openZoneEditor(file) } },
+                                    actionsEnabled: service.connection == .connected && !service.isBusy
+                                )
+                            }
+                        }
                     }
 
                     let sourcesForList = sources(for: kind)
@@ -386,18 +419,15 @@ struct RulesView: View {
                         importedSourcesSection(sourcesForList, targetKind: kind, draft: draft)
                     }
 
-                    if draft.wrappedValue.isEmpty {
-                        Text(L("Список пуст — добавьте домен, IPv4 или подсеть."))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 4)
-                    } else if manualEntries.isEmpty && sourcesForList.isEmpty {
-                        Text(L("Ничего не найдено по запросу «\(filterText)»."))
+                    if draft.wrappedValue.isEmpty && files.isEmpty && sourcesForList.isEmpty {
+                        Text(kind == .builtin
+                             ? L("Список пуст — добавьте домен, IPv4 или подсеть.")
+                             : L("Список пуст — добавьте список."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
                     } else if !manualEntries.isEmpty {
-                        if !sourcesForList.isEmpty {
+                        if !sourcesForList.isEmpty || !files.isEmpty {
                             Text(L("Отдельные записи"))
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
@@ -411,27 +441,13 @@ struct RulesView: View {
                                 entryRow(entry, list: kind, draft: draft)
                             }
                         }
-                    } else if !filteredSearch.isEmpty && sourcesForList.allSatisfy({ filteredEntries($0.entries).isEmpty }) {
+                    } else if !filteredSearch.isEmpty && files.isEmpty && sourcesForList.allSatisfy({ filteredEntries($0.entries).isEmpty }) {
                         Text(L("Ничего не найдено по запросу «\(filterText)»."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 4)
                     }
 
-                    if kind != .builtin {
-                        HStack {
-                            Spacer()
-                            Button {
-                                importTarget = kind == .direct ? .direct : .vpn
-                                showImport = true
-                            } label: {
-                                Label(L("Импорт в этот список…"), systemImage: "arrow.down.doc")
-                                    .font(.caption.weight(.medium))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.tint)
-                        }
-                    }
                 }
             }
         }
@@ -595,7 +611,7 @@ struct RulesView: View {
             DisclosureGroup(isExpanded: $showHowItWorks) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("1. Исключения отдельных устройств действуют всегда, в любом режиме."))
-                    Text(L("2. Пользовательские списки «Напрямую», «Через туннель» и «Исключения на роутере» определяют маршрут для доменов, IP-адресов и подсетей."))
+                    Text(L("2. Списки «Напрямую» и «Через туннель» — это файлы. Выбранный список скачивается, делится на имена и подсети и сохраняется файлом, который можно изменить. «Исключения на роутере» остаются отдельными записями."))
                     Text(L("3. Остальной трафик следует общему режиму работы туннеля на Wi‑Fi роутере."))
                 }
                 .font(.caption)
@@ -615,6 +631,269 @@ struct RulesView: View {
         vpnDraft = service.vpnDomains
         builtinDraft = service.builtinDomains
         sourcesDraft = service.ruleSources
+    }
+
+    private func routeFiles(for kind: RuleListKind) -> [RouteListFile] {
+        let target: String
+        switch kind {
+        case .direct: target = "direct"
+        case .vpn: target = "vpn"
+        case .builtin: return []
+        }
+        return RouteListFile.merge(zones: service.routingZoneFiles, names: service.routingNameFiles, target: target)
+    }
+
+    private func visibleRouteFiles(for kind: RuleListKind) -> [RouteListFile] {
+        routeFiles(for: kind).filter { file in
+            filteredSearch.isEmpty
+                || file.name.lowercased().contains(filteredSearch)
+                || file.summary.lowercased().contains(filteredSearch)
+                || RouteCatalogLabels.listTitle(file.name).lowercased().contains(filteredSearch)
+        }
+    }
+
+    private func collapsedSubtitle(for kind: RuleListKind) -> String {
+        let files = routeFiles(for: kind)
+        guard let file = files.first else { return kind.subtitle }
+        if files.count == 1 { return file.summary }
+        return L("\(files.count) файла списков")
+    }
+
+    private struct ZoneFileRow: View {
+        let file: RouteListFile
+        let tint: Color
+        var onDelete: () -> Void
+        var onEdit: () -> Void
+        var actionsEnabled: Bool
+
+        var body: some View {
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text")
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(RouteCatalogLabels.listTitle(file.name))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Text(file.summary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button(action: onEdit) {
+                    Image(systemName: "pencil")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+                .disabled(!actionsEnabled)
+                .accessibilityLabel(L("Изменить файл"))
+                Button(role: .destructive, action: onDelete) {
+                    Image(systemName: "trash")
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .padding(6)
+                }
+                .buttonStyle(.plain)
+                .disabled(!actionsEnabled)
+                .accessibilityLabel(L("Удалить файл списка"))
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func openZoneEditor(_ file: RouteListFile) async {
+        let lines = await service.loadRouteLines(name: file.name)
+        guard !lines.isEmpty else { return }
+        zoneLines = lines
+        zoneQuery = ""
+        zoneDraft = ""
+        zoneEditText = ""
+        zoneLineEdit = nil
+        zoneOpenGroups = []
+        zoneGroupShown = [:]
+        zoneEditor = ZoneFileEditor(name: file.name, target: file.target, lines: lines)
+    }
+
+    @ViewBuilder
+    private func zoneEditSheet(_ editor: ZoneFileEditor) -> some View {
+        let query = zoneQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let groups = zoneGroups(query: query)
+        let shownName = RouteCatalogLabels.listTitle(editor.name)
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(shownName)
+                        .font(.headline)
+                    if shownName != editor.name {
+                        Text(editor.name)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text(L("Строки собраны по группам. Нажмите группу, чтобы увидеть адреса."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(L("Найти строку"), text: $zoneQuery)
+                        .inputField(.domain)
+                    HStack(spacing: 8) {
+                        TextField(L("example.com или 192.0.2.0/24"), text: $zoneDraft)
+                            .inputField(.domain)
+                        Button(L("Добавить строку")) {
+                            addZonePrefix()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(zoneDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if let domainError, zoneLineEdit != nil || !zoneDraft.isEmpty {
+                        Text(domainError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    if groups.isEmpty {
+                        Text(query.isEmpty
+                             ? L("В этом списке нет строк.")
+                             : L("Ничего не найдено по запросу «\(zoneQuery)»."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(groups) { group in
+                            zoneGroupBlock(group, forceOpen: !query.isEmpty)
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle(L("Файл списка"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Отмена")) { zoneEditor = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Сохранить")) {
+                        let savedName = editor.name
+                        let savedTarget = editor.target
+                        let savedLines = zoneLines
+                        service.runCancellable {
+                            let ok = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
+                            if ok { zoneEditor = nil }
+                        }
+                    }
+                    .disabled(zoneLines.isEmpty || service.isBusy)
+                }
+            }
+        }
+    }
+
+    private func zoneGroups(query: String) -> [RouteCatalog.LineGroup] {
+        let lines = query.isEmpty ? zoneLines : zoneLines.filter { $0.lowercased().contains(query) }
+        return RouteCatalog.lineGroups(lines)
+    }
+
+    @ViewBuilder
+    private func zoneGroupBlock(_ group: RouteCatalog.LineGroup, forceOpen: Bool) -> some View {
+        let open = forceOpen || zoneOpenGroups.contains(group.id)
+        let cap = zoneGroupShown[group.id] ?? 40
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                if zoneOpenGroups.contains(group.id) {
+                    zoneOpenGroups.remove(group.id)
+                } else {
+                    zoneOpenGroups.insert(group.id)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text(group.title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Text("\(group.lines.count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ForEach(Array(group.lines.prefix(cap)), id: \.self) { line in
+                    zoneLineRow(line)
+                }
+                if group.lines.count > cap {
+                    Button(L("Показать ещё")) {
+                        zoneGroupShown[group.id] = cap + 40
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func zoneLineRow(_ line: String) -> some View {
+        HStack(spacing: 8) {
+            if zoneLineEdit == line {
+                TextField(line, text: $zoneEditText)
+                    .inputField(.domain)
+                Button(L("Готово")) { commitZoneLineEdit(line) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            } else {
+                Text(line)
+                    .font(.caption.monospaced())
+                Spacer(minLength: 8)
+                Button {
+                    zoneLineEdit = line
+                    zoneEditText = line
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    zoneLines.removeAll { $0 == line }
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func addZonePrefix() {
+        guard let token = RoutingRuleEntry.normalize(zoneDraft) else {
+            domainError = RoutingRuleEntry.validationError(for: zoneDraft)
+            return
+        }
+        domainError = nil
+        if !zoneLines.contains(token) {
+            zoneLines.append(token)
+        }
+        zoneDraft = ""
+        zoneLineEdit = nil
+    }
+
+    private func commitZoneLineEdit(_ original: String) {
+        guard let token = RoutingRuleEntry.normalize(zoneEditText) else {
+            domainError = RoutingRuleEntry.validationError(for: zoneEditText)
+            return
+        }
+        domainError = nil
+        if token != original, zoneLines.contains(token) {
+            domainError = L("Такая запись уже есть в списке.")
+            return
+        }
+        if let idx = zoneLines.firstIndex(of: original) {
+            zoneLines[idx] = token
+        }
+        zoneEditText = ""
+        zoneLineEdit = nil
     }
 
     private func sources(for list: RuleListKind) -> [ImportedRuleSource] {

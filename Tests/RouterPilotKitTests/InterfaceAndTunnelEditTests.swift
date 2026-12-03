@@ -699,9 +699,11 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "awg2", proto: "amneziawg", zone: "vpn", existingNames: ["wan", "lan"]))
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "wg0", proto: "wireguard", zone: "", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "pptp0", proto: "pptp", zone: "wan", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "l2tp0", proto: "l2tp", zone: "wan", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "wan", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "-bad", proto: "static", zone: "lan", existingNames: []))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
-        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "pptp", zone: "lan", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "gre", zone: "lan", existingNames: []))
     }
 }

@@ -317,8 +317,34 @@ private struct CommandOverlaySheet: Identifiable {
     var id: String { Self.stableID }
 }
 
+/// A filled track. `ProgressView` stays empty inside this sheet.
+private struct CommandFillBar: View {
+    var fraction: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(8, geo.size.width * fraction)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: width)
+            }
+        }
+        .frame(height: 8)
+        .accessibilityIdentifier("command.progress.bar")
+    }
+}
+
+/// Login and command sheets blur the screen behind them by the same amount.
+enum CommandBackdrop {
+    static let blurRadius: CGFloat = 4.5
+}
+
 /// «Выполняю…» orb content (#49).
 private struct CommandProgressContent: View {
+    @Environment(RouterService.self) private var service
     let dialog: CommandDialog
     let isExiting: Bool
 
@@ -343,6 +369,18 @@ private struct CommandProgressContent: View {
                 }
             }
             .padding(.horizontal, 8)
+
+            if service.canCancelCommand {
+                CommandFillBar(fraction: min(max(service.downloadFraction ?? 0, 0), 1))
+                Button {
+                    service.cancelCommand()
+                } label: {
+                    Text(L("Отменить"))
+                        .frame(maxWidth: .infinity)
+                }
+                .cancelActionButtonStyle(controlSize: .large)
+                .accessibilityIdentifier("command.progress.cancel")
+            }
 
             Spacer(minLength: 8)
         }

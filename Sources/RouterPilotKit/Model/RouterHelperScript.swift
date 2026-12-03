@@ -37,7 +37,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options|zone-lines|name-lines|pkg-status)
 			: ;;
 		iface-state)
 			if [ $# -gt 0 ]; then
@@ -131,6 +131,386 @@ valid_ifname() {
 
 skip_bad_ifname() {
 	logger -t vpnsplit "skip invalid tunnel name: $1" >/dev/null 2>&1 || true
+}
+
+# Prefix-list file name. Any name, not a fixed zone file.
+prefix_name_ok() {
+	case "$1" in
+		""|-*|*[!A-Za-z0-9_.-]*) return 1 ;;
+		user-direct-ips|user-vpn-ips|builtin-direct-ips) return 1 ;;
+	esac
+	[ "${#1}" -le 64 ]
+}
+
+# One IPv4 address or IPv4/CIDR. Prints nothing. Returns 0 when the line is a prefix.
+prefix_line_ok() {
+	awk -v s="$1" 'BEGIN {
+		if (s ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}(\/([0-9]|[12][0-9]|3[0-2]))?$/) {
+			n = split(s, a, "/")
+			m = split(a[1], o, ".")
+			if (m != 4) exit 1
+			for (i = 1; i <= 4; i++) if (o[i] == "" || o[i] + 0 > 255) exit 1
+			if (n == 2 && (a[2] == "" || a[2] + 0 > 32)) exit 1
+			exit 0
+		}
+		exit 1
+	}'
+}
+
+# count|first for a prefix file. Fails when any non-comment line is not a prefix.
+prefix_file_info() {
+	awk '
+		/^[[:space:]]*$/ || /^#/ { next }
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}(\/([0-9]|[12][0-9]|3[0-2]))?$/) {
+				split(line, a, "/")
+				m = split(a[1], o, ".")
+				badline = 0
+				if (m != 4) badline = 1
+				for (i = 1; i <= 4; i++) if (o[i] == "" || o[i] + 0 > 255) badline = 1
+				if (badline) bad = 1
+				else {
+					n++
+					if (first == "") first = line
+				}
+			} else bad = 1
+		}
+		END {
+			if (bad || n + 0 == 0) exit 1
+			print n "|" first
+		}
+	' "$1"
+}
+
+# Stable nft set name for a prefix file. Independent of the file name text.
+prefix_set_name() {
+	awk -v s="$1" 'BEGIN {
+		h = 2166136261
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			h = (h * 16777619 + index("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.-", c)) % 4294967296
+			if (h < 0) h = -h
+		}
+		printf "pf_%08x\n", h
+	}'
+}
+
+# Sets used as `ip daddr @name` in the firewall table, one per line.
+prefix_mark_sets() {
+	nft list table inet fw4 2>/dev/null | sed -n 's/.*ip daddr @\([A-Za-z_][A-Za-z0-9_]*\).*/\1/p' | awk 'NF && !seen[$0]++'
+}
+
+# 0 when the sample prefix is an element of the set.
+prefix_set_has() {
+	_set=$1
+	_sample=$2
+	case "$_set" in
+		""|-*|*[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	prefix_line_ok "$_sample" || return 1
+	nft get element inet fw4 "$_set" "{ $_sample }" >/dev/null 2>&1
+}
+
+# direct when a rule for this set marks 0x200 (nft may print 0x00000200).
+# No mark on the rule keeps the file on the direct list.
+prefix_set_target() {
+	_set=$1
+	_hit=$(nft list table inet fw4 2>/dev/null | grep -F "daddr @${_set}" | awk '
+		function hexval(s,    i, c, n, d) {
+			if (substr(s, 1, 2) == "0x" || substr(s, 1, 2) == "0X") s = substr(s, 3)
+			n = 0
+			for (i = 1; i <= length(s); i++) {
+				c = tolower(substr(s, i, 1))
+				d = index("0123456789abcdef", c)
+				if (d == 0) return -1
+				n = n * 16 + (d - 1)
+			}
+			return n
+		}
+		{
+			for (i = 1; i <= NF; i++) {
+				token = ""
+				if ($i == "mark" && $(i + 1) == "set" && $(i + 2) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 2)
+				else if ($i == "mark" && $(i + 1) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 1)
+				if (token != "") {
+					if (hexval(token) == 512) direct = 1
+					else other = 1
+				}
+			}
+		}
+		END {
+			if (direct) print "direct"
+			else if (other) print "vpn"
+			else print "direct"
+		}
+	')
+	case "$_hit" in
+		vpn) printf '%s\n' vpn ;;
+		*) printf '%s\n' direct ;;
+	esac
+}
+
+prefix_drop_set_rules() {
+	_set=$1
+	nft -a list table inet fw4 2>/dev/null | awk -v set="$_set" '
+		/^[[:space:]]*chain / {
+			chain = $2
+			sub(/\{$/, "", chain)
+		}
+		$0 ~ ("daddr @" set) && $0 ~ /handle / {
+			for (i = 1; i <= NF; i++) if ($i == "handle" && $(i + 1) ~ /^[0-9]+$/) {
+				print chain " " $(i + 1)
+			}
+		}
+	' | while read -r _chain _handle; do
+		case "$_chain" in
+			""|-*|*[!A-Za-z0-9_]*) continue ;;
+		esac
+		case "$_handle" in
+			""|*[!0-9]*) continue ;;
+		esac
+		nft delete rule inet fw4 "$_chain" handle "$_handle" >/dev/null 2>&1 || true
+	done
+}
+
+# Load a prefix file into its own interval set and one mark rule.
+prefix_apply_nft() {
+	_file=$1
+	_target=$2
+	_set=$3
+	_mark=0x200
+	[ "$_target" = vpn ] && _mark=0x0
+	nft list table inet fw4 >/dev/null 2>&1 || nft add table inet fw4 >/dev/null 2>&1 || return 1
+	if ! nft list set inet fw4 "$_set" >/dev/null 2>&1; then
+		nft add set inet fw4 "$_set" '{ type ipv4_addr; flags interval; }' >/dev/null 2>&1 || return 1
+	fi
+	nft flush set inet fw4 "$_set" >/dev/null 2>&1 || return 1
+	_batch=$(mktemp /tmp/pilot-pf.XXXXXX) || return 1
+	awk -v set="$_set" '
+		BEGIN { n = 0; buf = "" }
+		/^[[:space:]]*$/ || /^#/ { next }
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (buf != "") buf = buf ", "
+			buf = buf line
+			n++
+			if (n == 200) {
+				print "add element inet fw4 " set " { " buf " }"
+				buf = ""
+				n = 0
+			}
+		}
+		END {
+			if (n > 0) print "add element inet fw4 " set " { " buf " }"
+		}
+	' "$_file" > "$_batch" || { rm -f "$_batch"; return 1; }
+	if ! nft -f "$_batch" >/dev/null 2>&1; then
+		rm -f "$_batch"
+		return 1
+	fi
+	rm -f "$_batch"
+	if ! nft list chain inet fw4 pilot_prefix >/dev/null 2>&1; then
+		nft add chain inet fw4 pilot_prefix '{ type filter hook prerouting priority -100; policy accept; }' >/dev/null 2>&1 || return 1
+	fi
+	prefix_drop_set_rules "$_set"
+	nft add rule inet fw4 pilot_prefix iifname "br-lan" ip daddr @"$_set" meta mark set "$_mark" >/dev/null 2>&1 || return 1
+}
+
+# Report every prefix file. Subnet lines are not printed.
+report_prefix_files() {
+	_pf_noglob=0
+	case "$-" in *f*) _pf_noglob=1 ;; esac
+	set +f
+	_mark_sets=$(prefix_mark_sets 2>/dev/null)
+	_seen=" "
+	for _dir in /etc/vpnsplit/prefix-files /etc/vpnsplit; do
+		[ -d "$_dir" ] || continue
+		for _pf in "$_dir"/*; do
+			[ -f "$_pf" ] || continue
+			_bn=${_pf##*/}
+			case "$_bn" in *.meta) continue ;; esac
+			prefix_name_ok "$_bn" || continue
+			case " $_seen " in *" $_bn "*) continue ;; esac
+			_info=$(prefix_file_info "$_pf") || continue
+			_seen="$_seen$_bn "
+			_cnt=${_info%%|*}
+			_sample=${_info#*|}
+			_target=direct
+			_meta="/etc/vpnsplit/prefix-files/${_bn}.meta"
+			if [ -f "$_meta" ]; then
+				_mt=$(sed -n 's/^target=//p' "$_meta" | head -n 1)
+				case "$_mt" in direct|vpn) _target=$_mt ;; esac
+			fi
+			_active=0
+			for _set in $_mark_sets; do
+				case "$_set" in direct4|vpn4) continue ;; esac
+				if prefix_set_has "$_set" "$_sample"; then
+					_active=1
+					if [ ! -f "$_meta" ]; then
+						_target=$(prefix_set_target "$_set")
+					fi
+					break
+				fi
+			done
+			printf 'zone_file:%s|%s|%s|%s\n' "$_bn" "$_target" "$_cnt" "$_active"
+		done
+	done
+	[ "$_pf_noglob" = 1 ] && set -f || set +f
+}
+
+# Move every app-managed direct prefix rule to the end of pilot_prefix.
+# A mark rule does not stop the packet, so the last matching mark wins.
+# Direct stays ahead of a tunnel prefix for the same address.
+prefix_direct_rules_last() {
+	_dr_noglob=0
+	case "$-" in *f*) _dr_noglob=1 ;; esac
+	set +f
+	for _dr_meta in /etc/vpnsplit/prefix-files/*.meta; do
+		[ -f "$_dr_meta" ] || continue
+		_dr_target=$(sed -n 's/^target=//p' "$_dr_meta" | head -n 1)
+		[ "$_dr_target" = direct ] || continue
+		_dr_set=$(sed -n 's/^set=//p' "$_dr_meta" | head -n 1)
+		case "$_dr_set" in
+			pf_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+			*) continue ;;
+		esac
+		prefix_drop_set_rules "$_dr_set"
+		nft add rule inet fw4 pilot_prefix iifname "br-lan" ip daddr @"$_dr_set" meta mark set 0x200 >/dev/null 2>&1 || {
+			[ "$_dr_noglob" = 1 ] && set -f || set +f
+			return 1
+		}
+	done
+	[ "$_dr_noglob" = 1 ] && set -f || set +f
+}
+
+# A domain token safe to hand to dnsmasq. No addresses, no shell characters.
+name_line_ok() {
+	case "$1" in
+		""|*[!A-Za-z0-9.-]*|.*|*.|-*|*-|*..*) return 1 ;;
+		*.in-addr.arpa|*.ip6.arpa) return 1 ;;
+		*.*) ;;
+		*) return 1 ;;
+	esac
+	return 0
+}
+
+# Write one dnsmasq conf for a name file. Direct rules are commented out
+# while full-tunnel mode is on, the same way user-direct.conf is.
+name_write_conf() {
+	_nw_dom=$1
+	_nw_target=$2
+	_nw_out=$3
+	_nw_dns=""
+	_nw_set=direct4
+	if [ "$_nw_target" = vpn ]; then
+		_nw_set=vpn4
+		_nw_dns=$(tunnel_dns 2>/dev/null | awk 'NR==1 { print $1; exit }')
+	else
+		_nw_dns=$(wan_dns 2>/dev/null | awk 'NR==1 { print $1; exit }')
+	fi
+	_nw_pfx=""
+	[ "$_nw_target" = direct ] && [ -f "$FULL_NFT" ] && _nw_pfx="#fullvpn#"
+	awk -v dns="$_nw_dns" -v nset="$_nw_set" -v lpfx="$_nw_pfx" '
+		BEGIN {
+			max_len = 960
+			srv = ""
+			nft = ""
+			srv_pfx = lpfx "server="
+			nft_pfx = lpfx "nftset="
+			nft_suf = "/inet#fw4#" nset
+		}
+		NF && $0 != "" {
+			d = $0
+			if (dns != "") {
+				cand = srv "/" d
+				if (srv != "" && length(srv_pfx cand "/" dns) > max_len) {
+					print srv_pfx srv "/" dns
+					srv = ""
+				}
+				srv = srv "/" d
+			}
+			cand_n = nft "/" d
+			if (nft != "" && length(nft_pfx cand_n nft_suf) > max_len) {
+				print nft_pfx nft nft_suf
+				nft = ""
+			}
+			nft = nft "/" d
+		}
+		END {
+			if (dns != "" && srv != "") print srv_pfx srv "/" dns
+			if (nft != "") print nft_pfx nft nft_suf
+		}
+	' "$_nw_dom" > "${_nw_out}.tmp.$$" && mv -f "${_nw_out}.tmp.$$" "$_nw_out"
+}
+
+# name_file:<name>|<target>|<count>|<active>  — names are not printed.
+report_name_files() {
+	_nf_noglob=0
+	case "$-" in *f*) _nf_noglob=1 ;; esac
+	set +f
+	for _nf in /etc/vpnsplit/name-files/*; do
+		[ -f "$_nf" ] || continue
+		_bn=${_nf##*/}
+		case "$_bn" in *.meta) continue ;; esac
+		prefix_name_ok "$_bn" || continue
+		_cnt=$(awk 'NF && $0 !~ /^#/ { n++ } END { print n + 0 }' "$_nf")
+		_target=direct
+		_meta="/etc/vpnsplit/name-files/${_bn}.meta"
+		if [ -f "$_meta" ]; then
+			_mt=$(sed -n 's/^target=//p' "$_meta" | head -n 1)
+			case "$_mt" in direct|vpn) _target=$_mt ;; esac
+		fi
+		_active=0
+		[ -f "/etc/dnsmasq.d/pilot-name-${_bn}.conf" ] && _active=1
+		printf 'name_file:%s|%s|%s|%s\n' "$_bn" "$_target" "$_cnt" "$_active"
+	done
+	[ "$_nf_noglob" = 1 ] && set -f || set +f
+}
+
+# opkg on current OpenWrt, apk on builds that have switched. Never both.
+pkg_manager() {
+	if command -v opkg >/dev/null 2>&1; then
+		printf '%s\n' opkg
+	elif command -v apk >/dev/null 2>&1; then
+		printf '%s\n' apk
+	else
+		printf '%s\n' none
+	fi
+}
+
+# Packages the app may install. Anything else is refused.
+pkg_allowed() {
+	case "$1" in
+		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|adblock-fast|banip|https-dns-proxy) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+pkg_report_one() {
+	_pkg=$1
+	_mgr=$2
+	_inst=0
+	_ver="-"
+	case "$_mgr" in
+		opkg)
+			_st=$(opkg status "$_pkg" 2>/dev/null)
+			printf '%s\n' "$_st" | grep -q '^Status: install ok installed' && _inst=1
+			_got=$(printf '%s\n' "$_st" | sed -n 's/^Version: //p' | head -n 1)
+			[ -n "$_got" ] && _ver=$_got
+			;;
+		apk)
+			if apk info -e "$_pkg" >/dev/null 2>&1; then
+				_inst=1
+				_got=$(apk info "$_pkg" 2>/dev/null | awk 'NR==1 { print; exit }')
+				[ -n "$_got" ] && _ver=$_got
+			fi
+			;;
+	esac
+	_ver=$(printf '%s' "$_ver" | tr -d '|\r\n' | cut -c1-80)
+	printf 'pkg:%s|%s|%s\n' "$_pkg" "$_inst" "$_ver"
 }
 
 # First line of a state file, or empty when the name is not safe to interpolate.
@@ -4580,6 +4960,137 @@ iface_state_refresh_all() {
 	mv -f "$_tmp" "$IFACE_FILE" 2>/dev/null || rm -f "$_tmp"
 }
 
+# Copy a directory into the Safe Apply snapshot, or mark it absent.
+_rules_snap_tree() {
+	_st_src=$1
+	_st_dst=$2
+	_st_noglob=0
+	case "$-" in *f*) _st_noglob=1 ;; esac
+	set +f
+	rm -rf "$_st_dst" "${_st_dst}.absent"
+	if [ -d "$_st_src" ]; then
+		mkdir -p "$_st_dst"
+		chmod 700 "$_st_dst" 2>/dev/null || true
+		for _st_one in "$_st_src"/*; do
+			[ -e "$_st_one" ] || continue
+			cp -R "$_st_one" "$_st_dst"/
+		done
+		chmod 600 "$_st_dst"/* 2>/dev/null || true
+	else
+		: > "${_st_dst}.absent"
+		chmod 600 "${_st_dst}.absent" 2>/dev/null || true
+	fi
+	[ "$_st_noglob" = 1 ] && set -f || set +f
+}
+
+_rules_snap_name_confs() {
+	_sn_dst=$1
+	_sn_noglob=0
+	case "$-" in *f*) _sn_noglob=1 ;; esac
+	set +f
+	rm -rf "$_sn_dst"
+	mkdir -p "$_sn_dst"
+	chmod 700 "$_sn_dst" 2>/dev/null || true
+	for _sn_one in /etc/dnsmasq.d/pilot-name-*.conf; do
+		[ -f "$_sn_one" ] || continue
+		cp -R "$_sn_one" "$_sn_dst"/
+	done
+	chmod 600 "$_sn_dst"/* 2>/dev/null || true
+	[ "$_sn_noglob" = 1 ] && set -f || set +f
+}
+
+_rules_drop_prefix_meta() {
+	_dm_meta=$1
+	[ -f "$_dm_meta" ] || return 0
+	_dm_set=$(sed -n 's/^set=//p' "$_dm_meta" | head -n 1)
+	[ -n "$_dm_set" ] || return 0
+	prefix_drop_set_rules "$_dm_set"
+	nft delete set inet fw4 "$_dm_set" >/dev/null 2>&1 || true
+}
+
+# Put prefix files, name files, and their dnsmasq confs back to the snapshot.
+# A list added after arm is deleted, including its nft set.
+_rules_restore_lists() {
+	_rl_safe=$1
+	[ -f "$_rl_safe/side.lists" ] || return 0
+	_rl_noglob=0
+	case "$-" in *f*) _rl_noglob=1 ;; esac
+	set +f
+	_rl_live=/etc/vpnsplit/prefix-files
+	_rl_snap="$_rl_safe/side.prefix-files"
+	if [ -f "${_rl_snap}.absent" ]; then
+		if [ -d "$_rl_live" ]; then
+			for _rl_meta in "$_rl_live"/*.meta; do
+				[ -f "$_rl_meta" ] || continue
+				_rules_drop_prefix_meta "$_rl_meta"
+			done
+			rm -rf "$_rl_live"
+		fi
+	elif [ -d "$_rl_snap" ]; then
+		mkdir -p "$_rl_live"
+		for _rl_meta in "$_rl_live"/*.meta; do
+			[ -f "$_rl_meta" ] || continue
+			_rl_base=${_rl_meta##*/}
+			_rl_name=${_rl_base%.meta}
+			if [ ! -f "$_rl_snap/$_rl_base" ] || ! cmp -s "$_rl_live/$_rl_name" "$_rl_snap/$_rl_name" || ! cmp -s "$_rl_meta" "$_rl_snap/$_rl_base"; then
+				_rules_drop_prefix_meta "$_rl_meta"
+				rm -f "$_rl_live/$_rl_name" "$_rl_meta"
+			fi
+		done
+		for _rl_meta in "$_rl_snap"/*.meta; do
+			[ -f "$_rl_meta" ] || continue
+			_rl_base=${_rl_meta##*/}
+			_rl_name=${_rl_base%.meta}
+			if [ ! -f "$_rl_live/$_rl_name" ]; then
+				cp -R "$_rl_snap/$_rl_name" "$_rl_live/$_rl_name"
+				cp -R "$_rl_meta" "$_rl_live/$_rl_base"
+				chmod 600 "$_rl_live/$_rl_name" "$_rl_live/$_rl_base" 2>/dev/null || true
+				_rl_target=$(sed -n 's/^target=//p' "$_rl_live/$_rl_base" | head -n 1)
+				_rl_set=$(sed -n 's/^set=//p' "$_rl_live/$_rl_base" | head -n 1)
+				if [ -n "$_rl_target" ] && [ -n "$_rl_set" ]; then
+					prefix_apply_nft "$_rl_live/$_rl_name" "$_rl_target" "$_rl_set" || true
+				fi
+			fi
+		done
+	fi
+	_rl_names=/etc/vpnsplit/name-files
+	_rl_nsnap="$_rl_safe/side.name-files"
+	if [ -f "${_rl_nsnap}.absent" ]; then
+		rm -rf "$_rl_names"
+	elif [ -d "$_rl_nsnap" ]; then
+		mkdir -p "$_rl_names"
+		for _rl_file in "$_rl_names"/*; do
+			[ -f "$_rl_file" ] || continue
+			case "$_rl_file" in *.meta) continue ;; esac
+			_rl_name=${_rl_file##*/}
+			if [ ! -f "$_rl_nsnap/$_rl_name" ] || ! cmp -s "$_rl_file" "$_rl_nsnap/$_rl_name"; then
+				rm -f "$_rl_file" "$_rl_names/${_rl_name}.meta"
+			fi
+		done
+		for _rl_file in "$_rl_nsnap"/*; do
+			[ -f "$_rl_file" ] || continue
+			case "$_rl_file" in *.meta) continue ;; esac
+			_rl_name=${_rl_file##*/}
+			if [ ! -f "$_rl_names/$_rl_name" ]; then
+				cp -R "$_rl_file" "$_rl_names/$_rl_name"
+				[ -f "$_rl_nsnap/${_rl_name}.meta" ] && cp -R "$_rl_nsnap/${_rl_name}.meta" "$_rl_names/${_rl_name}.meta"
+				chmod 600 "$_rl_names/$_rl_name" "$_rl_names/${_rl_name}.meta" 2>/dev/null || true
+			fi
+		done
+	fi
+	for _rl_conf in /etc/dnsmasq.d/pilot-name-*.conf; do
+		[ -f "$_rl_conf" ] || continue
+		rm -f "$_rl_conf"
+	done
+	for _rl_conf in "$_rl_safe/side.pilot-names"/*; do
+		[ -f "$_rl_conf" ] || continue
+		cp -R "$_rl_conf" /etc/dnsmasq.d/
+		chmod 600 "/etc/dnsmasq.d/${_rl_conf##*/}" 2>/dev/null || true
+	done
+	[ "$_rl_noglob" = 1 ] && set -f || set +f
+}
+
+
 case "$CMD" in
 
 stats)
@@ -5559,6 +6070,11 @@ domains)
 	#                  the older hand-made bypass-vpn-domains.conf is shown too)
 	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf + user-vpn-ips)
 	# builtin:<name> — router exceptions (direct-psn.conf + builtin-direct-ips)
+	# zone_file:<name>|<target>|<count>|<active>
+	#                — one IP-prefix file, whatever its name. Count and whether
+	#                  an nft set marks those prefixes. Subnet lines are not printed.
+	# name_file:<name>|<target>|<count>|<active>
+	#                — one domain file. Names are not printed.
 	{
 		awk -F'/' '
 			/^(#fullvpn#)*(server|nftset)=\// {
@@ -5609,6 +6125,281 @@ domains)
 		done
 		[ "$_dm_noglob" = 1 ] && set -f || set +f
 	fi
+	# Prefix files and name files are separate from the per-entry lists above.
+	# Report each file once. Do not echo its lines.
+	report_prefix_files
+	report_name_files
+	;;
+
+zone-lines)
+	_zl_name=$1
+	prefix_name_ok "$_zl_name" || { echo "bad name" >&2; exit 1; }
+	if [ -f "/etc/vpnsplit/prefix-files/$_zl_name" ]; then
+		_zl_file="/etc/vpnsplit/prefix-files/$_zl_name"
+	elif [ -f "/etc/vpnsplit/$_zl_name" ]; then
+		_zl_file="/etc/vpnsplit/$_zl_name"
+	else
+		echo "missing file" >&2
+		exit 1
+	fi
+	prefix_file_info "$_zl_file" >/dev/null || { echo "not a prefix file" >&2; exit 1; }
+	awk 'NF && $0 !~ /^#/ { sub(/\r$/, ""); print }' "$_zl_file"
+	;;
+
+zone-put)
+	# zone-put <name> <direct|vpn>
+	# stdin: one IPv4 or IPv4/CIDR per line, then `#pilot-end <count>`.
+	# A closed stream without that line is not saved.
+	_zp_name=$1
+	_zp_target=$2
+	prefix_name_ok "$_zp_name" || { echo "bad name" >&2; exit 1; }
+	case "$_zp_target" in
+		direct|vpn) ;;
+		*) echo "bad target" >&2; exit 1 ;;
+	esac
+	_zp_old_umask=$(umask)
+	umask 077
+	mkdir -p /etc/vpnsplit/prefix-files || { umask "$_zp_old_umask"; echo "cannot create prefix directory" >&2; exit 1; }
+	_zp_tmp=$(mktemp /tmp/pilot-pf.XXXXXX) || { umask "$_zp_old_umask"; echo "cannot write prefix file" >&2; exit 1; }
+	_zp_n=0
+	_zp_end=0
+	_zp_expect=
+	while IFS= read -r _zp_line || [ -n "$_zp_line" ]; do
+		_zp_line=$(printf '%s' "$_zp_line" | tr -d '\r')
+		[ -z "$_zp_line" ] && continue
+		case "$_zp_line" in
+			"#pilot-end "[0-9]*)
+				_zp_expect=${_zp_line#"#pilot-end "}
+				_zp_end=1
+				break
+				;;
+		esac
+		_zp_hash=$(printf '%s' "$_zp_line" | cut -c1)
+		[ "$_zp_hash" = "#" ] && continue
+		if ! prefix_line_ok "$_zp_line"; then
+			rm -f "$_zp_tmp"
+			umask "$_zp_old_umask"
+			echo "bad prefix" >&2
+			exit 1
+		fi
+		_zp_n=$((_zp_n + 1))
+		if [ "$_zp_n" -gt 50000 ]; then
+			rm -f "$_zp_tmp"
+			umask "$_zp_old_umask"
+			echo "too many prefixes" >&2
+			exit 1
+		fi
+		printf '%s\n' "$_zp_line" >> "$_zp_tmp"
+	done
+	case "$_zp_expect" in
+		''|*[!0-9]*) _zp_end=0 ;;
+	esac
+	if [ "$_zp_end" != 1 ] || [ "$_zp_expect" -ne "$_zp_n" ]; then
+		rm -f "$_zp_tmp"
+		umask "$_zp_old_umask"
+		echo "incomplete list" >&2
+		exit 1
+	fi
+	if [ "$_zp_n" -eq 0 ]; then
+		rm -f "$_zp_tmp"
+		umask "$_zp_old_umask"
+		echo "empty prefix file" >&2
+		exit 1
+	fi
+	_zp_set=$(prefix_set_name "$_zp_name")
+	mv -f "$_zp_tmp" "/etc/vpnsplit/prefix-files/$_zp_name" || { umask "$_zp_old_umask"; echo "cannot store prefix file" >&2; exit 1; }
+	chmod 600 "/etc/vpnsplit/prefix-files/$_zp_name"
+	printf 'target=%s\nset=%s\n' "$_zp_target" "$_zp_set" > "/etc/vpnsplit/prefix-files/${_zp_name}.meta"
+	chmod 600 "/etc/vpnsplit/prefix-files/${_zp_name}.meta"
+	umask "$_zp_old_umask"
+	if ! prefix_apply_nft "/etc/vpnsplit/prefix-files/$_zp_name" "$_zp_target" "$_zp_set"; then
+		echo "nft rejected the prefix file" >&2
+		exit 1
+	fi
+	if ! prefix_direct_rules_last; then
+		echo "nft rejected the direct prefix order" >&2
+		exit 1
+	fi
+	echo "ok name=$_zp_name count=$_zp_n set=$_zp_set"
+	;;
+
+zone-del)
+	_zd_name=$1
+	prefix_name_ok "$_zd_name" || { echo "bad name" >&2; exit 1; }
+	_zd_file=""
+	if [ -f "/etc/vpnsplit/prefix-files/$_zd_name" ]; then
+		_zd_file="/etc/vpnsplit/prefix-files/$_zd_name"
+	elif [ -f "/etc/vpnsplit/$_zd_name" ]; then
+		_zd_file="/etc/vpnsplit/$_zd_name"
+	else
+		echo "missing file" >&2
+		exit 1
+	fi
+	_zd_info=$(prefix_file_info "$_zd_file") || { echo "not a prefix file" >&2; exit 1; }
+	_zd_sample=${_zd_info#*|}
+	_zd_set=""
+	if [ -f "/etc/vpnsplit/prefix-files/${_zd_name}.meta" ]; then
+		_zd_set=$(sed -n 's/^set=//p' "/etc/vpnsplit/prefix-files/${_zd_name}.meta" | head -n 1)
+	fi
+	_zd_legacy=0
+	[ "$_zd_file" = "/etc/vpnsplit/$_zd_name" ] && _zd_legacy=1
+	for _set in $_zd_set $(prefix_mark_sets 2>/dev/null); do
+		case "$_set" in
+			""|direct4|vpn4) continue ;;
+			-*|*[!A-Za-z0-9_]*) continue ;;
+		esac
+		_zd_drop=0
+		if [ -n "$_zd_set" ] && [ "$_set" = "$_zd_set" ]; then
+			_zd_drop=1
+		elif [ "$_zd_legacy" = 1 ] && prefix_set_has "$_set" "$_zd_sample"; then
+			_zd_drop=1
+		fi
+		if [ "$_zd_drop" = 1 ]; then
+			prefix_drop_set_rules "$_set"
+			nft delete set inet fw4 "$_set" >/dev/null 2>&1 || true
+		fi
+	done
+	rm -f "$_zd_file" "/etc/vpnsplit/prefix-files/${_zd_name}.meta"
+	echo "ok name=$_zd_name"
+	;;
+
+name-lines)
+	_nl_name=$1
+	prefix_name_ok "$_nl_name" || { echo "bad name" >&2; exit 1; }
+	_nl_file="/etc/vpnsplit/name-files/$_nl_name"
+	[ -f "$_nl_file" ] || { echo "missing file" >&2; exit 1; }
+	awk 'NF && $0 !~ /^#/ { sub(/\r$/, ""); print }' "$_nl_file"
+	;;
+
+name-put)
+	# name-put <name> <direct|vpn>
+	# stdin: one domain per line, then `#pilot-end <count>`.
+	# A closed stream without that line is not saved.
+	_np_name=$1
+	_np_target=$2
+	prefix_name_ok "$_np_name" || { echo "bad name" >&2; exit 1; }
+	case "$_np_target" in
+		direct|vpn) ;;
+		*) echo "bad target" >&2; exit 1 ;;
+	esac
+	_np_old_umask=$(umask)
+	umask 077
+	mkdir -p /etc/vpnsplit/name-files || { umask "$_np_old_umask"; echo "cannot create name directory" >&2; exit 1; }
+	_np_tmp=$(mktemp /tmp/pilot-nf.XXXXXX) || { umask "$_np_old_umask"; echo "cannot write name file" >&2; exit 1; }
+	_np_n=0
+	_np_end=0
+	_np_expect=
+	while IFS= read -r _np_line || [ -n "$_np_line" ]; do
+		_np_line=$(printf '%s' "$_np_line" | tr -d '\r')
+		[ -z "$_np_line" ] && continue
+		case "$_np_line" in
+			"#pilot-end "[0-9]*)
+				_np_expect=${_np_line#"#pilot-end "}
+				_np_end=1
+				break
+				;;
+		esac
+		_np_hash=$(printf '%s' "$_np_line" | cut -c1)
+		[ "$_np_hash" = "#" ] && continue
+		if ! name_line_ok "$_np_line"; then
+			rm -f "$_np_tmp"
+			umask "$_np_old_umask"
+			echo "bad name line" >&2
+			exit 1
+		fi
+		_np_n=$((_np_n + 1))
+		if [ "$_np_n" -gt 50000 ]; then
+			rm -f "$_np_tmp"
+			umask "$_np_old_umask"
+			echo "too many names" >&2
+			exit 1
+		fi
+		printf '%s\n' "$_np_line" >> "$_np_tmp"
+	done
+	case "$_np_expect" in
+		''|*[!0-9]*) _np_end=0 ;;
+	esac
+	if [ "$_np_end" != 1 ] || [ "$_np_expect" -ne "$_np_n" ]; then
+		rm -f "$_np_tmp"
+		umask "$_np_old_umask"
+		echo "incomplete list" >&2
+		exit 1
+	fi
+	if [ "$_np_n" -eq 0 ]; then
+		rm -f "$_np_tmp"
+		umask "$_np_old_umask"
+		echo "empty name file" >&2
+		exit 1
+	fi
+	_np_conf="/etc/dnsmasq.d/pilot-name-${_np_name}.conf"
+	_np_bak=$(mktemp /tmp/pilot-nf.XXXXXX) || { rm -f "$_np_tmp"; umask "$_np_old_umask"; echo "cannot write name file" >&2; exit 1; }
+	if [ -f "$_np_conf" ]; then
+		cp "$_np_conf" "$_np_bak" || { rm -f "$_np_tmp" "$_np_bak"; umask "$_np_old_umask"; echo "cannot keep the previous name file" >&2; exit 1; }
+	fi
+	mv -f "$_np_tmp" "/etc/vpnsplit/name-files/$_np_name" || { rm -f "$_np_bak"; umask "$_np_old_umask"; echo "cannot store name file" >&2; exit 1; }
+	chmod 600 "/etc/vpnsplit/name-files/$_np_name"
+	printf 'target=%s\n' "$_np_target" > "/etc/vpnsplit/name-files/${_np_name}.meta"
+	chmod 600 "/etc/vpnsplit/name-files/${_np_name}.meta"
+	if ! name_write_conf "/etc/vpnsplit/name-files/$_np_name" "$_np_target" "$_np_conf"; then
+		rm -f "$_np_conf" "$_np_bak" "/etc/vpnsplit/name-files/$_np_name" "/etc/vpnsplit/name-files/${_np_name}.meta"
+		umask "$_np_old_umask"
+		echo "cannot write dnsmasq name file" >&2
+		exit 1
+	fi
+	chmod 600 "$_np_conf"
+	umask "$_np_old_umask"
+	if ! dnsmasq --test >/dev/null 2>&1 || ! /etc/init.d/dnsmasq restart >/dev/null 2>&1; then
+		if [ -s "$_np_bak" ]; then
+			mv -f "$_np_bak" "$_np_conf"
+		else
+			rm -f "$_np_conf" "$_np_bak"
+		fi
+		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		echo "dnsmasq rejected the name file" >&2
+		exit 1
+	fi
+	rm -f "$_np_bak"
+	echo "ok name=$_np_name count=$_np_n"
+	;;
+
+name-del)
+	_nd_name=$1
+	prefix_name_ok "$_nd_name" || { echo "bad name" >&2; exit 1; }
+	_nd_file="/etc/vpnsplit/name-files/$_nd_name"
+	[ -f "$_nd_file" ] || { echo "missing file" >&2; exit 1; }
+	rm -f "$_nd_file" "/etc/vpnsplit/name-files/${_nd_name}.meta" "/etc/dnsmasq.d/pilot-name-${_nd_name}.conf"
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+	echo "ok name=$_nd_name"
+	;;
+
+pkg-status)
+	_ps_mgr=$(pkg_manager)
+	echo "manager=$_ps_mgr"
+	[ "$_ps_mgr" = none ] && exit 0
+	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core adblock-fast banip https-dns-proxy; do
+		pkg_report_one "$_ps_pkg" "$_ps_mgr"
+	done
+	;;
+
+pkg-add)
+	# pkg-add <name> [name...]  Install allowlisted packages with the router's manager.
+	[ $# -ge 1 ] || { echo "missing package" >&2; exit 1; }
+	_pa_mgr=$(pkg_manager)
+	[ "$_pa_mgr" = none ] && { echo "no package manager" >&2; exit 1; }
+	for _pa_pkg in "$@"; do
+		pkg_allowed "$_pa_pkg" || { echo "package not allowed" >&2; exit 1; }
+	done
+	case "$_pa_mgr" in
+		opkg)
+			opkg update >/dev/null 2>&1 || { echo "opkg update failed" >&2; exit 1; }
+			opkg install "$@" >/dev/null 2>&1 || { echo "opkg install failed" >&2; exit 1; }
+			;;
+		apk)
+			apk update >/dev/null 2>&1 || { echo "apk update failed" >&2; exit 1; }
+			apk add "$@" >/dev/null 2>&1 || { echo "apk add failed" >&2; exit 1; }
+			;;
+	esac
+	echo "ok packages=$*"
 	;;
 
 set-domains)
@@ -6628,11 +7419,20 @@ diag)
 		echo "active=$(read_ifname_file /tmp/vpnsplit.active)"
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1"
 		[ -n "$ips" ] || { echo "noresolve=1"; exit 0; }
+		_path_sets=$(prefix_mark_sets 2>/dev/null)
 		for ip in $ips; do
 			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list
 			elif nft get element inet fw4 direct4 "{ $ip }" >/dev/null 2>&1; then v=direct-list
-			elif nft get element inet fw4 ru4 "{ $ip }" >/dev/null 2>&1; then v=ru
-			else v=tunnel; fi
+			else
+				v=tunnel
+				for _set in $_path_sets; do
+					case "$_set" in direct4|vpn4) continue ;; esac
+					if nft get element inet fw4 "$_set" "{ $ip }" >/dev/null 2>&1; then
+						v=prefix
+						break
+					fi
+				done
+			fi
 			echo "ip=$ip|$v"
 		done
 		;;
@@ -7069,6 +7869,12 @@ safe-arm)
 			if [ ! -d "$SAFE_DIR/side.rule-sources" ] && [ ! -f "$SAFE_DIR/side.rule-sources.absent" ]; then
 				[ -d /etc/vpnsplit/rule-sources ] && cp -r /etc/vpnsplit/rule-sources "$SAFE_DIR/side.rule-sources" || : > "$SAFE_DIR/side.rule-sources.absent"
 			fi
+			if [ ! -f "$SAFE_DIR/side.lists" ]; then
+				_rules_snap_tree /etc/vpnsplit/prefix-files "$SAFE_DIR/side.prefix-files"
+				_rules_snap_tree /etc/vpnsplit/name-files "$SAFE_DIR/side.name-files"
+				_rules_snap_name_confs "$SAFE_DIR/side.pilot-names"
+				: > "$SAFE_DIR/side.lists"
+			fi
 			continue
 		fi
 		if [ ! -f "$SAFE_DIR/$c.cfg" ]; then
@@ -7226,6 +8032,7 @@ safe-rollback)
 		elif [ -f "$R/side.rule-sources.absent" ]; then
 			rm -rf /etc/vpnsplit/rule-sources
 		fi
+		_rules_restore_lists "$R"
 		nft flush set inet fw4 direct4 2>/dev/null || true
 		nft flush set inet fw4 vpn4 2>/dev/null || true
 		_rb_dir=$(cat /etc/vpnsplit/user-direct-ips /etc/vpnsplit/builtin-direct-ips 2>/dev/null | tr '\n' ' ')
@@ -8017,6 +8824,47 @@ iface-create-options)
 		set -f
 	fi
 
+	# Map Wi-Fi AP SSIDs and UCI network memberships cleanly without failing when iw/wireless is absent.
+	_wifi_meta=""
+	if printf '%s\n' "$_sys_devs" | grep -q '|wireless$'; then
+		_wifi_meta=$(uci -q show wireless 2>/dev/null | awk '
+			function clean(s) {
+				sub(/^[ \t]*'\''/, "", s); sub(/'\''[ \t]*$/, "", s)
+				return s
+			}
+			/^wireless\.[^.=]+='\''?wifi-iface'\''?$/ {
+				s = $0; sub(/^wireless\./, "", s); sub(/=.*/, "", s)
+				secs[s] = 1
+				next
+			}
+			/^wireless\.[^.=]+\.[^.=]+=/ {
+				line = $0
+				eq = index(line, "=")
+				key = substr(line, 1, eq - 1)
+				val = clean(substr(line, eq + 1))
+				sub(/^wireless\./, "", key)
+				dot = index(key, ".")
+				if (dot <= 1) next
+				s = substr(key, 1, dot - 1)
+				opt = substr(key, dot + 1)
+				if (!(s in secs)) next
+				if (opt == "ifname") w_if[s] = val
+				else if (opt == "device") w_dev[s] = val
+				else if (opt == "network") w_net[s] = val
+				else if (opt == "ssid") w_ssid[s] = val
+				else if (opt == "mode") w_mode[s] = val
+				else if (opt == "disabled") w_dis[s] = val
+			}
+			END {
+				for (s in secs) {
+					if (w_dis[s] == "1") continue
+					if (w_mode[s] != "" && w_mode[s] != "ap") continue
+					printf "%s|%s|%s|%s\n", w_if[s], w_dev[s], w_net[s], w_ssid[s]
+				}
+			}
+		')
+	fi
+
 	printf '{"protocols":['
 	_first=1
 	for _pr in $_protos; do
@@ -8032,18 +8880,70 @@ iface-create-options)
 		[ -z "$_sd" ] && continue
 		_dn=${_sd%%|*}
 		_dk=${_sd#*|}
-		[ "$_first" = 1 ] && _first=0 || printf ','
-		printf '{"name":"%s","kind":"%s","usedBy":[' "$_dn" "$_dk"
-		_uf=1
+		_used_list=""
+		_add_used() {
+			case " $_used_list " in *" $1 "*) ;; *) _used_list="${_used_list:+$_used_list }$1" ;; esac
+		}
 		for _dm in $_dev_map; do
 			[ -z "$_dm" ] && continue
 			_dkey=${_dm%%|*}
 			_dif=${_dm#*|}
-			[ "$_dkey" = "$_dn" ] || continue
+			[ "$_dkey" = "$_dn" ] && _add_used "$_dif"
+		done
+		_wlabel=""
+		if [ "$_dk" = "wireless" ]; then
+			_wlabel=$(iw dev "$_dn" info 2>/dev/null | awk '$1=="ssid" { sub(/^[ \t]*ssid[ \t]+/, ""); print; exit }')
+			for _wm in $_wifi_meta; do
+				[ -z "$_wm" ] && continue
+				_wm_if=${_wm%%|*}; _wm_rest=${_wm#*|}
+				_wm_dev=${_wm_rest%%|*}; _wm_rest=${_wm_rest#*|}
+				_wm_net=${_wm_rest%%|*}; _wm_ssid=${_wm_rest#*|}
+				_wm_match=0
+				if [ -n "$_wm_if" ] && [ "$_wm_if" = "$_dn" ]; then
+					_wm_match=1
+				elif [ -n "$_wlabel" ] && [ -n "$_wm_ssid" ] && [ "$_wm_ssid" = "$_wlabel" ]; then
+					_wm_match=1
+				elif [ -z "$_wm_if" ] && [ -n "$_wm_dev" ]; then
+					case "$_wm_dev:$_dn" in
+						radio0:phy0-ap*|radio1:phy1-ap*|radio2:phy2-ap*)
+							[ -z "$_wlabel" ] && _wm_match=1
+							;;
+					esac
+				fi
+				if [ "$_wm_match" = 1 ]; then
+					[ -z "$_wlabel" ] && [ -n "$_wm_ssid" ] && _wlabel=$_wm_ssid
+					[ -n "$_wm_net" ] && _add_used "$_wm_net"
+				fi
+			done
+			if [ -z "$_used_list" ]; then
+				for _dm in $_dev_map; do
+					[ -z "$_dm" ] && continue
+					_dkey=${_dm%%|*}
+					_dif=${_dm#*|}
+					case "$_dkey" in br-*)
+						[ -e "/sys/class/net/$_dkey/brif/$_dn" ] && _add_used "$_dif"
+						;;
+					esac
+				done
+			fi
+		fi
+		[ "$_first" = 1 ] && _first=0 || printf ','
+		printf '{"name":"%s","kind":"%s","usedBy":[' "$_dn" "$_dk"
+		_uf=1
+		IFS=$_saved_ifs
+		for _dif in $_used_list; do
+			[ -z "$_dif" ] && continue
 			[ "$_uf" = 1 ] && _uf=0 || printf ','
 			printf '"%s"' "$_dif"
 		done
-		printf ']}'
+		IFS='
+'
+		printf ']'
+		if [ -n "$_wlabel" ]; then
+			_wlabel_esc=$(printf '%s' "$_wlabel" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g')
+			[ -n "$_wlabel_esc" ] && printf ',"label":"%s"' "$_wlabel_esc"
+		fi
+		printf '}'
 	done
 	IFS=$_saved_ifs
 	for _ifn in $_uci_ifaces; do
@@ -8070,6 +8970,8 @@ iface-set)
 	_create=0
 	_proto_val=""
 	_device_val=""
+	_server_val=""
+	_username_val=""
 
 	_pairs=""
 	while IFS= read -r _line || [ -n "$_line" ]; do
@@ -8083,7 +8985,7 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
+			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|server|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
 
@@ -8104,7 +9006,7 @@ iface-set)
 		case "$_k" in
 			proto)
 				case "$_v" in
-					dhcp|dhcpv6|static|pppoe|none|amneziawg|wireguard) ;;
+					dhcp|dhcpv6|static|pppoe|none|amneziawg|wireguard|pptp|l2tp) ;;
 					*)
 						_cur_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
 						if [ "$_v" != "$_cur_proto" ]; then
@@ -8210,6 +9112,21 @@ iface-set)
 				;;
 			username)
 				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_.@-]{1,64}$' || { echo "bad username" >&2; exit 1; }
+				_username_val="$_v"
+				;;
+			server)
+				if [ -n "$_v" ]; then
+					case "$_v" in
+						-*) echo "bad server: $_v" >&2; exit 1 ;;
+					esac
+					if ! valid_ipv4 "$_v" && ! valid_ipv6 "$_v"; then
+						printf '%s\n' "$_v" | grep -qE '^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$' || { echo "bad server: $_v" >&2; exit 1; }
+						case "$_v" in
+							*.|*..* ) echo "bad server: $_v" >&2; exit 1 ;;
+						esac
+					fi
+				fi
+				_server_val="$_v"
 				;;
 			password)
 				_cr=$(printf '\r')
@@ -8267,6 +9184,20 @@ iface-set)
 			amneziawg|wireguard)
 				if [ -n "$_device_val" ]; then
 					echo "tunnel protocol uses its own virtual device" >&2
+					exit 1
+				fi
+				;;
+			pptp|l2tp)
+				if [ -n "$_device_val" ]; then
+					echo "tunnel protocol uses its own virtual device" >&2
+					exit 1
+				fi
+				if [ -z "$_server_val" ]; then
+					echo "$_proto_val requires server" >&2
+					exit 1
+				fi
+				if [ -z "$_username_val" ]; then
+					echo "$_proto_val requires username" >&2
 					exit 1
 				fi
 				;;
@@ -8403,6 +9334,13 @@ iface-set)
 				;;
 			username)
 				uci -q set "network.$_name.username=$_v"
+				;;
+			server)
+				if [ -n "$_v" ]; then
+					uci -q set "network.$_name.server=$_v"
+				else
+					uci -q delete "network.$_name.server"
+				fi
 				;;
 			password)
 				uci -q set "network.$_name.password=$_v"

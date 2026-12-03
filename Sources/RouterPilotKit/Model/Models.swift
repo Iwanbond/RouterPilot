@@ -1431,11 +1431,13 @@ public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
         public let name: String
         public let kind: String
         public let usedBy: [String]
+        public let label: String?
 
-        public init(name: String, kind: String, usedBy: [String] = []) {
+        public init(name: String, kind: String, usedBy: [String] = [], label: String? = nil) {
             self.name = name
             self.kind = kind
             self.usedBy = usedBy
+            self.label = label
         }
 
         public var kindTitle: String {
@@ -1448,6 +1450,23 @@ public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
             case "alias": return L("Псевдоним")
             default: return L("Устройство")
             }
+        }
+
+        public var isAdvanced: Bool {
+            kind == "alias"
+                || name.hasPrefix("@")
+                || name == "eth0"
+                || kind == "vlan"
+                || name.contains(".")
+                || kind == "other"
+        }
+
+        public var displayTitle: String {
+            let tail = usedBy.isEmpty ? "" : " (\(usedBy.joined(separator: ", ")))"
+            if let label, !label.isEmpty {
+                return "\(label) (\(name)) · \(kindTitle)\(tail)"
+            }
+            return "\(name) · \(kindTitle)\(tail)"
         }
     }
 
@@ -1507,16 +1526,147 @@ public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
     }
 }
 
+/// Scenario presets for creating OpenWrt interfaces with beginner-friendly defaults while preserving full OpenWrt control.
+public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable {
+    case internet
+    case tunnel
+    case local
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .internet: return L("Интернет")
+        case .tunnel: return L("Туннель")
+        case .local: return L("Сеть")
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .internet:
+            return L("Основное или резервное подключение к провайдеру (зона wan).")
+        case .tunnel:
+            return L("Туннели: AmneziaWG, WireGuard, PPTP, L2TP или PPPoE.")
+        case .local:
+            return L("Дополнительная внутренняя или гостевая сеть (зона lan).")
+        }
+    }
+
+    public func allowedProtocols(from available: [String]) -> [String] {
+        let availSet = Set(available)
+        let preferred: [String]
+        switch self {
+        case .internet:
+            preferred = ["dhcp", "dhcpv6", "pppoe", "static"]
+        case .tunnel:
+            preferred = ["amneziawg", "wireguard", "pptp", "l2tp", "pppoe"]
+        case .local:
+            preferred = ["static", "none"]
+        }
+        let filtered = preferred.filter { availSet.contains($0) }
+        return filtered.isEmpty ? available : filtered
+    }
+
+    public func recommendedDevices(
+        from compatible: [InterfaceCreateOptions.DeviceOption],
+        proto: String
+    ) -> [InterfaceCreateOptions.DeviceOption] {
+        guard InterfaceCreateRule.usesDevice(proto: proto) else { return [] }
+        let nonAdvanced = compatible.filter { !$0.isAdvanced }
+        let pool = nonAdvanced.isEmpty ? compatible : nonAdvanced
+
+        switch self {
+        case .internet, .tunnel:
+            // Show WAN-oriented uplinks for Internet and PPPoE tunnel; hide br-lan, LAN switch ports, and Wi-Fi APs.
+            let wanMatches = pool.filter { dev in
+                let lower = dev.name.lowercased()
+                if dev.kind == "wireless" || dev.kind == "bridge" || lower.hasPrefix("lan") {
+                    return false
+                }
+                return lower.hasPrefix("wan") || dev.usedBy.contains { $0.lowercased().hasPrefix("wan") }
+            }
+            if !wanMatches.isEmpty { return wanMatches }
+            let ethFallback = pool.filter { dev in
+                let lower = dev.name.lowercased()
+                return dev.kind != "wireless" && dev.kind != "bridge" && !lower.hasPrefix("lan")
+            }
+            return ethFallback.isEmpty ? pool : ethFallback
+        case .local:
+            // Show LAN bridges, switch ports, and Wi-Fi radios; hide WAN uplinks.
+            let lanMatches = pool.filter { dev in
+                let lower = dev.name.lowercased()
+                if lower.hasPrefix("wan") { return false }
+                return dev.kind == "bridge"
+                    || dev.kind == "wireless"
+                    || lower.hasPrefix("lan")
+                    || dev.usedBy.contains { $0.lowercased().hasPrefix("lan") }
+            }
+            if !lanMatches.isEmpty { return lanMatches }
+            let nonWanFallback = pool.filter { !$0.name.lowercased().hasPrefix("wan") }
+            return nonWanFallback.isEmpty ? pool : nonWanFallback
+        }
+    }
+
+    public func defaultZone(from zones: [String]) -> String {
+        let lower = Set(zones.map { $0.lowercased() })
+        switch self {
+        case .internet:
+            return lower.contains("wan") ? (zones.first { $0.lowercased() == "wan" } ?? "wan") : ""
+        case .local:
+            return lower.contains("lan") ? (zones.first { $0.lowercased() == "lan" } ?? "lan") : ""
+        case .tunnel:
+            if let vpn = zones.first(where: { $0.lowercased() == "vpn" }) { return vpn }
+            if let wan = zones.first(where: { $0.lowercased() == "wan" }) { return wan }
+            return ""
+        }
+    }
+
+    public func suggestedName(existing: Set<String>, proto: String) -> String {
+        let used = Set(existing.map { $0.lowercased() })
+        switch self {
+        case .internet:
+            if !used.contains("wan") { return "wan" }
+            for idx in 2...99 where !used.contains("wan\(idx)") { return "wan\(idx)" }
+            return ""
+        case .tunnel:
+            switch proto {
+            case "wireguard":
+                for idx in 0...99 where !used.contains("wg\(idx)") { return "wg\(idx)" }
+                return ""
+            case "pptp":
+                if !used.contains("pptp") { return "pptp" }
+                for idx in 0...99 where !used.contains("pptp\(idx)") { return "pptp\(idx)" }
+                return ""
+            case "l2tp":
+                if !used.contains("l2tp") { return "l2tp" }
+                for idx in 0...99 where !used.contains("l2tp\(idx)") { return "l2tp\(idx)" }
+                return ""
+            case "pppoe":
+                if !used.contains("pppoe") { return "pppoe" }
+                for idx in 2...99 where !used.contains("wan\(idx)") { return "wan\(idx)" }
+                return ""
+            default:
+                for idx in 0...99 where !used.contains("awg\(idx)") { return "awg\(idx)" }
+                return ""
+            }
+        case .local:
+            for idx in 2...99 where !used.contains("lan\(idx)") { return "lan\(idx)" }
+            return ""
+        }
+    }
+}
+
 /// LuCI compatibility rules for interface creation (`iface-set create=1`) (#55).
 public enum InterfaceCreateRule {
     public static let supportedProtocols: [String] = [
-        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard",
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard", "pptp", "l2tp",
     ]
 
-    /// Fallback protocols before router `iface-create-options` arrive (omits `wireguard`
-    /// so it only appears when explicitly reported as installed by the router).
+    /// Fallback protocols before router `iface-create-options` arrive (omits optional
+    /// kernel/package tunnels so they only appear when reported as installed by the router).
     public static let defaultFallbackProtocols: [String] = [
-        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg",
+        "dhcp", "dhcpv6", "static", "pppoe", "none",
     ]
 
     public static let reservedNames: Set<String> = ["loopback", "globals"]
@@ -1529,7 +1679,7 @@ public enum InterfaceCreateRule {
     }
 
     public static func isTunnelProtocol(_ proto: String) -> Bool {
-        proto == "amneziawg" || proto == "wireguard"
+        proto == "amneziawg" || proto == "wireguard" || proto == "pptp" || proto == "l2tp"
     }
 
     public static func protocolTitle(_ proto: String) -> String {
@@ -1541,6 +1691,8 @@ public enum InterfaceCreateRule {
         case "none": return L("Неуправляемый (Unmanaged)")
         case "amneziawg": return L("AmneziaWG (туннель)")
         case "wireguard": return L("WireGuard (туннель)")
+        case "pptp": return L("PPTP (туннель)")
+        case "l2tp": return L("L2TP (туннель)")
         default: return proto.uppercased()
         }
     }
@@ -1561,6 +1713,10 @@ public enum InterfaceCreateRule {
             return L("Туннель AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки.")
         case "wireguard":
             return L("Туннель WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту.")
+        case "pptp":
+            return L("Туннель PPTP к серверу по адресу, логину и паролю.")
+        case "l2tp":
+            return L("Туннель L2TP к серверу по адресу, логину и паролю.")
         default:
             return ""
         }
@@ -1628,7 +1784,8 @@ public enum InterfaceCreateRule {
         zone: String = "",
         ipaddr: String = "",
         netmask: String = "",
-        username: String = ""
+        username: String = "",
+        server: String = ""
     ) -> String? {
         guard supportedProtocols.contains(proto) else {
             return L("Неподдерживаемый протокол интерфейса.")
@@ -1681,7 +1838,32 @@ public enum InterfaceCreateRule {
             }
         }
 
+        if proto == "pptp" || proto == "l2tp" {
+            if !isValidServerAddress(server) {
+                return L("Укажите адрес или домен сервера (например, vpn.example.com).")
+            }
+            if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return L("Укажите имя пользователя (логин).")
+            }
+        }
+
         return nil
+    }
+
+    private static func isValidServerAddress(_ raw: String) -> Bool {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty, !s.hasPrefix("-"), !s.hasSuffix("."), !s.contains(".."), s.count <= 128 else {
+            return false
+        }
+        if isValidIPv4(s) {
+            return true
+        }
+        // Basic IPv6 literal check (hex digits + colons) or standard hostname
+        if s.contains(":"),
+           s.range(of: "^[0-9A-Fa-f:]{2,45}$", options: .regularExpression) != nil {
+            return true
+        }
+        return s.range(of: "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$", options: .regularExpression) != nil
     }
 
     private static func isValidIPv4(_ s: String) -> Bool {
@@ -1694,6 +1876,145 @@ public enum InterfaceCreateRule {
 }
 
 /// Metadata + entries for a file, URL, or pasted list imported into Rules (#56, #57).
+/// One IP-prefix file on the router, shown as a file rather than one row per subnet.
+public struct RoutingZoneFile: Identifiable, Hashable, Sendable {
+    public var name: String
+    public var target: String
+    public var count: Int
+    public var active: Bool
+
+    public var id: String { name }
+
+    public init(name: String, target: String, count: Int, active: Bool) {
+        self.name = name
+        self.target = target
+        self.count = count
+        self.active = active
+    }
+
+    /// `name|target|count|active` from helper `zone_file:` lines.
+    public static func parse(_ value: String) -> RoutingZoneFile? {
+        let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 4,
+              parts[0].range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil,
+              parts[1] == "direct" || parts[1] == "vpn",
+              let count = Int(parts[2]), count >= 0,
+              parts[3] == "0" || parts[3] == "1" else {
+            return nil
+        }
+        return RoutingZoneFile(name: parts[0], target: parts[1], count: count, active: parts[3] == "1")
+    }
+
+    public var summary: String {
+        switch (target == "vpn", active) {
+        case (true, true):
+            return L("\(count) подсетей · через туннель · работает")
+        case (true, false):
+            return L("\(count) подсетей · через туннель · не применено")
+        case (false, false):
+            return L("\(count) подсетей · напрямую · не применено")
+        case (false, true):
+            return L("\(count) подсетей · напрямую · работает")
+        }
+    }
+}
+
+/// One domain file written for a chosen catalog list. Lines are not in this record.
+public struct RoutingNameFile: Identifiable, Hashable, Sendable {
+    public let name: String
+    public let target: String
+    public let count: Int
+    public let active: Bool
+
+    public var id: String { name }
+
+    public init(name: String, target: String, count: Int, active: Bool) {
+        self.name = name
+        self.target = target
+        self.count = count
+        self.active = active
+    }
+
+    public static func parse(_ value: String) -> RoutingNameFile? {
+        let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4,
+              parts[0].range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil,
+              !parts[0].hasPrefix("-"),
+              !parts[0].hasPrefix("."),
+              parts[1] == "direct" || parts[1] == "vpn",
+              let count = Int(parts[2]), count >= 0,
+              parts[3] == "0" || parts[3] == "1" else {
+            return nil
+        }
+        return RoutingNameFile(name: parts[0], target: parts[1], count: count, active: parts[3] == "1")
+    }
+
+    public var summary: String {
+        switch (target == "vpn", active) {
+        case (true, true):
+            return L("\(count) имён · через туннель · работает")
+        case (true, false):
+            return L("\(count) имён · через туннель · не применено")
+        case (false, false):
+            return L("\(count) имён · напрямую · не применено")
+        case (false, true):
+            return L("\(count) имён · напрямую · работает")
+        }
+    }
+}
+
+/// One row on a route card: the prefix file, the name file, or both under one name.
+public struct RouteListFile: Identifiable, Hashable, Sendable {
+    public let name: String
+    public let target: String
+    public let prefixCount: Int
+    public let nameCount: Int
+    public let prefixActive: Bool
+    public let nameActive: Bool
+
+    public var id: String { name }
+
+    public var active: Bool {
+        (prefixCount == 0 || prefixActive) && (nameCount == 0 || nameActive)
+    }
+
+    public var summary: String {
+        if nameCount == 0 {
+            return RoutingZoneFile(name: name, target: target, count: prefixCount, active: prefixActive).summary
+        }
+        if prefixCount == 0 {
+            return RoutingNameFile(name: name, target: target, count: nameCount, active: nameActive).summary
+        }
+        let side = target == "vpn" ? L("через туннель") : L("напрямую")
+        let state = active ? L("работает") : L("не применено")
+        return L("\(nameCount) имён") + " · " + L("\(prefixCount) подсетей") + " · " + side + " · " + state
+    }
+
+    public static func merge(zones: [RoutingZoneFile], names: [RoutingNameFile], target: String) -> [RouteListFile] {
+        var order: [String] = []
+        var prefixes: [String: RoutingZoneFile] = [:]
+        var domains: [String: RoutingNameFile] = [:]
+        for zone in zones where zone.target == target {
+            if prefixes[zone.name] == nil { order.append(zone.name) }
+            prefixes[zone.name] = zone
+        }
+        for file in names where file.target == target {
+            if prefixes[file.name] == nil && domains[file.name] == nil { order.append(file.name) }
+            domains[file.name] = file
+        }
+        return order.map { name in
+            RouteListFile(
+                name: name,
+                target: target,
+                prefixCount: prefixes[name]?.count ?? 0,
+                nameCount: domains[name]?.count ?? 0,
+                prefixActive: prefixes[name]?.active ?? false,
+                nameActive: domains[name]?.active ?? false
+            )
+        }
+    }
+}
+
 public struct ImportedRuleSource: Identifiable, Hashable, Sendable {
     public let id: String
     public var target: String    // "direct" | "vpn"
@@ -1876,6 +2197,15 @@ public enum InterfaceKind: String, Codable, Sendable, CaseIterable {
         case .other: return L("Другой")
         }
     }
+
+    public var sectionTitle: String {
+        switch self {
+        case .wan: return L("Интернет (WAN)")
+        case .lan: return L("Домашняя сеть (LAN)")
+        case .vpn: return L("Туннели")
+        case .other: return L("Прочие интерфейсы")
+        }
+    }
 }
 
 public enum ProtectionReason: String, Codable, Sendable {
@@ -2007,7 +2337,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
 
     public var kind: InterfaceKind {
         let normalizedProto = proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let vpnProtocols: Set<String> = ["amneziawg", "wireguard", "openvpn"]
+        let vpnProtocols: Set<String> = ["amneziawg", "wireguard", "openvpn", "pptp", "l2tp"]
 
         if isVPN || vpnProtocols.contains(normalizedProto) { return .vpn }
         guard let normalizedZone = zone?.lowercased(), !normalizedZone.isEmpty else { return .other }
@@ -2938,13 +3268,13 @@ struct PathCheck {
             case "vpn-list": return L("через туннель — сайт в вашем списке «через туннель принудительно»")
             case "direct-list" where fullTunnel: return L("список сохранён, в режиме «Всё через туннель» не действует — через туннель")
             case "direct-list": return L("напрямую — сайт в списке «напрямую» (ваш или встроенный)")
-            case "ru" where fullTunnel: return L("через туннель — прямой адрес, но включён режим «Всё через туннель»")
-            case "ru": return L("напрямую — прямой доступ через провайдера")
+            case "ru", "prefix" where fullTunnel: return L("через туннель — прямой адрес, но включён режим «Всё через туннель»")
+            case "ru", "prefix": return L("напрямую — прямой доступ через провайдера")
             default: return L("через туннель")
             }
         }
 
-        var direct: Bool { !fullTunnel && (verdict == "direct-list" || verdict == "ru") }
+        var direct: Bool { !fullTunnel && (verdict == "direct-list" || verdict == "ru" || verdict == "prefix") }
     }
 
     var host = ""

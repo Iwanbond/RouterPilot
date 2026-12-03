@@ -371,12 +371,27 @@ public final class RouterService {
     var domains: [String] = []          // user list: bypass the tunnel
     var vpnDomains: [String] = []       // user list: force through the tunnel
     var builtinDomains: [String] = []   // router exceptions (direct-psn.conf)
+    /// Prefix files found on the router. Shown as one file each, not expanded into rows.
+    var routingZoneFiles: [RoutingZoneFile] = []
+    /// Domain files for catalog lists. Shown together with the prefix file of the same name.
+    var routingNameFiles: [RoutingNameFile] = []
+    /// `opkg`, `apk`, `none`, or empty when the router has not answered.
+    var packageManager: String = ""
+    var packageReports: [RouterPackageReport] = []
     var ruleSources: [ImportedRuleSource] = []
     var journal: String = ""
     var discovered: [DiscoveredRouter] = []
     var isScanning = false
     var isBusy = false
     var busyText = ""
+    /// 0...1 while a list is downloading. Negative means the size is unknown.
+    var downloadFraction: Double?
+    /// The progress sheet shows «Отменить» only while this is true.
+    var canCancelCommand = false
+    @ObservationIgnored private var commandTask: Task<Void, Never>?
+    @ObservationIgnored private var progressCreep: Task<Void, Never>?
+    @ObservationIgnored private var downloadPercent = -1
+    @ObservationIgnored private var downloadEpoch = 0
     /// True after SSH auth succeeds while the first `refresh()` is still loading `status`.
     var isInitialStatusLoading = false
     /// The editor shows this when the state file did not match the port.
@@ -615,7 +630,7 @@ public final class RouterService {
     private func clearRouterData() {
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
-        domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []; savedKeys = []; journal = ""
+        domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         deviceRates = [:]; deviceRateHistory = [:]
         deviceUsage = [:]; deviceUsageState = [:]
@@ -1447,7 +1462,7 @@ public final class RouterService {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
             deviceUsage = [:]; deviceUsageState = [:]
-            domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []
+            domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []
             restoreCache()
         }
         connection = .connecting
@@ -2789,6 +2804,8 @@ public final class RouterService {
 
     func applyDomains(_ text: String) {
         var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
+        var zones: [RoutingZoneFile] = []
+        var nameFiles: [RoutingNameFile] = []
         var sourceOrder: [String] = []
         var sourceMap: [String: ImportedRuleSource] = [:]
 
@@ -2802,6 +2819,16 @@ public final class RouterService {
                 vpn.append(value)
             case "builtin":
                 builtin.append(value)
+            case "zone_file":
+                if let file = RoutingZoneFile.parse(value),
+                   !zones.contains(where: { $0.name == file.name }) {
+                    zones.append(file)
+                }
+            case "name_file":
+                if let file = RoutingNameFile.parse(value),
+                   !nameFiles.contains(where: { $0.name == file.name }) {
+                    nameFiles.append(file)
+                }
             case "source_meta":
                 // id|target|kind|name|ts
                 let parts = value.split(separator: "|", omittingEmptySubsequences: false)
@@ -2835,7 +2862,324 @@ public final class RouterService {
         domains = direct
         vpnDomains = vpn
         builtinDomains = builtin
+        routingZoneFiles = zones
+        routingNameFiles = nameFiles
         ruleSources = sourceOrder.compactMap { sourceMap[$0] }
+    }
+
+    /// Stores one prefix file and loads it into its own firewall set.
+    @discardableResult
+    func saveZoneFile(name: String, target: String, lines: [String]) async -> Bool {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty, target == "direct" || target == "vpn" else {
+            fail(L("Файл подсетей"), SSHError.failed(L("Имя файла подсетей не подходит.")))
+            return false
+        }
+        var seen = Set<String>()
+        let prefixes = lines.compactMap { RoutingRuleEntry.normalize($0) }.filter {
+            RoutingRuleEntry.isPrefix($0) && seen.insert($0).inserted
+        }
+        guard !prefixes.isEmpty else {
+            fail(L("Файл подсетей"), SSHError.failed(L("В файле нет подсетей IPv4.")))
+            return false
+        }
+        let ok = await guarded(["rules"], L("Файл подсетей \(fileName)"), L("Сохраняю файл подсетей…")) {
+            let out = try await ssh.helper("zone-put", fileName, target, stdin: Self.framedListStdin(prefixes), timeout: 180)
+            if !out.contains("ok ") {
+                throw SSHError.failed(L("Роутер не подтвердил сохранение файла подсетей."))
+            }
+            await loadSplit(force: true)
+        }
+        return ok
+    }
+
+    /// Removes one prefix file and the firewall set that marks it.
+    @discardableResult
+    func deleteZoneFile(name: String) async -> Bool {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty else { return false }
+        let ok = await guarded(["rules"], L("Удаляю файл подсетей \(fileName)"), L("Удаляю файл подсетей…")) {
+            let out = try await ssh.helper("zone-del", fileName)
+            if !out.contains("ok ") {
+                throw SSHError.failed(L("Роутер не подтвердил удаление файла подсетей."))
+            }
+            await loadSplit(force: true)
+        }
+        return ok
+    }
+
+    /// Prefix lines of one file, for editing.
+    func loadZoneLines(name: String) async -> [String] {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty else { return [] }
+        do {
+            let out = try await ssh.helper("zone-lines", fileName, timeout: 180)
+            return out.split(whereSeparator: \.isNewline).map(String.init).filter { RoutingRuleEntry.isPrefix($0) }
+        } catch {
+            fail(L("Файл подсетей"), error)
+            return []
+        }
+    }
+
+    /// Stores names and prefixes of one list as files on the chosen side.
+    /// A list keeps a single side: saving it replaces the previous file of that name.
+    @discardableResult
+    func saveRouteList(name: String, target: String, lines: [String]) async -> Bool {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty, target == "direct" || target == "vpn" else {
+            fail(L("Файл списка"), SSHError.failed(L("Имя файла списка не подходит.")))
+            return false
+        }
+        let split = RouteCatalog.split(lines.joined(separator: "\n"))
+        guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+            fail(L("Файл списка"), SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4.")))
+            return false
+        }
+        let hadPrefixes = routingZoneFiles.contains { $0.name == fileName }
+        let hadNames = routingNameFiles.contains { $0.name == fileName }
+        canCancelCommand = true
+        downloadFraction = 0.08
+        beginProgressCreep(upTo: 0.92)
+        defer {
+            endProgressCreep()
+            canCancelCommand = false
+            downloadFraction = nil
+        }
+        return await guarded(["rules"], L("Файл списка \(fileName)"), L("Сохраняю файл списка…")) {
+            if split.prefixes.isEmpty {
+                if hadPrefixes {
+                    let out = try await ssh.helper("zone-del", fileName)
+                    if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла подсетей.")) }
+                }
+            } else {
+                let out = try await ssh.helper("zone-put", fileName, target, stdin: Self.framedListStdin(split.prefixes), timeout: 180)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил сохранение файла подсетей.")) }
+            }
+            noteListProgress(0.62)
+            if split.names.isEmpty {
+                if hadNames {
+                    let out = try await ssh.helper("name-del", fileName)
+                    if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла имён.")) }
+                }
+            } else {
+                let out = try await ssh.helper("name-put", fileName, target, stdin: Self.framedListStdin(split.names), timeout: 180)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил сохранение файла имён.")) }
+            }
+            noteListProgress(0.94)
+            await loadSplit(force: true)
+        }
+    }
+
+    /// Removes the prefix file and the name file of one list, whichever exist.
+    @discardableResult
+    func deleteRouteList(name: String) async -> Bool {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty else { return false }
+        let hadPrefixes = routingZoneFiles.contains { $0.name == fileName }
+        let hadNames = routingNameFiles.contains { $0.name == fileName }
+        guard hadPrefixes || hadNames else { return false }
+        return await guarded(["rules"], L("Удаляю файл списка \(fileName)"), L("Удаляю файл списка…")) {
+            if hadPrefixes {
+                let out = try await ssh.helper("zone-del", fileName)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла подсетей.")) }
+            }
+            if hadNames {
+                let out = try await ssh.helper("name-del", fileName)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла имён.")) }
+            }
+            await loadSplit(force: true)
+        }
+    }
+
+    /// Lines of one list file, names and prefixes together, for editing.
+    func loadRouteLines(name: String) async -> [String] {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty else { return [] }
+        var lines: [String] = []
+        if routingZoneFiles.contains(where: { $0.name == fileName }) {
+            if let out = try? await ssh.helper("zone-lines", fileName, timeout: 180) {
+                lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+            }
+        }
+        if routingNameFiles.contains(where: { $0.name == fileName }) {
+            if let out = try? await ssh.helper("name-lines", fileName, timeout: 180) {
+                lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+            }
+        }
+        let split = RouteCatalog.split(lines.joined(separator: "\n"))
+        if split.names.isEmpty && split.prefixes.isEmpty {
+            fail(L("Файл списка"), SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4.")))
+            return []
+        }
+        return split.prefixes + split.names
+    }
+
+    /// Runs `work` as the task «Отменить» on the progress sheet can stop.
+    func runCancellable(_ work: @escaping @MainActor () async -> Void) {
+        commandTask = Task { @MainActor in
+            await work()
+            self.commandTask = nil
+        }
+    }
+
+    func cancelCommand() {
+        commandTask?.cancel()
+    }
+
+    /// Moves the list bar forward. A smaller update does not pull it back.
+    func noteListProgress(_ fraction: Double) {
+        let next = min(max(fraction, 0), 1)
+        if (downloadFraction ?? 0) < next {
+            downloadFraction = next
+        }
+    }
+
+    /// Keeps the bar moving while a router write has no byte count of its own.
+    func beginProgressCreep(upTo cap: Double) {
+        progressCreep?.cancel()
+        progressCreep = Task { @MainActor in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                let current = self.downloadFraction ?? 0
+                if current >= cap { return }
+                self.downloadFraction = min(cap, current + 0.035)
+            }
+        }
+    }
+
+    func endProgressCreep() {
+        progressCreep?.cancel()
+        progressCreep = nil
+    }
+
+    /// Downloads one catalog list on this device and stores it as files on `target`.
+    @discardableResult
+    func installCatalogList(_ item: RouteCatalog.Item, target: String) async -> Bool {
+        guard target == "direct" || target == "vpn" else { return false }
+        canCancelCommand = true
+        downloadFraction = 0.04
+        downloadPercent = -1
+        let startedEpoch = downloadEpoch
+        defer {
+            endProgressCreep()
+            canCancelCommand = false
+            downloadFraction = nil
+            downloadPercent = -1
+            if downloadEpoch == startedEpoch { downloadEpoch += 1 }
+        }
+        return await guarded(["rules"], L("Список \(item.displayTitle)"), L("Скачиваю список…")) {
+            let text: String
+            do {
+                text = try await RouteCatalog.fetch(item) { fraction in
+                    let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+                    let epoch = startedEpoch
+                    Task { @MainActor in
+                        guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
+                        self.noteListProgress(0.08 + 0.62 * fraction)
+                        guard percent != self.downloadPercent else { return }
+                        self.downloadPercent = percent
+                        guard epoch == self.downloadEpoch else { return }
+                        self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw SSHError.failed(L("Не удалось скачать список."))
+            }
+            noteListProgress(0.72)
+            beginProgressCreep(upTo: 0.93)
+            setCommandStage(.executing(description: L("Сохраняю список…")))
+            let split = RouteCatalog.split(text)
+            guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+                throw SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4."))
+            }
+            let hadPrefixes = routingZoneFiles.contains { $0.name == item.fileName }
+            let hadNames = routingNameFiles.contains { $0.name == item.fileName }
+            if split.prefixes.isEmpty {
+                if hadPrefixes {
+                    let out = try await ssh.helper("zone-del", item.fileName)
+                    if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла подсетей.")) }
+                }
+            } else {
+                let out = try await ssh.helper("zone-put", item.fileName, target, stdin: Self.framedListStdin(split.prefixes), timeout: 180)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил сохранение файла подсетей.")) }
+            }
+            noteListProgress(0.84)
+            if split.names.isEmpty {
+                if hadNames {
+                    let out = try await ssh.helper("name-del", item.fileName)
+                    if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил удаление файла имён.")) }
+                }
+            } else {
+                let out = try await ssh.helper("name-put", item.fileName, target, stdin: Self.framedListStdin(split.names), timeout: 180)
+                if !out.contains("ok ") { throw SSHError.failed(L("Роутер не подтвердил сохранение файла имён.")) }
+            }
+            noteListProgress(0.96)
+            await loadSplit(force: true)
+        }
+    }
+
+    /// Reads which allowlisted packages the router already has. A failed read stays unknown.
+    func loadPackages() async {
+        guard connection == .connected else { return }
+        do {
+            let out = try await ssh.helper("pkg-status", timeout: 30)
+            let parsed = RouterPackageReport.parse(out)
+            guard !parsed.manager.isEmpty else { return }
+            packageManager = parsed.manager
+            packageReports = parsed.packages
+        } catch {
+            return
+        }
+    }
+
+    /// Installs allowlisted packages with the router's own package manager.
+    @discardableResult
+    func installPackages(_ names: [String]) async -> Bool {
+        let allowed = Set(RouterAppOffer.all.flatMap(\.packages))
+        let packages = names.filter { allowed.contains($0) }
+        guard !packages.isEmpty else { return false }
+        return await guarded(["packages"], L("Установка пакетов"), L("Устанавливаю пакеты…")) {
+            let out = try await ssh.helper(["pkg-add"] + packages, timeout: 180)
+            if !out.contains("ok ") {
+                throw SSHError.failed(L("Роутер не подтвердил установку."))
+            }
+            let status = try await ssh.helper("pkg-status", timeout: 30)
+            let parsed = RouterPackageReport.parse(status)
+            if !parsed.manager.isEmpty {
+                packageManager = parsed.manager
+                packageReports = parsed.packages
+            }
+        }
+    }
+
+    /// List body plus the end line `zone-put` and `name-put` require.
+    /// Without that line a closed stream is refused, so a cancelled upload is not stored.
+    nonisolated static func framedListStdin(_ lines: [String]) -> Data {
+        let body = lines.joined(separator: "\n") + "\n#pilot-end \(lines.count)\n"
+        return Data(body.utf8)
+    }
+
+    nonisolated static func zoneFileName(_ raw: String) -> String {
+        var name = (raw as NSString).lastPathComponent
+        if name.lowercased().hasSuffix(".txt") {
+            name = String(name.dropLast(4))
+        }
+        let cleaned = String(name.map { ch -> Character in
+            if ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "-" { return ch }
+            return "_"
+        })
+        var text = cleaned
+        while text.hasPrefix("-") || text.hasPrefix(".") { text.removeFirst() }
+        if text.count > 64 { text = String(text.prefix(64)) }
+        let blocked: Set<String> = ["user-direct-ips", "user-vpn-ips", "builtin-direct-ips"]
+        guard !text.isEmpty, !blocked.contains(text),
+              text.range(of: "^[A-Za-z0-9_.-]{1,64}$", options: .regularExpression) != nil else {
+            return ""
+        }
+        return text
     }
 
     @discardableResult
@@ -4700,6 +5044,7 @@ public final class RouterService {
             if generation == sessionID {
                 isBusy = false
                 busyText = ""
+                downloadFraction = nil
                 if case .executing = commandStage {
                     commandStage = .idle
                 } else if case .verifying = commandStage {
@@ -4721,6 +5066,16 @@ public final class RouterService {
                 commandStage = .idle
             }
             return true
+        } catch is CancellationError {
+            downloadEpoch += 1
+            canCancelCommand = false
+            isBusy = false
+            busyText = ""
+            downloadFraction = nil
+            if generation == sessionID {
+                commandStage = .idle
+            }
+            return false
         } catch {
             // Clear progress before the error is recorded so the dialog cannot
             // stay on the in-progress state.

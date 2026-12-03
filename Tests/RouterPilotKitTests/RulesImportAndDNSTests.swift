@@ -492,6 +492,7 @@ final class RulesImportAndDNSTests: XCTestCase {
 
         XCTAssertTrue(PageGroup.internet.pages.contains(.lan))
         XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns, .lan])
+        XCTAssertEqual(Page.packages.mobileTab, .router)
 
         XCTAssertFalse(PageGroup.home.pages.contains(.lan))
         XCTAssertEqual(PageGroup.home.pages, [.devices, .wifi])

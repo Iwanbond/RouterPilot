@@ -135,6 +135,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertTrue(PageGroup.internet.pages.contains(.interfaces))
         XCTAssertTrue(PageGroup.internet.pages.contains(.lan))
         XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns, .lan])
+        XCTAssertEqual(PageGroup.router.pages, [.packages, .system, .diagnostics, .journal])
         XCTAssertEqual(Page.lan.mobileTab, .internet)
     }
 
@@ -611,15 +612,109 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "loopback", proto: "dhcp", device: "eth0", existingNames: existing))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "wan", proto: "dhcp", device: "eth0", existingNames: existing))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "eth0", existingNames: existing))
-        XCTAssertNotNil(InterfaceCreateRule.validate(name: "bad", proto: "pptp", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "bad", proto: "gre", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "eth0", existingNames: existing, username: "u", server: "vpn.example.com"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "", existingNames: existing, username: "u", server: ""))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "u", server: "-bad"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "", server: "10.0.0.1"))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "@wan", existingNames: existing, username: "u"))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "bad"))
 
         XCTAssertNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "192.168.10.1", netmask: "255.255.255.0"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: "user1"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "pptp0", proto: "pptp", device: "", existingNames: existing, username: "user1", server: "vpn.example.com"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "l2tp0", proto: "l2tp", device: "", existingNames: existing, username: "user1", server: "203.0.113.10"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "wg1", proto: "wireguard", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "portmon", proto: "none", device: "eth0", existingNames: existing))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("amneziawg"))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("pptp"))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("l2tp"))
+        XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "pptp"))
+        XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "l2tp"))
+    }
+
+    func testInterfaceCreatePresetsDeviceOptionLabelsAndSectionTitles() throws {
+        let json = """
+        {
+          "protocols": ["static", "none", "dhcp", "dhcpv6", "pppoe", "amneziawg", "wireguard", "pptp", "l2tp"],
+          "devices": [
+            {"name": "wan", "kind": "ethernet", "usedBy": ["wan", "wan6"]},
+            {"name": "br-lan", "kind": "bridge", "usedBy": ["lan"]},
+            {"name": "lan1", "kind": "ethernet", "usedBy": []},
+            {"name": "eth0", "kind": "ethernet", "usedBy": []},
+            {"name": "phy0-ap0", "kind": "wireless", "usedBy": ["lan"], "label": "Vision 2.4g"},
+            {"name": "lan1.10", "kind": "vlan", "usedBy": []},
+            {"name": "@wan", "kind": "alias", "usedBy": ["wan"]}
+          ],
+          "zones": ["lan", "wan"]
+        }
+        """
+        let opts = try XCTUnwrap(InterfaceCreateOptions.parse(json))
+        let byName = Dictionary(uniqueKeysWithValues: opts.devices.map { ($0.name, $0) })
+
+        XCTAssertEqual(byName["phy0-ap0"]?.label, "Vision 2.4g")
+        XCTAssertEqual(byName["phy0-ap0"]?.displayTitle, "Vision 2.4g (phy0-ap0) · Wi‑Fi (lan)")
+        XCTAssertEqual(byName["phy0-ap0"]?.isAdvanced, false)
+        XCTAssertEqual(byName["wan"]?.displayTitle, "wan · Ethernet (wan, wan6)")
+        XCTAssertEqual(byName["wan"]?.isAdvanced, false)
+        XCTAssertEqual(byName["eth0"]?.isAdvanced, true)
+        XCTAssertEqual(byName["lan1.10"]?.isAdvanced, true)
+        XCTAssertEqual(byName["@wan"]?.isAdvanced, true)
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.allowedProtocols(from: opts.protocols), ["dhcp", "dhcpv6", "pppoe", "static"])
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.allowedProtocols(from: opts.protocols), ["amneziawg", "wireguard", "pptp", "l2tp", "pppoe"])
+        XCTAssertEqual(InterfaceCreatePreset.local.allowedProtocols(from: opts.protocols), ["static", "none"])
+        XCTAssertEqual(InterfaceCreatePreset.allCases, [.internet, .tunnel, .local])
+
+        let allSupportedCovered = Set(InterfaceCreatePreset.allCases.flatMap {
+            $0.allowedProtocols(from: InterfaceCreateRule.supportedProtocols)
+        })
+        XCTAssertEqual(allSupportedCovered, Set(InterfaceCreateRule.supportedProtocols))
+
+        let noAwg = InterfaceCreatePreset.tunnel.allowedProtocols(from: ["dhcp", "pppoe", "pptp", "l2tp"])
+        XCTAssertEqual(noAwg, ["pptp", "l2tp", "pppoe"])
+
+        let internetDevs = InterfaceCreatePreset.internet.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "dhcp"),
+            proto: "dhcp"
+        ).map(\.name)
+        XCTAssertEqual(internetDevs, ["wan"])
+
+        let pppoeTunnelDevs = InterfaceCreatePreset.tunnel.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(pppoeTunnelDevs, ["wan"])
+
+        let localDevs = InterfaceCreatePreset.local.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "static"),
+            proto: "static"
+        ).map(\.name)
+        XCTAssertEqual(localDevs, ["br-lan", "lan1", "phy0-ap0"])
+
+        XCTAssertEqual(
+            InterfaceCreatePreset.tunnel.recommendedDevices(from: opts.devices, proto: "pptp"),
+            []
+        )
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.defaultZone(from: opts.zones), "wan")
+        XCTAssertEqual(InterfaceCreatePreset.local.defaultZone(from: opts.zones), "lan")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.defaultZone(from: opts.zones), "wan")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.defaultZone(from: ["lan", "wan", "vpn"]), "vpn")
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.suggestedName(existing: ["lan", "wan"], proto: "dhcp"), "wan2")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.suggestedName(existing: ["lan", "wan", "awg0"], proto: "amneziawg"), "awg1")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.suggestedName(existing: ["lan"], proto: "wireguard"), "wg0")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.suggestedName(existing: ["lan", "pptp"], proto: "pptp"), "pptp0")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.suggestedName(existing: ["lan"], proto: "l2tp"), "l2tp")
+        XCTAssertEqual(InterfaceCreatePreset.tunnel.suggestedName(existing: ["lan"], proto: "pppoe"), "pppoe")
+        XCTAssertEqual(InterfaceCreatePreset.local.suggestedName(existing: ["lan", "lan2"], proto: "static"), "lan3")
+
+        XCTAssertEqual(InterfaceKind.wan.sectionTitle, "Интернет (WAN)")
+        XCTAssertEqual(InterfaceKind.lan.sectionTitle, "Домашняя сеть (LAN)")
+        XCTAssertEqual(InterfaceKind.vpn.sectionTitle, "Туннели")
+        XCTAssertEqual(InterfaceKind.other.sectionTitle, "Прочие интерфейсы")
     }
 }

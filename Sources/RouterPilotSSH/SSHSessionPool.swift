@@ -604,15 +604,30 @@ final class Connection: @unchecked Sendable {
             attempt.markCommandSubmitted()
             try await child.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true)).get()
             if let stdin, !stdin.isEmpty {
-                try await child.writeAndFlush(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: stdin)))).get()
+                // One window is about 64 KB. A single buffer that is then closed
+                // leaves the router with only the first window, and a list upload
+                // would store that piece as the whole file.
+                var offset = stdin.startIndex
+                while offset < stdin.endIndex {
+                    try Task.checkCancellation()
+                    let end = stdin.index(offset, offsetBy: 16 * 1024, limitedBy: stdin.endIndex) ?? stdin.endIndex
+                    try await child.writeAndFlush(SSHChannelData(
+                        type: .channel,
+                        data: .byteBuffer(ByteBuffer(bytes: stdin[offset..<end]))
+                    )).get()
+                    offset = end
+                }
             }
+            try Task.checkCancellation()
             // EOF on stdin, so `cat > file` on the other side finishes.
             try await child.close(mode: .output).get()
         } catch {
-            if error is CancellationError {
-                done.fail(error)
-                child.close(promise: nil)
-                throw error
+            child.close(promise: nil)
+            if error is CancellationError || Task.isCancelled {
+                // Wait until this channel is gone so the remote command cannot
+                // finish saving after the caller has already moved on.
+                _ = try? await done.futureResult.get()
+                throw CancellationError()
             }
             let transport = (error as? SSHTransportError) ?? SSHSessionPool.map(error)
             let annotated = SSHTransportError(
@@ -625,9 +640,10 @@ final class Connection: @unchecked Sendable {
             throw annotated
         }
         return try await withTaskCancellationHandler {
-            try await done.futureResult.get()
+            let result = try await done.futureResult.get()
+            try Task.checkCancellation()
+            return result
         } onCancel: {
-            done.fail(CancellationError())
             child.close(promise: nil)
         }
     }

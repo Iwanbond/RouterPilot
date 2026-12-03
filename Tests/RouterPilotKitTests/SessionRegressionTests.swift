@@ -6125,6 +6125,53 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testApplyDomainsReadsZoneFileWithoutExpandingSubnets() {
+        let service = RouterService()
+        service.applyDomains("""
+        direct:example.org
+        zone_file:ru.zone|direct|8664|1
+        zone_file:../../etc/passwd|direct|1|1
+        zone_file:ru.zone|direct|nope|1
+        zone_file:ru.zone|sideways|3|1
+        """)
+        XCTAssertEqual(service.domains, ["example.org"])
+        XCTAssertEqual(service.routingZoneFiles.count, 1)
+        XCTAssertEqual(service.routingZoneFiles[0].name, "ru.zone")
+        XCTAssertEqual(service.routingZoneFiles[0].target, "direct")
+        XCTAssertEqual(service.routingZoneFiles[0].count, 8664)
+        XCTAssertTrue(service.routingZoneFiles[0].active)
+        let summary = service.routingZoneFiles[0].summary
+        XCTAssertEqual(summary.filter(\.isNumber), "8664", summary)
+        XCTAssertTrue(summary.hasSuffix(" подсети · напрямую · работает"), summary)
+    }
+
+    @MainActor
+    func testApplyDomainsReadsNameFileWithoutExpandingNames() {
+        let service = RouterService()
+        service.applyDomains("""
+        direct:example.org
+        name_file:svc-telegram|vpn|12|1
+        name_file:../etc/passwd|vpn|1|1
+        name_file:svc-telegram|vpn|nope|1
+        zone_file:ru-aggregated.zone|direct|4|1
+        """)
+        XCTAssertEqual(service.domains, ["example.org"])
+        XCTAssertEqual(service.routingNameFiles.count, 1)
+        XCTAssertEqual(service.routingNameFiles[0].name, "svc-telegram")
+        XCTAssertEqual(service.routingNameFiles[0].target, "vpn")
+        XCTAssertEqual(service.routingNameFiles[0].count, 12)
+        XCTAssertTrue(service.routingNameFiles[0].active)
+        let merged = RouteListFile.merge(
+            zones: service.routingZoneFiles,
+            names: service.routingNameFiles,
+            target: "vpn"
+        )
+        XCTAssertEqual(merged.map(\.name), ["svc-telegram"])
+        XCTAssertEqual(merged[0].nameCount, 12)
+        XCTAssertEqual(merged[0].prefixCount, 0)
+    }
+
+    @MainActor
     func testSaveDomainListsAndApplyDomainsRoundtripImportedRuleSources() async {
         final class StdinCapture: @unchecked Sendable { var text: String? }
         let service = RouterService()

@@ -136,7 +136,7 @@ public struct InterfacesListView: View {
             ForEach(InterfaceKind.allCases, id: \.self) { kind in
                 let items = interfaces.filter { $0.kind == kind }
                 if !items.isEmpty {
-                    Card(title: kind.title) {
+                    Card(title: kind.sectionTitle) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
                                 VStack(spacing: 12) {
