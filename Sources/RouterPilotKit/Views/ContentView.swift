@@ -5,7 +5,7 @@ enum Page: String, CaseIterable, Identifiable {
     case traffic = "Трафик"
     case interfaces = "Интерфейсы"
     case mode = "Режим работы"
-    case tunnels = "Туннели"
+    case vpns = "VPN"
     case packages = "Приложения"
     case rules = "Сайты и правила"
     case dns = "DNS и реклама"
@@ -25,7 +25,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .traffic: return L("Трафик")
         case .interfaces: return L("Интерфейсы")
         case .mode: return L("Режим работы")
-        case .tunnels: return L("Туннели")
+        case .vpns: return L("VPN")
         case .packages: return L("Приложения")
         case .rules: return L("Сайты и правила")
         case .dns: return L("DNS и реклама")
@@ -45,7 +45,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .traffic: return "chart.xyaxis.line"
         case .interfaces: return "rectangle.stack"
         case .mode: return "point.3.connected.trianglepath.dotted"
-        case .tunnels: return "lock.shield"
+        case .vpns: return "lock.shield"
         case .packages: return "shippingbox"
         case .rules: return "arrow.triangle.branch"
         case .dns: return "shield.lefthalf.filled"
@@ -75,7 +75,7 @@ enum Page: String, CaseIterable, Identifiable {
             async let s: Void = service.loadSettings(force: true)
             async let r: Void = service.refresh()
             _ = await (s, r)
-        case .tunnels:
+        case .vpns:
             async let k: Void = service.loadKeys()
             async let r: Void = service.refresh()
             _ = await (k, r)
@@ -115,7 +115,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и туннели"
+    case internet = "Интернет и VPN"
     case home = "Домашняя сеть"
     case router = "Wi‑Fi Роутер"
 
@@ -124,7 +124,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .overview: return L("Обзор")
-        case .internet: return L("Интернет и туннели")
+        case .internet: return L("Интернет и VPN")
         case .home: return L("Домашняя сеть")
         case .router: return L("Wi‑Fi Роутер")
         }
@@ -133,7 +133,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns, .lan]
+        case .internet: return [.interfaces, .mode, .vpns, .rules, .dns, .lan]
         case .home: return [.devices, .wifi]
         case .router: return [.packages, .system, .diagnostics, .journal]
         }
@@ -397,7 +397,7 @@ private struct DesktopRoot: View {
                 case .traffic: TrafficView()
                 case .interfaces: InterfacesListView()
                 case .mode: ModeView()
-                case .tunnels: KeysView()
+                case .vpns: KeysView()
                 case .packages: PackagesView()
                 case .rules: RulesView()
                 case .dns: DNSView()

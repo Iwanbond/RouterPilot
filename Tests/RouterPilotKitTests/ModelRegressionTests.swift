@@ -264,41 +264,41 @@ final class ModelRegressionTests: XCTestCase {
 
     func testDevicePathRules() {
         var device = LANDevice(ip: "192.0.2.8", mac: "aa:bb:cc:dd:ee:01", bypass: false, blocked: true, online: true)
-        let full = RouterStatus.parse("state=awg0\nfull=1\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        let full = RouterStatus.parse("state=awg0\nfull=1\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_vpn=awg0\nprobe_vpn_ok=1\n")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "интернета нет")
         device = LANDevice(ip: device.ip, mac: device.mac, bypass: true, blocked: false, online: true)
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .none), "напрямую, исключение устройства")
         device = LANDevice(ip: device.ip, mac: device.mac, bypass: false, blocked: false, online: true)
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: full, modeApply: .none),
-            "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств"
+            "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств"
         )
         let direct = RouterStatus.parse("state=wan\n")
         XCTAssertEqual(DevicePath.sentence(device: device, status: direct, modeApply: .none), "напрямую, так настроен Wi‑Fi роутер")
         XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .applying), "применяю режим")
-        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedTunnelIdle), "режим записан, туннель не активен")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: full, modeApply: .recordedVPNIdle), "режим записан, VPN не активен")
         let dead = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=400\nawg0_probe=0\n")
-        XCTAssertEqual(DevicePath.sentence(device: device, status: dead, modeApply: .none), "туннель не отвечает")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: dead, modeApply: .none), "VPN не отвечает")
         let pending = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\n")
-        XCTAssertEqual(DevicePath.sentence(device: device, status: pending, modeApply: .none), "туннель выбран, зонд ещё не обновлён")
-        let staleAnswer = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\nprobe_mtime=10\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
-        XCTAssertFalse(staleAnswer.tunnels[0].alive)
-        XCTAssertFalse(staleAnswer.tunnelAlive("awg0"))
-        XCTAssertTrue(staleAnswer.tunnelProbePending("awg0"))
-        let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_tunnel=awg0\nprobe_tunnel_ok=1\n")
+        XCTAssertEqual(DevicePath.sentence(device: device, status: pending, modeApply: .none), "VPN выбран, зонд ещё не обновлён")
+        let staleAnswer = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_age=400\nprobe_mtime=10\nprobe_vpn=awg0\nprobe_vpn_ok=1\n")
+        XCTAssertFalse(staleAnswer.vpns[0].alive)
+        XCTAssertFalse(staleAnswer.vpnAlive("awg0"))
+        XCTAssertTrue(staleAnswer.vpnProbePending("awg0"))
+        let split = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=10\nawg0_probe=1\nprobe_age=5\nprobe_vpn=awg0\nprobe_vpn_ok=1\n")
         XCTAssertEqual(
             DevicePath.sentence(device: device, status: split, modeApply: .none),
-            "через туннель, кроме прямого доступа, почты и списка «Напрямую»"
+            "через VPN, кроме прямого доступа, почты и списка «Напрямую»"
         )
         let mismatch = RouterStatus.parse("state=awg0\ndefault_dev=wan\nfull=1\n")
-        XCTAssertEqual(mismatch.reading.mismatchNote, "маршрут и туннель не совпали")
-        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("маршрут и туннель не совпали"), true)
+        XCTAssertEqual(mismatch.reading.mismatchNote, "маршрут и VPN не совпали")
+        XCTAssertEqual(mismatch.cardPathLine(modeApply: .none).contains("маршрут и VPN не совпали"), true)
         let autoSplit = RouterStatus.parse("state=awg0\ndefault_dev=wan\n")
         XCTAssertNil(autoSplit.reading.mismatchNote)
 
-        let freshHandshakeOldFailedProbe = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=5\nprobe_age=18\nprobe_tunnel=awg0\nprobe_tunnel_ok=0\n")
-        XCTAssertFalse(freshHandshakeOldFailedProbe.tunnelAlive("awg0"))
-        XCTAssertTrue(freshHandshakeOldFailedProbe.tunnelProbePending("awg0"))
+        let freshHandshakeOldFailedProbe = RouterStatus.parse("state=awg0\nawg0_present=1\nawg0_hs_age=5\nprobe_age=18\nprobe_vpn=awg0\nprobe_vpn_ok=0\n")
+        XCTAssertFalse(freshHandshakeOldFailedProbe.vpnAlive("awg0"))
+        XCTAssertTrue(freshHandshakeOldFailedProbe.vpnProbePending("awg0"))
         XCTAssertEqual(freshHandshakeOldFailedProbe.glanceHeadline, "зонд ещё не обновлён")
 
         let wanNoZapret = RouterStatus.parse("state=wan\nzapret=0\n")
@@ -411,16 +411,16 @@ final class ModelRegressionTests: XCTestCase {
         var status = RouterStatus()
         status.activePath = "awg0"
         status.defaultDevice = "wan" // Watchdog and default route disagree: route wins, reading.shown is .direct("wan")
-        status.fullTunnel = true
+        status.fullVPN = true
         status.forcedMode = ""
 
-        // Tunnel is alive:
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        // VPN is alive:
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertTrue(status.anyTunnelAlive)
+        XCTAssertTrue(status.anyVPNAlive)
         XCTAssertEqual(status.reading.shown, .direct("wan"))
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и VPN не совпали")
 
         // While watchdog and default route disagree, settled(for: mode) is false for any mode:
         XCTAssertFalse(status.settled(for: .full))
@@ -434,23 +434,23 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(status.settled(for: .wan))
         XCTAssertFalse(status.settled(for: .direct))
 
-        // All tunnels dead:
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        // All vpns dead:
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertFalse(status.anyTunnelAlive)
+        XCTAssertFalse(status.anyVPNAlive)
         XCTAssertTrue(status.isDirect)
 
         // Still disagreeing (watchdog awg0 vs route wan) -> settled remains false:
         XCTAssertFalse(status.settled(for: .auto))
-        status.fullTunnel = true
+        status.fullVPN = true
         XCTAssertFalse(status.settled(for: .full))
 
         // When watchdog is absent (activePath == ""), settled is determined by effective route:
         status.activePath = ""
         XCTAssertNil(status.reading.mismatchNote)
-        status.fullTunnel = false
-        // For .auto with dead tunnels and direct route, fellBack is true -> settled is true:
+        status.fullVPN = false
+        // For .auto with dead vpns and direct route, fellBack is true -> settled is true:
         XCTAssertTrue(status.settled(for: .auto))
         status.zapretRunning = false
         XCTAssertFalse(status.settled(for: .wan))
@@ -462,11 +462,11 @@ final class ModelRegressionTests: XCTestCase {
         // When reading.shown and activePath both switch to awg0 (in agreement):
         status.activePath = "awg0"
         status.defaultDevice = "awg0"
-        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(status.reading.shown, .vpn("awg0"))
         XCTAssertNil(status.reading.mismatchNote)
-        status.fullTunnel = true
+        status.fullVPN = true
         XCTAssertTrue(status.settled(for: .full))
-        status.fullTunnel = false
+        status.fullVPN = false
         XCTAssertTrue(status.settled(for: .auto))
         XCTAssertTrue(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
@@ -477,15 +477,15 @@ final class ModelRegressionTests: XCTestCase {
     func testSettledPointModesDependOnEffectiveRoute() {
         var status = RouterStatus()
         // When watchdog is absent, settled point modes depend on effective route:
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
-            TunnelStatus(id: "awg1", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
+            VPNStatus(id: "awg1", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         // Disagreement: watchdog says wan, but default route is awg1:
         status.activePath = "wan"
         status.defaultDevice = "awg1"
-        XCTAssertEqual(status.reading.shown, .tunnel("awg1"))
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.shown, .vpn("awg1"))
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и VPN не совпали")
         // Mismatch refuses settled state:
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
@@ -505,7 +505,7 @@ final class ModelRegressionTests: XCTestCase {
         status.defaultDevice = "direct"
         XCTAssertEqual(status.reading.shown, .direct("direct"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и VPN не совпали")
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .awg1))
         XCTAssertFalse(status.settled(for: .wan))
@@ -530,14 +530,14 @@ final class ModelRegressionTests: XCTestCase {
         var status = RouterStatus()
         status.activePath = ""
         status.defaultDevice = "pppoe-wan"
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         XCTAssertEqual(status.reading.shown, .direct("wan"))
         XCTAssertTrue(status.isDirect)
         XCTAssertNil(status.reading.mismatchNote)
 
-        let parsed = RouterStatus.parse("state=\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\n")
+        let parsed = RouterStatus.parse("state=\ndefault_dev=pppoe-wan\nvpns=awg0\nawg0_present=1\n")
         XCTAssertEqual(parsed.reading.shown, .direct("wan"))
         XCTAssertTrue(parsed.isDirect)
         XCTAssertNil(parsed.reading.mismatchNote)
@@ -545,18 +545,18 @@ final class ModelRegressionTests: XCTestCase {
 
     func testPhysicalWANDeviceMismatchWithWatchdogRefusesSettled() {
         // В режиме full: сторож говорит awg0 (activePath = "awg0"), default_dev = "pppoe-wan": ожидается «напрямую»
-        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "маршрут и туннель не совпали",
+        // (reading.shown == .direct("wan"), isDirect == true), mismatchNote == "маршрут и VPN не совпали",
         // и не «применено» (settled(for: .auto) == false, settled(for: .awg0) == false, settled(for: .direct) == false, modeApply != .none);
         var status = RouterStatus()
         status.activePath = "awg0"
         status.defaultDevice = "pppoe-wan"
-        status.fullTunnel = true
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.fullVPN = true
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         XCTAssertEqual(status.reading.shown, .direct("wan"))
         XCTAssertTrue(status.isDirect)
-        XCTAssertEqual(status.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(status.reading.mismatchNote, "маршрут и VPN не совпали")
         XCTAssertFalse(status.settled(for: .auto))
         XCTAssertFalse(status.settled(for: .awg0))
         XCTAssertFalse(status.settled(for: .direct))
@@ -564,10 +564,10 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNotEqual(status.modeApply(for: .awg0), .none)
         XCTAssertNotEqual(status.modeApply(for: .direct), .none)
 
-        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nfull=1\ntunnels=awg0\nawg0_present=1\n")
+        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nfull=1\nvpns=awg0\nawg0_present=1\n")
         XCTAssertEqual(parsed.reading.shown, .direct("wan"))
         XCTAssertTrue(parsed.isDirect)
-        XCTAssertEqual(parsed.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(parsed.reading.mismatchNote, "маршрут и VPN не совпали")
         XCTAssertFalse(parsed.settled(for: .auto))
         XCTAssertFalse(parsed.settled(for: .awg0))
         XCTAssertFalse(parsed.settled(for: .direct))
@@ -576,25 +576,25 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNotEqual(parsed.modeApply(for: .direct), .none)
     }
 
-    func testPhysicalWANDeviceInAutoModeSettlesOnActiveTunnel() {
+    func testPhysicalWANDeviceInAutoModeSettlesOnActiveVPN() {
         // В auto основной маршрут через WAN сам по себе нормален и не доказывает, что VPN выключен.
-        // Не сравнивай его с именем туннеля как обязательное условие совпадения.
+        // Не сравнивай его с именем VPN как обязательное условие совпадения.
         var status = RouterStatus()
         status.activePath = "awg0"
         status.defaultDevice = "pppoe-wan"
-        status.fullTunnel = false
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.fullVPN = false
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(status.reading.shown, .vpn("awg0"))
         XCTAssertFalse(status.isDirect)
         XCTAssertNil(status.reading.mismatchNote)
         XCTAssertTrue(status.settled(for: .auto))
         XCTAssertTrue(status.settled(for: .awg0))
         XCTAssertEqual(status.modeApply(for: .auto), .none)
 
-        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\ntunnels=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\n")
-        XCTAssertEqual(parsed.reading.shown, .tunnel("awg0"))
+        let parsed = RouterStatus.parse("state=awg0\ndefault_dev=pppoe-wan\nvpns=awg0\nawg0_present=1\nawg0_hs_age=10\nprobe_awg0_ok=1\n")
+        XCTAssertEqual(parsed.reading.shown, .vpn("awg0"))
         XCTAssertFalse(parsed.isDirect)
         XCTAssertNil(parsed.reading.mismatchNote)
         XCTAssertTrue(parsed.settled(for: .auto))
@@ -602,21 +602,21 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.modeApply(for: .auto), .none)
     }
 
-    func testTunnelDeviceAsRouteWithoutWatchdog() {
-        // (в) сторожа нет (activePath = ""), default_dev = "awg0": ожидается «через туннель»
-        // (reading.shown == .tunnel("awg0"), isDirect == false, mismatchNote == nil).
+    func testVPNDeviceAsRouteWithoutWatchdog() {
+        // (в) сторожа нет (activePath = ""), default_dev = "awg0": ожидается «через VPN»
+        // (reading.shown == .vpn("awg0"), isDirect == false, mismatchNote == nil).
         var status = RouterStatus()
         status.activePath = ""
         status.defaultDevice = "awg0"
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertEqual(status.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(status.reading.shown, .vpn("awg0"))
         XCTAssertFalse(status.isDirect)
         XCTAssertNil(status.reading.mismatchNote)
 
-        let parsed = RouterStatus.parse("state=\ndefault_dev=awg0\ntunnels=awg0\nawg0_present=1\n")
-        XCTAssertEqual(parsed.reading.shown, .tunnel("awg0"))
+        let parsed = RouterStatus.parse("state=\ndefault_dev=awg0\nvpns=awg0\nawg0_present=1\n")
+        XCTAssertEqual(parsed.reading.shown, .vpn("awg0"))
         XCTAssertFalse(parsed.isDirect)
         XCTAssertNil(parsed.reading.mismatchNote)
     }
@@ -987,37 +987,37 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertFalse(unknown.ruReachable)
         XCTAssertFalse(unknown.internetState.isDown)
 
-        // 7. Dynamic tunnel discovery in RouterStatus.parse
-        let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
-        XCTAssertEqual(dyn.tunnels.map(\.id), ["awg0", "awg1", "wg0"])
-        let hostile = RouterStatus.parse("tunnels=awg0 awg0;echo $(id) awg0) wg_ok\nawg0_present=1\n")
-        XCTAssertEqual(hostile.tunnels.map(\.id), ["awg0", "wg_ok"])
-        XCTAssertFalse(RouterStatus.isValidTunnelName("awg0;echo"))
-        XCTAssertFalse(RouterStatus.isValidTunnelName("$(id)"))
-        XCTAssertFalse(RouterStatus.isValidTunnelName("awg0)"))
-        XCTAssertFalse(RouterStatus.isValidTunnelName("awg 0"))
-        XCTAssertTrue(RouterStatus.isValidTunnelName("awg0"))
-        XCTAssertTrue(RouterStatus.isValidTunnelName("wg_ok"))
-        XCTAssertTrue(RouterStatus.isValidTunnelName("pppoe-wan"))
-        XCTAssertTrue(RouterStatus.isValidTunnelName("eth0.2"))
-        XCTAssertFalse(RouterStatus.isValidTunnelName("-a"))
-        XCTAssertFalse(RouterStatus.isValidTunnelName("-wan"))
+        // 7. Dynamic vpn discovery in RouterStatus.parse
+        let dyn = RouterStatus.parse("hostname=openwrt\nstate=wg0\ndefault_dev=wg0\nvpns=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=15\nprobe_age=4\nprobe_wg0_ok=1\n")
+        XCTAssertEqual(dyn.vpns.map(\.id), ["awg0", "awg1", "wg0"])
+        let hostile = RouterStatus.parse("vpns=awg0 awg0;echo $(id) awg0) wg_ok\nawg0_present=1\n")
+        XCTAssertEqual(hostile.vpns.map(\.id), ["awg0", "wg_ok"])
+        XCTAssertFalse(RouterStatus.isValidVPNName("awg0;echo"))
+        XCTAssertFalse(RouterStatus.isValidVPNName("$(id)"))
+        XCTAssertFalse(RouterStatus.isValidVPNName("awg0)"))
+        XCTAssertFalse(RouterStatus.isValidVPNName("awg 0"))
+        XCTAssertTrue(RouterStatus.isValidVPNName("awg0"))
+        XCTAssertTrue(RouterStatus.isValidVPNName("wg_ok"))
+        XCTAssertTrue(RouterStatus.isValidVPNName("pppoe-wan"))
+        XCTAssertTrue(RouterStatus.isValidVPNName("eth0.2"))
+        XCTAssertFalse(RouterStatus.isValidVPNName("-a"))
+        XCTAssertFalse(RouterStatus.isValidVPNName("-wan"))
 
-        let tunnelsMissing = RouterStatus.parse("tunnels=\ntunnels_missing=1\n")
-        XCTAssertTrue(tunnelsMissing.tunnels.isEmpty)
-        XCTAssertTrue(tunnelsMissing.tunnelsMissing)
-        XCTAssertEqual(tunnelsMissing.tunnelsMissingTitle, "туннели не найдены")
+        let vpnsMissing = RouterStatus.parse("vpns=\nvpns_missing=1\n")
+        XCTAssertTrue(vpnsMissing.vpns.isEmpty)
+        XCTAssertTrue(vpnsMissing.vpnsMissing)
+        XCTAssertEqual(vpnsMissing.vpnsMissingTitle, "VPN не найдены")
 
         let onlyNamed = RouterStatus.parse("state=wg0\ndefault_dev=wg0\nwg0_present=1\n")
-        XCTAssertEqual(onlyNamed.tunnels.map(\.id), ["wg0"])
-        XCTAssertEqual(onlyNamed.tunnels.first?.role, "Основной")
-        XCTAssertNotEqual(onlyNamed.tunnels.map(\.id), ["awg0", "awg1"])
+        XCTAssertEqual(onlyNamed.vpns.map(\.id), ["wg0"])
+        XCTAssertEqual(onlyNamed.vpns.first?.role, "Основной")
+        XCTAssertNotEqual(onlyNamed.vpns.map(\.id), ["awg0", "awg1"])
 
-        let recovered = RouterStatus.parse("tunnels=\nawg1_present=1\nawg0_present=1\n")
-        XCTAssertEqual(recovered.tunnels.map(\.id), ["awg0", "awg1"])
-        XCTAssertFalse(recovered.tunnelsMissing)
-        XCTAssertEqual(dyn.reading.shown, .tunnel("wg0"))
-        XCTAssertTrue(dyn.tunnelAlive("wg0"))
+        let recovered = RouterStatus.parse("vpns=\nawg1_present=1\nawg0_present=1\n")
+        XCTAssertEqual(recovered.vpns.map(\.id), ["awg0", "awg1"])
+        XCTAssertFalse(recovered.vpnsMissing)
+        XCTAssertEqual(dyn.reading.shown, .vpn("wg0"))
+        XCTAssertTrue(dyn.vpnAlive("wg0"))
     }
 
     func testWidgetSnapshotDecodesLegacySchemasWithoutReturningEmpty() throws {
@@ -1064,7 +1064,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(decodedV2.onlineText, "—")
     }
 
-    func testDynamicTunnelsIncludedInUsageWindow() {
+    func testDynamicVPNsIncludedInUsageWindow() {
         let dailyJSON = """
         {
             "interfaces": [
@@ -1108,7 +1108,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(win.directTx, 250)
     }
 
-    func testUsageReportExcludesWiFiAndNonTunnelInterfaces() {
+    func testUsageReportExcludesWiFiAndNonVPNInterfaces() {
         let dailyJSON = """
         {
             "interfaces": [
@@ -1162,9 +1162,9 @@ final class ModelRegressionTests: XCTestCase {
         """.data(using: .utf8)!
         let report = UsageReport.parse(daily: dailyJSON, monthly: Data("{}".utf8))
 
-        // Without knownTunnels, only wg0 (matching isTunnelInterface) is included;
-        // non-tunnel interfaces like phy0-ap0 and wlan0 are excluded from VPN totals.
-        let seriesDefault = report.tunnelSeries(provider: "wan", byMonth: false)
+        // Without knownVPNs, only wg0 (matching isVPNInterface) is included;
+        // non-vpn interfaces like phy0-ap0 and wlan0 are excluded from VPN totals.
+        let seriesDefault = report.vpnSeries(provider: "wan", byMonth: false)
         XCTAssertEqual(seriesDefault.count, 1)
 
         let winDefault = report.window(provider: "wan", byMonth: false)
@@ -1175,12 +1175,12 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(winDefault.directRx, 600)
         XCTAssertEqual(winDefault.directTx, 300)
 
-        // With knownTunnels, customvpn is included along with wg0;
+        // With knownVPNs, customvpn is included along with wg0;
         // phy0-ap0 and wlan0 still remain excluded.
-        let seriesWithKnown = report.tunnelSeries(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        let seriesWithKnown = report.vpnSeries(provider: "wan", byMonth: false, knownVPNs: ["customvpn"])
         XCTAssertEqual(seriesWithKnown.count, 2)
 
-        let winWithKnown = report.window(provider: "wan", byMonth: false, knownTunnels: ["customvpn"])
+        let winWithKnown = report.window(provider: "wan", byMonth: false, knownVPNs: ["customvpn"])
         XCTAssertEqual(winWithKnown.wanRx, 1000)
         XCTAssertEqual(winWithKnown.wanTx, 500)
         XCTAssertEqual(winWithKnown.vpnRx, 500)
@@ -1201,101 +1201,101 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNil(RouterDiscovery.parseDefaultGateway(fromRouteOutput: "interface: en0\n"))
     }
 
-    func testFullModeSettlementWhenNoTunnelsExist() {
+    func testFullModeSettlementWhenNoVPNsExist() {
         var status = RouterStatus()
-        status.tunnels = []
+        status.vpns = []
         status.activePath = "wan"
         status.defaultDevice = "wan"
-        status.fullTunnel = false
+        status.fullVPN = false
 
-        // When no tunnels exist, full mode cannot be applied and reports noTunnels
+        // When no vpns exist, full mode cannot be applied and reports noVPNs
         XCTAssertFalse(status.settled(for: .full))
-        XCTAssertEqual(status.modeApply(for: .full), .noTunnels)
-        XCTAssertEqual(status.cardHeadline(modeApply: .noTunnels), "режим не применён: туннелей нет")
+        XCTAssertEqual(status.modeApply(for: .full), .noVPNs)
+        XCTAssertEqual(status.cardHeadline(modeApply: .noVPNs), "режим не применён: VPN нет")
 
-        // Point tunnel modes when no tunnels exist report recordedTunnelIdle
+        // Point vpn modes when no vpns exist report recordedVPNIdle
         XCTAssertFalse(status.settled(for: .awg0))
-        XCTAssertEqual(status.modeApply(for: .awg0), .recordedTunnelIdle)
+        XCTAssertEqual(status.modeApply(for: .awg0), .recordedVPNIdle)
 
-        // A full-VPN flag with an empty tunnel list is still not applied.
-        status.fullTunnel = true
+        // A full-VPN flag with an empty vpn list is still not applied.
+        status.fullVPN = true
         XCTAssertFalse(status.settled(for: .full))
-        XCTAssertEqual(status.modeApply(for: .full), .noTunnels)
-        XCTAssertEqual(status.cardHeadline(modeApply: .noTunnels), "режим не применён: туннелей нет")
+        XCTAssertEqual(status.modeApply(for: .full), .noVPNs)
+        XCTAssertEqual(status.cardHeadline(modeApply: .noVPNs), "режим не применён: VPN нет")
     }
 
     func testDynamicPathModesSettledAndModeApply() {
-        let wgMode = PathMode.tunnel("wg-home")
+        let wgMode = PathMode.vpn("wg-home")
         XCTAssertTrue(wgMode.isManual)
-        XCTAssertTrue(wgMode.isTunnel)
+        XCTAssertTrue(wgMode.isVPN)
         XCTAssertEqual(wgMode.rawValue, "wg-home")
-        XCTAssertEqual(wgMode.title, "Только туннель wg-home")
+        XCTAssertEqual(wgMode.title, "Только VPN wg-home")
 
         // Standard modes
         XCTAssertFalse(PathMode.auto.isManual)
-        XCTAssertFalse(PathMode.auto.isTunnel)
+        XCTAssertFalse(PathMode.auto.isVPN)
         XCTAssertFalse(PathMode.full.isManual)
-        XCTAssertFalse(PathMode.full.isTunnel)
+        XCTAssertFalse(PathMode.full.isVPN)
         XCTAssertTrue(PathMode.wan.isManual)
-        XCTAssertFalse(PathMode.wan.isTunnel)
+        XCTAssertFalse(PathMode.wan.isVPN)
         XCTAssertTrue(PathMode.direct.isManual)
-        XCTAssertFalse(PathMode.direct.isTunnel)
+        XCTAssertFalse(PathMode.direct.isVPN)
 
         // availableModes: base modes are auto, full, direct
-        let tunnels = [
-            TunnelStatus(id: "wg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
-            TunnelStatus(id: "wg-home", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        let vpns = [
+            VPNStatus(id: "wg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
+            VPNStatus(id: "wg-home", role: "Запасной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         // 1. By default (zapretInstalled: false / omitted): contains [.auto, .full, .direct]
-        let defaultModes = PathMode.availableModes(tunnels: tunnels, current: .auto)
+        let defaultModes = PathMode.availableModes(vpns: vpns, current: .auto)
         XCTAssertEqual(defaultModes, [.auto, .full, .direct])
 
         // 2. With zapretInstalled: true: contains .wan
-        let zapretModes = PathMode.availableModes(tunnels: tunnels, zapretInstalled: true, current: .auto)
+        let zapretModes = PathMode.availableModes(vpns: vpns, zapretInstalled: true, current: .auto)
         XCTAssertEqual(zapretModes, [.auto, .full, .direct, .wan])
 
-        // 3. Does NOT contain awg0, awg1 or dynamic tunnel names even if tunnels exist or if passed as current
-        for legacyCurrent: PathMode in [.awg0, .awg1, PathMode.tunnel("wg0"), PathMode.tunnel("wg-home"), PathMode.tunnel("custom")] {
-            let modesWithLegacy = PathMode.availableModes(tunnels: tunnels, zapretInstalled: false, current: legacyCurrent)
+        // 3. Does NOT contain awg0, awg1 or dynamic vpn names even if vpns exist or if passed as current
+        for legacyCurrent: PathMode in [.awg0, .awg1, PathMode.vpn("wg0"), PathMode.vpn("wg-home"), PathMode.vpn("custom")] {
+            let modesWithLegacy = PathMode.availableModes(vpns: vpns, zapretInstalled: false, current: legacyCurrent)
             XCTAssertFalse(modesWithLegacy.contains(legacyCurrent))
             XCTAssertFalse(modesWithLegacy.contains(.awg0))
             XCTAssertFalse(modesWithLegacy.contains(.awg1))
-            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg0")))
-            XCTAssertFalse(modesWithLegacy.contains(PathMode.tunnel("wg-home")))
+            XCTAssertFalse(modesWithLegacy.contains(PathMode.vpn("wg0")))
+            XCTAssertFalse(modesWithLegacy.contains(PathMode.vpn("wg-home")))
             XCTAssertEqual(modesWithLegacy, [.auto, .full, .direct])
         }
 
         var status = RouterStatus()
-        status.tunnels = tunnels
+        status.vpns = vpns
         status.activePath = "wg-home"
         status.defaultDevice = "wg-home"
 
-        // settled for dynamic tunnel
+        // settled for dynamic vpn
         XCTAssertTrue(status.settled(for: wgMode))
-        XCTAssertFalse(status.settled(for: PathMode.tunnel("wg0")))
+        XCTAssertFalse(status.settled(for: PathMode.vpn("wg0")))
         XCTAssertEqual(status.modeApply(for: wgMode), .none)
 
-        // modeApply wantsTunnel logic on dynamic tunnel when dead
+        // modeApply wantsVPN logic on dynamic vpn when dead
         status.activePath = "wan"
         status.defaultDevice = "wan"
-        status.tunnels = [
-            TunnelStatus(id: "wg-home", role: "Туннель", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.vpns = [
+            VPNStatus(id: "wg-home", role: "VPN", present: true, endpoint: "", address: "", handshakeAge: 300, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         XCTAssertFalse(status.settled(for: wgMode))
-        // wantsTunnel is true for dynamic tunnel, and tunnel is dead -> recordedTunnelIdle
-        XCTAssertEqual(status.modeApply(for: wgMode), .recordedTunnelIdle)
+        // wantsVPN is true for dynamic vpn, and vpn is dead -> recordedVPNIdle
+        XCTAssertEqual(status.modeApply(for: wgMode), .recordedVPNIdle)
 
-        // when applying to a valid tunnel
-        status.tunnels = [
-            TunnelStatus(id: "wg-home", role: "Туннель", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        // when applying to a valid vpn
+        status.vpns = [
+            VPNStatus(id: "wg-home", role: "VPN", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         XCTAssertEqual(status.modeApply(for: wgMode), .applying)
     }
 
     func testDirectModeAgreementWithPhysicalWANRoute() {
         var status = RouterStatus()
-        status.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
 
         // 1. When router is in "Без VPN" (activePath = "direct") and default route is on WAN (defaultDevice = "wan"):
@@ -1309,7 +1309,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertNil(status.reading.mismatchNote)
         XCTAssertTrue(status.settled(for: .direct))
         XCTAssertEqual(status.modeApply(for: .direct), .none)
-        XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
+        XCTAssertEqual(status.pathTitle, "Напрямую, без VPN")
 
         // 2. With physical WAN device (pppoe-wan):
         status.defaultDevice = "pppoe-wan"
@@ -1337,11 +1337,11 @@ final class ModelRegressionTests: XCTestCase {
     }
 
     func testRegressionScenariosAllNinePoints() {
-        // 1. Интернет есть, VPN не отвечает (подтверждённый отказ зонда туннеля)
+        // 1. Интернет есть, VPN не отвечает (подтверждённый отказ зонда VPN)
         let s1 = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=0
@@ -1350,16 +1350,16 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s1.internetState, .ok)
         XCTAssertEqual(s1.internetState.title, "есть")
-        XCTAssertEqual(s1.glanceHeadline, "туннель не отвечает")
-        XCTAssertFalse(s1.tunnelAlive("awg0"))
-        XCTAssertTrue(s1.tunnels[0].probeAnswered)
-        XCTAssertFalse(s1.tunnels[0].probeOK)
+        XCTAssertEqual(s1.glanceHeadline, "VPN не отвечает")
+        XCTAssertFalse(s1.vpnAlive("awg0"))
+        XCTAssertTrue(s1.vpns[0].probeAnswered)
+        XCTAssertFalse(s1.vpns[0].probeOK)
 
-        // 2. Интернет есть, туннель отвечает, но правила через него не настроены (режим direct)
+        // 2. Интернет есть, VPN отвечает, но правила через него не настроены (режим direct)
         let s2 = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1368,15 +1368,15 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s2.internetState, .ok)
         XCTAssertEqual(s2.reading.shown, .direct("direct"))
-        // Не должен показывать ложное "туннель работает", так как маршрутизация не использует туннель:
-        XCTAssertEqual(s2.glanceHeadline, "туннель отключён")
+        // Не должен показывать ложное "VPN работает", так как маршрутизация не использует VPN:
+        XCTAssertEqual(s2.glanceHeadline, "VPN отключён")
         XCTAssertTrue(s2.settled(for: .direct))
 
-        // 3. Два живых туннеля, используется только один (state=awg0)
+        // 3. Два живых VPN, используется только один (state=awg0)
         let s3 = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0 awg1
+        vpns=awg0 awg1
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1386,20 +1386,20 @@ final class ModelRegressionTests: XCTestCase {
         state=awg0
         default_dev=pppoe-wan
         """)
-        XCTAssertTrue(s3.tunnelAlive("awg0"))
-        XCTAssertTrue(s3.tunnelAlive("awg1"))
-        // Не назначает случайный живой туннель: строго awg0 из активных правил
-        XCTAssertEqual(s3.reading.shown, .tunnel("awg0"))
-        XCTAssertEqual(s3.shownTunnel?.id, "awg0")
+        XCTAssertTrue(s3.vpnAlive("awg0"))
+        XCTAssertTrue(s3.vpnAlive("awg1"))
+        // Не назначает случайный живой VPN: строго awg0 из активных правил
+        XCTAssertEqual(s3.reading.shown, .vpn("awg0"))
+        XCTAssertEqual(s3.shownVPN?.id, "awg0")
         XCTAssertTrue(s3.settled(for: .awg0))
         XCTAssertFalse(s3.settled(for: .awg1))
-        XCTAssertEqual(s3.glanceHeadline, "туннель работает")
+        XCTAssertEqual(s3.glanceHeadline, "VPN работает")
 
         // 4. Интернет через провайдера недоступен
         let s4 = RouterStatus.parse("""
         wan_state=no_isp
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1408,12 +1408,12 @@ final class ModelRegressionTests: XCTestCase {
         """)
         XCTAssertEqual(s4.internetState, .noISP)
         XCTAssertEqual(s4.internetState.title, "нет связи с провайдером")
-        XCTAssertEqual(s4.glanceHeadline, "туннель работает") // Туннель сам по себе жив, независимость статусов
+        XCTAssertEqual(s4.glanceHeadline, "VPN работает") // VPN сам по себе жив, независимость статусов
 
         // 5. Зонд ещё не выполнялся, результат устарел или некорректен
         let s5NotRun = RouterStatus.parse("""
         probe_age=-1
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         state=awg0
         default_dev=pppoe-wan
@@ -1425,7 +1425,7 @@ final class ModelRegressionTests: XCTestCase {
         let s5Stale = RouterStatus.parse("""
         wan_state=ok
         probe_age=500
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         state=awg0
         default_dev=pppoe-wan
@@ -1434,18 +1434,18 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(s5Stale.internetState, .unknown)
         XCTAssertEqual(s5Stale.internetState.title, "неизвестно")
 
-        // 6. Простаивающий туннель со старым handshake
+        // 6. Простаивающий VPN со старым handshake
         let s6Idle = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=3600
         state=awg0
         default_dev=pppoe-wan
         """)
-        XCTAssertFalse(s6Idle.tunnelAlive("awg0"))
-        // Старый handshake простаивающего туннеля не доказывает отказ:
+        XCTAssertFalse(s6Idle.vpnAlive("awg0"))
+        // Старый handshake простаивающего VPN не доказывает отказ:
         XCTAssertEqual(s6Idle.glanceHeadline, "состояние неизвестно")
 
         // 7. Сторож отсутствует (watchdog=0, нет vpnfailover)
@@ -1453,7 +1453,7 @@ final class ModelRegressionTests: XCTestCase {
         watchdog=0
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1461,7 +1461,7 @@ final class ModelRegressionTests: XCTestCase {
         default_dev=pppoe-wan
         """)
         XCTAssertFalse(s7NoWatchdog.watchdogRunning)
-        XCTAssertEqual(s7NoWatchdog.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(s7NoWatchdog.reading.shown, .vpn("awg0"))
         XCTAssertNil(s7NoWatchdog.reading.mismatchNote)
         XCTAssertTrue(s7NoWatchdog.settled(for: .auto))
         XCTAssertEqual(s7NoWatchdog.modeApply(for: .auto), .none)
@@ -1470,7 +1470,7 @@ final class ModelRegressionTests: XCTestCase {
         let s8CustomNames = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg antizapret
+        vpns=awg antizapret
         awg_present=1
         awg_hs_age=10
         probe_awg_ok=1
@@ -1480,20 +1480,20 @@ final class ModelRegressionTests: XCTestCase {
         state=antizapret
         default_dev=pppoe-wan
         """)
-        XCTAssertEqual(s8CustomNames.tunnels.count, 2)
-        XCTAssertTrue(s8CustomNames.tunnelAlive("awg"))
-        XCTAssertTrue(s8CustomNames.tunnelAlive("antizapret"))
-        XCTAssertEqual(s8CustomNames.reading.shown, .tunnel("antizapret"))
-        XCTAssertEqual(s8CustomNames.glanceHeadline, "туннель работает")
-        let antizapretMode = PathMode.tunnel("antizapret")
+        XCTAssertEqual(s8CustomNames.vpns.count, 2)
+        XCTAssertTrue(s8CustomNames.vpnAlive("awg"))
+        XCTAssertTrue(s8CustomNames.vpnAlive("antizapret"))
+        XCTAssertEqual(s8CustomNames.reading.shown, .vpn("antizapret"))
+        XCTAssertEqual(s8CustomNames.glanceHeadline, "VPN работает")
+        let antizapretMode = PathMode.vpn("antizapret")
         XCTAssertTrue(s8CustomNames.settled(for: antizapretMode))
 
         // 9. Режимы auto, direct и full
-        // 9a. Auto: default_dev=wan нормален для раздельного туннеля
+        // 9a. Auto: default_dev=wan нормален для раздельного VPN
         let s9Auto = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1501,7 +1501,7 @@ final class ModelRegressionTests: XCTestCase {
         default_dev=wan
         full=0
         """)
-        XCTAssertEqual(s9Auto.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(s9Auto.reading.shown, .vpn("awg0"))
         XCTAssertNil(s9Auto.reading.mismatchNote)
         XCTAssertTrue(s9Auto.settled(for: .auto))
 
@@ -1509,7 +1509,7 @@ final class ModelRegressionTests: XCTestCase {
         let s9Direct = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         state=direct
         default_dev=pppoe-wan
@@ -1518,13 +1518,13 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(s9Direct.reading.shown, .direct("direct"))
         XCTAssertNil(s9Direct.reading.mismatchNote)
         XCTAssertTrue(s9Direct.settled(for: .direct))
-        XCTAssertEqual(s9Direct.glanceHeadline, "туннель отключён")
+        XCTAssertEqual(s9Direct.glanceHeadline, "VPN отключён")
 
         // 9c. Full: в режиме full default_dev=wan является несовпадением
         let s9FullMismatch = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1532,14 +1532,14 @@ final class ModelRegressionTests: XCTestCase {
         default_dev=pppoe-wan
         full=1
         """)
-        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "маршрут и туннель не совпали")
+        XCTAssertEqual(s9FullMismatch.reading.mismatchNote, "маршрут и VPN не совпали")
         XCTAssertFalse(s9FullMismatch.settled(for: .full))
 
         // 9d. Full согласован: маршрут через awg0
         let s9FullSettled = RouterStatus.parse("""
         wan_state=ok
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1548,15 +1548,15 @@ final class ModelRegressionTests: XCTestCase {
         full=1
         """)
         XCTAssertNil(s9FullSettled.reading.mismatchNote)
-        XCTAssertEqual(s9FullSettled.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(s9FullSettled.reading.shown, .vpn("awg0"))
         XCTAssertTrue(s9FullSettled.settled(for: .full))
     }
 
-    func testTunnelSelectedButProbeFailedDoesNotContradictActiveState() {
+    func testVPNSelectedButProbeFailedDoesNotContradictActiveState() {
         let text = """
         state=awg0
         default_dev=pppoe-wan
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=15
         probe_age=10
@@ -1564,24 +1564,24 @@ final class ModelRegressionTests: XCTestCase {
         wan_state=ok
         """
         let status = RouterStatus.parse(text)
-        guard let tunnel = status.shownTunnel else {
-            XCTFail("Expected shown tunnel awg0")
+        guard let vpn = status.shownVPN else {
+            XCTFail("Expected shown vpn awg0")
             return
         }
-        XCTAssertEqual(tunnel.id, "awg0")
-        XCTAssertFalse(tunnel.alive)
-        XCTAssertTrue(tunnel.probeAnswered)
-        XCTAssertFalse(tunnel.probeOK)
+        XCTAssertEqual(vpn.id, "awg0")
+        XCTAssertFalse(vpn.alive)
+        XCTAssertTrue(vpn.probeAnswered)
+        XCTAssertFalse(vpn.probeOK)
 
-        // Status messages use "туннель" terminology without "VPN"
-        XCTAssertEqual(status.glanceHeadline, "туннель не отвечает")
-        XCTAssertEqual(status.cardHeadline(modeApply: .none), "туннель не отвечает")
+        // Status messages use "VPN" terminology without "VPN"
+        XCTAssertEqual(status.glanceHeadline, "VPN не отвечает")
+        XCTAssertEqual(status.cardHeadline(modeApply: .none), "VPN не отвечает")
 
         // UI Tag logic must NOT tag it "активен" when the probe failed
         let tagText: String = {
-            if status.shownTunnel?.id == tunnel.id {
-                if tunnel.alive { return "активен" }
-                if tunnel.probeAnswered && !tunnel.probeOK { return "не отвечает" }
+            if status.shownVPN?.id == vpn.id {
+                if vpn.alive { return "активен" }
+                if vpn.probeAnswered && !vpn.probeOK { return "не отвечает" }
                 return "выбран"
             }
             return ""
@@ -1594,7 +1594,7 @@ final class ModelRegressionTests: XCTestCase {
         // 1. Classification by protocol (case insensitive, whitespace trimmed)
         let awgIface = NetworkInterfaceInfo(name: "awg0", proto: " amneziawg \n", zone: nil, isVPN: false)
         XCTAssertEqual(awgIface.kind, .vpn)
-        XCTAssertEqual(awgIface.kind.title, "Туннель")
+        XCTAssertEqual(awgIface.kind.title, "VPN")
 
         let wgIface = NetworkInterfaceInfo(name: "wg-home", proto: "WireGuard", zone: "wan", isVPN: false)
         XCTAssertEqual(wgIface.kind, .vpn)
@@ -1680,7 +1680,7 @@ final class ModelRegressionTests: XCTestCase {
         state=awg0
         force=
         default_dev=awg0
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         probe_awg0_ok=1
@@ -1816,13 +1816,13 @@ final class ModelRegressionTests: XCTestCase {
 
     func testRoutingWithoutWatchdogFailoverToProviderAndSettledState() {
         // Issue #15: Routing works without external watchdog dependencies.
-        // When all tunnels fail or are stopped, failover to provider sets activePath = direct.
+        // When all vpns fail or are stopped, failover to provider sets activePath = direct.
         let status = RouterStatus.parse("""
         state=direct
         default_dev=wan
         wan_dev=wan
         probe_age=10
-        tunnels=awg0
+        vpns=awg0
         awg0_present=0
         awg0_hs_age=-1
         awg0_probe=0
@@ -1833,11 +1833,11 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(status.reading.shown, .direct("direct"))
         XCTAssertNil(status.reading.mismatchNote)
         XCTAssertTrue(status.isDirect)
-        XCTAssertFalse(status.anyTunnelAlive)
-        // In auto mode, falling back to direct when no tunnel is alive is considered settled:
+        XCTAssertFalse(status.anyVPNAlive)
+        // In auto mode, falling back to direct when no vpn is alive is considered settled:
         XCTAssertTrue(status.settled(for: .auto))
-        XCTAssertEqual(status.glanceHeadline, "туннель отключён")
-        XCTAssertEqual(status.pathTitle, "Напрямую, без туннеля")
+        XCTAssertEqual(status.glanceHeadline, "VPN отключён")
+        XCTAssertEqual(status.pathTitle, "Напрямую, без VPN")
     }
 
     func testZapretCapabilityStatesAndAvailableModes() {
@@ -1922,7 +1922,7 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(PathMode.availableModes(), [.auto, .full, .direct])
     }
 
-    func testSavedKeyIsUnassignedReflectsActiveTunnels() {
+    func testSavedKeyIsUnassignedReflectsActiveVPNs() {
         let unassigned = SavedKey(file: "a.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
         let assigned = SavedKey(file: "b.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.3/32", activeOn: ["awg0"], modified: nil)
         XCTAssertTrue(unassigned.isUnassigned)

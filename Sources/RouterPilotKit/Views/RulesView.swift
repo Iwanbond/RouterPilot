@@ -10,7 +10,7 @@ struct DevicesView: View {
 }
 #endif
 
-/// Routing rules editor: direct/provider, tunnel, and editable router-level exceptions (#56).
+/// Routing rules editor: direct/provider, vpn, and editable router-level exceptions (#56).
 struct RulesView: View {
     @Environment(RouterService.self) private var service
     @State private var directDraft: [String] = []
@@ -67,7 +67,7 @@ struct RulesView: View {
         var title: String {
             switch self {
             case .direct: return L("Напрямую (через провайдера)")
-            case .vpn: return L("Через туннель")
+            case .vpn: return L("Через VPN")
             case .builtin: return L("Исключения на роутере")
             }
         }
@@ -91,11 +91,11 @@ struct RulesView: View {
         var subtitle: String {
             switch self {
             case .direct:
-                return L("Файлы списков, которые идут напрямую, минуя туннель.")
+                return L("Файлы списков, которые идут напрямую, минуя VPN.")
             case .vpn:
-                return L("Файлы списков, которые идут через туннель.")
+                return L("Файлы списков, которые идут через VPN.")
             case .builtin:
-                return L("Встроенный список обхода туннеля на Wi‑Fi роутере (direct-psn). Можно добавлять и убирать записи.")
+                return L("Встроенный список обхода VPN на Wi‑Fi роутере (direct-psn). Можно добавлять и убирать записи.")
             }
         }
     }
@@ -255,11 +255,11 @@ struct RulesView: View {
 
     private func modeTitle(for mode: PathMode?) -> String {
         switch mode {
-        case .direct, .wan: return L("Сейчас режим «Без туннеля»")
+        case .direct, .wan: return L("Сейчас режим «Без VPN»")
         case .auto: return L("Сейчас режим «Автоматически»")
-        case .full: return L("Сейчас режим «Всё через туннель»")
+        case .full: return L("Сейчас режим «Всё через VPN»")
         case nil: return L("Режим маршрутизации не определён")
-        default: return L("Сейчас режим «Через туннель»")
+        default: return L("Сейчас режим «Через VPN»")
         }
     }
 
@@ -268,13 +268,13 @@ struct RulesView: View {
         case .direct, .wan:
             return L("Весь трафик идёт напрямую через провайдера. Правила сохраняются на роутере и начнут действовать при включении режима «Автоматически».")
         case .auto:
-            return L("Списки «Напрямую», «Через туннель» и «Исключения на роутере» применяются сразу после сохранения.")
+            return L("Списки «Напрямую», «Через VPN» и «Исключения на роутере» применяются сразу после сохранения.")
         case .full:
-            return L("Всё идёт через туннель; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены.")
+            return L("Всё идёт через VPN; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены.")
         case nil:
             return L("Вы можете просматривать и редактировать правила — они хранятся на Wi‑Fi роутере.")
         default:
-            return L("Трафик направлен через выбранный туннель. Списки «Напрямую», «Через туннель» и «Исключения на роутере» сохраняются на роутере.")
+            return L("Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на роутере.")
         }
     }
 
@@ -364,7 +364,7 @@ struct RulesView: View {
                         .foregroundStyle(.secondary)
 
                     if kind == .vpn {
-                        tunnelPillsRow
+                        vpnPillsRow
                     }
 
                     if kind == .builtin {
@@ -454,13 +454,13 @@ struct RulesView: View {
     }
 
     @ViewBuilder
-    private var tunnelPillsRow: some View {
-        let tunnels = service.status?.tunnels ?? []
-        if !tunnels.isEmpty {
+    private var vpnPillsRow: some View {
+        let vpns = service.status?.vpns ?? []
+        if !vpns.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(tunnels) { t in
+                        ForEach(vpns) { t in
                             HStack(spacing: 5) {
                                 Circle()
                                     .fill(t.alive ? Color.green : (t.present ? Color.orange : Color.secondary))
@@ -474,8 +474,8 @@ struct RulesView: View {
                         }
                     }
                 }
-                if tunnels.count > 1 {
-                    Text(L("Список общий для всех туннелей роутера в режиме «Автоматически»."))
+                if vpns.count > 1 {
+                    Text(L("Список общий для всех VPN роутера в режиме «Автоматически»."))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -551,7 +551,7 @@ struct RulesView: View {
                         .font(.subheadline.monospacedDigit().weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
-                Text(L("Эти устройства идут мимо туннеля даже в режиме «Всё через туннель». Переключатель находится на экране устройства."))
+                Text(L("Эти устройства идут мимо VPN даже в режиме «Всё через VPN». Переключатель находится на экране устройства."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ForEach(bypassDevices) { d in
@@ -611,8 +611,8 @@ struct RulesView: View {
             DisclosureGroup(isExpanded: $showHowItWorks) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("1. Исключения отдельных устройств действуют всегда, в любом режиме."))
-                    Text(L("2. Списки «Напрямую» и «Через туннель» — это файлы. Выбранный список скачивается, делится на имена и подсети и сохраняется файлом, который можно изменить. «Исключения на роутере» остаются отдельными записями."))
-                    Text(L("3. Остальной трафик следует общему режиму работы туннеля на Wi‑Fi роутере."))
+                    Text(L("2. Списки «Напрямую» и «Через VPN» — это файлы. Выбранный список скачивается, делится на имена и подсети и сохраняется файлом, который можно изменить. «Исключения на роутере» остаются отдельными записями."))
+                    Text(L("3. Остальной трафик следует общему режиму работы VPN на Wi‑Fi роутере."))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1191,7 +1191,7 @@ extension LANDevice {
             s.append(L("Закрепление адреса \(ip) («\(staticName)») будет удалено. Это изменение DHCP: его нужно будет подтвердить, иначе через \(RouterService.confirmSeconds) с Wi‑Fi роутер вернёт закрепление."))
         }
         if bypass {
-            s.append(L("Адрес \(ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через туннель."))
+            s.append(L("Адрес \(ip) уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через VPN."))
         }
         if !mac.isEmpty {
             s.append(L("Если у устройства ещё осталась аренда адреса, Wi‑Fi роутер перезапустит DHCP и DNS — сеть потеряет DNS примерно на секунду."))

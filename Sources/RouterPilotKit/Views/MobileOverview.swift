@@ -15,8 +15,8 @@ struct MobileOverview: View {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) })
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
-                    if s.hasUpTunnels {
-                        tunnelsCard(s)
+                    if s.hasUpVPNs {
+                        vpnsCard(s)
                     }
                     dnsCard(s)
                     freshness
@@ -58,20 +58,20 @@ struct MobileOverview: View {
         }
     }
 
-    private func tunnelsCard(_ s: RouterStatus) -> some View {
-        Card(title: L("Туннели")) {
-            if s.tunnels.isEmpty {
-                Text(s.tunnelsMissingTitle).font(.callout).foregroundStyle(.secondary)
+    private func vpnsCard(_ s: RouterStatus) -> some View {
+        Card(title: L("VPN")) {
+            if s.vpns.isEmpty {
+                Text(s.vpnsMissingTitle).font(.callout).foregroundStyle(.secondary)
             }
-            ForEach(s.tunnels) { t in
+            ForEach(s.vpns) { t in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     StatusDot(ok: t.alive, neutral: !t.present || !t.probeAnswered)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(t.role) · \(t.id)")
-                        Text(tunnelDetail(t)).font(.footnote).foregroundStyle(.secondary)
+                        Text(vpnDetail(t)).font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
-                    if s.shownTunnel?.id == t.id {
+                    if s.shownVPN?.id == t.id {
                         if t.alive {
                             Pill(text: L("активен"), tint: .green)
                         } else if t.probeAnswered && !t.probeOK {
@@ -82,15 +82,15 @@ struct MobileOverview: View {
                     }
                 }
             }
-            Button(L("Туннели и ключи…")) { open(.tunnels) }
+            Button(L("VPN и ключи…")) { open(.vpns) }
                 .buttonStyle(.link)
-                .accessibilityIdentifier("overview.tunnels")
+                .accessibilityIdentifier("overview.vpns")
         }
     }
 
-    private func tunnelDetail(_ t: TunnelStatus) -> String {
+    private func vpnDetail(_ t: VPNStatus) -> String {
         guard t.present else { return L("интерфейс не поднят") }
-        if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered {
+        if service.status?.vpnProbePending(t.id) == true || !t.probeAnswered {
             return L("\(t.handshakeText), зонд ещё не обновлён")
         }
         let state = t.alive ? L("живой") : L("не отвечает")
@@ -157,7 +157,7 @@ private struct RouterVPNCard: View {
 
             stats
 
-            if status.tunnelCardMode == .visible {
+            if status.vpnCardMode == .visible {
                 Button(action: openVPN) {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: icon)
@@ -184,7 +184,7 @@ private struct RouterVPNCard: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L("Режим работы")).font(.subheadline.weight(.semibold))
-                            Text(status.tunnelCardMode == .unknown ? L("Состояние туннеля неизвестно") : L("Сейчас: через провайдера"))
+                            Text(status.vpnCardMode == .unknown ? L("Состояние VPN неизвестно") : L("Сейчас: через провайдера"))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -289,12 +289,12 @@ private struct RouterVPNCard: View {
         } else if case .unknown = status.reading.shown {
             Text(L("путь неизвестен")).font(.footnote).foregroundStyle(.secondary)
         } else if status.isDirect {
-            Text(L("Пинг: туннель отключён")).font(.footnote).foregroundStyle(.secondary)
-        } else if let id = status.shownTunnel?.id, status.tunnelProbePending(id) {
+            Text(L("Пинг: VPN отключён")).font(.footnote).foregroundStyle(.secondary)
+        } else if let id = status.shownVPN?.id, status.vpnProbePending(id) {
             Text(L("зонд ещё не обновлён")).font(.footnote).foregroundStyle(.secondary)
-        } else if let ms = activeTunnel?.pingText {
+        } else if let ms = activeVPN?.pingText {
             Text(L("Пинг \(ms)")).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
-        } else if activeTunnel?.probeOK == true {
+        } else if activeVPN?.probeOK == true {
             Text(L("Пинг: нет данных")).font(.footnote).foregroundStyle(.tertiary)
         } else {
             Text(L("Пинг: недоступен")).font(.footnote).foregroundStyle(.secondary)
@@ -307,9 +307,9 @@ private struct RouterVPNCard: View {
             .foregroundStyle(.secondary)
     }
 
-    private var activeTunnel: TunnelStatus? { status.shownTunnel }
-    private var tunnelDown: Bool {
-        service.modeApply == .none && (activeTunnel.map { $0.probeAnswered && !$0.probeOK && !status.tunnelAlive($0.id) } ?? false)
+    private var activeVPN: VPNStatus? { status.shownVPN }
+    private var vpnDown: Bool {
+        service.modeApply == .none && (activeVPN.map { $0.probeAnswered && !$0.probeOK && !status.vpnAlive($0.id) } ?? false)
     }
 
     private var headline: String { status.cardHeadline(modeApply: service.modeApply) }
@@ -317,13 +317,13 @@ private struct RouterVPNCard: View {
     private var pathLine: String { status.cardPathLine(modeApply: service.modeApply) }
 
     private var icon: String {
-        if status.isDirect || tunnelDown { return "exclamationmark.shield.fill" }
+        if status.isDirect || vpnDown { return "exclamationmark.shield.fill" }
         return "lock.shield.fill"
     }
 
     private var tint: Color {
         if status.activePath == "direct" { return .red }
-        return status.isDirect || tunnelDown ? .orange : .green
+        return status.isDirect || vpnDown ? .orange : .green
     }
 }
 

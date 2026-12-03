@@ -42,7 +42,7 @@ struct SwiftTestingModernSuite {
         let original = WidgetSnapshot(
             updatedAt: Date(timeIntervalSince1970: 1700000000),
             hostname: "openwrt-main",
-            vpnHeadline: "туннель активен",
+            vpnHeadline: "VPN активен",
             model: "OpenWrt AX3000",
             firmware: "24.10",
             country: "Германия",

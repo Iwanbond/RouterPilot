@@ -48,7 +48,7 @@ struct SystemView: View {
     }
 }
 
-/// Local internet, tunnel, and device presence alerts. The iPhone line does not promise background delivery.
+/// Local internet, vpn, and device presence alerts. The iPhone line does not promise background delivery.
 struct LocalAlertsCard: View {
     @State private var on = LocalAlerts.shared.enabled
     @State private var devicePresenceOn = LocalAlerts.shared.devicePresenceEnabled
@@ -56,7 +56,7 @@ struct LocalAlertsCard: View {
 
     var body: some View {
         Card(title: L("Уведомления")) {
-            Toggle(L("Сообщать об интернете и туннелях"), isOn: Binding(
+            Toggle(L("Сообщать об интернете и VPN"), isOn: Binding(
                 get: { on },
                 set: { value in
                     on = value
@@ -300,7 +300,7 @@ struct LEDsCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("Светодиоды на корпусе"))
                     Text(s.ledsOn
-                         ? L("Верхний показывает интернет, нижний — туннель. Мигание оранжевым — что‑то не так.")
+                         ? L("Верхний показывает интернет, нижний — VPN. Мигание оранжевым — что‑то не так.")
                          : L("Все индикаторы погашены, в том числе после перезагрузки. Состояние смотрите в приложении."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -455,9 +455,9 @@ struct BackupCard: View {
 
     var body: some View {
         Card(title: L("Резервная копия")) {
-            Text(L("Архив всех настроек Wi‑Fi роутера: сеть, Wi‑Fi, конфигурации туннелей, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование)."))
+            Text(L("Архив всех настроек Wi‑Fi роутера: сеть, Wi‑Fi, конфигурации VPN, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование)."))
                 .font(.callout).foregroundStyle(.secondary)
-            Label(L("В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте."), systemImage: "key.fill")
+            Label(L("В архиве лежат ключи VPN и пароли. Храните его там же, где пароли, и никому не пересылайте."), systemImage: "key.fill")
                 .font(.caption).foregroundStyle(.orange)
 
             Toggle(L("Защитить архив паролем (AES-GCM)"), isOn: $encrypt)

@@ -19,7 +19,7 @@ struct InternetRootView: View {
 
             Section(L("Сейчас")) {
                 currentPath
-                if service.status?.tunnelCardMode == .visible {
+                if service.status?.vpnCardMode == .visible {
                     modeMenu
                 } else {
                     NavigationLink(value: MobileRoute.page(.mode)) {
@@ -27,7 +27,7 @@ struct InternetRootView: View {
                             Text(L("Режим работы"))
                                 .foregroundStyle(.primary)
                             Spacer()
-                            Text(service.status?.tunnelCardMode == .unknown ? L("Путь неизвестен") : L("Сейчас: через провайдера"))
+                            Text(service.status?.vpnCardMode == .unknown ? L("Путь неизвестен") : L("Сейчас: через провайдера"))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -41,28 +41,28 @@ struct InternetRootView: View {
                     id: "internet.interfaces",
                     title: L("Интерфейсы"),
                     icon: Page.interfaces.icon,
-                    detail: L("WAN, LAN, туннели и порты")
+                    detail: L("WAN, LAN, VPN и порты")
                 )
                 HomeLink(
                     route: .page(.mode),
                     id: "internet.mode",
                     title: L("Режим работы"),
                     icon: Page.mode.icon,
-                    detail: L("Режим пути и раздельное туннелирование")
+                    detail: L("Режим пути и разделение через VPN")
                 )
                 HomeLink(
-                    route: .page(.tunnels),
-                    id: "internet.tunnels",
-                    title: L("Туннели"),
-                    icon: Page.tunnels.icon,
-                    detail: tunnelsSummary
+                    route: .page(.vpns),
+                    id: "internet.vpns",
+                    title: L("VPN"),
+                    icon: Page.vpns.icon,
+                    detail: vpnsSummary
                 )
                 HomeLink(
                     route: .page(.rules),
                     id: "internet.rules",
                     title: L("Маршруты"),
                     icon: Page.rules.icon,
-                    detail: L("Какие сайты идут напрямую, а какие через туннель")
+                    detail: L("Какие сайты идут напрямую, а какие через VPN")
                 )
                 HomeLink(
                     route: .page(.dns),
@@ -114,14 +114,14 @@ struct InternetRootView: View {
                     .foregroundStyle(s.isDirect ? .orange : .green)
                     .frame(width: 28)
                 VStack(alignment: .leading, spacing: 2) {
-                    if s.tunnelCardMode == .visible {
+                    if s.vpnCardMode == .visible {
                         Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
                         Text(s.cardPathLine(modeApply: service.modeApply))
                             .font(.footnote).foregroundStyle(.secondary)
                         Text(s.externalAddressLine(countryName: country?.name, flag: country?.flag))
                             .font(.footnote).foregroundStyle(.secondary)
-                    } else if s.tunnelCardMode == .unknown {
-                        Text(L("Состояние туннеля неизвестно")).font(.headline)
+                    } else if s.vpnCardMode == .unknown {
+                        Text(L("Состояние VPN неизвестно")).font(.headline)
                         Text(L("Интернет: \(s.internetState.title)"))
                             .font(.footnote).foregroundStyle(.secondary)
                     } else {
@@ -150,7 +150,7 @@ struct InternetRootView: View {
     private var modeMenu: some View {
         let current = service.settings?.mode
         let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
-        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: current)
+        let modes = PathMode.availableModes(vpns: service.status?.vpns ?? [], zapretInstalled: zapretInstalled, current: current)
         return Menu {
             ForEach(modes) { m in
                 let checking = (m == .wan && zapretInstalled == nil)
@@ -186,15 +186,15 @@ struct InternetRootView: View {
         .accessibilityIdentifier("internet.modeMenu")
     }
 
-    private var tunnelsSummary: String {
-        guard let s = service.status, !s.tunnels.isEmpty else { return L("Конфигурации туннелей") }
-        return s.tunnels.map { t in
+    private var vpnsSummary: String {
+        guard let s = service.status, !s.vpns.isEmpty else { return L("Конфигурации VPN") }
+        return s.vpns.map { t in
             let state: String
             if !t.present {
                 state = L("не поднят")
-            } else if s.tunnelAlive(t.id) {
+            } else if s.vpnAlive(t.id) {
                 state = L("живой")
-            } else if s.tunnelProbePending(t.id) {
+            } else if s.vpnProbePending(t.id) {
                 state = L("проверяется")
             } else {
                 state = L("не отвечает")

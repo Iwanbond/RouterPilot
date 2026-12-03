@@ -17,17 +17,17 @@ final class RoutingAndMigrationTests: XCTestCase {
 
         // Banner text formatting according to PR4.md / PR3a specification:
         let bannerText = { (migratedFrom: String) -> String in
-            let label = migratedFrom == "awg0" ? "основной туннель" : "запасной туннель"
-            return "Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."
+            let label = migratedFrom == "awg0" ? "основной VPN" : "запасной VPN"
+            return "Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (разделение через VPN). Все ваши VPN сохранены в разделе «VPN»."
         }
 
         XCTAssertEqual(
             bannerText("awg0"),
-            "Режим «Только основной туннель» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."
+            "Режим «Только основной VPN» устарел. Маршрутизация переведена в режим «Автоматически» (разделение через VPN). Все ваши VPN сохранены в разделе «VPN»."
         )
         XCTAssertEqual(
             bannerText("awg1"),
-            "Режим «Только запасной туннель» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."
+            "Режим «Только запасной VPN» устарел. Маршрутизация переведена в режим «Автоматически» (разделение через VPN). Все ваши VPN сохранены в разделе «VPN»."
         )
 
         // Dismissal persistence
@@ -37,7 +37,7 @@ final class RoutingAndMigrationTests: XCTestCase {
     }
 
     func testPathModeSwitchWarningsDoNotMentionWatchdogOrVPN() {
-        let modes: [PathMode] = [.auto, .full, .direct, .wan, .awg0, .awg1, PathMode.tunnel("antizapret")]
+        let modes: [PathMode] = [.auto, .full, .direct, .wan, .awg0, .awg1, PathMode.vpn("antizapret")]
         for mode in modes {
             let warning = mode.switchWarning(nil)
             XCTAssertFalse(warning.contains("сторож"), "warning for \(mode) contains 'сторож'")

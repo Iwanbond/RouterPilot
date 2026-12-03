@@ -25,7 +25,7 @@ struct RouteCatalogSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(target == "vpn"
-                         ? L("Список будет идти через туннель. Тот же файл на другой стороне будет заменён.")
+                         ? L("Список будет идти через VPN. Тот же файл на другой стороне будет заменён.")
                          : L("Список будет идти напрямую. Тот же файл на другой стороне будет заменён."))
                         .font(.caption)
                         .foregroundStyle(.secondary)

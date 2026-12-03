@@ -45,7 +45,7 @@ extension Page {
         switch self {
         case .interfaces: return L("Интерфейсы")
         case .traffic: return L("Нагрузка и потребление")
-        case .tunnels: return L("Туннели")
+        case .vpns: return L("VPN")
         case .rules: return L("Маршруты")
         case .devices: return DeviceGroup.all.title
         case .lan: return "DHCP"
@@ -57,7 +57,7 @@ extension Page {
     var mobileTab: MobileTab {
         switch self {
         case .status, .traffic: return .overview
-        case .interfaces, .mode, .tunnels, .rules, .dns, .lan: return .internet
+        case .interfaces, .mode, .vpns, .rules, .dns, .lan: return .internet
         case .devices, .wifi: return .network
         case .packages, .system, .diagnostics, .journal, .connection: return .router
         }
@@ -417,7 +417,7 @@ private struct MobileDestination: View {
         case .traffic: TrafficView()
         case .interfaces: InterfacesListView()
         case .mode: ModeView()
-        case .tunnels: KeysView()
+        case .vpns: KeysView()
         case .packages: PackagesView()
         case .rules: RulesView()
         case .dns: DNSView()

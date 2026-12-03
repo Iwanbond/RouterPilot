@@ -1,7 +1,7 @@
 import XCTest
 @testable import RouterPilotKit
 
-final class InterfaceAndTunnelEditTests: XCTestCase {
+final class InterfaceAndVPNEditTests: XCTestCase {
 
     // MARK: - InterfaceEditView Validations
 
@@ -166,32 +166,32 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(pppoeParams["mtu"], "1492")
     }
 
-    // MARK: - TunnelEditView Tests
+    // MARK: - VPNEditView Tests
 
-    func testTunnelEditViewCurve25519DerivationAndCopy() {
+    func testVPNEditViewCurve25519DerivationAndCopy() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        let viewEmpty = TunnelEditView(tunnel: "awg0")
+        let viewEmpty = VPNEditView(vpn: "awg0")
         XCTAssertNil(viewEmpty.derivedPublicKey)
         XCTAssertFalse(viewEmpty.copyDerivedPublicKey())
 
-        let viewValid = TunnelEditView(tunnel: "awg0", privateKey: privBase64)
+        let viewValid = VPNEditView(vpn: "awg0", privateKey: privBase64)
         XCTAssertEqual(viewValid.derivedPublicKey, expectedPubBase64)
         XCTAssertTrue(viewValid.copyDerivedPublicKey())
 
         // Test invalid base64 / length
-        let viewInvalid = TunnelEditView(tunnel: "awg0", privateKey: "invalid-base-64")
+        let viewInvalid = VPNEditView(vpn: "awg0", privateKey: "invalid-base-64")
         XCTAssertNil(viewInvalid.derivedPublicKey)
         XCTAssertFalse(viewInvalid.copyDerivedPublicKey())
     }
 
-    func testTunnelEditViewBuildConfigAndAWGParse() {
+    func testVPNEditViewBuildConfigAndAWGParse() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let serverPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        let view = TunnelEditView(
-            tunnel: "awg0",
+        let view = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: privBase64,
@@ -256,9 +256,9 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(viewCustomLan.isLAN)
     }
 
-    func testTunnelEditViewPeerPublicKeyValidation() {
-        let viewEmpty = TunnelEditView(
-            tunnel: "awg0",
+    func testVPNEditViewPeerPublicKeyValidation() {
+        let viewEmpty = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -266,8 +266,8 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         )
         XCTAssertEqual(viewEmpty.validate(), "Укажите публичный ключ сервера")
 
-        let viewInvalid = TunnelEditView(
-            tunnel: "awg0",
+        let viewInvalid = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -275,8 +275,8 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         )
         XCTAssertEqual(viewInvalid.validate(), "Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
 
-        let viewValid = TunnelEditView(
-            tunnel: "awg0",
+        let viewValid = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -287,17 +287,17 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
 
     // MARK: - Terminology: No "VPN" in UI strings
 
-    func testNoVPNInInterfaceAndTunnelEditUIStrings() throws {
-        // Read the source of InterfaceEditView.swift and TunnelEditView.swift
+    func testNoVPNInInterfaceAndVPNEditUIStrings() throws {
+        // Read the source of InterfaceEditView.swift and VPNEditView.swift
         let currentFile = URL(fileURLWithPath: #file)
         let viewsDir = currentFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/RouterPilotKit/Views")
 
         let interfaceEditPath = viewsDir.appendingPathComponent("InterfaceEditView.swift").path
-        let tunnelEditPath = viewsDir.appendingPathComponent("TunnelEditView.swift").path
+        let vpnEditPath = viewsDir.appendingPathComponent("VPNEditView.swift").path
 
         let interfaceEditSrc = try String(contentsOfFile: interfaceEditPath, encoding: .utf8)
-        let tunnelEditSrc = try String(contentsOfFile: tunnelEditPath, encoding: .utf8)
+        let vpnEditSrc = try String(contentsOfFile: vpnEditPath, encoding: .utf8)
 
         // Find all string literals in both files
         func extractStringLiterals(from source: String) -> [String] {
@@ -313,7 +313,7 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         }
 
         let interfaceLiterals = extractStringLiterals(from: interfaceEditSrc)
-        let tunnelLiterals = extractStringLiterals(from: tunnelEditSrc)
+        let vpnLiterals = extractStringLiterals(from: vpnEditSrc)
 
         // Only technical values like zone identifier "vpn" are allowed as internal tags.
         // Visible UI strings must not contain "VPN" or "vpn".
@@ -327,11 +327,11 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
             )
         }
 
-        for lit in tunnelLiterals {
+        for lit in vpnLiterals {
             if allowedTechnicalLiterals.contains(lit) { continue }
             XCTAssertFalse(
                 lit.localizedCaseInsensitiveContains("vpn"),
-                "TunnelEditView contains 'VPN' in string literal: \"\(lit)\""
+                "VPNEditView contains 'VPN' in string literal: \"\(lit)\""
             )
         }
     }

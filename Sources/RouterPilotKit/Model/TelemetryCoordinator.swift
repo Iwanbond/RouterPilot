@@ -47,11 +47,11 @@ final class TelemetryCoordinator {
         chartSegment += 1
     }
 
-    /// Residual WAN traffic (WAN minus tunnel) that represents true direct traffic.
-    static func visibleDirectMbps(residual: Double, tunnel: Double) -> Double {
+    /// Residual WAN traffic (WAN minus vpn) that represents true direct traffic.
+    static func visibleDirectMbps(residual: Double, vpn: Double) -> Double {
         let bypass = max(0, residual)
-        guard tunnel > 0.1 else { return bypass }
-        if bypass <= tunnel * 0.055 { return 0 }
+        guard vpn > 0.1 else { return bypass }
+        if bypass <= vpn * 0.055 { return 0 }
         return bypass
     }
 

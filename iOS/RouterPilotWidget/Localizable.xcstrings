@@ -1,26 +1,42 @@
 {
-  "sourceLanguage": "ru",
-  "strings": {
-    "Статус Wi‑Fi роутера": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wi‑Fi Router Status"
+  "sourceLanguage" : "ru",
+  "strings" : {
+    "%@ · %@" : {
+      "localizations" : {
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
           }
         }
       }
     },
-    "Модель, туннель и страна, устройства в сети.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Model, tunnel & country, online devices."
+    "Wi‑Fi Роутер" : {
+    },
+    "в сети %@" : {
+    },
+    "из кэша" : {
+    },
+    "Модель, VPN и страна, устройства в сети." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Model, VPN & country, online devices."
+          }
+        }
+      }
+    },
+    "Статус Wi‑Fi роутера" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi‑Fi Router Status"
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }

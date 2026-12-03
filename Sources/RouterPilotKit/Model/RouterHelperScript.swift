@@ -47,7 +47,7 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 			;;
 		*)
 			case "$CMD" in
-				apply-key|delete-key|iface-up|iface-down|iface-delete|iface-set|restart-tunnel|set-mode)
+				apply-key|delete-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode)
 					rm -f /tmp/pilot-tuns.cache 2>/dev/null
 					;;
 			esac
@@ -120,7 +120,7 @@ valid_ipv6() {
 	echo "$1" | grep -qiE '^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::(([0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?$'
 }
 
-# Tunnel and diag interface names. Anything else is not interpolated.
+# VPN and diag interface names. Anything else is not interpolated.
 # A leading dash is an ifup/ifdown flag (`-a` would touch every interface).
 valid_ifname() {
 	case "$1" in
@@ -130,7 +130,7 @@ valid_ifname() {
 }
 
 skip_bad_ifname() {
-	logger -t vpnsplit "skip invalid tunnel name: $1" >/dev/null 2>&1 || true
+	logger -t vpnsplit "skip invalid vpn name: $1" >/dev/null 2>&1 || true
 }
 
 # Prefix-list file name. Any name, not a fixed zone file.
@@ -363,7 +363,7 @@ report_prefix_files() {
 
 # Move every app-managed direct prefix rule to the end of pilot_prefix.
 # A mark rule does not stop the packet, so the last matching mark wins.
-# Direct stays ahead of a tunnel prefix for the same address.
+# Direct stays ahead of a vpn prefix for the same address.
 prefix_direct_rules_last() {
 	_dr_noglob=0
 	case "$-" in *f*) _dr_noglob=1 ;; esac
@@ -398,7 +398,7 @@ name_line_ok() {
 }
 
 # Write one dnsmasq conf for a name file. Direct rules are commented out
-# while full-tunnel mode is on, the same way user-direct.conf is.
+# while full-vpn mode is on, the same way user-direct.conf is.
 name_write_conf() {
 	_nw_dom=$1
 	_nw_target=$2
@@ -407,7 +407,7 @@ name_write_conf() {
 	_nw_set=direct4
 	if [ "$_nw_target" = vpn ]; then
 		_nw_set=vpn4
-		_nw_dns=$(tunnel_dns 2>/dev/null | awk 'NR==1 { print $1; exit }')
+		_nw_dns=$(vpn_dns 2>/dev/null | awk 'NR==1 { print $1; exit }')
 	else
 		_nw_dns=$(wan_dns 2>/dev/null | awk 'NR==1 { print $1; exit }')
 	fi
@@ -789,7 +789,7 @@ mdns_refresh() {
 # as the names: one unicast packet per device with PTR questions for the
 # services that carry a model in their TXT record. With "ssdp" first, one
 # UPnP M-SEARCH goes out on the LAN as well (never through the default route,
-# which leads into the tunnel). Prints per device
+# which leads into the vpn). Prints per device
 #   D <ip> <TAB> model <TAB> friendly name <TAB> services <TAB> HomeKit category
 # and per UPnP answer "S <ip> <location>".
 devinfo_probe() {
@@ -1488,7 +1488,7 @@ drop_flows() {
 }
 
 # Drop external conntrack flows for all non-bypassed LAN clients when switching
-# routing mode (e.g. "everything through VPN" vs split tunneling), so offloaded
+# routing mode (e.g. "everything through VPN" vs split vpn), so offloaded
 # connections to local / direct-list sites switch immediately.
 drop_lan_flows() {
 	command -v conntrack >/dev/null 2>&1 || return 0
@@ -1573,14 +1573,14 @@ is_zapret_installed() {
 	[ -x /etc/init.d/zapret2 ] || [ -x /opt/zapret2/init.d/openwrt/zapret2 ] || [ -x /opt/zapret2/nfq2/nfqws2 ]
 }
 
-# DNS configured on this tunnel, not the shared resolver and not a hardcoded address.
+# DNS configured on this vpn, not the shared resolver and not a hardcoded address.
 # Returns all candidate DNS IPs configured for the interface.
-tunnel_dns_candidates() {
+vpn_dns_candidates() {
 	_if=$1
 	valid_ifname "$_if" || return 1
 	_cands=""
 	# The router's own addresses on other interfaces (LAN etc.) never answer
-	# through the tunnel. Pinging them there would report a false failure.
+	# through the vpn. Pinging them there would report a false failure.
 	_own=""
 	_tdc_noglob=0
 	case "$-" in *f*) _tdc_noglob=1 ;; esac
@@ -1596,7 +1596,7 @@ tunnel_dns_candidates() {
 		_cip=$1
 		_cip=${_cip%%/*}
 		_cip=${_cip%%#*}
-		# Loopback, "this network", link-local, multicast and broadcast cannot answer via a tunnel.
+		# Loopback, "this network", link-local, multicast and broadcast cannot answer via a vpn.
 		case "$_cip" in 127.*|0.*|169.254.*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*) return 0 ;; esac
 		case " $_own " in *" $_cip "*) return 0 ;; esac
 		if valid_ipv4 "$_cip"; then
@@ -1613,7 +1613,7 @@ tunnel_dns_candidates() {
 		_add_cand "$_ip"
 	done
 
-	# 2) Tunnel or peer config: network.<if>_peer.dns in UCI, or /etc/vpnsplit/secrets/${_if}.conf
+	# 2) VPN or peer config: network.<if>_peer.dns in UCI, or /etc/vpnsplit/secrets/${_if}.conf
 	_raw=$(uci -q get "network.${_if}_peer.dns" 2>/dev/null)
 	for _ip in $(echo "$_raw" | tr -d "\"'" | tr ',' ' '); do
 		_add_cand "$_ip"
@@ -1652,14 +1652,14 @@ tunnel_dns_candidates() {
 	[ -n "$_cands" ] && return 0 || return 1
 }
 
-# When called without interface name, returns DNS configured across all tunnels.
+# When called without interface name, returns DNS configured across all vpns.
 # When called with interface name, returns the primary DNS address.
-tunnel_dns() {
+vpn_dns() {
 	_if=$1
 	if [ -z "$_if" ]; then
 		_all_tdns=""
-		for _t in $(list_tunnels 2>/dev/null); do
-			for _ip in $(tunnel_dns_candidates "$_t" 2>/dev/null); do
+		for _t in $(list_vpns 2>/dev/null); do
+			for _ip in $(vpn_dns_candidates "$_t" 2>/dev/null); do
 				case " $_all_tdns " in
 					*" $_ip "*) ;;
 					*) _all_tdns="${_all_tdns:+$_all_tdns }$_ip" ;;
@@ -1670,15 +1670,15 @@ tunnel_dns() {
 		[ -n "$_all_tdns" ] && return 0 || return 1
 	fi
 	valid_ifname "$_if" || return 1
-	for _first_cand in $(tunnel_dns_candidates "$_if" 2>/dev/null); do
+	for _first_cand in $(vpn_dns_candidates "$_if" 2>/dev/null); do
 		printf '%s\n' "$_first_cand"
 		return 0
 	done
 	return 1
 }
 
-# Wait for netifd to bring up a tunnel interface and complete a handshake.
-wait_tunnel_up() {
+# Wait for netifd to bring up a vpn interface and complete a handshake.
+wait_vpn_up() {
 	t_if=$1
 	t_i=0
 	while [ $t_i -lt 10 ]; do
@@ -1687,8 +1687,8 @@ wait_tunnel_up() {
 		t_i=$((t_i + 1))
 	done
 	[ -d /sys/class/net/"$t_if" ] || return 1
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
-	t_tgt=$(tunnel_dns "$t_if" 2>/dev/null || true)
+	/etc/vpnsplit/vpn-routes.sh >/dev/null 2>&1
+	t_tgt=$(vpn_dns "$t_if" 2>/dev/null || true)
 	if [ -n "$t_tgt" ]; then
 		ping -c 1 -W 1 -I "$t_if" "$t_tgt" >/dev/null 2>&1 &
 	fi
@@ -1705,7 +1705,7 @@ wait_tunnel_up() {
 		sleep 1
 		t_i=$((t_i + 1))
 	done
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1
+	/etc/vpnsplit/vpn-routes.sh >/dev/null 2>&1
 	return 0
 }
 
@@ -1755,12 +1755,12 @@ write_block_nft() {
 	return 0
 }
 
-# Mode "everything through VPN" turns split tunneling off. It runs after the
+# Mode "everything through VPN" turns split vpn off. It runs after the
 # RU / direct / mail marking chains and clears the direct mark (0x200) on
 # every address, so local networks and the saved "direct" list (user names
-# and the built-in PSN set in @direct4) follow the tunnel. The list files are
+# and the built-in PSN set in @direct4) follow the vpn. The list files are
 # not deleted; deleting this chain (auto, or any pin) turns the same list
-# back on. Still direct: mail ports (the tunnel drops them) and devices
+# back on. Still direct: mail ports (the vpn drops them) and devices
 # switched to "direct" (routed by source address, not by mark).
 # DNS rules are not touched.
 FULL_RULES='iifname != "br-lan" return
@@ -1790,7 +1790,7 @@ full_on() {
 	# a broad firewall reload must not mask a rejected transaction.
 	if ! nft -f "$T"; then
 		rm -f "$P" "$T"
-		echo "Не удалось применить правила режима «Всё через туннель»." >&2
+		echo "Не удалось применить правила режима «Всё через VPN»." >&2
 		return 1
 	fi
 	rm -f "$T"
@@ -1803,7 +1803,7 @@ full_on() {
 	if [ -f /etc/vpnsplit/dns-mode.sh ] && ! grep -q '36-pilot-fullvpn.nft' /etc/vpnsplit/dns-mode.sh 2>/dev/null; then
 		awk '
 			/^case "\$MODE" in/ {
-				print "[ \"$MODE\" = \"tunnel\" ] && [ -f /etc/nftables.d/36-pilot-fullvpn.nft ] && MODE=\"full\""
+				print "[ \"$MODE\" = \"vpn\" ] && [ -f /etc/nftables.d/36-pilot-fullvpn.nft ] && MODE=\"full\""
 				print $0
 				print "    full)"
 				print "        for ns in $GLOBAL_DNS; do uci add_list dhcp.@dnsmasq[0].server=\"$ns\"; done"
@@ -1984,7 +1984,7 @@ dump_wired_port_counters() {
 	'
 }
 
-# Resolve WAN interface name from table main / probe file (never a tunnel).
+# Resolve WAN interface name from table main / probe file (never a vpn).
 resolve_wan_dev() {
 	_rwd_tuns=${1:-}
 	_rwd_route=$(ip route show table main 2>/dev/null | awk -v tuns=" $_rwd_tuns " '
@@ -4037,7 +4037,7 @@ root_has_password() {
 	return 0
 }
 
-is_tunnel_if() {
+is_vpn_if() {
 	_dev=$1
 	[ -n "$_dev" ] || return 1
 	case "$_dev" in
@@ -4048,7 +4048,7 @@ is_tunnel_if() {
 	# 1. UCI configuration check (proto or peer/private_key)
 	_proto=$(uci -q get "network.${_dev}.proto" 2>/dev/null)
 	case "$_proto" in
-		amneziawg|wireguard|openvpn|wg|tun) return 0 ;;
+		amneziawg|wireguard|openvpn|wg|tun|pptp|l2tp) return 0 ;;
 	esac
 	if [ -n "$(uci -q get "network.${_dev}_peer" 2>/dev/null)" ] || [ -n "$(uci -q get "network.${_dev}.private_key" 2>/dev/null)" ]; then
 		return 0
@@ -4064,7 +4064,7 @@ is_tunnel_if() {
 	return 1
 }
 
-remember_tunnel() {
+remember_vpn() {
 	_cand=$1
 	[ -n "$_cand" ] || return 0
 	case "$_cand" in
@@ -4080,13 +4080,13 @@ remember_tunnel() {
 	esac
 }
 
-list_tunnels() {
+list_vpns() {
 	_tuns=""
 	_uci_lt="${_UCI_NET_PRELOADED:-$(uci -q show network 2>/dev/null)}"
 	_saved_ifs=$IFS
 	IFS='
 '
-	# Extract tunnel sections in one awk pass over uci show network (proto, peer section, or private_key).
+	# Extract vpn sections in one awk pass over uci show network (proto, peer section, or private_key).
 	# Ignore orphan *_peer sections whose base interface section no longer exists.
 	for _cand in $(printf '%s\n' "$_uci_lt" | awk -F'[.=]' '
 		$2 == "loopback" || $2 == "lan" || $2 == "" { next }
@@ -4096,14 +4096,14 @@ list_tunnels() {
 			next
 		}
 		$3 == "" && $4 ~ /^'\''?interface'\''?$/ { iface_exists[$2]=1; next }
-		$3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun)'\''?$/ { found[$2]=1; iface_exists[$2]=1; next }
+		$3 == "proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun|pptp|l2tp)'\''?$/ { found[$2]=1; iface_exists[$2]=1; next }
 		$3 == "private_key" { found[$2]=1; iface_exists[$2]=1; next }
 		END {
 			for (b in peers) if (b in iface_exists) found[b]=1
 			for (k in found) print k
 		}
 	'); do
-		remember_tunnel "$_cand"
+		remember_vpn "$_cand"
 	done
 	IFS=$_saved_ifs
 
@@ -4112,21 +4112,21 @@ list_tunnels() {
 		[ -e "$_p" ] || continue
 		_cand="${_p##*/}"
 		case " $_tuns " in *" $_cand "*) continue ;; esac
-		is_tunnel_if "$_cand" && remember_tunnel "$_cand"
+		is_vpn_if "$_cand" && remember_vpn "$_cand"
 	done
 
-	# Add validated tunnel names from state and force files
+	# Add validated vpn names from state and force files
 	_raw=$(sed -n '1{s/\r$//; p;}' /tmp/vpnsplit.active 2>/dev/null)
-	remember_tunnel "$_raw"
+	remember_vpn "$_raw"
 	_raw=$(sed -n '1{s/\r$//; p;}' /etc/vpnsplit/force 2>/dev/null)
-	remember_tunnel "$_raw"
+	remember_vpn "$_raw"
 
 	echo "$_tuns"
 }
 
 # Cheap signature of things LuCI or ip-link can change without a full UCI scan.
 # Names that fail valid_ifname never enter the signature or the cached list.
-tunnel_cache_fingerprint() {
+vpn_cache_fingerprint() {
 	_net_mtime=$(date -r /etc/config/network +%s 2>/dev/null || echo 0)
 	_active=$(read_ifname_file /tmp/vpnsplit.active)
 	_force=$(read_ifname_file /etc/vpnsplit/force)
@@ -4149,20 +4149,20 @@ tunnel_cache_fingerprint() {
 	printf '%s\n' "${_net_mtime},${_active},${_force},${_live}"
 }
 
-# Cached tunnel list for 3-second stats polls. A matching signature skips UCI.
+# Cached vpn list for 3-second stats polls. A matching signature skips UCI.
 # LuCI add/remove changes the signature, so the next poll rebuilds the list.
-# Every cached name is passed through remember_tunnel (valid_ifname).
-list_tunnels_cached() {
+# Every cached name is passed through remember_vpn (valid_ifname).
+list_vpns_cached() {
 	_tc_file=/tmp/pilot-tuns.cache
 	_tc_now=$(date +%s 2>/dev/null || echo 0)
-	_tc_fp=$(tunnel_cache_fingerprint)
+	_tc_fp=$(vpn_cache_fingerprint)
 	_tuns=""
 	if [ -f "$_tc_file" ]; then
 		IFS='|' read -r _tc_ts _tc_sig _tc_list < "$_tc_file" 2>/dev/null || true
 		if [ -n "$_tc_ts" ] && [ "$_tc_sig" = "$_tc_fp" ] && [ $((_tc_now - _tc_ts)) -ge 0 ] && [ $((_tc_now - _tc_ts)) -lt 30 ] 2>/dev/null; then
 			_stored=$_tc_list
 			for _cand in $_tc_list; do
-				remember_tunnel "$_cand"
+				remember_vpn "$_cand"
 			done
 			# Drop names that no longer pass valid_ifname without a UCI scan.
 			if [ "$_tuns" != "$_stored" ]; then
@@ -4172,7 +4172,7 @@ list_tunnels_cached() {
 			return 0
 		fi
 	fi
-	_tuns=$(list_tunnels)
+	_tuns=$(list_vpns)
 	printf '%s|%s|%s\n' "$_tc_now" "$_tc_fp" "$_tuns" > "${_tc_file}.$$" 2>/dev/null && mv -f "${_tc_file}.$$" "$_tc_file" 2>/dev/null || rm -f "${_tc_file}.$$" 2>/dev/null
 	echo "$_tuns"
 }
@@ -4335,7 +4335,7 @@ wan_ifstatus() {
 			return 0
 		fi
 	fi
-	_tuns=$(list_tunnels)
+	_tuns=$(list_vpns)
 	_route=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null; ip route show 2>/dev/null) | awk -v tuns=" $_tuns " '
 	/^default|^0\.0\.0\.0\/0/ {
 		dev = ""; gw = ""; ip = ""
@@ -4506,7 +4506,7 @@ run_probe() {
 	wan_state=${_r%%|*}; _r=${_r#*|}
 	w_dev=${_r%%|*}; w_gw=${_r#*|}
 
-	tuns=$(list_tunnels)
+	tuns=$(list_vpns)
 	tun=""; tok=""
 	any_alive=0
 	any_unknown=0
@@ -4518,15 +4518,15 @@ run_probe() {
 			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
 				hs=$(wg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			fi
-			# Probe every present tunnel, not only those with a fresh handshake.
-			# An idle tunnel has no handshake until traffic flows; the ping is that
+			# Probe every present vpn, not only those with a fresh handshake.
+			# An idle vpn has no handshake until traffic flows; the ping is that
 			# traffic. With a stale handshake the first packet only starts the
 			# handshake, so allow a second one.
 			p_count=1
 			if [ -z "$hs" ] || [ "$hs" -le 0 ] 2>/dev/null || [ $((now - hs)) -ge "$HANDSHAKE_MAX_AGE" ]; then
 				p_count=2
 			fi
-			t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
+			t_targets=$(vpn_dns_candidates "$d" 2>/dev/null || true)
 			if [ -z "$t_targets" ]; then
 				any_unknown=1
 				per_tun_lines="${per_tun_lines}probe_${d}=unknown
@@ -4569,20 +4569,20 @@ probe_${d}_ok=${p_ok}
 		echo "wan_state=$wan_state"
 		echo "wan_dev=$w_dev"
 		echo "wan_gw=$w_gw"
-		echo "probe_tunnel=$tun"
-		echo "probe_tunnel_ok=$tok"
+		echo "probe_vpn=$tun"
+		echo "probe_vpn_ok=$tok"
 		printf '%s' "$per_tun_lines"
 	} > "$tmp" && mv "$tmp" "$PROBE_FILE"
-	# Automatic failover to provider when all tunnels stop in auto mode,
-	# and automatic failback when an active tunnel answers again.
-	# Unknown is not down: do not fail over when a present tunnel has no probe targets.
+	# Automatic failover to provider when all vpns stop in auto mode,
+	# and automatic failback when an active vpn answers again.
+	# Unknown is not down: do not fail over when a present vpn has no probe targets.
 	if [ -z "$(read_ifname_file /etc/vpnsplit/force)" ] && [ ! -f "$FULL_NFT" ]; then
 		if [ "${any_alive:-0}" -eq 0 ] && [ "${any_unknown:-0}" -eq 0 ]; then
 			case "$dev" in
 				wan|direct|"") ;;
 				*)
 					echo "direct" > /tmp/vpnsplit.active
-					/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+					/etc/vpnsplit/vpn-routes.sh >/dev/null 2>&1 || true
 					[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true
 					sync_zapret direct
 					drop_lan_flows
@@ -4591,8 +4591,8 @@ probe_${d}_ok=${p_ok}
 		elif [ "$dev" = direct ] || [ "$dev" = wan ]; then
 			if [ -n "$answering_tun" ]; then
 				echo "$answering_tun" > /tmp/vpnsplit.active
-				/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
-				[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true
+				/etc/vpnsplit/vpn-routes.sh >/dev/null 2>&1 || true
+				[ -x /etc/vpnsplit/dns-mode.sh ] && /etc/vpnsplit/dns-mode.sh vpn force >/dev/null 2>&1 || true
 				sync_zapret "$answering_tun"
 				drop_lan_flows
 			fi
@@ -5109,9 +5109,9 @@ stats)
 	_st_conns=""
 	read -r _st_conns < /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || _st_conns=""
 	echo "conns=$_st_conns"
-	# The default route is the tunnel while the house is on VPN. "Direct"
-	# speed is the ISP interface in table main, never a tunnel.
-	tuns=$(list_tunnels_cached)
+	# The default route is the vpn while the house is on VPN. "Direct"
+	# speed is the ISP interface in table main, never a vpn.
+	tuns=$(list_vpns_cached)
 	wan_dev=$(resolve_wan_dev "$tuns")
 	echo "wan_dev=$wan_dev"
 	extra_wan=""
@@ -5147,9 +5147,9 @@ health)
 	is_zapret_installed && echo "zapret_installed=1" || echo "zapret_installed=0"
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	now=$(date +%s)
-	tuns=$(list_tunnels_cached)
-	echo "tunnels=$tuns"
-	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
+	tuns=$(list_vpns_cached)
+	echo "vpns=$tuns"
+	if [ -z "$tuns" ]; then echo "vpns_missing=1"; fi
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"
@@ -5177,7 +5177,7 @@ health)
 	;;
 
 probe)
-	# Tunnel probes and WAN probe via ifstatus wan / user DNS / fallback.
+	# VPN probes and WAN probe via ifstatus wan / user DNS / fallback.
 	# SSH does not wait for this; cron runs it every 20 seconds.
 	run_probe
 	if [ "$PILOT_CLIENT" = "cron" ]; then
@@ -5188,7 +5188,7 @@ probe)
 			echo "$_cu_now" > /tmp/pilot-client-usage-at 2>/dev/null || true
 			sh "$0" client-usage cron >/dev/null 2>&1 || true
 		else
-			_cr_tuns=$(list_tunnels_cached)
+			_cr_tuns=$(list_vpns_cached)
 			_cr_wan=$(resolve_wan_dev "$_cr_tuns")
 			usage_run_tick cron_ram "$_cr_wan" 0 0 0 "" "$_cr_tuns" >/dev/null 2>&1 || true
 		fi
@@ -5214,9 +5214,9 @@ status)
 	pidof nfqws2 >/dev/null 2>&1 && echo "zapret=1" || echo "zapret=0"
 	echo "dns=$(uci -q get dhcp.@dnsmasq[0].server)"
 	now=$(date +%s)
-	tuns=$(list_tunnels_cached)
-	echo "tunnels=$tuns"
-	if [ -z "$tuns" ]; then echo "tunnels_missing=1"; fi
+	tuns=$(list_vpns_cached)
+	echo "vpns=$tuns"
+	if [ -z "$tuns" ]; then echo "vpns_missing=1"; fi
 	for d in $tuns; do
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"
@@ -5247,7 +5247,7 @@ status)
 	p_tun=""; p_tok=""
 	per_tun_lines=""
 	for d in $tuns; do
-		t_targets=$(tunnel_dns_candidates "$d" 2>/dev/null || true)
+		t_targets=$(vpn_dns_candidates "$d" 2>/dev/null || true)
 		if [ -z "$t_targets" ]; then
 			echo "${d}_probe=unknown"
 			echo "probe_${d}=unknown"
@@ -5307,8 +5307,8 @@ probe_${d}_ok=${p_ok}
 		echo "wan_state=$wan_state"
 		echo "wan_dev=$w_dev"
 		echo "wan_gw=$w_gw"
-		echo "probe_tunnel=$p_tun"
-		echo "probe_tunnel_ok=$p_tok"
+		echo "probe_vpn=$p_tun"
+		echo "probe_vpn_ok=$p_tok"
 		printf '%s' "$per_tun_lines"
 	} > "${PROBE_FILE}.$$" && mv "${PROBE_FILE}.$$" "$PROBE_FILE"
 	echo "probe_age=0"
@@ -5318,7 +5318,7 @@ probe_${d}_ok=${p_ok}
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
 	else
-	# The exit address only changes with the path or the tunnel's server;
+	# The exit address only changes with the path or the vpn's server;
 	# polling ifconfig.me every 20 s would cost a second on each status.
 	key="$dev|$(uci -q get "network.${dev}_peer.endpoint_host")"
 	eip=""
@@ -5614,7 +5614,7 @@ clients-json)
 client-rates)
 	# Per-device client-perspective rx/tx traffic counters and computed rates (B/s) from unified engine.
 	# Safe, read-only: does not alter routing, offload settings, bypass, or limits.
-	_cr_tuns=$(list_tunnels_cached)
+	_cr_tuns=$(list_vpns_cached)
 	_cr_wan=$(resolve_wan_dev "$_cr_tuns")
 	usage_run_tick rates "$_cr_wan" 0 0 0 "" "$_cr_tuns" || exit $?
 	;;
@@ -5633,7 +5633,7 @@ client-usage)
 				;;
 		esac
 	done
-	_cu_tuns=$(list_tunnels_cached)
+	_cu_tuns=$(list_vpns_cached)
 	_cu_wan=$(resolve_wan_dev "$_cu_tuns")
 	usage_run_tick usage "$_cu_wan" 0 0 0 "$filter_mac" "$_cu_tuns" "" "$_cu_flush" || exit $?
 	;;
@@ -6066,9 +6066,9 @@ set-bypass)
 	;;
 
 domains)
-	# direct:<name>  — user list, bypasses the tunnel (user-direct.conf + user-direct-ips;
+	# direct:<name>  — user list, bypasses the vpn (user-direct.conf + user-direct-ips;
 	#                  the older hand-made bypass-vpn-domains.conf is shown too)
-	# vpn:<name>     — user list, forced through the tunnel (user-vpn.conf + user-vpn-ips)
+	# vpn:<name>     — user list, forced through the vpn (user-vpn.conf + user-vpn-ips)
 	# builtin:<name> — router exceptions (direct-psn.conf + builtin-direct-ips)
 	# zone_file:<name>|<target>|<count>|<active>
 	#                — one IP-prefix file, whatever its name. Count and whether
@@ -6411,7 +6411,7 @@ set-domains)
 	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
 	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
-	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
+	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(vpn_dns)
 	ru1=${RU_DNS%% *}
 	gl1=${GLOBAL_DNS%% *}
 	ensure_backup_dir
@@ -6659,7 +6659,7 @@ set-domains)
 		"$_sd_work/dl.dom" \
 		"$ru1" \
 		"direct4" \
-		"# Managed by RouterPilot. These names bypass the tunnel." \
+		"# Managed by RouterPilot. These names bypass the vpn." \
 		"# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point." \
 		"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write direct rules" >&2; exit 1; }
 	_sd_write_dnsmasq \
@@ -6667,7 +6667,7 @@ set-domains)
 		"$_sd_work/vl.dom" \
 		"$gl1" \
 		"vpn4" \
-		"# Managed by RouterPilot. These names are forced through the tunnel" \
+		"# Managed by RouterPilot. These names are forced through the vpn" \
 		"# even if they resolve into local / direct ranges." \
 		"" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write vpn rules" >&2; exit 1; }
 	mv -f "$_sd_work/dl.ip" /etc/vpnsplit/user-direct-ips
@@ -6744,7 +6744,7 @@ dns)
 	GLOBAL_DNS=""
 	[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
 	[ -n "$RU_DNS" ] || RU_DNS=$(wan_dns)
-	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
+	[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(vpn_dns)
 	echo "ru=$RU_DNS"
 	echo "global=$GLOBAL_DNS"
 	echo "redirect53=$(dns53_active)"
@@ -6777,7 +6777,7 @@ set-dns)
 		esac
 	done
 	[ -n "$RU" ] || RU=$(wan_dns)
-	[ -n "$GL" ] || GL=$(tunnel_dns)
+	[ -n "$GL" ] || GL=$(vpn_dns)
 	[ -n "$RU" ] || { echo "at least one RU resolver is required" >&2; exit 1; }
 	[ -n "$GL" ] || { echo "at least one global resolver is required" >&2; exit 1; }
 	ensure_backup_dir
@@ -6795,10 +6795,10 @@ set-dns)
 		fi
 		dns53_apply || exit 1
 	fi
-	# Re-pin the resolvers (RU via ISP, global via tunnel) and rebuild dnsmasq.
-	/etc/vpnsplit/tunnel-routes.sh </dev/null >/dev/null 2>&1
+	# Re-pin the resolvers (RU via ISP, global via vpn) and rebuild dnsmasq.
+	/etc/vpnsplit/vpn-routes.sh </dev/null >/dev/null 2>&1
 	st=$(read_ifname_file /tmp/vpnsplit.active)
-	case "$st" in wan|direct) mode=direct ;; *) mode=tunnel ;; esac
+	case "$st" in wan|direct) mode=direct ;; *) mode=vpn ;; esac
 	/etc/vpnsplit/dns-mode.sh $mode force </dev/null >/dev/null 2>&1
 	# User domain lists reference the first resolver of each list; refresh them.
 	for _dns_up_pair in "/etc/dnsmasq.d/user-direct.conf:${RU%% *}" "/etc/dnsmasq.d/user-vpn.conf:${GL%% *}"; do
@@ -6863,8 +6863,8 @@ apply-key)
 		_clean_var=$(printf '%s' "$IF" | tr '[:lower:]' '[:upper:]' | tr '.-' '__')
 		VAR="${_clean_var}_EP"
 	fi
-	ROUTES=/etc/vpnsplit/tunnel-routes.sh
-	[ -f "$ROUTES" ] || { echo "tunnel-routes.sh not found" >&2; exit 1; }
+	ROUTES=/etc/vpnsplit/vpn-routes.sh
+	[ -f "$ROUTES" ] || { echo "vpn-routes.sh not found" >&2; exit 1; }
 	ROUTES_TMP=$(mktemp "$ROUTES.XXXXXX") || exit 1
 	_ak_routes_bak="$ROUTES_TMP.orig"
 	cp "$ROUTES" "$_ak_routes_bak" 2>/dev/null || rm -f "$_ak_routes_bak"
@@ -6948,7 +6948,7 @@ apply-key)
 	fi
 	ifdown "$IF"
 	ifup "$IF" || { _ak_rollback; echo "ifup $IF failed" >&2; exit 1; }
-	wait_tunnel_up "$IF" || { _ak_rollback; echo "interface $IF did not come up" >&2; exit 1; }
+	wait_vpn_up "$IF" || { _ak_rollback; echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -6967,7 +6967,7 @@ apply-key)
 
 keys)
 	# One line per saved config: file|endpoint|address|active_iface|mtime|peer_public_key
-	# A config is "active" on a tunnel interface when its private key matches uci.
+	# A config is "active" on a vpn interface when its private key matches uci.
 	for f in $SECRETS/*.conf; do
 		[ -f "$f" ] || continue
 		CFG=$(parse_awg "$f") || continue
@@ -6978,7 +6978,7 @@ keys)
 		valid_endpoint "$ep" || ep="invalid Endpoint"
 		act=""
 		if [ -n "$pk" ]; then
-			for _tun in $(list_tunnels); do
+			for _tun in $(list_vpns); do
 				if [ "$pk" = "$(uci -q get "network.$_tun.private_key")" ]; then
 					act="${act:+$act,}$_tun"
 				fi
@@ -6989,23 +6989,23 @@ keys)
 	;;
 
 export-key)
-	# export-key <tunnel> <name>: write the live uci tunnel config as a .conf
+	# export-key <vpn> <name>: write the live uci vpn config as a .conf
 	# so it can be picked again later after switching to another key.
 	IF=$1
 	NAME=$2
 	if [ -z "$IF" ] || ! valid_ifname "$IF"; then
-		echo "unknown tunnel interface: $IF" >&2
+		echo "unknown vpn interface: $IF" >&2
 		exit 1
 	fi
 	_known=0
-	for _t in $(list_tunnels); do
+	for _t in $(list_vpns); do
 		if [ "$_t" = "$IF" ]; then
 			_known=1
 			break
 		fi
 	done
 	if [ "$_known" != 1 ]; then
-		echo "unknown tunnel interface: $IF" >&2
+		echo "unknown vpn interface: $IF" >&2
 		exit 1
 	fi
 	case "$NAME" in *[!A-Za-z0-9_.-]*|"") echo "bad name" >&2; exit 1 ;; esac
@@ -7052,20 +7052,20 @@ delete-key)
 	[ -f "$f" ] || { echo "no such config" >&2; exit 1; }
 	CFG=$(parse_awg "$f") || { echo "invalid config: cannot determine active key" >&2; exit 1; }
 	pk=$(kv PrivateKey)
-	for IF in $(list_tunnels); do
+	for IF in $(list_vpns); do
 		[ -n "$pk" ] && [ "$pk" = "$(uci -q get "network.$IF.private_key")" ] && { echo "this config is in use on $IF" >&2; exit 1; }
 	done
 	rm -f "$f"
 	echo ok
 	;;
 
-restart-tunnel)
+restart-vpn)
 	IF=$1
 	valid_ifname "$IF" || { echo "bad interface" >&2; exit 1; }
 	ifdown "$IF"
 	sleep 1
 	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
-	wait_tunnel_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
+	wait_vpn_up "$IF" || { echo "interface $IF did not come up" >&2; exit 1; }
 	sh "$0" probe >/dev/null 2>&1 || true
 	now=$(date +%s)
 	hs=$(awg show "$IF" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -7102,7 +7102,7 @@ settings)
 		wan|direct) _mode="$f" ;;
 		*)
 			if [ -n "$f" ] && valid_ifname "$f"; then
-				for _t in $(list_tunnels); do
+				for _t in $(list_vpns); do
 					if [ "$_t" = "$f" ]; then
 						_mode="$f"
 						break
@@ -7424,7 +7424,7 @@ diag)
 			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list
 			elif nft get element inet fw4 direct4 "{ $ip }" >/dev/null 2>&1; then v=direct-list
 			else
-				v=tunnel
+				v=vpn
 				for _set in $_path_sets; do
 					case "$_set" in direct4|vpn4) continue ;; esac
 					if nft get element inet fw4 "$_set" "{ $ip }" >/dev/null 2>&1; then
@@ -7563,9 +7563,9 @@ update-zapret)
 
 set-mode)
 	# Routing policy:
-	# auto  split tunneling: VPN plus the saved direct list; clears force pin
-	# full  split tunneling off (RU and the saved list via VPN); list files stay; clears force pin
-	# <tunnel> | wan | direct  path pinned by hand; auto routing will not switch while pinned
+	# auto  split vpn: VPN plus the saved direct list; clears force pin
+	# full  split vpn off (RU and the saved list via VPN); list files stay; clears force pin
+	# <vpn> | wan | direct  path pinned by hand; auto routing will not switch while pinned
 	# (A manual awg1 is no longer offered; an old /etc/vpnsplit/force=awg1
 	# is still honoured until another mode is picked.)
 	m=$1
@@ -7573,23 +7573,23 @@ set-mode)
 		auto|full|wan|direct) ;;
 		*)
 			if ! valid_ifname "$m"; then
-				echo "mode must be auto, full, a tunnel, wan or direct" >&2
+				echo "mode must be auto, full, a vpn, wan or direct" >&2
 				exit 1
 			fi
 			_known=0
-			for _t in $(list_tunnels); do
+			for _t in $(list_vpns); do
 				[ "$_t" = "$m" ] && _known=1
 			done
 			if [ "$_known" != 1 ]; then
-				echo "tunnel $m not found" >&2
+				echo "vpn $m not found" >&2
 				exit 1
 			fi
 			;;
 	esac
 	if [ "$m" = full ]; then
-		_full_tuns=$(list_tunnels)
+		_full_tuns=$(list_vpns)
 		if [ -z "$_full_tuns" ]; then
-			echo "Режим «Всё через туннель» не применён: туннелей нет." >&2
+			echo "Режим «Всё через VPN» не применён: VPN нет." >&2
 			exit 1
 		fi
 	fi
@@ -7608,7 +7608,7 @@ set-mode)
 	case "$m" in
 		wan|direct) target_state="$m" ;;
 		auto|full)
-			all_tuns=$(list_tunnels)
+			all_tuns=$(list_vpns)
 			if [ -z "$all_tuns" ]; then
 				if [ "$m" = "auto" ]; then
 					target_state="direct"
@@ -7658,8 +7658,8 @@ set-mode)
 				if [ -n "$chosen" ]; then
 					target_state="$chosen"
 				else
-					# If all tunnels are stopped or inactive:
-					# in full mode, keep first tunnel (or cur_state);
+					# If all vpns are stopped or inactive:
+					# in full mode, keep first vpn (or cur_state);
 					# in auto mode, failover directly to provider (direct)
 					if [ "$m" = "auto" ]; then
 						target_state="direct"
@@ -7675,12 +7675,12 @@ set-mode)
 		*) target_state="$m" ;;
 	esac
 	[ -n "$target_state" ] && echo "$target_state" > /tmp/vpnsplit.active
-	/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+	/etc/vpnsplit/vpn-routes.sh >/dev/null 2>&1 || true
 	if [ "$m" = "full" ] && command -v uci >/dev/null 2>&1; then
 		GLOBAL_DNS=""
 		[ -f /etc/vpnsplit/dns.conf ] && . /etc/vpnsplit/dns.conf
-		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns "$target_state")
-		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(tunnel_dns)
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(vpn_dns "$target_state")
+		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(vpn_dns)
 		[ -n "$GLOBAL_DNS" ] || GLOBAL_DNS=$(wan_dns)
 		if [ -n "$GLOBAL_DNS" ]; then
 			uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
@@ -7702,7 +7702,7 @@ set-mode)
 	elif [ -x /etc/vpnsplit/dns-mode.sh ]; then
 		case "$target_state" in
 			wan|direct) /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true ;;
-			*) /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true ;;
+			*) /etc/vpnsplit/dns-mode.sh vpn force >/dev/null 2>&1 || true ;;
 		esac
 	fi
 	sync_zapret "$target_state"
@@ -8184,13 +8184,13 @@ iface-live)
 	;;
 
 iface-list)
-	# Fetch UCI configs and tunnel list ONCE (avoids ~1500+ per-interface forks on OpenWrt).
+	# Fetch UCI configs and vpn list ONCE (avoids ~1500+ per-interface forks on OpenWrt).
 	_uci_net=$(uci -q show network 2>/dev/null)
 	_uci_fw=$(uci -q show firewall 2>/dev/null)
 	_uci_dhcp=$(uci -q show dhcp 2>/dev/null)
 	_now_ts=$(date +%s 2>/dev/null || echo 0)
-	_tuns=$(_UCI_NET_PRELOADED="$_uci_net" list_tunnels)
-	_tc_fp=$(tunnel_cache_fingerprint)
+	_tuns=$(_UCI_NET_PRELOADED="$_uci_net" list_vpns)
+	_tc_fp=$(vpn_cache_fingerprint)
 	printf '%s|%s|%s\n' "$_now_ts" "$_tc_fp" "$_tuns" > "/tmp/pilot-tuns.cache.$$" 2>/dev/null && mv -f "/tmp/pilot-tuns.cache.$$" "/tmp/pilot-tuns.cache" 2>/dev/null || rm -f "/tmp/pilot-tuns.cache.$$" 2>/dev/null
 
 	# Fetch ubus interface dump ONCE when available; otherwise fall back per-interface to ifstatus.
@@ -8240,7 +8240,7 @@ iface-list)
 
 	# Single awk pass over network/firewall/dhcp UCI:
 	# 1) Atomically refreshes IFACE_FILE for all UCI interfaces with current timestamp.
-	# 2) Emits one unit-separated metadata row per interface (UCI interfaces + dynamic tunnels).
+	# 2) Emits one unit-separated metadata row per interface (UCI interfaces + dynamic vpns).
 	_state_tmp="${IFACE_FILE}.$$"
 	_meta_tmp="/tmp/pilot-ifmeta.$$"
 	printf '%s\n' "$_uci_net" "$_uci_fw" "$_uci_dhcp" | awk \
@@ -8324,7 +8324,7 @@ iface-list)
 				}
 				close(state_out)
 			}
-			# Build full interface list: UCI interfaces + dynamic tunnels.
+			# Build full interface list: UCI interfaces + dynamic vpns.
 			for (i = 1; i <= uci_n; i++) {
 				nm = uci_order[i]
 				if (!(nm in all_seen)) { all_seen[nm] = 1; all_order[++all_n] = nm }
@@ -8531,7 +8531,7 @@ EOF
 
 		_is_vpn="false"
 		case "$_proto" in
-			amneziawg|wireguard|openvpn|AMNEZIAWG|WIREGUARD|OPENVPN) _is_vpn="true" ;;
+			amneziawg|wireguard|openvpn|pptp|l2tp|AMNEZIAWG|WIREGUARD|OPENVPN|PPTP|L2TP) _is_vpn="true" ;;
 		esac
 		case "$_zone" in
 			vpn|VPN) _is_vpn="true" ;;
@@ -8687,7 +8687,7 @@ iface-delete)
 			break
 		done
 	fi
-	# Delete any named or anonymous peer sections for this tunnel (amneziawg_<name>, wireguard_<name>).
+	# Delete any named or anonymous peer sections for this vpn (amneziawg_<name>, wireguard_<name>).
 	for _psec in $(printf '%s\n' "$_uci_net_del" | awk -F'[.=]' -v target="$_name" '
 		NF == 3 && substr($2, 1, 1) != "@" && ($3 == ("amneziawg_" target) || $3 == ("wireguard_" target)) { print $2 }
 	'); do
@@ -8805,7 +8805,7 @@ iface-create-options)
 			case "$_dn" in
 				br-*) _dk="bridge" ;;
 				phy*-*|wlan*) _dk="wireless" ;;
-				awg*|wg*|tun*|tap*) _dk="tunnel" ;;
+				awg*|wg*|tun*|tap*) _dk="vpn" ;;
 				*.*) _dk="vlan" ;;
 				eth*|lan*|wan*) _dk="ethernet" ;;
 				*)
@@ -9183,13 +9183,13 @@ iface-set)
 		case "$_proto_val" in
 			amneziawg|wireguard)
 				if [ -n "$_device_val" ]; then
-					echo "tunnel protocol uses its own virtual device" >&2
+					echo "vpn protocol uses its own virtual device" >&2
 					exit 1
 				fi
 				;;
 			pptp|l2tp)
 				if [ -n "$_device_val" ]; then
-					echo "tunnel protocol uses its own virtual device" >&2
+					echo "vpn protocol uses its own virtual device" >&2
 					exit 1
 				fi
 				if [ -z "$_server_val" ]; then
@@ -9204,7 +9204,7 @@ iface-set)
 			pppoe)
 				case "$_device_val" in
 					""|@*|lo|awg*|wg*|tun*|tap*)
-						echo "pppoe requires a non-tunnel L2 device" >&2
+						echo "pppoe requires a non-vpn L2 device" >&2
 						exit 1
 						;;
 				esac

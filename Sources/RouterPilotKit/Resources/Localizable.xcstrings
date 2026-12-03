@@ -71,22 +71,22 @@
         }
       }
     },
-    "«Всегда напрямую» — исключение устройства: оно идёт мимо туннеля, даже если дом в режиме «Всё через туннель». Оранжевая стрелка в списке — это исключение, не выключенный туннель. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются." : {
+    "«Всегда напрямую» — исключение устройства: оно идёт мимо VPN, даже если дом в режиме «Всё через VPN». Оранжевая стрелка в списке — это исключение, не выключенный VPN. Без доступа в интернет остаётся только домашняя сеть. Оба переключателя действуют сразу: открытые соединения сбрасываются." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "\"Always Direct\" is a per-device bypass: it avoids the tunnel even when the home is in \"All via Tunnel\" mode. An orange arrow in the list means bypassed, not a disabled tunnel. Disabling internet access leaves only local network access. Both switches take effect immediately and reset open connections."
+            "value" : "\"Always Direct\" is a per-device bypass: it avoids the VPN even when the home is in \"All via VPN\" mode. An orange arrow in the list means bypassed, not a disabled VPN. Disabling internet access leaves only local network access. Both switches take effect immediately and reset open connections."
           }
         }
       }
     },
-    "«Добавить конфигурацию…» только сохраняет файл на роутере — туннель сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного туннеля." : {
+    "«Добавить конфигурацию…» только сохраняет файл на роутере — VPN сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“Add Config…” only saves the file on the router—the tunnel will not start automatically. Assign the configuration with → next to a tunnel to bring it up."
+            "value" : "“Add Config…” only saves the file on the router—the VPN will not start automatically. Assign the configuration with → next to a VPN to bring it up."
           }
         }
       }
@@ -375,22 +375,22 @@
         }
       }
     },
-    "%@ (%@) → через туннель" : {
+    "%@ (%@) → через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ (%@) → via tunnel"
+            "value" : "%@ (%@) → via VPN"
           }
         }
       }
     },
-    "%@ (%@) будет ходить в интернет напрямую, мимо туннеля." : {
+    "%@ (%@) будет ходить в интернет напрямую, мимо VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ (%@) will access the internet directly, bypassing the tunnel."
+            "value" : "%@ (%@) will access the internet directly, bypassing the VPN."
           }
         }
       }
@@ -405,12 +405,12 @@
         }
       }
     },
-    "%@ (%@) снова пойдёт через туннель." : {
+    "%@ (%@) снова пойдёт через VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ (%@) will route through the tunnel again."
+            "value" : "%@ (%@) will route through the VPN again."
           }
         }
       }
@@ -515,12 +515,12 @@
         }
       }
     },
-    "%@ идёт через туннель" : {
+    "%@ идёт через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ routes via tunnel"
+            "value" : "%@ routes via VPN"
           }
         }
       }
@@ -555,22 +555,22 @@
         }
       }
     },
-    "%@ сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим." : {
+    "%@ сейчас не отвечает. Трафик через VPN перестанет открываться, пока он не оживёт или вы не смените режим." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ is currently unresponsive. Tunnel traffic will stop opening until it recovers or you change the mode."
+            "value" : "%@ is currently unresponsive. VPN traffic will stop opening until it recovers or you change the mode."
           }
         }
       }
     },
-    "%@ туннель" : {
+    "%@ VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ tunnel"
+            "value" : "%@ VPN"
           }
         }
       }
@@ -692,12 +692,12 @@
         }
       }
     },
-    "%@: часть адресов напрямую, часть через туннель" : {
+    "%@: часть адресов напрямую, часть через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@: some addresses direct, some via tunnel"
+            "value" : "%@: some addresses direct, some via VPN"
           }
         }
       }
@@ -946,7 +946,7 @@
         }
       }
     },
-    "%lld имён · через туннель · не применено" : {
+    "%lld имён · через VPN · не применено" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -954,13 +954,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld name · through the tunnel · not applied"
+                  "value" : "%lld name · through the VPN · not applied"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld names · through the tunnel · not applied"
+                  "value" : "%lld names · through the VPN · not applied"
                 }
               }
             }
@@ -972,19 +972,19 @@
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имени · через туннель · не применено"
+                  "value" : "%lld имени · через VPN · не применено"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имён · через туннель · не применено"
+                  "value" : "%lld имён · через VPN · не применено"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имя · через туннель · не применено"
+                  "value" : "%lld имя · через VPN · не применено"
                 }
               }
             }
@@ -992,7 +992,7 @@
         }
       }
     },
-    "%lld имён · через туннель · работает" : {
+    "%lld имён · через VPN · работает" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -1000,13 +1000,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld name · through the tunnel · active"
+                  "value" : "%lld name · through the VPN · active"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld names · through the tunnel · active"
+                  "value" : "%lld names · through the VPN · active"
                 }
               }
             }
@@ -1018,19 +1018,19 @@
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имени · через туннель · работает"
+                  "value" : "%lld имени · через VPN · работает"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имён · через туннель · работает"
+                  "value" : "%lld имён · через VPN · работает"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld имя · через туннель · работает"
+                  "value" : "%lld имя · через VPN · работает"
                 }
               }
             }
@@ -1238,7 +1238,7 @@
         }
       }
     },
-    "%lld подсетей · через туннель · не применено" : {
+    "%lld подсетей · через VPN · не применено" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -1246,13 +1246,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld subnet · via tunnel · not applied"
+                  "value" : "%lld subnet · via VPN · not applied"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld subnets · via tunnel · not applied"
+                  "value" : "%lld subnets · via VPN · not applied"
                 }
               }
             }
@@ -1264,25 +1264,25 @@
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсети · через туннель · не применено"
+                  "value" : "%lld подсети · через VPN · не применено"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсетей · через туннель · не применено"
+                  "value" : "%lld подсетей · через VPN · не применено"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсеть · через туннель · не применено"
+                  "value" : "%lld подсеть · через VPN · не применено"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсетей · через туннель · не применено"
+                  "value" : "%lld подсетей · через VPN · не применено"
                 }
               }
             }
@@ -1290,7 +1290,7 @@
         }
       }
     },
-    "%lld подсетей · через туннель · работает" : {
+    "%lld подсетей · через VPN · работает" : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -1298,13 +1298,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld subnet · via tunnel · active"
+                  "value" : "%lld subnet · via VPN · active"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld subnets · via tunnel · active"
+                  "value" : "%lld subnets · via VPN · active"
                 }
               }
             }
@@ -1316,25 +1316,25 @@
               "few" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсети · через туннель · работает"
+                  "value" : "%lld подсети · через VPN · работает"
                 }
               },
               "many" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсетей · через туннель · работает"
+                  "value" : "%lld подсетей · через VPN · работает"
                 }
               },
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсеть · через туннель · работает"
+                  "value" : "%lld подсеть · через VPN · работает"
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "%lld подсетей · через туннель · работает"
+                  "value" : "%lld подсетей · через VPN · работает"
                 }
               }
             }
@@ -1954,34 +1954,34 @@
         }
       }
     },
-    "2. Пользовательские списки «Напрямую», «Через туннель» и «Исключения на роутере» — это отдельные записи. Файл подсетей на роутере, если он есть, задаёт прямой путь сам и показывается одной строкой." : {
+    "2. Пользовательские списки «Напрямую», «Через VPN» и «Исключения на роутере» — это отдельные записи. Файл подсетей на роутере, если он есть, задаёт прямой путь сам и показывается одной строкой." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "2. Your Direct, Tunnel, and Router Exceptions lists are individual entries. A subnet file on the router, when present, sets the direct path on its own and appears as a single row."
+            "value" : "2. Your Direct, VPN, and Router Exceptions lists are individual entries. A subnet file on the router, when present, sets the direct path on its own and appears as a single row."
           }
         }
       }
     },
-    "2. Пользовательские списки «Напрямую», «Через туннель» и «Исключения на роутере» определяют маршрут для доменов, IP-адресов и подсетей." : {
+    "2. Пользовательские списки «Напрямую», «Через VPN» и «Исключения на роутере» определяют маршрут для доменов, IP-адресов и подсетей." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "2. Your Direct, Tunnel, and Router Exceptions lists determine routing for domains, IP addresses, and subnets."
+            "value" : "2. Your Direct, VPN, and Router Exceptions lists determine routing for domains, IP addresses, and subnets."
           }
         }
       }
     },
-    "2. Списки «Напрямую» и «Через туннель» — это файлы. Выбранный список скачивается, делится на имена и подсети и сохраняется файлом, который можно изменить. «Исключения на роутере» остаются отдельными записями." : {
+    "2. Списки «Напрямую» и «Через VPN» — это файлы. Выбранный список скачивается, делится на имена и подсети и сохраняется файлом, который можно изменить. «Исключения на роутере» остаются отдельными записями." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "2. The Direct and Tunnel lists are files. A chosen list is downloaded, split into names and prefixes, and saved as a file you can edit. Router exceptions stay individual entries."
+            "value" : "2. The Direct and VPN lists are files. A chosen list is downloaded, split into names and prefixes, and saved as a file you can edit. Router exceptions stay individual entries."
           }
         }
       }
@@ -2006,12 +2006,12 @@
         }
       }
     },
-    "3. Остальной трафик следует общему режиму работы туннеля на Wi‑Fi роутере." : {
+    "3. Остальной трафик следует общему режиму работы VPN на Wi‑Fi роутере." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "3. All remaining traffic follows the Wi‑Fi router's overall tunnel mode."
+            "value" : "3. All remaining traffic follows the Wi‑Fi router's overall VPN mode."
           }
         }
       }
@@ -2326,12 +2326,12 @@
         }
       }
     },
-    "AmneziaWG (туннель)" : {
+    "AmneziaWG (VPN)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AmneziaWG (tunnel)"
+            "value" : "AmneziaWG (VPN)"
           }
         }
       }
@@ -2456,12 +2456,12 @@
         }
       }
     },
-    "DNS: через провайдера %lld, через туннель %lld" : {
+    "DNS: через провайдера %lld, через VPN %lld" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "DNS: via ISP %lld, via tunnel %lld"
+            "value" : "DNS: via ISP %lld, via VPN %lld"
           }
         }
       }
@@ -2687,12 +2687,12 @@
         }
       }
     },
-    "L2TP (туннель)" : {
+    "L2TP (VPN)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L2TP (tunnel)"
+            "value" : "L2TP (VPN)"
           }
         }
       }
@@ -2827,22 +2827,32 @@
         }
       }
     },
-    "PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и туннели несовместимы." : {
+    "PPPoE (VPN)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PPPoE requires a physical port, bridge, or VLAN — @interface aliases and tunnels are incompatible."
+            "value" : "PPPoE (VPN)"
           }
         }
       }
     },
-    "PPTP (туннель)" : {
+    "PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и VPN несовместим." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PPTP (tunnel)"
+            "value" : "PPPoE requires a physical port, bridge, or VLAN — an @interface alias and VPN are incompatible."
+          }
+        }
+      }
+    },
+    "PPTP (VPN)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PPTP (VPN)"
           }
         }
       }
@@ -2967,22 +2977,22 @@
         }
       }
     },
-    "Туннель L2TP к серверу по адресу, логину и паролю." : {
+    "VPN L2TP к серверу по адресу, логину и паролю." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L2TP tunnel to a server with address, username, and password."
+            "value" : "L2TP VPN to a server with address, username, and password."
           }
         }
       }
     },
-    "Туннель PPTP к серверу по адресу, логину и паролю." : {
+    "VPN PPTP к серверу по адресу, логину и паролю." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "PPTP tunnel to a server with address, username, and password."
+            "value" : "PPTP VPN to a server with address, username, and password."
           }
         }
       }
@@ -2997,12 +3007,12 @@
         }
       }
     },
-    "WAN, LAN, туннели и порты" : {
+    "WAN, LAN, VPN и порты" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "WAN, LAN, tunnels, and ports"
+            "value" : "WAN, LAN, VPNs, and ports"
           }
         }
       }
@@ -3270,12 +3280,12 @@
         }
       }
     },
-    "Wi‑Fi Роутер на связи, туннель не отвечает" : {
+    "Wi‑Fi Роутер на связи, VPN не отвечает" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wi‑Fi Router is online, tunnel not responding"
+            "value" : "Wi‑Fi Router is online, VPN not responding"
           }
         }
       }
@@ -3501,13 +3511,13 @@
         }
       }
     },
-    "Wi‑Fi Роутер сохранит списки доменов: напрямую %lld, через туннель %lld." : {
+    "Wi‑Fi Роутер сохранит списки доменов: напрямую %lld, через VPN %lld." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Wi‑Fi Router will save domain lists: %lld direct, %lld via tunnel."
+            "value" : "Wi‑Fi Router will save domain lists: %lld direct, %lld via VPN."
           }
         }
       }
@@ -3562,12 +3572,12 @@
         }
       }
     },
-    "WireGuard (туннель)" : {
+    "WireGuard (VPN)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "WireGuard (tunnel)"
+            "value" : "WireGuard (VPN)"
           }
         }
       }
@@ -3743,12 +3753,12 @@
         }
       }
     },
-    "Адрес %@ уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через туннель." : {
+    "Адрес %@ уберётся из «напрямую»: устройство, которое потом получит этот адрес, пойдёт через VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "IP %@ will be removed from Direct: future devices assigned this address will route through the tunnel."
+            "value" : "IP %@ will be removed from Direct: future devices assigned this address will route through the VPN."
           }
         }
       }
@@ -3763,22 +3773,22 @@
         }
       }
     },
-    "Адрес в туннеле" : {
+    "Адрес в VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Address"
+            "value" : "VPN Address"
           }
         }
       }
     },
-    "Адрес в туннеле:" : {
+    "Адрес в VPN:" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Address:"
+            "value" : "VPN Address:"
           }
         }
       }
@@ -3863,12 +3873,12 @@
         }
       }
     },
-    "Активный туннель не определён и маршрут по умолчанию не называет путь." : {
+    "Активный VPN не определён и маршрут по умолчанию не называет путь." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Active tunnel is unknown and the default route doesn't specify a path."
+            "value" : "Active VPN is unknown and the default route doesn't specify a path."
           }
         }
       }
@@ -3893,12 +3903,12 @@
         }
       }
     },
-    "Архив всех настроек Wi‑Fi роутера: сеть, Wi‑Fi, конфигурации туннелей, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование)." : {
+    "Архив всех настроек Wi‑Fi роутера: сеть, Wi‑Fi, конфигурации VPN, правила. Пригодится после сброса или перепрошивки — его можно восстановить через веб‑интерфейс (Система → Резервное копирование)." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Archive of all Wi‑Fi router settings: network, Wi‑Fi, tunnel configs, and routing rules. Useful after a reset or firmware flash—can be restored from the web UI (System → Backup / Flash Firmware)."
+            "value" : "Archive of all Wi‑Fi router settings: network, Wi‑Fi, VPN configs, and routing rules. Useful after a reset or firmware flash—can be restored from the web UI (System → Backup / Flash Firmware)."
           }
         }
       }
@@ -4014,12 +4024,12 @@
         }
       }
     },
-    "Без туннеля" : {
+    "Без VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No Tunnel"
+            "value" : "No VPN"
           }
         }
       }
@@ -4247,12 +4257,12 @@
         }
       }
     },
-    "В архиве лежат ключи туннелей и пароли. Храните его там же, где пароли, и никому не пересылайте." : {
+    "В архиве лежат ключи VPN и пароли. Храните его там же, где пароли, и никому не пересылайте." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The backup archive contains tunnel keys and passwords. Store it as securely as passwords and never share it."
+            "value" : "The backup archive contains VPN keys and passwords. Store it as securely as passwords and never share it."
           }
         }
       }
@@ -4561,12 +4571,12 @@
         }
       }
     },
-    "Верхний показывает интернет, нижний — туннель. Мигание оранжевым — что‑то не так." : {
+    "Верхний показывает интернет, нижний — VPN. Мигание оранжевым — что‑то не так." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The top LED shows internet, the bottom LED shows the tunnel. Flashing orange indicates an issue."
+            "value" : "The top LED shows internet, the bottom LED shows the VPN. Flashing orange indicates an issue."
           }
         }
       }
@@ -4591,12 +4601,12 @@
         }
       }
     },
-    "Весь трафик напрямую через провайдера, без туннеля. Заблокированные сайты не откроются." : {
+    "Весь трафик напрямую через провайдера, без VPN. Заблокированные сайты не откроются." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All traffic goes directly via your ISP without a tunnel."
+            "value" : "All traffic goes directly via your ISP without a VPN."
           }
         }
       }
@@ -4803,12 +4813,12 @@
         }
       }
     },
-    "Возвращаю %@ в туннель…" : {
+    "Возвращаю %@ в VPN…" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Returning %@ to tunnel…"
+            "value" : "Returning %@ to VPN…"
           }
         }
       }
@@ -5004,22 +5014,22 @@
         }
       }
     },
-    "Всё идёт напрямую через провайдера, без туннеля и без zapret." : {
+    "Всё идёт напрямую через провайдера, без VPN и без zapret." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Everything goes directly via the ISP without a tunnel or zapret."
+            "value" : "Everything goes directly via the ISP without a VPN or zapret."
           }
         }
       }
     },
-    "Всё идёт через туннель; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены." : {
+    "Всё идёт через VPN; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All traffic uses the tunnel; only per-device bypasses remain active. The Direct and Router Exceptions lists are temporarily bypassed."
+            "value" : "All traffic uses the VPN; only per-device bypasses remain active. The Direct and Router Exceptions lists are temporarily bypassed."
           }
         }
       }
@@ -5044,13 +5054,13 @@
         }
       }
     },
-    "Всё остальное идёт в активный туннель." : {
+    "Всё остальное идёт в активный VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Everything else goes through the active tunnel."
+            "value" : "Everything else goes through the active VPN."
           }
         }
       }
@@ -5085,42 +5095,42 @@
         }
       }
     },
-    "Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму." : {
+    "Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (разделение через VPN) или другому обычному режиму." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All devices will route directly via the ISP, with zapret assisting blocked sites where possible. This is a manual override—return to Automatic (split tunneling) or another standard mode when finished."
+            "value" : "All devices will route directly via the ISP, with zapret assisting blocked sites where possible. This is a manual override—return to Automatic (split VPN) or another standard mode when finished."
           }
         }
       }
     },
-    "Всё через туннель" : {
+    "Всё через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All via Tunnel"
+            "value" : "All via VPN"
           }
         }
       }
     },
-    "Всё через туннель, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств." : {
+    "Всё через VPN, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Everything goes through the tunnel, including direct access lists. Your Direct list is preserved and becomes active again in Automatic mode. Only mail and bypassed devices go direct."
+            "value" : "Everything goes through the VPN, including direct access lists. Your Direct list is preserved and becomes active again in Automatic mode. Only mail and bypassed devices go direct."
           }
         }
       }
     },
-    "Всё через туннель%@" : {
+    "Всё через VPN%@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "All via Tunnel%@"
+            "value" : "All via VPN%@"
           }
         }
       }
@@ -5196,12 +5206,12 @@
         }
       }
     },
-    "Встроенный список обхода туннеля на Wi‑Fi роутере (direct-psn). Можно добавлять и убирать записи." : {
+    "Встроенный список обхода VPN на Wi‑Fi роутере (direct-psn). Можно добавлять и убирать записи." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Built-in tunnel bypass exceptions on the Wi‑Fi router (direct-psn). You can add and remove entries."
+            "value" : "Built-in VPN bypass exceptions on the Wi‑Fi router (direct-psn). You can add and remove entries."
           }
         }
       }
@@ -5256,12 +5266,12 @@
         }
       }
     },
-    "Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и туннели будут временно недоступны." : {
+    "Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и VPN будут временно недоступны." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Are you sure you want to reboot the Wi‑Fi router? Home internet and tunnels will be temporarily unavailable."
+            "value" : "Are you sure you want to reboot the Wi‑Fi router? Home internet and VPNs will be temporarily unavailable."
           }
         }
       }
@@ -5366,13 +5376,13 @@
         }
       }
     },
-    "Выбранный протокол создаётся через раздел ключей туннеля." : {
+    "Выбранный протокол создаётся через раздел ключей VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This protocol is created through the Tunnel Keys section."
+            "value" : "This protocol is created through the VPN Keys section."
           }
         }
       }
@@ -5628,12 +5638,12 @@
         }
       }
     },
-    "Дальше: в «Сохранённые конфигурации» нажмите → у нужного туннеля, чтобы назначить файл и поднять интерфейс. Зону файрвола — в редакторе интерфейса, маршрутизацию — в «Режим интернета» и «Правила»." : {
+    "Дальше: в «Сохранённые конфигурации» нажмите → у нужного VPN, чтобы назначить файл и поднять интерфейс. Зону файрвола — в редакторе интерфейса, маршрутизацию — в «Режим интернета» и «Правила»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Next: in Saved configurations, tap the arrow on the tunnel, assign the file, and bring the interface up. Set the firewall zone in the interface editor, and routing in Internet mode and Rules."
+            "value" : "Next: in Saved configurations, tap the arrow on the VPN, assign the file, and bring the interface up. Set the firewall zone in the interface editor, and routing in Internet mode and Rules."
           }
         }
       }
@@ -5863,13 +5873,13 @@
         }
       }
     },
-    "Для добавления нового туннеля с ключами используйте раздел ключей в настройках." : {
+    "Для добавления нового VPN с ключами используйте раздел ключей в настройках." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "To add a new key-based tunnel, use the Tunnel Keys section in Settings."
+            "value" : "To add a new key-based VPN, use the VPN Keys section in Settings."
           }
         }
       }
@@ -5905,24 +5915,24 @@
         }
       }
     },
-    "Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через туннель (например, если заблокированы провайдером)." : {
+    "Для сайтов, которые по адресу попадают в список прямого доступа и идут напрямую через провайдера, хотя должны идти через VPN (например, если заблокированы провайдером)." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For sites whose IP falls under direct-access rules even though they should go through the tunnel."
+            "value" : "For sites whose IP falls under direct-access rules even though they should go through the VPN."
           }
         }
       }
     },
-    "Для сервисов, которые не любят адрес туннеля: банки, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении туннеля." : {
+    "Для сервисов, которые не любят адрес VPN: банки, маркетплейсы, стриминг с региональной подпиской. Действует в «Автоматически» и при закреплении VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "For services that dislike tunnel exit addresses, such as banking, shopping, or region-locked streaming. Active in Automatic and pinned-tunnel modes."
+            "value" : "For services that dislike VPN exit addresses, such as banking, shopping, or region-locked streaming. Active in Automatic and pinned-VPN modes."
           }
         }
       }
@@ -6132,12 +6142,12 @@
         }
       }
     },
-    "Домены: напрямую %lld, через туннель %lld" : {
+    "Домены: напрямую %lld, через VPN %lld" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Domains: %lld direct, %lld via tunnel"
+            "value" : "Domains: %lld direct, %lld via VPN"
           }
         }
       }
@@ -6302,13 +6312,13 @@
         }
       }
     },
-    "Если туннели упали, все имена временно идут через серверы провайдера." : {
+    "Если VPN упали, все имена временно идут через серверы провайдера." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "If tunnels go down, all queries temporarily fall back to your ISP's DNS servers."
+            "value" : "If VPNs go down, all queries temporarily fall back to your ISP's DNS servers."
           }
         }
       }
@@ -6333,12 +6343,12 @@
         }
       }
     },
-    "Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима." : {
+    "Есть ли связь и какая задержка. «Через основной VPN» быстро покажет, отвечает ли VPN, независимо от текущего режима." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Checks reachability and latency. \"Via Primary Tunnel\" quickly verifies whether the tunnel responds regardless of the active routing mode."
+            "value" : "Checks reachability and latency. \"Via Primary VPN\" quickly verifies whether the VPN responds regardless of the active routing mode."
           }
         }
       }
@@ -6786,22 +6796,22 @@
         }
       }
     },
-    "Закрепить основной туннель. Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера." : {
+    "Закрепить основной VPN. Разделение через VPN остаётся: прямой доступ и список «Напрямую» идут через провайдера." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pin the primary tunnel. Split tunneling stays active: direct access and your Direct list still go via the ISP."
+            "value" : "Pin the primary VPN. Split VPN stays active: direct access and your Direct list still go via the ISP."
           }
         }
       }
     },
-    "Закрепить туннель %@. Раздельное туннелирование остаётся: прямой доступ и список «Напрямую» идут через провайдера." : {
+    "Закрепить VPN %@. Разделение через VPN остаётся: прямой доступ и список «Напрямую» идут через провайдера." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pin tunnel %@. Split tunneling remains active: direct access and your Direct list still go via the ISP."
+            "value" : "Pin VPN %@. Split VPN remains active: direct access and your Direct list still go via the ISP."
           }
         }
       }
@@ -6916,22 +6926,22 @@
         }
       }
     },
-    "запасной туннель" : {
+    "запасной VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "backup tunnel"
+            "value" : "backup VPN"
           }
         }
       }
     },
-    "Запасной туннель закреплён вручную." : {
+    "Запасной VPN закреплён вручную." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Backup tunnel is manually pinned."
+            "value" : "Backup VPN is manually pinned."
           }
         }
       }
@@ -7260,13 +7270,13 @@
         }
       }
     },
-    "Изменения в этом списке действуют для каждого туннеля в режиме «Автоматически»." : {
+    "Изменения в этом списке действуют для каждого VPN в режиме «Автоматически»." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Changes to this list apply to every tunnel in Automatic mode."
+            "value" : "Changes to this list apply to every VPN in Automatic mode."
           }
         }
       }
@@ -7301,12 +7311,12 @@
         }
       }
     },
-    "Изменить путь сайта можно в разделе «%@». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта." : {
+    "Изменить путь сайта можно в разделе «%@». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "You can change a site's route in %@. Devices set to Always Direct bypass the tunnel entirely regardless of the site."
+            "value" : "You can change a site's route in %@. Devices set to Always Direct bypass the VPN entirely regardless of the site."
           }
         }
       }
@@ -7331,13 +7341,13 @@
         }
       }
     },
-    "Имена и адреса, которые принудительно отправляются через туннель, даже если попали бы в прямой доступ." : {
+    "Имена и адреса, которые принудительно отправляются через VPN, даже если попали бы в прямой доступ." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hostnames and addresses forced through the tunnel even if they would otherwise go direct."
+            "value" : "Hostnames and addresses forced through the VPN even if they would otherwise go direct."
           }
         }
       }
@@ -7777,12 +7787,12 @@
         }
       }
     },
-    "Интернет и туннели" : {
+    "Интернет и VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Internet & Tunnels"
+            "value" : "Internet & VPNs"
           }
         }
       }
@@ -7958,12 +7968,12 @@
         }
       }
     },
-    "Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель»." : {
+    "Исключение устройства: мимо VPN, даже если дом в режиме «Всё через VPN»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Device bypass: goes direct even when the home is in \"All via Tunnel\" mode."
+            "value" : "Device bypass: goes direct even when the home is in \"All via VPN\" mode."
           }
         }
       }
@@ -8182,12 +8192,12 @@
         }
       }
     },
-    "Какие сайты идут напрямую, а какие через туннель" : {
+    "Какие сайты идут напрямую, а какие через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Which sites go direct vs through the tunnel"
+            "value" : "Which sites go direct vs through the VPN"
           }
         }
       }
@@ -8664,12 +8674,12 @@
         }
       }
     },
-    "Ключи туннеля" : {
+    "Ключи VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Keys"
+            "value" : "VPN Keys"
           }
         }
       }
@@ -8804,12 +8814,12 @@
         }
       }
     },
-    "Конфигурации туннелей" : {
+    "Конфигурации VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Configurations"
+            "value" : "VPN Configurations"
           }
         }
       }
@@ -8834,22 +8844,22 @@
         }
       }
     },
-    "Конфигурация назначена на туннель %@. Сначала переключите туннель на другую сохранённую конфигурацию кнопкой →, затем удалите файл." : {
+    "Конфигурация назначена на VPN %@. Сначала переключите VPN на другую сохранённую конфигурацию кнопкой →, затем удалите файл." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This configuration is assigned to tunnel %@. Switch the tunnel to another saved configuration with → first, then delete the file."
+            "value" : "This configuration is assigned to VPN %@. Switch the VPN to another saved configuration with → first, then delete the file."
           }
         }
       }
     },
-    "Конфигурация туннеля" : {
+    "Конфигурация VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Configuration"
+            "value" : "VPN Configuration"
           }
         }
       }
@@ -8965,13 +8975,13 @@
         }
       }
     },
-    "Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически." : {
+    "Любую из них можно поставить на выбранный VPN одной кнопкой. Текущая конфигурация VPN перед заменой сохраняется автоматически." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Apply any saved configuration to a tunnel with one tap. The active tunnel config is backed up automatically before replacing."
+            "value" : "Apply any saved configuration to a VPN with one tap. The active VPN config is backed up automatically before replacing."
           }
         }
       }
@@ -9026,12 +9036,12 @@
         }
       }
     },
-    "маршрут и туннель не совпали" : {
+    "маршрут и VPN не совпали" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "route and tunnel mismatch"
+            "value" : "route and VPN mismatch"
           }
         }
       }
@@ -9219,13 +9229,13 @@
         }
       }
     },
-    "Модель, туннель и страна, устройства в сети." : {
+    "Модель, VPN и страна, устройства в сети." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Model, tunnel & country, online devices."
+            "value" : "Model, VPN & country, online devices."
           }
         }
       }
@@ -9350,12 +9360,12 @@
         }
       }
     },
-    "На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»." : {
+    "На Wi‑Fi роутере пока нет VPN интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There are no tunnel interfaces on the Wi‑Fi router yet—create or configure one in Interfaces, assign this configuration with →, pick a firewall zone, and configure Internet Mode and Rules."
+            "value" : "There are no VPN interfaces on the Wi‑Fi router yet—create or configure one in Interfaces, assign this configuration with →, pick a firewall zone, and configure Internet Mode and Rules."
           }
         }
       }
@@ -9732,22 +9742,22 @@
         }
       }
     },
-    "Напрямую через провайдера, но заблокированные сайты пробивает zapret. Туннели не используются." : {
+    "Напрямую через провайдера, но заблокированные сайты пробивает zapret. VPN не используются." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct via ISP, with zapret handling restricted domains. Tunnels are not used."
+            "value" : "Direct via ISP, with zapret handling restricted domains. VPNs are not used."
           }
         }
       }
     },
-    "Напрямую, без туннеля" : {
+    "Напрямую, без VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct, no tunnel"
+            "value" : "Direct, no VPN"
           }
         }
       }
@@ -9872,12 +9882,12 @@
         }
       }
     },
-    "Настройки туннеля %@" : {
+    "Настройки VPN %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ Settings"
+            "value" : "VPN %@ Settings"
           }
         }
       }
@@ -9902,12 +9912,12 @@
         }
       }
     },
-    "не активен: туннели остановлены" : {
+    "не активен: VPN остановлены" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "inactive: tunnels stopped"
+            "value" : "inactive: VPNs stopped"
           }
         }
       }
@@ -10232,12 +10242,12 @@
         }
       }
     },
-    "Не удалось применить конфигурацию туннеля" : {
+    "Не удалось применить конфигурацию VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Failed to apply tunnel configuration"
+            "value" : "Failed to apply VPN configuration"
           }
         }
       }
@@ -10743,12 +10753,12 @@
         }
       }
     },
-    "Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера." : {
+    "Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда VPN недоступны, все имена временно идут через серверы провайдера." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Multiple servers per list provide redundancy if one resolver fails. When tunnels are down, all queries temporarily fall back to ISP servers."
+            "value" : "Multiple servers per list provide redundancy if one resolver fails. When VPNs are down, all queries temporarily fall back to ISP servers."
           }
         }
       }
@@ -11165,22 +11175,22 @@
         }
       }
     },
-    "Оба туннеля молчат, zapret не запущен." : {
+    "Оба VPN молчат, zapret не запущен." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Both tunnels are unresponsive and zapret is not running."
+            "value" : "Both VPNs are unresponsive and zapret is not running."
           }
         }
       }
     },
-    "Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую." : {
+    "Оба VPN молчат. Включён zapret, заблокированные сайты пробиваются напрямую." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Both tunnels are unresponsive. zapret is active and handles restricted domains directly."
+            "value" : "Both VPNs are unresponsive. zapret is active and handles restricted domains directly."
           }
         }
       }
@@ -11348,13 +11358,13 @@
         }
       }
     },
-    "Общий список «через туннель» — тот же, что у интерфейса выше. Wi‑Fi роутер хранит один файл для всех туннелей." : {
+    "Общий список «через VPN» — тот же, что у интерфейса выше. Wi‑Fi роутер хранит один файл для всех VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shared “Via Tunnel” list—the same list as the interface above. The Wi‑Fi router stores one list for all tunnels."
+            "value" : "Shared “Via VPN” list—the same list as the interface above. The Wi‑Fi router stores one list for all VPNs."
           }
         }
       }
@@ -11472,13 +11482,13 @@
         }
       }
     },
-    "Окна, отбой и начало суток — в поясе устройства при сохранении правила: %@. Пояс Wi‑Fi роутера для туннеля на них не влияет." : {
+    "Окна, отбой и начало суток — в поясе устройства при сохранении правила: %@. Пояс Wi‑Fi роутера для VPN на них не влияет." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Time windows, bedtime, and midnight reset use this device's time zone when saved (%@). The Wi‑Fi router's tunnel time zone doesn't affect them."
+            "value" : "Time windows, bedtime, and midnight reset use this device's time zone when saved (%@). The Wi‑Fi router's VPN time zone doesn't affect them."
           }
         }
       }
@@ -11615,52 +11625,52 @@
         }
       }
     },
-    "основной туннель" : {
+    "основной VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "primary tunnel"
+            "value" : "primary VPN"
           }
         }
       }
     },
-    "Основной туннель" : {
+    "Основной VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Primary Tunnel"
+            "value" : "Primary VPN"
           }
         }
       }
     },
-    "Основной туннель закреплён вручную." : {
+    "Основной VPN закреплён вручную." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Primary tunnel is manually pinned."
+            "value" : "Primary VPN is manually pinned."
           }
         }
       }
     },
-    "Основной туннель недоступен, активен запасной туннель." : {
+    "Основной VPN недоступен, активен запасной VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Primary tunnel is unreachable; backup tunnel is active."
+            "value" : "Primary VPN is unreachable; backup VPN is active."
           }
         }
       }
     },
-    "Основной туннель перезапустится, интернет пропадёт на несколько секунд." : {
+    "Основной VPN перезапустится, интернет пропадёт на несколько секунд." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The primary tunnel will restart and internet will drop for a few seconds."
+            "value" : "The primary VPN will restart and internet will drop for a few seconds."
           }
         }
       }
@@ -11685,13 +11695,13 @@
         }
       }
     },
-    "Остальные имена — через туннель сразу у нескольких служб; один мёртвый резолвер ничего не ломает." : {
+    "Остальные имена — через VPN сразу у нескольких служб; один мёртвый резолвер ничего не ломает." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Other domains resolve via the tunnel across multiple providers; if one fails, others take over."
+            "value" : "Other domains resolve via the VPN across multiple providers; if one fails, others take over."
           }
         }
       }
@@ -12109,22 +12119,22 @@
         }
       }
     },
-    "Пакет xray-core. Установка не настраивает туннель и не подключает списки маршрутов." : {
+    "Пакет xray-core. Установка не настраивает VPN и не подключает списки маршрутов." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The xray-core package. Installing it does not configure a tunnel and does not attach route lists."
+            "value" : "The xray-core package. Installing it does not configure a VPN and does not attach route lists."
           }
         }
       }
     },
-    "Пакеты туннеля AmneziaWG на Wi‑Fi роутере." : {
+    "Пакеты VPN AmneziaWG на Wi‑Fi роутере." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AmneziaWG tunnel packages on the Wi-Fi router."
+            "value" : "AmneziaWG VPN packages on the Wi-Fi router."
           }
         }
       }
@@ -12251,12 +12261,12 @@
         }
       }
     },
-    "Параметры туннеля" : {
+    "Параметры VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel settings"
+            "value" : "VPN settings"
           }
         }
       }
@@ -12631,12 +12641,12 @@
         }
       }
     },
-    "Перезапускаю туннель %@…" : {
+    "Перезапускаю VPN %@…" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Restarting tunnel %@…"
+            "value" : "Restarting VPN %@…"
           }
         }
       }
@@ -12711,12 +12721,12 @@
         }
       }
     },
-    "Переключаю %@ на «%@»… туннель перезапустится" : {
+    "Переключаю %@ на «%@»… VPN перезапустится" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Switching %@ to \"%@\"… tunnel will restart"
+            "value" : "Switching %@ to \"%@\"… VPN will restart"
           }
         }
       }
@@ -12821,12 +12831,12 @@
         }
       }
     },
-    "Пинг: туннель отключён" : {
+    "Пинг: VPN отключён" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ping: tunnel disabled"
+            "value" : "Ping: VPN disabled"
           }
         }
       }
@@ -13071,12 +13081,12 @@
         }
       }
     },
-    "Подключение к провайдеру с логином и паролем поверх физического порта или VLAN." : {
+    "VPN-подключение по логину и паролю. Можно использовать и как подключение к провайдеру." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Provider PPPoE connection with username and password over a physical port or VLAN."
+            "value" : "VPN connection with a username and password. It can also be the provider connection."
           }
         }
       }
@@ -13423,12 +13433,12 @@
         }
       }
     },
-    "Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера." : {
+    "Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shows whether a domain routes through the tunnel or directly, and why, using the Wi‑Fi router's live rules."
+            "value" : "Shows whether a domain routes through the VPN or directly, and why, using the Wi‑Fi router's live rules."
           }
         }
       }
@@ -13513,12 +13523,12 @@
         }
       }
     },
-    "Показывает текущее состояние туннеля и страну выхода" : {
+    "Показывает текущее состояние VPN и страну выхода" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shows current tunnel status and exit country"
+            "value" : "Shows current VPN status and exit country"
           }
         }
       }
@@ -13705,23 +13715,23 @@
         }
       }
     },
-    "Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — туннель эти порты не пропускает." : {
+    "Почта: IMAP, POP3, SMTP (порты 143, 993, 995, 465, 587) — VPN эти порты не пропускает." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Email: IMAP, POP3, SMTP (ports 143, 993, 995, 465, 587) bypass the tunnel."
+            "value" : "Email: IMAP, POP3, SMTP (ports 143, 993, 995, 465, 587) bypass the VPN."
           }
         }
       }
     },
-    "почти всё через туннель; список «Напрямую» не действует, напрямую почта и исключения устройств" : {
+    "почти всё через VPN; список «Напрямую» не действует, напрямую почта и исключения устройств" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "almost everything via tunnel; Direct list is inactive; only email and bypassed devices go direct"
+            "value" : "almost everything via VPN; Direct list is inactive; only email and bypassed devices go direct"
           }
         }
       }
@@ -13758,23 +13768,23 @@
         }
       }
     },
-    "Правила: напрямую %lld, через туннель %lld, исключения %lld" : {
+    "Правила: напрямую %lld, через VPN %lld, исключения %lld" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rules: direct %lld, tunnel %lld, exceptions %lld"
+            "value" : "Rules: direct %lld, VPN %lld, exceptions %lld"
           }
         }
       }
     },
-    "Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4 или подсеть (например, 192.0.2.0/24). На Wi‑Fi роутере списки хранятся как «напрямую» и «через туннель» — ниже они привязаны к интерфейсу WAN или туннеля. Проверить путь для сайта можно в разделе «%@»." : {
+    "Правило действует на все устройства сразу. Домен покрывает поддомены; можно добавить и адрес IPv4 или подсеть (например, 192.0.2.0/24). На Wi‑Fi роутере списки хранятся как «напрямую» и «через VPN» — ниже они привязаны к интерфейсу WAN или VPN. Проверить путь для сайта можно в разделе «%@»." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Rules apply to all devices. A domain covers subdomains; you can also add an IPv4 address or subnet (for example, 192.0.2.0/24). On the Wi‑Fi router, lists are stored as direct and tunnel lists—below they are mapped to your WAN or tunnel interface. Check a site’s route in %@."
+            "value" : "Rules apply to all devices. A domain covers subdomains; you can also add an IPv4 address or subnet (for example, 192.0.2.0/24). On the Wi‑Fi router, lists are stored as direct and VPN lists—below they are mapped to your WAN or VPN interface. Check a site’s route in %@."
           }
         }
       }
@@ -13962,12 +13972,12 @@
         }
       }
     },
-    "Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)." : {
+    "Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик VPN (оценка)." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Download and upload go upward. \"Direct\" = total ISP traffic minus tunnel traffic (estimated)."
+            "value" : "Download and upload go upward. \"Direct\" = total ISP traffic minus VPN traffic (estimated)."
           }
         }
       }
@@ -14538,12 +14548,12 @@
         }
       }
     },
-    "Путь будет закреплён вручную на туннель %@. Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь." : {
+    "Путь будет закреплён вручную на VPN %@. Если этот VPN упадёт, связь через VPN пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Traffic will be manually pinned to tunnel %@. If it goes down, tunneled traffic will stop until you switch back to Automatic / All via Tunnel or pick another path."
+            "value" : "Traffic will be manually pinned to VPN %@. If it goes down, onVPN traffic will stop until you switch back to Automatic / All via VPN or pick another path."
           }
         }
       }
@@ -14558,12 +14568,12 @@
         }
       }
     },
-    "Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут." : {
+    "Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через VPN»), если хотите вернуть обычный маршрут." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Path is manually pinned. Switch back to Automatic or All via Tunnel to restore normal routing."
+            "value" : "Path is manually pinned. Switch back to Automatic or All via VPN to restore normal routing."
           }
         }
       }
@@ -14698,12 +14708,12 @@
         }
       }
     },
-    "Раздельно через туннель" : {
+    "Раздельно через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split via tunnel"
+            "value" : "Split via VPN"
           }
         }
       }
@@ -14718,42 +14728,42 @@
         }
       }
     },
-    "Раздельное туннелирование выключено: прямой доступ и список «Напрямую» идут через туннель. Список не удаляется и снова действует в «Автоматически». Напрямую остаются почта и устройства с переключателем «Напрямую»." : {
+    "Разделение через VPN выключено: прямой доступ и список «Напрямую» идут через VPN. Список не удаляется и снова действует в «Автоматически». Напрямую остаются почта и устройства с переключателем «Напрямую»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split tunneling is off: direct-access and Direct lists route through the tunnel. Your Direct list is saved and resumes in Automatic mode. Only email and bypassed devices go direct."
+            "value" : "Split VPN is off: direct-access and Direct lists route through the VPN. Your Direct list is saved and resumes in Automatic mode. Only email and bypassed devices go direct."
           }
         }
       }
     },
-    "Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути." : {
+    "Разделение через VPN выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через VPN. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split tunneling will turn off: direct-access traffic and your Via ISP list will go through the tunnel. Your list is kept and works again in Automatic mode. Email and Always Direct devices stay unchanged. Existing connections keep their current route."
+            "value" : "Split VPN will turn off: direct-access traffic and your Via ISP list will go through the VPN. Your list is kept and works again in Automatic mode. Email and Always Direct devices stay unchanged. Existing connections keep their current route."
           }
         }
       }
     },
-    "Раздельное туннелирование: прямой доступ через провайдера, остальное через туннель. Почта напрямую." : {
+    "Разделение через VPN: прямой доступ через провайдера, остальное через VPN. Почта напрямую." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split tunneling: direct access goes via ISP, everything else via tunnel. Email goes direct."
+            "value" : "Split VPN: direct access goes via ISP, everything else via VPN. Email goes direct."
           }
         }
       }
     },
-    "Раздельное туннелирование: туннель и сохранённый список «Напрямую». Прямой доступ и почта идут напрямую через провайдера." : {
+    "Разделение через VPN: VPN и сохранённый список «Напрямую». Прямой доступ и почта идут напрямую через провайдера." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Split tunneling: tunnel plus your saved Direct list. Direct access and email go via ISP."
+            "value" : "Split VPN: VPN plus your saved Direct list. Direct access and email go via ISP."
           }
         }
       }
@@ -14926,12 +14936,12 @@
         }
       }
     },
-    "Редактировать туннель" : {
+    "Редактировать VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Edit Tunnel"
+            "value" : "Edit VPN"
           }
         }
       }
@@ -14946,32 +14956,32 @@
         }
       }
     },
-    "Режим «%@» не применён: туннелей нет." : {
+    "Режим «%@» не применён: VPN нет." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mode \"%@\" not applied: no tunnels configured."
+            "value" : "Mode \"%@\" not applied: no VPNs configured."
           }
         }
       }
     },
-    "Режим «Без туннеля»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются." : {
+    "Режим «Без VPN»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No Tunnel mode: all traffic goes directly via ISP with zapret turned off."
+            "value" : "No VPN mode: all traffic goes directly via ISP with zapret turned off."
           }
         }
       }
     },
-    "Режим «Только %@» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»." : {
+    "Режим «Только %@» устарел. Маршрутизация переведена в режим «Автоматически» (разделение через VPN). Все ваши VPN сохранены в разделе «VPN»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Legacy \"Only %@\" mode is deprecated. Routing switched to Automatic (split tunneling). All of your tunnels remain saved in Tunnels."
+            "value" : "Legacy \"Only %@\" mode is deprecated. Routing switched to Automatic (split VPN). All of your VPNs remain saved in VPNs."
           }
         }
       }
@@ -14996,22 +15006,22 @@
         }
       }
     },
-    "Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути." : {
+    "Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через VPN), всё через VPN или ручное закрепление пути." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose how traffic is routed: split (direct access via ISP, everything else via tunnel), all via tunnel, or a manually pinned path."
+            "value" : "Choose how traffic is routed: split (direct access via ISP, everything else via VPN), all via VPN, or a manually pinned path."
           }
         }
       }
     },
-    "режим записан, туннель не активен" : {
+    "режим записан, VPN не активен" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "mode saved, tunnel inactive"
+            "value" : "mode saved, VPN inactive"
           }
         }
       }
@@ -15036,12 +15046,12 @@
         }
       }
     },
-    "режим не применён: туннелей нет" : {
+    "режим не применён: VPN нет" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "mode not applied: no tunnels configured"
+            "value" : "mode not applied: no VPNs configured"
           }
         }
       }
@@ -15056,12 +15066,12 @@
         }
       }
     },
-    "Режим пути и раздельное туннелирование" : {
+    "Режим пути и разделение через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Routing Mode & Split Tunneling"
+            "value" : "Routing Mode & Split VPN"
           }
         }
       }
@@ -15126,12 +15136,12 @@
         }
       }
     },
-    "Резолверы через туннель" : {
+    "Резолверы через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Resolvers"
+            "value" : "VPN Resolvers"
           }
         }
       }
@@ -15276,13 +15286,13 @@
         }
       }
     },
-    "Сайты и адреса, которые идут через WAN, минуя туннель (банки, маркетплейсы, региональный стриминг)." : {
+    "Сайты и адреса, которые идут через WAN, минуя VPN (банки, маркетплейсы, региональный стриминг)." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sites and addresses routed via WAN, bypassing the tunnel (banks, marketplaces, regional streaming)."
+            "value" : "Sites and addresses routed via WAN, bypassing the VPN (banks, marketplaces, regional streaming)."
           }
         }
       }
@@ -15297,13 +15307,13 @@
         }
       }
     },
-    "Сайты из списка «Через провайдера» выше и встроенные правила — пока включено раздельное туннелирование." : {
+    "Сайты из списка «Через провайдера» выше и встроенные правила — пока включено разделение через VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Sites from the Via ISP list above and built-in rules while split tunneling is enabled."
+            "value" : "Sites from the Via ISP list above and built-in rules while split VPN is enabled."
           }
         }
       }
@@ -15612,12 +15622,12 @@
         }
       }
     },
-    "Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую." : {
+    "Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No Tunnel mode is active: traffic is currently going direct."
+            "value" : "No VPN mode is active: traffic is currently going direct."
           }
         }
       }
@@ -15683,22 +15693,22 @@
         }
       }
     },
-    "Сейчас работает %@ туннель (%@)." : {
+    "Сейчас работает %@ VPN (%@)." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Currently running %@ tunnel (%@)."
+            "value" : "Currently running %@ VPN (%@)."
           }
         }
       }
     },
-    "Сейчас работает туннель %@." : {
+    "Сейчас работает VPN %@." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ is currently active."
+            "value" : "VPN %@ is currently active."
           }
         }
       }
@@ -15713,7 +15723,7 @@
         }
       }
     },
-    "Сейчас режим «Без туннеля»" : {
+    "Сейчас режим «Без VPN»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -15723,22 +15733,22 @@
         }
       }
     },
-    "Сейчас режим «Всё через туннель»" : {
+    "Сейчас режим «Всё через VPN»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Current mode: All through tunnel"
+            "value" : "Current mode: All through VPN"
           }
         }
       }
     },
-    "Сейчас режим «Через туннель»" : {
+    "Сейчас режим «Через VPN»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Current mode: Specific tunnel"
+            "value" : "Current mode: Specific VPN"
           }
         }
       }
@@ -15754,12 +15764,12 @@
         }
       }
     },
-    "Сейчас туннели молчат: такой трафик идёт напрямую через zapret." : {
+    "Сейчас VPN молчат: такой трафик идёт напрямую через zapret." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels are currently unresponsive: this traffic is going direct via zapret."
+            "value" : "VPNs are currently unresponsive: this traffic is going direct via zapret."
           }
         }
       }
@@ -15774,12 +15784,12 @@
         }
       }
     },
-    "сейчас: всё через туннель" : {
+    "сейчас: всё через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "now: all via tunnel"
+            "value" : "now: all via VPN"
           }
         }
       }
@@ -15864,12 +15874,12 @@
         }
       }
     },
-    "Сервер туннеля (Endpoint)" : {
+    "Сервер VPN (Endpoint)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Server (Endpoint)"
+            "value" : "VPN Server (Endpoint)"
           }
         }
       }
@@ -15935,13 +15945,13 @@
         }
       }
     },
-    "Сети прямого доступа — список адресов обновляется каждую ночь. В режиме «Всё через туннель» они идут через туннель." : {
+    "Сети прямого доступа — список адресов обновляется каждую ночь. В режиме «Всё через VPN» они идут через VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct-access networks—the list updates nightly. In All via Tunnel mode, they route through the tunnel."
+            "value" : "Direct-access networks—the list updates nightly. In All via VPN mode, they route through the VPN."
           }
         }
       }
@@ -16459,12 +16469,12 @@
         }
       }
     },
-    "Сначала переключите туннель на другую конфигурацию" : {
+    "Сначала переключите VPN на другую конфигурацию" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Switch the tunnel to another configuration first"
+            "value" : "Switch the VPN to another configuration first"
           }
         }
       }
@@ -16580,22 +16590,22 @@
         }
       }
     },
-    "Создание туннеля %@" : {
+    "Создание VPN %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Creating tunnel %@"
+            "value" : "Creating VPN %@"
           }
         }
       }
     },
-    "Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «Туннели»." : {
+    "Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «VPN»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Creates an AmneziaWG interface without keys — you can assign a .conf file later on the Tunnels screen."
+            "value" : "Creates an AmneziaWG interface without keys — you can assign a .conf file later on the VPNs screen."
           }
         }
       }
@@ -16650,12 +16660,12 @@
         }
       }
     },
-    "Сообщать об интернете и туннелях" : {
+    "Сообщать об интернете и VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Notify About Internet & Tunnels"
+            "value" : "Notify About Internet & VPNs"
           }
         }
       }
@@ -16760,42 +16770,42 @@
         }
       }
     },
-    "Состояние туннеля" : {
+    "Состояние VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Status"
+            "value" : "VPN Status"
           }
         }
       }
     },
-    "состояние туннеля неизвестно" : {
+    "состояние VPN неизвестно" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnel status unknown"
+            "value" : "VPN status unknown"
           }
         }
       }
     },
-    "Состояние туннеля неизвестно" : {
+    "Состояние VPN неизвестно" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel status unknown"
+            "value" : "VPN status unknown"
           }
         }
       }
     },
-    "Состояние туннеля: %@." : {
+    "Состояние VPN: %@." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel status: %@."
+            "value" : "VPN status: %@."
           }
         }
       }
@@ -17032,12 +17042,12 @@
         }
       }
     },
-    "Списки «Напрямую», «Через туннель» и «Исключения на роутере» применяются сразу после сохранения." : {
+    "Списки «Напрямую», «Через VPN» и «Исключения на роутере» применяются сразу после сохранения." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Direct, Tunnel, and Router Exceptions lists take effect right after saving."
+            "value" : "Direct, VPN, and Router Exceptions lists take effect right after saving."
           }
         }
       }
@@ -17092,23 +17102,23 @@
         }
       }
     },
-    "Список «Резолверы через туннель» пуст. Добавьте адрес, который Wi‑Fi роутер спросит через туннель. Пока список пуст, Применить недоступно." : {
+    "Список «Резолверы через VPN» пуст. Добавьте адрес, который Wi‑Fi роутер спросит через VPN. Пока список пуст, Применить недоступно." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The \"Tunnel Resolvers\" list is empty. Add at least one server for tunnel queries before applying."
+            "value" : "The \"VPN Resolvers\" list is empty. Add at least one server for VPN queries before applying."
           }
         }
       }
     },
-    "Список «Через провайдера» и встроенные правила сохранены, но в режиме «Всё через туннель» не действуют." : {
+    "Список «Через провайдера» и встроенные правила сохранены, но в режиме «Всё через VPN» не действуют." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your Via ISP list and built-in rules are saved, but are inactive in All via Tunnel mode."
+            "value" : "Your Via ISP list and built-in rules are saved, but are inactive in All via VPN mode."
           }
         }
       }
@@ -17133,33 +17143,33 @@
         }
       }
     },
-    "Список будет идти через туннель. Тот же файл на другой стороне будет заменён." : {
+    "Список будет идти через VPN. Тот же файл на другой стороне будет заменён." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The list will go through the tunnel. The same file on the other side will be replaced."
+            "value" : "The list will go through the VPN. The same file on the other side will be replaced."
           }
         }
       }
     },
-    "Список на Wi‑Fi роутере остаётся (PlayStation Network). В режиме «Всё через туннель» эти имена тоже идут через туннель и снова работают напрямую в «Автоматически»." : {
+    "Список на Wi‑Fi роутере остаётся (PlayStation Network). В режиме «Всё через VPN» эти имена тоже идут через VPN и снова работают напрямую в «Автоматически»." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Built-in rules stay on the Wi‑Fi router (such as PlayStation Network). In All via Tunnel mode they also route via the tunnel and go direct again in Automatic mode."
+            "value" : "Built-in rules stay on the Wi‑Fi router (such as PlayStation Network). In All via VPN mode they also route via the VPN and go direct again in Automatic mode."
           }
         }
       }
     },
-    "Список общий для всех туннелей роутера в режиме «Автоматически»." : {
+    "Список общий для всех VPN роутера в режиме «Автоматически»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Shared across all tunnels in Split routing mode."
+            "value" : "Shared across all VPNs in Split routing mode."
           }
         }
       }
@@ -17215,34 +17225,34 @@
         }
       }
     },
-    "список сохранён, в режиме «Всё через туннель» не действует — через туннель" : {
+    "список сохранён, в режиме «Всё через VPN» не действует — через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "list saved, inactive in All via Tunnel mode — routing via tunnel"
+            "value" : "list saved, inactive in All via VPN mode — routing via VPN"
           }
         }
       }
     },
-    "Список сохранён, но в режиме «Всё через туннель» не действует: эти сайты идут через туннель. Верните «Автоматически» — раздельное туннелирование включится с этим же списком." : {
+    "Список сохранён, но в режиме «Всё через VPN» не действует: эти сайты идут через VPN. Верните «Автоматически» — разделение через VPN включится с этим же списком." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Your list is saved, but inactive in All via Tunnel mode: these sites route through the tunnel. Return to Automatic mode to resume split tunneling with this list."
+            "value" : "Your list is saved, but inactive in All via VPN mode: these sites route through the VPN. Return to Automatic mode to resume split VPN with this list."
           }
         }
       }
     },
-    "Список сохранён, но в режиме «Всё через туннель» не действует. Верните «Автоматически» — раздельное туннелирование включится с этим же списком." : {
+    "Список сохранён, но в режиме «Всё через VPN» не действует. Верните «Автоматически» — разделение через VPN включится с этим же списком." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The list is saved, but inactive in “All via Tunnel” mode. Switch back to “Automatic” to re-enable split tunneling with this list."
+            "value" : "The list is saved, but inactive in “All via VPN” mode. Switch back to “Automatic” to re-enable split VPN with this list."
           }
         }
       }
@@ -17287,12 +17297,12 @@
         }
       }
     },
-    "Список: Через туннель" : {
+    "Список: Через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "List: Via Tunnel"
+            "value" : "List: Via VPN"
           }
         }
       }
@@ -17367,12 +17377,12 @@
         }
       }
     },
-    "Ставлю конфигурацию на %@… туннель перезапустится" : {
+    "Ставлю конфигурацию на %@… VPN перезапустится" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Applying configuration to %@… tunnel will restart"
+            "value" : "Applying configuration to %@… VPN will restart"
           }
         }
       }
@@ -17489,12 +17499,12 @@
         }
       }
     },
-    "Статус туннеля" : {
+    "Статус VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel Status"
+            "value" : "VPN Status"
           }
         }
       }
@@ -17629,12 +17639,12 @@
         }
       }
     },
-    "Текущая конфигурация туннеля перед заменой сохраняется автоматически. Если туннель «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила»." : {
+    "Текущая конфигурация VPN перед заменой сохраняется автоматически. Если VPN «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила»." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The tunnel’s current configuration is backed up automatically before replacement. If the tunnel shows “Not responding”, check its handshake and firewall zone; manage routes in Rules."
+            "value" : "The VPN’s current configuration is backed up automatically before replacement. If the VPN shows “Not responding”, check its handshake and firewall zone; manage routes in Rules."
           }
         }
       }
@@ -17749,12 +17759,12 @@
         }
       }
     },
-    "Только запасной туннель (старый режим)" : {
+    "Только запасной VPN (старый режим)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Backup tunnel only (legacy mode)"
+            "value" : "Backup VPN only (legacy mode)"
           }
         }
       }
@@ -17779,12 +17789,12 @@
         }
       }
     },
-    "Только основной туннель" : {
+    "Только основной VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Primary tunnel only"
+            "value" : "Primary VPN only"
           }
         }
       }
@@ -17829,12 +17839,12 @@
         }
       }
     },
-    "Только туннель %@" : {
+    "Только VPN %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ only"
+            "value" : "VPN %@ only"
           }
         }
       }
@@ -17889,12 +17899,12 @@
         }
       }
     },
-    "Трафик направлен через выбранный туннель. Списки «Напрямую», «Через туннель» и «Исключения на роутере» сохраняются на роутере." : {
+    "Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на роутере." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Traffic goes through the selected tunnel. Direct, Tunnel, and Router Exceptions lists are kept saved on the router."
+            "value" : "Traffic goes through the selected VPN. Direct, VPN, and Router Exceptions lists are kept saved on the router."
           }
         }
       }
@@ -17940,293 +17950,252 @@
         }
       }
     },
-    "Туннели" : {
+    "VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels"
+            "value" : "VPNs"
           }
         }
       }
     },
-    "Туннели → Маршруты" : {
+    "VPN → Маршруты" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels → Routes"
+            "value" : "VPNs → Routes"
           }
         }
       }
     },
-    "Туннели: AmneziaWG, WireGuard, PPTP, L2TP или PPPoE." : {
+    "VPN: AmneziaWG, WireGuard, PPTP, L2TP или PPPoE." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels: AmneziaWG, WireGuard, PPTP, L2TP, or PPPoE."
+            "value" : "VPNs: AmneziaWG, WireGuard, PPTP, L2TP, or PPPoE."
           }
         }
       }
     },
-    "Туннели и ключи…" : {
+    "VPN и ключи…" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels & Keys…"
+            "value" : "VPNs & Keys…"
           }
         }
       }
     },
-    "туннели не найдены" : {
+    "VPN не найдены" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "no tunnels found"
+            "value" : "no VPNs found"
           }
         }
       }
     },
-    "Туннели не настроены" : {
+    "VPN не настроены" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No tunnels configured"
+            "value" : "No VPNs configured"
           }
         }
       }
     },
-    "туннели остановлены" : {
+    "VPN остановлены" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnels stopped"
+            "value" : "VPNs stopped"
           }
         }
       }
     },
-    "Туннели остановлены" : {
+    "VPN %@" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnels stopped"
+            "value" : "VPN %@"
           }
         }
       }
     },
-    "туннель" : {
-      "extractionState" : "stale",
+    "VPN %@ будет перезапущен." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnel"
+            "value" : "VPN %@ will be restarted."
           }
         }
       }
     },
-    "Туннель" : {
+    "VPN %@ не получил рукопожатие" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel"
+            "value" : "VPN %@ did not complete handshake"
           }
         }
       }
     },
-    "Туннель %@" : {
+    "VPN %@ не получил рукопожатие.\nСервер %@, адрес %@.\nКонфигурация записана, но сервер не отвечает. VPN не будет использоваться для маршрутизации, пока нет рукопожатия." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@"
+            "value" : "VPN %@ did not complete handshake.\nServer %@, IP %@.\nConfiguration was written, but the server isn't responding. This VPN won't be used for routing until a handshake succeeds."
           }
         }
       }
     },
-    "Туннель %@ будет перезапущен." : {
+    "VPN %@ поднялся" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ will be restarted."
+            "value" : "VPN %@ is up"
           }
         }
       }
     },
-    "Туннель %@ не получил рукопожатие" : {
+    "VPN %@ поднялся.\nСервер %@, адрес %@." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ did not complete handshake"
+            "value" : "VPN %@ is up.\nServer %@, IP %@."
           }
         }
       }
     },
-    "Туннель %@ не получил рукопожатие.\nСервер %@, адрес %@.\nКонфигурация записана, но сервер не отвечает. Туннель не будет использоваться для маршрутизации, пока нет рукопожатия." : {
+    "VPN %@ поднят, но рукопожатия ещё нет." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ did not complete handshake.\nServer %@, IP %@.\nConfiguration was written, but the server isn't responding. This tunnel won't be used for routing until a handshake succeeds."
+            "value" : "VPN %@ is up, awaiting handshake."
           }
         }
       }
     },
-    "Туннель %@ поднялся" : {
+    "VPN %@ получит новую конфигурацию и перезапустится." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ is up"
+            "value" : "VPN %@ will receive the new configuration and restart."
           }
         }
       }
     },
-    "Туннель %@ поднялся.\nСервер %@, адрес %@." : {
+    "VPN AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ is up.\nServer %@, IP %@."
+            "value" : "AmneziaWG VPN: choose a .conf file, a saved config, or create the interface to configure later."
           }
         }
       }
     },
-    "Туннель %@ поднят, но рукопожатия ещё нет." : {
+    "VPN WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ is up, awaiting handshake."
+            "value" : "WireGuard VPN: creates its own kernel virtual device without binding to a physical port."
           }
         }
       }
     },
-    "Туннель %@ получит новую конфигурацию и перезапустится." : {
+    "VPN выбран, зонд ещё не обновлён" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel %@ will receive the new configuration and restart."
+            "value" : "VPN selected, probe not updated yet"
           }
         }
       }
     },
-    "Туннель AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки." : {
+    "VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AmneziaWG tunnel: choose a .conf file, a saved config, or create the interface to configure later."
+            "value" : "Both the VPN and zapret are completely disabled. This is a manual override—remember to switch back to Automatic or another standard mode."
           }
         }
       }
     },
-    "Туннель WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту." : {
+    "VPN не отвечает" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "WireGuard tunnel: creates its own kernel virtual device without binding to a physical port."
+            "value" : "VPN not responding"
           }
         }
       }
     },
-    "туннель выбран, зонд ещё не обновлён" : {
+    "VPN отключён" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnel selected, probe not updated yet"
+            "value" : "VPN disabled"
           }
         }
       }
     },
-    "Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим." : {
+    "VPN поднят, рукопожатия ещё нет" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Both the tunnel and zapret are completely disabled. This is a manual override—remember to switch back to Automatic or another standard mode."
+            "value" : "VPN is up, awaiting handshake"
           }
         }
       }
     },
-    "туннель не отвечает" : {
+    "VPN работает" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnel not responding"
+            "value" : "VPN is running"
           }
         }
       }
     },
-    "Туннель не отвечает" : {
+    "VPN снова отвечает" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Tunnel not responding"
+            "value" : "VPN is responding again"
           }
         }
       }
     },
-    "туннель отключён" : {
+    "VPN протокол не использует отдельное физическое устройство." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "tunnel disabled"
-          }
-        }
-      }
-    },
-    "Туннель поднят, рукопожатия ещё нет" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tunnel is up, awaiting handshake"
-          }
-        }
-      }
-    },
-    "туннель работает" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "tunnel is running"
-          }
-        }
-      }
-    },
-    "Туннель снова отвечает" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tunnel is responding again"
-          }
-        }
-      }
-    },
-    "Туннельный протокол не использует отдельное физическое устройство." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tunnel protocols do not use a separate physical device."
+            "value" : "VPN protocols do not use a separate physical device."
           }
         }
       }
@@ -18585,12 +18554,12 @@
         }
       }
     },
-    "Укажите адрес в туннеле" : {
+    "Укажите адрес в VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enter a tunnel address"
+            "value" : "Enter a VPN address"
           }
         }
       }
@@ -18645,12 +18614,12 @@
         }
       }
     },
-    "Укажите корректный сервер туннеля (хост:порт)" : {
+    "Укажите корректный сервер VPN (хост:порт)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enter a valid tunnel server (host:port)"
+            "value" : "Enter a valid VPN server (host:port)"
           }
         }
       }
@@ -18976,12 +18945,12 @@
         }
       }
     },
-    "Устройство создаётся самим туннелем — выбор физического порта для этого протокола недоступен." : {
+    "Устройство создаётся самим VPN — выбор физического порта для этого протокола недоступен." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The tunnel creates its own virtual device — selecting a physical port is unavailable."
+            "value" : "The VPN creates its own virtual device — selecting a physical port is unavailable."
           }
         }
       }
@@ -19158,22 +19127,22 @@
         }
       }
     },
-    "Файлы списков, которые идут напрямую, минуя туннель." : {
+    "Файлы списков, которые идут напрямую, минуя VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "List files that go direct, past the tunnel."
+            "value" : "List files that go direct, past the VPN."
           }
         }
       }
     },
-    "Файлы списков, которые идут через туннель." : {
+    "Файлы списков, которые идут через VPN." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "List files that go through the tunnel."
+            "value" : "List files that go through the VPN."
           }
         }
       }
@@ -19409,73 +19378,73 @@
         }
       }
     },
-    "Через провайдера (туннели остановлены)" : {
+    "Через провайдера (VPN остановлены)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Via ISP (tunnels stopped)"
+            "value" : "Via ISP (VPNs stopped)"
           }
         }
       }
     },
-    "через туннель" : {
+    "через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "via tunnel"
+            "value" : "via VPN"
           }
         }
       }
     },
-    "Через туннель" : {
+    "Через VPN" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Via Tunnel"
+            "value" : "Via VPN"
           }
         }
       }
     },
-    "через туннель — прямой адрес, но включён режим «Всё через туннель»" : {
+    "через VPN — прямой адрес, но включён режим «Всё через VPN»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "via tunnel — direct IP, but All via Tunnel mode is active"
+            "value" : "via VPN — direct IP, but All via VPN mode is active"
           }
         }
       }
     },
-    "через туннель — сайт в вашем списке «через туннель принудительно»" : {
+    "через VPN — сайт в вашем списке «через VPN принудительно»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "via tunnel — domain is in your Force via Tunnel list"
+            "value" : "via VPN — domain is in your Force via VPN list"
           }
         }
       }
     },
-    "Через туннель · %@" : {
+    "Через VPN · %@" : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Via Tunnel · %@"
+            "value" : "Via VPN · %@"
           }
         }
       }
     },
-    "через туннель, кроме прямого доступа, почты и списка «Напрямую»" : {
+    "через VPN, кроме прямого доступа, почты и списка «Напрямую»" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "via tunnel, except direct access, email, and Direct list"
+            "value" : "via VPN, except direct access, email, and Direct list"
           }
         }
       }
@@ -19632,45 +19601,45 @@
         }
       }
     },
-    "Эти домены, IP-адреса и подсети всегда идут напрямую, минуя туннель." : {
+    "Эти домены, IP-адреса и подсети всегда идут напрямую, минуя VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These domains, IP addresses, and subnets always bypass the tunnel."
+            "value" : "These domains, IP addresses, and subnets always bypass the VPN."
           }
         }
       }
     },
-    "Эти домены, IP-адреса и подсети всегда направляются через активный туннель." : {
+    "Эти домены, IP-адреса и подсети всегда направляются через активный VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These domains, IP addresses, and subnets always route through the active tunnel."
+            "value" : "These domains, IP addresses, and subnets always route through the active VPN."
           }
         }
       }
     },
-    "Эти имена идут напрямую в раздельном туннелировании — они прописаны в Wi‑Fi роутере отдельно (PlayStation Network, чтобы загрузки игр не упирались в туннель). В режиме «Всё через туннель» они тоже идут через туннель." : {
+    "Эти имена идут напрямую в разделении через VPN — они прописаны в Wi‑Fi роутере отдельно (PlayStation Network, чтобы загрузки игр не упирались в VPN). В режиме «Всё через VPN» они тоже идут через VPN." : {
       "extractionState" : "stale",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These domains go direct in split mode (such as PlayStation Network so game downloads run at full ISP speed). In All via Tunnel mode they also route through the tunnel."
+            "value" : "These domains go direct in split mode (such as PlayStation Network so game downloads run at full ISP speed). In All via VPN mode they also route through the VPN."
           }
         }
       }
     },
-    "Эти устройства идут мимо туннеля даже в режиме «Всё через туннель». Переключатель находится на экране устройства." : {
+    "Эти устройства идут мимо VPN даже в режиме «Всё через VPN». Переключатель находится на экране устройства." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "These devices bypass the tunnel even in All Through Tunnel mode. Toggle this on the device screen."
+            "value" : "These devices bypass the VPN even in All Through VPN mode. Toggle this on the device screen."
           }
         }
       }
@@ -19885,22 +19854,22 @@
         }
       }
     },
-    "Туннель AmneziaWG" : {
+    "VPN AmneziaWG" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "AmneziaWG tunnel"
+            "value" : "AmneziaWG VPN"
           }
         }
       }
     },
-    "Туннель Xray" : {
+    "VPN Xray" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Xray tunnel"
+            "value" : "Xray VPN"
           }
         }
       }
@@ -19925,22 +19894,22 @@
         }
       }
     },
-    "Ставит программу туннеля AmneziaWG на роутер. Сам туннель этим не включается." : {
+    "Ставит программу VPN AmneziaWG на роутер. Сам VPN этим не включается." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installs the AmneziaWG tunnel program on the router. It does not turn the tunnel on."
+            "value" : "Installs the AmneziaWG VPN program on the router. It does not turn the VPN on."
           }
         }
       }
     },
-    "Ставит программу Xray. Сам туннель и маршруты этим не настраиваются." : {
+    "Ставит программу Xray. Сам VPN и маршруты этим не настраиваются." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Installs the Xray program. It does not set up the tunnel or the routes."
+            "value" : "Installs the Xray program. It does not set up the VPN or the routes."
           }
         }
       }

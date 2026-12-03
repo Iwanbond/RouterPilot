@@ -372,8 +372,8 @@ struct RouterAppOffer: Identifiable, Sendable {
 
     var heading: String {
         switch id {
-        case "amneziawg": return L("Туннель AmneziaWG")
-        case "xray": return L("Туннель Xray")
+        case "amneziawg": return L("VPN AmneziaWG")
+        case "xray": return L("VPN Xray")
         case "adblock": return L("Блокировка рекламы")
         case "banip": return L("Защита от вредных адресов")
         case "doh": return L("Зашифрованный DNS")
@@ -384,9 +384,9 @@ struct RouterAppOffer: Identifiable, Sendable {
     var detail: String {
         switch id {
         case "amneziawg":
-            return L("Ставит программу туннеля AmneziaWG на роутер. Сам туннель этим не включается.")
+            return L("Ставит программу VPN AmneziaWG на роутер. Сам VPN этим не включается.")
         case "xray":
-            return L("Ставит программу Xray. Сам туннель и маршруты этим не настраиваются.")
+            return L("Ставит программу Xray. Сам VPN и маршруты этим не настраиваются.")
         case "adblock":
             return L("Прячет рекламу для всех в сети. Программа ставится, но сама не включается.")
         case "banip":

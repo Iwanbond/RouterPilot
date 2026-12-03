@@ -2,12 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// LuCI-faithful interface creation sheet backed by real router protocol/device/zone discovery (#55),
-/// supporting standard L2/L3 interfaces as well as AmneziaWG/WireGuard tunnels with inline config import.
+/// supporting standard L2/L3 interfaces as well as AmneziaWG/WireGuard vpns with inline config import.
 public struct InterfaceCreateView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
 
-    enum TunnelConfigMode: String, CaseIterable, Identifiable {
+    enum VPNConfigMode: String, CaseIterable, Identifiable {
         case file
         case saved
         case later
@@ -49,8 +49,8 @@ public struct InterfaceCreateView: View {
     @State private var showAdvancedDevices = false
     @State private var showAdvancedSection = false
 
-    // AmneziaWG tunnel config state
-    @State private var tunnelMode: TunnelConfigMode = .file
+    // AmneziaWG vpn config state
+    @State private var vpnMode: VPNConfigMode = .file
     @State private var pickingConfFile = false
     @State private var pickedConfName = ""
     @State private var parsedConf: AWGConfig?
@@ -143,7 +143,7 @@ public struct InterfaceCreateView: View {
             return base
         }
         if proto == "amneziawg" {
-            switch tunnelMode {
+            switch vpnMode {
             case .file:
                 if let parsedConf {
                     if !parsedConf.isComplete {
@@ -183,7 +183,7 @@ public struct InterfaceCreateView: View {
 
                 Section {
                     TextField(
-                        InterfaceCreateRule.isTunnelProtocol(proto)
+                        InterfaceCreateRule.isVPNProtocol(proto)
                             ? L("Например: awg2 или vpn0")
                             : L("Например: wan2 или dmz"),
                         text: $name
@@ -291,7 +291,7 @@ public struct InterfaceCreateView: View {
         Section {
             if !InterfaceCreateRule.usesDevice(proto: proto) {
                 Label(
-                    L("Устройство создаётся самим туннелем — выбор физического порта для этого протокола недоступен."),
+                    L("Устройство создаётся самим VPN — выбор физического порта для этого протокола недоступен."),
                     systemImage: "network.badge.shield.half.filled"
                 )
                 .font(.caption)
@@ -325,7 +325,7 @@ public struct InterfaceCreateView: View {
             Text(L("Устройство"))
         } footer: {
             if InterfaceCreateRule.requiresDevice(proto: proto) {
-                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и туннели несовместимы."))
+                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и VPN несовместим."))
             } else if InterfaceCreateRule.usesDevice(proto: proto) {
                 Text(showAdvancedDevices
                     ? L("Несовместимые с выбранным протоколом устройства скрыты автоматически.")
@@ -345,7 +345,7 @@ public struct InterfaceCreateView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: {
-                Text(L("Параметры туннеля"))
+                Text(L("Параметры VPN"))
             }
         case "static":
             Section(L("Параметры статического IPv4")) {
@@ -466,14 +466,14 @@ public struct InterfaceCreateView: View {
     @ViewBuilder
     private var amneziawgSection: some View {
         Section {
-            Picker(L("Ключ и конфигурация"), selection: $tunnelMode) {
-                ForEach(TunnelConfigMode.allCases) { mode in
+            Picker(L("Ключ и конфигурация"), selection: $vpnMode) {
+                ForEach(VPNConfigMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
 
-            switch tunnelMode {
+            switch vpnMode {
             case .file:
                 Button {
                     pickingConfFile = true
@@ -511,7 +511,7 @@ public struct InterfaceCreateView: View {
                 if let parsedConf, parsedConf.isComplete {
                     LabeledContent(L("Сервер"), value: parsedConf.endpoint)
                         .font(.caption)
-                    LabeledContent(L("Адрес в туннеле"), value: parsedConf.address)
+                    LabeledContent(L("Адрес в VPN"), value: parsedConf.address)
                         .font(.caption)
                 }
 
@@ -527,18 +527,18 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     if let selectedSavedKey {
-                        LabeledContent(L("Адрес в туннеле"), value: selectedSavedKey.address)
+                        LabeledContent(L("Адрес в VPN"), value: selectedSavedKey.address)
                             .font(.caption)
                     }
                 }
 
             case .later:
-                Text(L("Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «Туннели»."))
+                Text(L("Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «VPN»."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(L("Конфигурация туннеля"))
+            Text(L("Конфигурация VPN"))
         }
     }
 
@@ -664,7 +664,7 @@ public struct InterfaceCreateView: View {
         isSaving = true
         defer { isSaving = false }
 
-        if proto == "amneziawg", tunnelMode == .file, let parsedConf {
+        if proto == "amneziawg", vpnMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
             let ok = await service.createAmneziaWGInterface(
                 name: trimmed,
@@ -678,7 +678,7 @@ public struct InterfaceCreateView: View {
             return
         }
 
-        if proto == "amneziawg", tunnelMode == .saved, let selectedSavedKey {
+        if proto == "amneziawg", vpnMode == .saved, let selectedSavedKey {
             let ok = await service.createAmneziaWGInterface(
                 name: trimmed,
                 savedKey: selectedSavedKey,

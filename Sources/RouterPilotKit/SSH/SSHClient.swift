@@ -81,7 +81,7 @@ struct SSHClient {
         "set-domains", "set-dns", "set-self-model", "set-vendor-hook",
         "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
         "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
-        "export-key", "delete-key", "restart-tunnel",
+        "export-key", "delete-key", "restart-vpn",
         "delete-lease", "set-dhcp", "set-upnp",
         "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
         "set-hostname", "set-timezone", "restart-wifi", "reboot",

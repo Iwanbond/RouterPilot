@@ -9,7 +9,7 @@ final class AppIntentsTests: XCTestCase {
         let snap = WidgetSnapshot(
             updatedAt: Date(),
             hostname: "test-router",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: "VPN работает",
             model: "AX6000",
             firmware: "OpenWrt 24.10",
             country: "Нидерланды",
@@ -34,7 +34,7 @@ final class AppIntentsTests: XCTestCase {
         WidgetSnapshotStore.save(WidgetSnapshot(
             updatedAt: Date(),
             hostname: "test-router",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: "VPN работает",
             model: "AX6000",
             firmware: "OpenWrt 24.10",
             country: "Нидерланды",
@@ -71,10 +71,10 @@ final class AppIntentsTests: XCTestCase {
         XCTAssertNil(service.todayTrafficText)
     }
 
-    func testGetTunnelStatusIntent() async throws {
-        let intent = GetTunnelStatusIntent()
+    func testGetVPNStatusIntent() async throws {
+        let intent = GetVPNStatusIntent()
         let result = try await intent.perform()
-        XCTAssertTrue(result.value?.contains("туннель работает") == true)
+        XCTAssertTrue(result.value?.contains("VPN работает") == true)
         XCTAssertTrue(result.value?.contains("Нидерланды") == true)
     }
 

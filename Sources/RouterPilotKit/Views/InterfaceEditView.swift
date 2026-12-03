@@ -750,7 +750,7 @@ public struct InterfaceEditView: View {
                         Text(L("Не назначено")).tag("")
                         Text("WAN").tag("wan")
                         Text("LAN").tag("lan")
-                        Text(L("Туннель")).tag("vpn")
+                        Text(L("VPN")).tag("vpn")
                     }
                     .pickerStyle(.menu)
                 }

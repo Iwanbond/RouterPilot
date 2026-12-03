@@ -3,12 +3,12 @@ import XCTest
 
 final class TelemetryCoordinatorTests: XCTestCase {
     func testVisibleDirectMbpsThresholds() {
-        // Less than 0.1 Mbps tunnel: returns raw residual
-        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 2.0, tunnel: 0.05), 2.0)
-        // Residual within 5.5% of tunnel rate: treated as encapsulation overhead (0 Mbps)
-        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 0.05, tunnel: 1.0), 0.0)
-        // Residual above 5.5% of tunnel rate: treated as real direct bypass
-        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 0.10, tunnel: 1.0), 0.10)
+        // Less than 0.1 Mbps vpn: returns raw residual
+        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 2.0, vpn: 0.05), 2.0)
+        // Residual within 5.5% of vpn rate: treated as encapsulation overhead (0 Mbps)
+        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 0.05, vpn: 1.0), 0.0)
+        // Residual above 5.5% of vpn rate: treated as real direct bypass
+        XCTAssertEqual(TelemetryCoordinator.visibleDirectMbps(residual: 0.10, vpn: 1.0), 0.10)
     }
 
     func testCounterDeltaNormalAndRollover() {

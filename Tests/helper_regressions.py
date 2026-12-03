@@ -399,7 +399,7 @@ class HelperTests(unittest.TestCase):
         (self.root/'sys-net').mkdir(parents=True, exist_ok=True)
         (self.root/'sys-net'/'phy0-ap0').mkdir(parents=True, exist_ok=True)
         (self.root/'backups').mkdir(parents=True, exist_ok=True)
-        self.routes=self.router/'tunnel-routes.sh'
+        self.routes=self.router/'vpn-routes.sh'
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
@@ -457,7 +457,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
-    def test_set_mode_pins_discovered_tunnel_not_only_awg0(self):
+    def test_set_mode_pins_discovered_vpn_not_only_awg0(self):
         self.env['TEST_FULL'] = '1'
         self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
         (self.root/'nftables').mkdir(exist_ok=True)
@@ -468,7 +468,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('state=wg0\n', result.stdout)
         self.assertEqual((self.router/'force').read_text().strip(), 'wg0')
 
-    def test_set_mode_rejects_unknown_tunnel_name(self):
+    def test_set_mode_rejects_unknown_vpn_name(self):
         result = self.run_helper('set-mode', 'awg0;echo', ok=False)
         self.assertNotIn('mode=', result.stdout)
         self.assertFalse((self.router/'force').exists())
@@ -479,19 +479,19 @@ class HelperTests(unittest.TestCase):
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=awg0 awg1\n', out)
-        self.assertNotIn('tunnels_missing=1', out)
+        self.assertIn('vpns=awg0 awg1\n', out)
+        self.assertNotIn('vpns_missing=1', out)
         self.assertIn('awg0_present=1\n', out)
         self.assertIn('awg1_present=1\n', out)
 
-    def test_empty_tunnel_list_is_explicit(self):
+    def test_empty_vpn_list_is_explicit(self):
         (self.root/'uci.json').write_text('{}')
         (self.root/'active').write_text('')
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=\n', out)
-        self.assertIn('tunnels_missing=1\n', out)
+        self.assertIn('vpns=\n', out)
+        self.assertIn('vpns_missing=1\n', out)
 
-    def test_shell_metacharacters_in_tunnel_names_are_skipped(self):
+    def test_shell_metacharacters_in_vpn_names_are_skipped(self):
         bad_names = ['awg0;echo PWN', '$(id)', 'awg0)', 'awg 0']
         for name in bad_names:
             with self.subTest(name=name):
@@ -506,11 +506,11 @@ class HelperTests(unittest.TestCase):
                 result = self.run_helper('health')
                 self.assertNotIn('PWN', result.stdout)
                 self.assertNotIn('PWN', result.stderr)
-                tunnels = next(line for line in result.stdout.splitlines() if line.startswith('tunnels='))
-                self.assertEqual(tunnels, 'tunnels=')
+                vpns = next(line for line in result.stdout.splitlines() if line.startswith('vpns='))
+                self.assertEqual(vpns, 'vpns=')
                 self.assertFalse(marker.exists())
                 logged = self.logged_commands('logger')
-                self.assertTrue(any('skip invalid tunnel name' in ' '.join(args) for args in logged), logged)
+                self.assertTrue(any('skip invalid vpn name' in ' '.join(args) for args in logged), logged)
                 (self.root/'commands.jsonl').unlink(missing_ok=True)
         for via in ['wan;echo PWN', '$(echo PWN)', 'wan)', 'wa n']:
             with self.subTest(via=via):
@@ -521,12 +521,12 @@ class HelperTests(unittest.TestCase):
                 pings = self.logged_commands('ping')
                 self.assertEqual(pings, [])
 
-    def test_full_without_tunnels_fails_before_changing_policy(self):
+    def test_full_without_vpns_fails_before_changing_policy(self):
         config=self.setup_full()
         (self.root/'active').write_text('')
         (self.router/'force').write_text('direct\n')
         result=self.run_helper('set-mode','full',ok=False)
-        self.assertIn('туннелей нет', result.stderr)
+        self.assertIn('VPN нет', result.stderr)
         self.assertNotIn('mode=full', result.stdout)
         self.assertFalse(config.exists())
         self.assertFalse((self.root/'full-chain').exists())
@@ -559,7 +559,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse((self.router/'force').exists())
 
     def test_full_mode_preserves_usable_dns_when_no_global_dns(self):
-        # 1. When dns.conf and tunnel configs have no DNS, verify fallback to wan_dns.
+        # 1. When dns.conf and vpn configs have no DNS, verify fallback to wan_dns.
         self.setup_full()
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.router / 'dns.conf').unlink(missing_ok=True)
@@ -742,8 +742,8 @@ class HelperTests(unittest.TestCase):
             result = self.run_helper(cmd, 'on', ok=False)
             self.assertNotIn('watchdog=', result.stdout)
 
-    def test_probe_failover_to_provider_when_all_tunnels_stop(self):
-        # Issue #15: In auto mode, when all tunnels are inactive or fail probe,
+    def test_probe_failover_to_provider_when_all_vpns_stop(self):
+        # Issue #15: In auto mode, when all vpns are inactive or fail probe,
         # probe automatically fails over to provider (direct).
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
@@ -755,14 +755,14 @@ class HelperTests(unittest.TestCase):
         (self.bin / 'awg').chmod(0o755)
         (self.root / 'active').write_text('awg0\n')
         (self.router / 'force').unlink(missing_ok=True)
-        # Tunnels do not answer (only WAN answers)
+        # VPNs do not answer (only WAN answers)
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
         self.run_helper('probe')
         self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
 
     def test_ifup_nonzero_is_not_success(self):
         self.env['IFUP_FAIL']='1'
-        result=self.run_helper('restart-tunnel','awg0',ok=False)
+        result=self.run_helper('restart-vpn','awg0',ok=False)
         self.assert_no_success(result)
         self.assertIn('ifup', result.stderr)
 
@@ -1154,7 +1154,22 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('wan_state=ok\n', out)
         self.assertEqual(self.logged_commands('ping'), [])
 
-    def test_dynamic_tunnel_discovery_in_health_and_status(self):
+    def test_pptp_and_l2tp_are_discovered_vpns(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan.proto': 'dhcp',
+            'network.office.proto': 'pptp',
+            'network.work.proto': 'l2tp',
+            'network.dial.proto': 'pppoe',
+        }))
+        out = self.run_helper('health').stdout
+        names = next(line.split('=', 1)[1] for line in out.splitlines() if line.startswith('vpns=')).split()
+        self.assertCountEqual(names, ['office', 'work'])
+        self.env['TEST_FULL'] = '1'
+        pinned = self.run_helper('set-mode', 'office')
+        self.assertIn('mode=office\n', pinned.stdout)
+        self.assertEqual((self.router / 'force').read_text().strip(), 'office')
+
+    def test_dynamic_vpn_discovery_in_health_and_status(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
         (self.root / 'uci.json').write_text(json.dumps({
@@ -1169,7 +1184,7 @@ class HelperTests(unittest.TestCase):
         (wg0_stats / 'rx_bytes').write_text('123456\n')
         (wg0_stats / 'tx_bytes').write_text('654321\n')
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=wg0 awg2\n', out)
+        self.assertIn('vpns=wg0 awg2\n', out)
         self.assertIn('wg0_present=1\n', out)
         self.assertIn('awg2_present=0\n', out)
 
@@ -1263,7 +1278,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('wan_state=down', text)
         self.assertEqual(self.logged_commands('ping'), [])
 
-    def test_each_tunnel_is_probed_through_its_own_dns(self):
+    def test_each_vpn_is_probed_through_its_own_dns(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
@@ -1291,7 +1306,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn(('awg1', '1.1.1.1'), pairs)
         self.assertFalse(any(target in ('1.1.1.1', '9.9.9.9', '8.8.8.8') for _, target in pairs))
 
-    def test_tunnel_probe_skips_local_and_router_own_addresses(self):
+    def test_vpn_probe_skips_local_and_router_own_addresses(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root/'sys-net'/'awg0').mkdir(parents=True)
         db = json.loads((self.root/'uci.json').read_text())
@@ -1308,7 +1323,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(targets, ['10.8.0.1'])
         self.assertIn('probe_awg0_ok=0\n', (self.root/'pilot-probe').read_text())
 
-    def test_tunnel_probe_with_only_local_addresses_reports_unknown(self):
+    def test_vpn_probe_with_only_local_addresses_reports_unknown(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root/'sys-net'/'awg0').mkdir(parents=True)
         db = json.loads((self.root/'uci.json').read_text())
@@ -1325,7 +1340,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('probe_awg0_ok=0\n', text)
         self.assertEqual([a for a in self.logged_commands('ping') if '-I' in a and 'awg0' in a], [])
 
-    def test_idle_tunnel_without_handshake_is_still_probed(self):
+    def test_idle_vpn_without_handshake_is_still_probed(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
@@ -1419,7 +1434,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('probe_awg0_ok=unknown\n', probe_text)
         self.assertIn('awg0_probe=unknown\n', probe_text)
 
-    def test_arbitrary_tunnel_name_settings_export_and_delete(self):
+    def test_arbitrary_vpn_name_settings_export_and_delete(self):
         # Discover wg0 via sysfs and uci
         (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
         priv_key = 'd2cwLXByaXZhdGUta2V5LTEyMzQ1Njc4OTAxMjM0NTY='
@@ -1462,11 +1477,11 @@ class HelperTests(unittest.TestCase):
         self.assertIn(f'PrivateKey = {priv_key}', exported_file.read_text())
         self.assertIn('Endpoint = wg.example.com:51820', exported_file.read_text())
 
-        # 5. export-key rejects unknown or invalid tunnel names
+        # 5. export-key rejects unknown or invalid vpn names
         res_unknown = self.run_helper('export-key', 'nonexistent_tun', 'test', ok=False)
-        self.assertIn('unknown tunnel interface: nonexistent_tun', res_unknown.stderr)
+        self.assertIn('unknown vpn interface: nonexistent_tun', res_unknown.stderr)
         res_invalid = self.run_helper('export-key', 'bad/name;echo', 'test', ok=False)
-        self.assertIn('unknown tunnel interface: bad/name;echo', res_invalid.stderr)
+        self.assertIn('unknown vpn interface: bad/name;echo', res_invalid.stderr)
 
         # 6. delete-key for a config in use on active wg0 is rejected
         in_use_conf = self.router / 'secrets' / 'in_use.conf'
@@ -1492,7 +1507,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('ok', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
 
-        # 8. apply-key for dynamic tunnel wg0 succeeds and records WG0_EP in routes
+        # 8. apply-key for dynamic vpn wg0 succeeds and records WG0_EP in routes
         wg_apply_conf = self.router / 'secrets' / 'wg-apply.conf'
         wg_apply_conf.write_text(
             f'PrivateKey = {priv_key}\n'
@@ -1504,11 +1519,11 @@ class HelperTests(unittest.TestCase):
         self.run_helper('apply-key', 'wg0', str(wg_apply_conf))
         self.assertIn("WG0_EP='wg2.example.com'", self.routes.read_text())
 
-        # 9. apply-key rejects invalid tunnel name
+        # 9. apply-key rejects invalid vpn name
         res_bad_if = self.run_helper('apply-key', 'bad/name;echo', str(wg_apply_conf), ok=False)
         self.assertIn('bad interface name', res_bad_if.stderr)
 
-    def test_hyphenated_tunnel_names_accepted_in_helper(self):
+    def test_hyphenated_vpn_names_accepted_in_helper(self):
         self.env['TEST_FULL'] = '1'
         self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
         (self.root / 'nftables').mkdir(exist_ok=True)
@@ -1529,10 +1544,10 @@ class HelperTests(unittest.TestCase):
         }
         (self.root / 'uci.json').write_text(json.dumps(db))
 
-        # Run health: verify wg-home is listed in tunnels= and wg-home_present=1
+        # Run health: verify wg-home is listed in vpns= and wg-home_present=1
         health_out = self.run_helper('health').stdout
-        tunnels_line = next(line for line in health_out.splitlines() if line.startswith('tunnels='))
-        self.assertIn('wg-home', tunnels_line.split('=')[1].split())
+        vpns_line = next(line for line in health_out.splitlines() if line.startswith('vpns='))
+        self.assertIn('wg-home', vpns_line.split('=')[1].split())
         self.assertIn('wg-home_present=1\n', health_out)
 
         # Run set-mode wg-home: verify success, mode=wg-home\n, and /etc/vpnsplit/force contains wg-home
@@ -1554,17 +1569,17 @@ class HelperTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 (self.router / 'force').write_text('wg-home\n')
                 res_mode = self.run_helper('set-mode', bad, ok=False)
-                self.assertIn('mode must be auto, full, a tunnel, wan or direct', res_mode.stderr)
+                self.assertIn('mode must be auto, full, a vpn, wan or direct', res_mode.stderr)
                 self.assertNotIn('mode=', res_mode.stdout)
                 self.assertEqual((self.router / 'force').read_text().strip(), 'wg-home')
 
                 res_export = self.run_helper('export-key', bad, 'home-backup', ok=False)
-                self.assertIn(f'unknown tunnel interface: {bad}', res_export.stderr)
+                self.assertIn(f'unknown vpn interface: {bad}', res_export.stderr)
 
                 (self.root / 'active').write_text(bad + '\n')
                 (self.router / 'force').write_text(bad + '\n')
                 h_out = self.run_helper('health').stdout
-                t_line = next(line for line in h_out.splitlines() if line.startswith('tunnels='))
+                t_line = next(line for line in h_out.splitlines() if line.startswith('vpns='))
                 self.assertNotIn(bad, t_line)
 
     def test_no_hardcoded_public_resolvers_in_helper(self):
@@ -2005,7 +2020,7 @@ class HelperTests(unittest.TestCase):
         res_down = self.run_helper('iface-down', '-a', ok=False)
         self.assertEqual(res_down.returncode, 1)
         self.assertIn('bad interface name', res_down.stderr)
-        res_restart = self.run_helper('restart-tunnel', '-a', ok=False)
+        res_restart = self.run_helper('restart-vpn', '-a', ok=False)
         self.assertEqual(res_restart.returncode, 1)
         self.assertIn('bad interface', res_restart.stderr)
         self.assertFalse((self.root / 'sys-net' / '-a').exists())
@@ -3117,7 +3132,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(len(ext), 2)
         self.assertTrue(all(a[a.index('-c') + 1] == '1' for a in gw + ext))
 
-    def test_tunnel_cache_tracks_luci_changes_and_revalidates_names(self):
+    def test_vpn_cache_tracks_luci_changes_and_revalidates_names(self):
         (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True)
         (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('10\n')
         (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('11\n')
@@ -3133,7 +3148,7 @@ class HelperTests(unittest.TestCase):
         (self.root / 'commands.jsonl').unlink(missing_ok=True)
         second = self.run_helper('stats').stdout
         self.assertIn('if_awg0_rx=10\n', second)
-        self.assertEqual(self.logged_commands('uci'), [], 'unchanged tunnel set must reuse the cache')
+        self.assertEqual(self.logged_commands('uci'), [], 'unchanged vpn set must reuse the cache')
 
         (self.root / 'sys-net' / 'awg1' / 'statistics').mkdir(parents=True)
         (self.root / 'sys-net' / 'awg1' / 'statistics' / 'rx_bytes').write_text('20\n')
@@ -3145,7 +3160,7 @@ class HelperTests(unittest.TestCase):
         (self.root / 'commands.jsonl').unlink(missing_ok=True)
         added = self.run_helper('stats').stdout
         self.assertIn('if_awg1_rx=20\n', added)
-        self.assertTrue(self.logged_commands('uci'), 'a new tunnel must bypass the cache on the next poll')
+        self.assertTrue(self.logged_commands('uci'), 'a new vpn must bypass the cache on the next poll')
         cached_names = cache.read_text().strip().split('|')[-1].split()
         self.assertIn('awg0', cached_names)
         self.assertIn('awg1', cached_names)
@@ -3196,7 +3211,7 @@ class HelperTests(unittest.TestCase):
         self.run_helper('health')
         self.assertEqual(int(cron.stat().st_mtime), old_mtime, 'health must not touch crontab when probe lines already exist')
 
-    def test_probe_does_not_failover_to_direct_when_tunnel_targets_are_unknown(self):
+    def test_probe_does_not_failover_to_direct_when_vpn_targets_are_unknown(self):
         (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
         (self.root / 'uci.json').write_text(json.dumps({
             'network.awg0': 'interface',
@@ -3216,7 +3231,7 @@ class HelperTests(unittest.TestCase):
         self.env['PING_OK'] = '10.0.0.1 10.0.0.53'
         res = self.run_helper('probe')
         self.assertIn('probe_awg0=unknown\n', res.stdout)
-        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0', 'unknown tunnel targets must not trigger failover to direct')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0', 'unknown vpn targets must not trigger failover to direct')
 
     def test_probe_wan_skips_zero_gateway_on_pppoe(self):
         (self.root / 'uci.json').write_text(json.dumps({
@@ -3389,7 +3404,7 @@ done
         self.assertEqual(bypass.read_text(), 'BYPASS_IPS="192.0.2.50 "\n')
         self.assertIn('rule add from 192.0.2.50/32 table 200', (self.root / 'ip-rules').read_text())
 
-    def test_wan_if_name_and_tunnel_dns_do_not_expand_globs_in_uci(self):
+    def test_wan_if_name_and_vpn_dns_do_not_expand_globs_in_uci(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.wan': 'interface',
             'network.wan.proto': 'pppoe',
@@ -3413,12 +3428,12 @@ cd "{decoy_dir}"
 set -f
 w=$(wan_if_name)
 wan_if_name >/dev/null
-tunnel_dns_candidates awg0 >/dev/null
+vpn_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "noglob_preserved=1" ;; *) echo "noglob_preserved=0" ;; esac
 echo "wan=$w"
 set +f
-cands=$(tunnel_dns_candidates awg0)
-tunnel_dns_candidates awg0 >/dev/null
+cands=$(vpn_dns_candidates awg0)
+vpn_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "cands=$cands"
 '''
@@ -3783,7 +3798,7 @@ echo "wan=$w"
         self.assertEqual(devs['eth0']['kind'], 'ethernet')
         self.assertEqual(devs['eth0']['usedBy'], ['wan'])
         self.assertEqual(devs['br-lan']['kind'], 'bridge')
-        self.assertEqual(devs['awg0']['kind'], 'tunnel')
+        self.assertEqual(devs['awg0']['kind'], 'vpn')
         self.assertEqual(devs['@wan']['kind'], 'alias')
         self.assertEqual(devs['@lan']['kind'], 'alias')
 
@@ -3950,7 +3965,7 @@ echo "wan=$w"
     def test_set_domains_chunks_3000_domains_under_1000_chars_and_roundtrips(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         direct_domains = [f'direct-site-{i}.example.org' for i in range(1500)]
-        vpn_domains = [f'tunnel-site-{i}.example.net' for i in range(1500)]
+        vpn_domains = [f'vpn-site-{i}.example.net' for i in range(1500)]
         lines = (
             [f'direct={d}' for d in direct_domains]
             + [f'vpn={d}' for d in vpn_domains]
@@ -4014,7 +4029,7 @@ echo "wan=$w"
         self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
         self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
 
-    def test_iface_delete_removes_peer_sections_and_list_tunnels_ignores_orphan_peers(self):
+    def test_iface_delete_removes_peer_sections_and_list_vpns_ignores_orphan_peers(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.lan': 'interface',
             'network.lan.proto': 'static',
@@ -4036,7 +4051,7 @@ echo "wan=$w"
             'firewall.@zone[1].device': ['eth1', 'awg1'],
         }))
 
-        # Orphan ghost_peer must NOT show up as a phantom tunnel.
+        # Orphan ghost_peer must NOT show up as a phantom vpn.
         st_before = self.run_helper('status').stdout
         self.assertIn('awg1', st_before)
         self.assertNotIn('ghost', st_before)

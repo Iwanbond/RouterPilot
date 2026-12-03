@@ -87,12 +87,12 @@ esac
         self.assertEqual(self.config.read_text(), 'previous config\n')
         self.assertFalse(self.chain.exists())
 
-    def test_full_without_tunnels_does_not_apply(self):
+    def test_full_without_vpns_does_not_apply(self):
         self.pin.write_text('direct\n')
         (self.root / 'active').write_text('')
         result = self.run_mode('full')
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('туннелей нет', result.stderr)
+        self.assertIn('VPN нет', result.stderr)
         self.assertNotIn('mode=full', result.stdout)
         self.assertEqual(self.pin.read_text(), 'direct\n')
         self.assertFalse(self.config.exists())
@@ -221,8 +221,8 @@ esac
         self.assertIn('migrated_from=awg1\n', res_awg1.stdout)
         self.assertFalse(self.pin.exists())
 
-    def test_auto_mode_without_tunnels_falls_back_to_direct(self):
-        # Issue #15: When all tunnels are absent/stopped in auto mode,
+    def test_auto_mode_without_vpns_falls_back_to_direct(self):
+        # Issue #15: When all vpns are absent/stopped in auto mode,
         # failover to provider ("Через провайдера") sets state=direct.
         (self.root / 'active').write_text('')
         result = self.run_mode('auto')
@@ -232,9 +232,9 @@ esac
         self.assertFalse(self.pin.exists())
         self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
 
-    def test_auto_mode_with_stopped_tunnels_falls_back_to_direct(self):
-        # Issue #15: Even if a tunnel was previously in active file,
-        # if all tunnels are stopped (no sysfs interface), set-mode auto routes directly via provider.
+    def test_auto_mode_with_stopped_vpns_falls_back_to_direct(self):
+        # Issue #15: Even if a vpn was previously in active file,
+        # if all vpns are stopped (no sysfs interface), set-mode auto routes directly via provider.
         (self.root / 'active').write_text('awg0\n')
         result = self.run_mode('auto')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -242,8 +242,8 @@ esac
         self.assertIn('state=direct\n', result.stdout)
         self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
 
-    def test_auto_mode_with_present_tunnel_selects_tunnel(self):
-        # Issue #15: When a tunnel is present in sysfs, set-mode auto selects that tunnel.
+    def test_auto_mode_with_present_vpn_selects_vpn(self):
+        # Issue #15: When a vpn is present in sysfs, set-mode auto selects that vpn.
         tun = self.root / 'sys-net' / 'awg0'
         tun.mkdir(parents=True, exist_ok=True)
         (tun / 'tun_flags').touch()

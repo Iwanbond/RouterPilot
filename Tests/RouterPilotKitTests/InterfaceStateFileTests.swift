@@ -632,7 +632,7 @@ final class InterfaceStateFileTests: XCTestCase {
         service.commandRunner = { _, command, _ in
             await MainActor.run { commands.append(command) }
             if command.contains("safe-status") {
-                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Создание туннеля awg2\n", err: "")
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Создание VPN awg2\n", err: "")
             }
             if command.contains("apply-key") {
                 return SSHResult(code: 0, out: "applied=1\nhandshake=1\nendpoint=1.2.3.4:51820\naddress=10.8.0.2/32\n", err: "")

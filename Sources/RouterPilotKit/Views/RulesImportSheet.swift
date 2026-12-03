@@ -10,7 +10,7 @@ public enum TargetList: String, CaseIterable, Identifiable {
     public var title: String {
         switch self {
         case .direct: return L("Список: Через провайдера")
-        case .vpn: return L("Список: Через туннель")
+        case .vpn: return L("Список: Через VPN")
         }
     }
 }
