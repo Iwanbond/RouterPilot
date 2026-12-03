@@ -41,6 +41,7 @@ public struct InterfaceCreateView: View {
     @State private var reqprefix = "auto"
     @State private var enabled = true
     @State private var zone = ""
+    @State private var allowWithoutZone = false
 
     @State private var userEditedName = false
     @State private var userEditedZone = false
@@ -142,6 +143,19 @@ public struct InterfaceCreateView: View {
         ) {
             return base
         }
+        if proto != "dhcpv6" && proto != "none",
+           let mtuError = InterfaceCreateRule.isValidMTU(mtu) {
+            return mtuError
+        }
+        if let zoneError = InterfaceCreateRule.zoneValidationError(
+            zone: zone,
+            proto: proto,
+            availableZones: effectiveOptions.zones,
+            optionsLoaded: options != nil,
+            allowWithoutZone: allowWithoutZone
+        ) {
+            return zoneError
+        }
         if proto == "amneziawg" {
             switch vpnMode {
             case .file:
@@ -216,6 +230,8 @@ public struct InterfaceCreateView: View {
                 deviceSection
 
                 protocolParametersSection
+
+                firewallZoneSection
 
                 advancedOpenWrtSection
 
@@ -389,7 +405,13 @@ public struct InterfaceCreateView: View {
 
     private var advancedSummary: String {
         var parts: [String] = []
-        parts.append(zone.isEmpty ? L("зона не назначена") : L("зона: \(zone)"))
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mtuClean.isEmpty {
+            parts.append("MTU \(mtuClean)")
+        } else if proto == "amneziawg" {
+            let confMTU = (vpnMode == .file ? parsedConf?.mtu : nil) ?? ""
+            parts.append(confMTU.isEmpty ? "MTU 1280" : "MTU \(confMTU)")
+        }
         parts.append(enabled ? L("автозапуск") : L("без автозапуска"))
         return parts.joined(separator: " · ")
     }
@@ -400,6 +422,7 @@ public struct InterfaceCreateView: View {
             set: { newValue in
                 proto = newValue
                 userEditedProto = true
+                allowWithoutZone = false
             }
         )
     }
@@ -410,23 +433,49 @@ public struct InterfaceCreateView: View {
             set: { newValue in
                 zone = newValue
                 userEditedZone = true
+                if !newValue.isEmpty {
+                    allowWithoutZone = false
+                }
             }
         )
+    }
+
+    private var firewallZoneSection: some View {
+        Section {
+            Picker(L("Зона (Firewall)"), selection: zoneBinding) {
+                Text(L("Не назначена")).tag("")
+                if !zone.isEmpty, !effectiveOptions.zones.contains(zone) {
+                    Text(zone).tag(zone)
+                }
+                ForEach(effectiveOptions.zones, id: \.self) { z in
+                    Text(z).tag(z)
+                }
+            }
+
+            if let fallbackNotice = InterfaceCreateRule.zoneFallbackNotice(
+                preset: preset,
+                zone: zone,
+                availableZones: effectiveOptions.zones,
+                optionsLoaded: options != nil
+            ) {
+                Text(fallbackNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if zone.isEmpty, proto != "none", options != nil {
+                Toggle(L("Создать без зоны firewall"), isOn: $allowWithoutZone)
+            }
+        } header: {
+            Text(L("Зона (Firewall)"))
+        } footer: {
+            Text(L("Определяет правила доступа и NAT: для интернета и VPN обычно «wan» или «vpn», для домашней сети — «lan»."))
+        }
     }
 
     private var advancedOpenWrtSection: some View {
         Section {
             DisclosureGroup(isExpanded: $showAdvancedSection) {
-                Picker(L("Зона (Firewall)"), selection: zoneBinding) {
-                    Text(L("Не назначена")).tag("")
-                    ForEach(effectiveOptions.zones, id: \.self) { z in
-                        Text(z).tag(z)
-                    }
-                }
-                Text(L("Определяет правила доступа и NAT: для интернета обычно «wan», для домашней сети — «lan»."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
                 if proto == "dhcpv6" {
                     Picker(L("Запрос префикса IPv6"), selection: $reqprefix) {
                         ForEach(reqprefixChoices, id: \.self) { val in
@@ -441,10 +490,15 @@ public struct InterfaceCreateView: View {
                 }
 
                 if proto != "dhcpv6" && proto != "none" {
-                    TextField(proto == "pppoe" ? L("MTU (по умолчанию 1492)") : L("MTU (необязательно)"), text: $mtu)
-                        #if os(iOS)
-                        .keyboardType(.numberPad)
-                        #endif
+                    TextField(
+                        proto == "pppoe"
+                            ? L("MTU (по умолчанию 1492)")
+                            : (proto == "amneziawg" ? L("MTU (из .conf, формы или 1280)") : L("MTU (необязательно)")),
+                        text: $mtu
+                    )
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
                 }
 
                 if proto != "none" {
@@ -513,6 +567,18 @@ public struct InterfaceCreateView: View {
                         .font(.caption)
                     LabeledContent(L("Адрес в VPN"), value: parsedConf.address)
                         .font(.caption)
+                    if !parsedConf.mtu.isEmpty {
+                        LabeledContent(L("MTU"), value: parsedConf.mtu)
+                            .font(.caption)
+                    }
+                    if !parsedConf.listenPort.isEmpty {
+                        LabeledContent(L("Порт прослушивания"), value: parsedConf.listenPort)
+                            .font(.caption)
+                    }
+                    if !parsedConf.dns.isEmpty {
+                        LabeledContent(L("DNS"), value: parsedConf.dns)
+                            .font(.caption)
+                    }
                 }
 
             case .saved:
@@ -577,6 +643,7 @@ public struct InterfaceCreateView: View {
 
     private func applyPresetChange(_ target: InterfaceCreatePreset) {
         userEditedProto = false
+        allowWithoutZone = false
         let allowed = target.allowedProtocols(from: availableProtocols)
         if let first = allowed.first {
             proto = first
@@ -664,13 +731,16 @@ public struct InterfaceCreateView: View {
         isSaving = true
         defer { isSaving = false }
 
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+
         if proto == "amneziawg", vpnMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
             let ok = await service.createAmneziaWGInterface(
                 name: trimmed,
                 config: parsedConf,
                 originalName: fileName,
-                zone: zone
+                zone: zone,
+                mtu: mtuClean
             )
             if ok {
                 finishCreateAfterApply()
@@ -682,7 +752,8 @@ public struct InterfaceCreateView: View {
             let ok = await service.createAmneziaWGInterface(
                 name: trimmed,
                 savedKey: selectedSavedKey,
-                zone: zone
+                zone: zone,
+                mtu: mtuClean
             )
             if ok {
                 finishCreateAfterApply()

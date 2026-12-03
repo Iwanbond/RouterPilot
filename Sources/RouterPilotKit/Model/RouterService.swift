@@ -4538,11 +4538,18 @@ public final class RouterService {
         name: String,
         config: AWGConfig,
         originalName: String,
-        zone: String = ""
+        zone: String = "",
+        mtu: String = ""
     ) async -> Bool {
         guard config.isComplete else {
             lastError = config.problems.joined(separator: ", ")
             commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mtuError = InterfaceCreateRule.isValidMTU(mtuClean) {
+            lastError = mtuError
+            commandStage = .error(description: mtuError)
             return false
         }
         guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
@@ -4562,7 +4569,8 @@ public final class RouterService {
         let title = L("Создание VPN \(name)")
         let ok = await guarded(["network", "firewall"], title, L("Ставлю конфигурацию на \(name)… VPN перезапустится"), celebrate: false, showVerify: false) {
             let q = SSHClient.quote
-            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(name)) \(q(remote))"
+            let mtuArg = mtuClean.isEmpty ? "" : " \(q(mtuClean))"
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(name)) \(q(remote))\(mtuArg)"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
             applied = Self.parseApply(r.out, iface: name, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
@@ -4590,8 +4598,15 @@ public final class RouterService {
     func createAmneziaWGInterface(
         name: String,
         savedKey: SavedKey,
-        zone: String = ""
+        zone: String = "",
+        mtu: String = ""
     ) async -> Bool {
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mtuError = InterfaceCreateRule.isValidMTU(mtuClean) {
+            lastError = mtuError
+            commandStage = .error(description: mtuError)
+            return false
+        }
         guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
             lastError = L("Не удалось применить настройки интерфейса")
             commandStage = .error(description: lastError ?? "")
@@ -4606,7 +4621,11 @@ public final class RouterService {
             guard !savedKey.file.contains("/") && !savedKey.file.contains("\\") && !savedKey.file.contains("..") else {
                 throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
             }
-            let out = try await ssh.helper("apply-key", name, "/etc/vpnsplit/secrets/\(savedKey.file)")
+            var args = ["apply-key", name, "/etc/vpnsplit/secrets/\(savedKey.file)"]
+            if !mtuClean.isEmpty {
+                args.append(mtuClean)
+            }
+            let out = try await ssh.helper(args)
             applied = Self.parseApply(out, iface: name, fallbackEndpoint: savedKey.endpoint, fallbackAddress: savedKey.address)
             keyResult = applied
             handshake = out.contains("handshake=1") || applied?.ok == true

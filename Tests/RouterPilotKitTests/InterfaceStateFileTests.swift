@@ -668,4 +668,59 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertFalse(commands.contains { $0.contains("export-key") }, "New AWG interface must not call export-key backup")
         XCTAssertTrue(commands.contains { $0.contains("iface-list") }, "AWG create must reload interfaces")
     }
+
+    @MainActor
+    func testCreateAmneziaWGInterfacePassesFormMTUAndRejectsInvalidMTU() async {
+        let suite = "awg-mtu-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "awg-mtu-\(UUID().uuidString).invalid"
+        service.connection = .connected
+
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let cfg = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:51820
+        """)
+
+        let badOk = await service.createAmneziaWGInterface(
+            name: "awg2",
+            config: cfg,
+            originalName: "awg2.conf",
+            zone: "wan",
+            mtu: "100"
+        )
+        XCTAssertFalse(badOk)
+        XCTAssertTrue(commands.isEmpty)
+
+        let ok = await service.createAmneziaWGInterface(
+            name: "awg2",
+            config: cfg,
+            originalName: "awg2.conf",
+            zone: "wan",
+            mtu: "1420"
+        )
+        XCTAssertTrue(ok)
+        XCTAssertTrue(commands.contains { $0.contains("apply-key") && $0.contains("1420") })
+    }
 }

@@ -691,4 +691,103 @@ final class InterfaceAndVPNEditTests: XCTestCase {
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "gre", zone: "lan", existingNames: []))
     }
+
+    func testAWGConfigParsesAndValidatesMTUListenPortAndDNS() {
+        let valid = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        MTU = 1380
+        ListenPort = 51820
+        DNS = 198.51.100.53
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:443
+        """)
+        XCTAssertTrue(valid.isComplete, "Unexpected errors: \(valid.problems)")
+        XCTAssertEqual(valid.mtu, "1380")
+        XCTAssertEqual(valid.listenPort, "51820")
+        XCTAssertEqual(valid.dns, "198.51.100.53")
+
+        let badMTU = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        MTU = 120
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:443
+        """)
+        XCTAssertFalse(badMTU.isComplete)
+    }
+
+    func testInterfaceCreateRuleZoneAndMTUValidation() {
+        XCTAssertNil(InterfaceCreateRule.isValidMTU(""))
+        XCTAssertNil(InterfaceCreateRule.isValidMTU("1280"))
+        XCTAssertNotNil(InterfaceCreateRule.isValidMTU("100"))
+        XCTAssertNotNil(InterfaceCreateRule.isValidMTU("abc"))
+
+        // Missing selected zone on router is blocked once options are loaded
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "vpn",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "wan",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        // Empty zone requires explicit opt-in for routed/VPN protocols, not for proto=none
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true,
+                allowWithoutZone: false
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true,
+                allowWithoutZone: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "none",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneFallbackNotice(
+                preset: .vpn,
+                zone: "wan",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneFallbackNotice(
+                preset: .vpn,
+                zone: "vpn",
+                availableZones: ["lan", "wan", "vpn"],
+                optionsLoaded: true
+            )
+        )
+    }
 }

@@ -5314,6 +5314,96 @@ echo "wan=$w"
         self.assert_no_success(res_dm_fail)
         self.assertIn('192.0.2.53', (self.router / 'dns.conf').read_text())
 
+    def test_apply_key_sets_defaultroute_zero_mtu_priority_and_listen_port(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1')
+        (self.bin / 'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'awg').chmod(0o755)
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg2').mkdir(parents=True, exist_ok=True)
+
+        # 1) .conf MTU overrides form MTU and default 1280; ListenPort written; defaultroute=0
+        p0 = self.router / 'secrets' / 'mtu_conf.conf'
+        p0.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.0.2/32\n'
+            'MTU = 1380\n'
+            'ListenPort = 51820\n'
+            'Jc = 4\n'
+            'Endpoint = 198.51.100.10:443\n'
+        )
+        self.run_helper('apply-key', 'awg0', str(p0), '1420')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg0.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg0.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg0_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg0.mtu'), '1380')
+        self.assertEqual(db.get('network.awg0.listen_port'), '51820')
+
+        # 2) Without MTU in .conf, form MTU (3rd arg) is used; listen_port not set
+        p1 = self.router / 'secrets' / 'mtu_form.conf'
+        p1.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.1.2/32\n'
+            'Jc = 4\n'
+            'Endpoint = 198.51.100.11:443\n'
+        )
+        self.run_helper('apply-key', 'awg1', str(p1), '1420')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg1.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg1.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg1_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg1.mtu'), '1420')
+        self.assertNotIn('network.awg1.listen_port', db)
+
+        # 3) Without MTU in .conf or form, defaults to 1280
+        self.run_helper('apply-key', 'awg2', str(p1))
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg2.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg2.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg2_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg2.mtu'), '1280')
+
+        # 4) Invalid form MTU rejected before UCI write
+        bad_mtu = self.run_helper('apply-key', 'awg3', str(p1), '100', ok=False)
+        self.assertIn('bad mtu', bad_mtu.stderr)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg3', db)
+
+    def test_iface_set_create_later_and_missing_firewall_zone_behavior(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'lan',
+            'firewall.z0.network': ['lan'],
+            'firewall.z1': 'zone',
+            'firewall.z1.name': 'wan',
+            'firewall.z1.network': ['wan'],
+        }))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+
+        # 1) "Later" (amneziawg) and wireguard get explicit defaultroute=0 on create=1
+        self.run_helper('iface-set', 'awg5', stdin='create=1\nproto=amneziawg\nzone=wan\n')
+        self.run_helper('iface-set', 'wg5', stdin='create=1\nproto=wireguard\nzone=wan\n')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg5.defaultroute'), '0')
+        self.assertEqual(db.get('network.wg5.defaultroute'), '0')
+        self.assertIn('awg5', db.get('firewall.z1.network', []))
+        self.assertIn('wg5', db.get('firewall.z1.network', []))
+
+        # 2) Selecting a missing firewall zone fails cleanly BEFORE touching UCI
+        res_missing = self.run_helper(
+            'iface-set', 'awg9',
+            stdin='create=1\nproto=amneziawg\nzone=vpn\n',
+            ok=False,
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+        self.assertIn('not found', res_missing.stderr)
+        self.assertNotIn('ok', res_missing.stdout)
+        db_after = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg9', db_after)
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

@@ -1776,6 +1776,52 @@ public enum InterfaceCreateRule {
         return z.range(of: "^[A-Za-z0-9_]{1,16}$", options: .regularExpression) != nil
     }
 
+    public static func isValidMTU(_ raw: String) -> String? {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        guard clean.utf8.allSatisfy({ (48...57).contains($0) }),
+              let val = Int(clean),
+              (576...9200).contains(val) else {
+            return L("MTU: укажите целое число от 576 до 9200.")
+        }
+        return nil
+    }
+
+    public static func zoneValidationError(
+        zone rawZone: String,
+        proto: String,
+        availableZones: [String],
+        optionsLoaded: Bool,
+        allowWithoutZone: Bool = false
+    ) -> String? {
+        let z = rawZone.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !z.isEmpty {
+            if optionsLoaded && !availableZones.contains(z) {
+                return L("Зона firewall «\(z)» не найдена на Wi‑Fi роутере. Выберите существующую зону.")
+            }
+            return nil
+        }
+        guard proto != "none", optionsLoaded, !allowWithoutZone else { return nil }
+        if availableZones.isEmpty {
+            return L("На Wi‑Fi роутере не найдены зоны firewall. Подтвердите создание без зоны или создайте зону в OpenWrt.")
+        }
+        return L("Выберите зону firewall (без неё трафик и NAT для интерфейса работать не будут) или разрешите создание без зоны.")
+    }
+
+    public static func zoneFallbackNotice(
+        preset: InterfaceCreatePreset,
+        zone rawZone: String,
+        availableZones: [String],
+        optionsLoaded: Bool
+    ) -> String? {
+        guard optionsLoaded, preset == .vpn else { return nil }
+        let lowerZones = Set(availableZones.map { $0.lowercased() })
+        if !lowerZones.contains("vpn"), rawZone.lowercased() == "wan" {
+            return L("Отдельной зоны «vpn» на роутере нет — интерфейс будет добавлен в зону «wan».")
+        }
+        return nil
+    }
+
     public static func validate(
         name rawName: String,
         proto: String,

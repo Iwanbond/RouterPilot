@@ -1162,7 +1162,7 @@ parse_awg() {
 		fi
 	} | LC_ALL=C awk '
 		BEGIN {
-			n=split("PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
+			n=split("PrivateKey Address Endpoint PublicKey PresharedKey MTU ListenPort DNS Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive", order, " ")
 			for(i=1;i<=n;i++) known[order[i]]=1
 			split("PrivateKey PublicKey PresharedKey HeaderProtectionKey", keys, " ")
 			for(i in keys) is_key[keys[i]]=1
@@ -1195,6 +1195,12 @@ parse_awg() {
 		    if (v !~ /^[0-9]+(-[0-9]+)?$/) fmt_ok=0
 		  } else if (k ~ /^I[1-5]$/) {
 		    if (v !~ /^([ ]*([<]b 0x[0-9a-fA-F]+[>]|[<]r[dc]? [0-9]+[>]|[<]t[>]|[<]c[>])[ ]*)+$/) fmt_ok=0
+		  } else if (k == "MTU") {
+		    if (v !~ /^[0-9]+$/ || (v + 0) < 576 || (v + 0) > 9200) fmt_ok=0
+		  } else if (k == "ListenPort") {
+		    if (v !~ /^[0-9]+$/ || (v + 0) < 1 || (v + 0) > 65535) fmt_ok=0
+		  } else if (k == "DNS") {
+		    if (v !~ /^[0-9a-fA-F.: ,]+$/) fmt_ok=0
 		  } else if (k == "Address") {
 		    if (v !~ /^[0-9a-fA-F.:\/ ,]+$/) fmt_ok=0
 		  } else if (k == "Endpoint") {
@@ -7974,10 +7980,17 @@ set-password)
 apply-key)
 	IF=$1
 	CONF=$2
+	FORM_MTU=$3
 	valid_ifname "$IF" || { echo "bad interface name: $IF" >&2; exit 1; }
 	case "$CONF" in /etc/vpnsplit/secrets/*) ;; *) echo "config must be in /etc/vpnsplit/secrets" >&2; exit 1 ;; esac
 	case "$CONF" in *..*) echo "path traversal detected" >&2; exit 1 ;; esac
 	[ -f "$CONF" ] || { echo "config not found" >&2; exit 1; }
+	if [ -n "$FORM_MTU" ]; then
+		case "$FORM_MTU" in ""|*[!0-9]*) echo "bad mtu: $FORM_MTU" >&2; exit 1 ;; esac
+		if [ "$FORM_MTU" -lt 576 ] 2>/dev/null || [ "$FORM_MTU" -gt 9200 ] 2>/dev/null; then
+			echo "bad mtu: $FORM_MTU" >&2; exit 1
+		fi
+	fi
 	CFG=$(parse_awg "$CONF") || { echo "invalid or duplicate config field" >&2; exit 1; }
 	ADDR=$(kv Address)
 	EP=$(kv Endpoint)
@@ -8034,8 +8047,20 @@ apply-key)
 	uci set "network.$IF=interface"
 	uci set "network.$IF.proto=amneziawg"
 	uci_set_safe "network.$IF.private_key" "$(kv PrivateKey)"
-	uci set "network.$IF.mtu=1280"
+	_ak_mtu=$(kv MTU)
+	if [ -z "$_ak_mtu" ] && [ -n "$FORM_MTU" ]; then
+		_ak_mtu="$FORM_MTU"
+	fi
+	[ -n "$_ak_mtu" ] || _ak_mtu=1280
+	uci set "network.$IF.mtu=$_ak_mtu"
+	uci set "network.$IF.defaultroute=0"
 	uci set "network.$IF.nohostroute=1"
+	_ak_lp=$(kv ListenPort)
+	if [ -n "$_ak_lp" ]; then
+		uci_set_safe "network.$IF.listen_port" "$_ak_lp"
+	else
+		uci -q delete "network.$IF.listen_port"
+	fi
 	uci_set_safe "network.$IF.addresses" "$ADDR"
 	uci_set_safe "network.$IF.awg_jc" "$(kv Jc)"
 	uci_set_safe "network.$IF.awg_jmin" "$(kv Jmin)"
@@ -10165,6 +10190,7 @@ iface-set)
 	_device_val=""
 	_server_val=""
 	_username_val=""
+	_req_zone=""
 
 	_pairs=""
 	while IFS= read -r _line || [ -n "$_line" ]; do
@@ -10334,6 +10360,7 @@ iface-set)
 				;;
 			zone)
 				printf '%s\n' "$_v" | grep -qE '^[a-zA-Z0-9_]{1,16}$' || { echo "bad zone" >&2; exit 1; }
+				_req_zone="$_v"
 				;;
 			reqprefix)
 				case "$_v" in
@@ -10360,6 +10387,22 @@ iface-set)
 		_pairs="${_pairs}${_k}=${_v}
 "
 	done
+
+	if [ -n "$_req_zone" ] && [ -n "$(uci -q get "firewall.@zone[0].name" 2>/dev/null)" ]; then
+		_zi=0
+		_req_zone_found=0
+		while _zn=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null) && [ -n "$_zn" ] && [ "$_zi" -lt 64 ]; do
+			if [ "$_zn" = "$_req_zone" ]; then
+				_req_zone_found=1
+				break
+			fi
+			_zi=$((_zi + 1))
+		done
+		if [ "$_req_zone_found" != 1 ]; then
+			echo "firewall zone $_req_zone not found" >&2
+			exit 1
+		fi
+	fi
 
 	if [ "$_create" = 1 ]; then
 		case "$_name" in
@@ -10420,6 +10463,11 @@ iface-set)
 				;;
 		esac
 		uci -q set "network.$_name=interface"
+		case "$_proto_val" in
+			amneziawg|wireguard)
+				uci -q set "network.$_name.defaultroute=0"
+				;;
+		esac
 	else
 		uci -q get "network.$_name" >/dev/null 2>&1 || uci -q set "network.$_name=interface"
 	fi
