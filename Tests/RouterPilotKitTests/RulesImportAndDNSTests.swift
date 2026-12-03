@@ -791,4 +791,82 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertEqual(merged[0].id, "dir_1")
         XCTAssertEqual(merged[0].entries, ["a.example", "b.example", "c.example"])
     }
+
+    // MARK: - Canonical DNS tunnel mode and non-transient error surfacing (#68)
+
+    func testDNSSettingsCurrentPathBadgeTreatsTunnelSameAsVPN() {
+        var tunnelDNS = DNSSettings()
+        tunnelDNS.ru = ["192.0.2.53"]
+        tunnelDNS.global = ["198.51.100.53"]
+        tunnelDNS.mode = "tunnel"
+        XCTAssertEqual(tunnelDNS.currentPathBadge(vpnUp: true), "сейчас: раздельно")
+        XCTAssertEqual(tunnelDNS.currentPathBadge(vpnUp: false), "сейчас: всё через провайдера")
+    }
+
+    @MainActor
+    func testSaveDNSFailsLoudlyOnNonTransientHelperErrorEvenIfReadMatches() async {
+        let suite = "dns-nontransient-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "dns-nontransient-\(UUID().uuidString).invalid"
+        service.connection = .connected
+        var initial = DNSSettings()
+        initial.ru = ["192.0.2.53"]
+        initial.global = ["198.51.100.53"]
+        initial.mode = "tunnel"
+        initial.redirect53 = false
+        service.dns = initial
+
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-dns") {
+                return SSHResult(code: 1, out: "", err: "dns-mode.sh failed", transportKind: .none)
+            }
+            if command.split(separator: " ").last == "dns" {
+                return SSHResult(code: 0, out: "ru=192.0.2.53\nglobal=198.51.100.53\nmode=tunnel\nredirect53=1\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        await service.saveDNS(ru: ["192.0.2.53"], global: ["198.51.100.53"], redirect53: true)
+        XCTAssertFalse(service.isBusy)
+        if case .error = service.commandStage {
+            // expected
+        } else {
+            XCTFail("Expected .error commandStage for non-transient failure, got \(service.commandStage)")
+        }
+        XCTAssertNotNil(service.lastError)
+    }
+
+    @MainActor
+    func testSetModeFailsLoudlyWhenHelperExitsNonZero() async {
+        let suite = "mode-fail-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "mode-fail-\(UUID().uuidString).invalid"
+        service.connection = .connected
+
+        service.commandRunner = { _, command, _ in
+            if command.contains("set-mode") {
+                return SSHResult(code: 1, out: "", err: "tunnel-routes.sh failed", transportKind: .none)
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        await service.setMode(.auto)
+        XCTAssertFalse(service.isBusy)
+        if case .error = service.commandStage {
+            // expected
+        } else {
+            XCTFail("Expected .error commandStage when set-mode fails, got \(service.commandStage)")
+        }
+        XCTAssertNotNil(service.lastError)
+    }
 }

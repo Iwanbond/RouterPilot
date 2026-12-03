@@ -14,7 +14,7 @@ For the full architecture narrative and data flows, see [docs/ARCHITECTURE.md](d
 | `RouterPilotKit` | Shared SwiftUI screens and `RouterService`: polling, commands, parsing, on-disk cache, discovery of SSH on the LAN, local alerts, widget snapshot. |
 | `RouterPilotSSH` | SSH sessions (Citadel / swift-nio-ssh), connection pool, Keychain password storage. |
 | Widget extensions | `iOS/RouterPilotWidget` and `Mac/RouterPilotWidget`. Read the App Group snapshot only. |
-| Helper script | BusyBox shell embedded in `RouterPilotKit`. The app uploads it on connect so the router runs the matching version. Status, settings, and changes go through its commands. |
+| Helper script | BusyBox shell embedded in `RouterPilotKit`. The app uploads it on connect so the router runs the matching version. Status, settings, and changes go through its commands, and missing routing (`tunnel-routes.sh`, `route.sh`), DNS (`dns-mode.sh`), hotplug, nftables split-set (`direct4`/`vpn4`), device-bypass, and watchdog (`failover.sh`/`vpnfailover`) scripts are deployed on demand during explicit user actions without overwriting existing router files. |
 
 iOS is an Xcode app (`iOS/RouterPilot`) that links the same Swift package. It registers a background refresh that rechecks health.
 

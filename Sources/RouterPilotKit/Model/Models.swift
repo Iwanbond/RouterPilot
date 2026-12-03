@@ -3462,7 +3462,7 @@ struct TimeZoneChoice: Identifiable, Hashable {
 struct DNSSettings: Equatable {
     var ru: [String] = []
     var global: [String] = []
-    var mode = ""        // vpn | direct | "" (unknown yet)
+    var mode = ""        // tunnel | vpn | direct | full | "" (unknown yet)
     var active: [String] = []
     var redirect53 = false
 
@@ -3481,7 +3481,7 @@ struct DNSSettings: Equatable {
         if mode == "full" {
             return L("сейчас: всё через VPN")
         }
-        if mode == "vpn" {
+        if mode == "tunnel" || mode == "vpn" {
             return L("сейчас: раздельно")
         }
         return L("сейчас: неизвестно")

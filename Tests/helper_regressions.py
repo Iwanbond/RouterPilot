@@ -329,7 +329,18 @@ elif name=='ip':
             neigh=root/'ip-neigh'
             if neigh.exists(): sys.stdout.write(neigh.read_text())
         sys.exit(0)
-    if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
+    if args[:2]==['rule','del']:
+        if 'fwmark' in args or ('priority' in args and 'from' not in args):
+            rules_f=root/'ip-rules'
+            lines=rules_f.read_text().splitlines() if rules_f.exists() else []
+            key = args[args.index('fwmark')+1] if 'fwmark' in args else args[args.index('priority')+1]
+            idx = next((i for i, l in enumerate(lines) if key in l.split()), None)
+            if idx is None:
+                sys.exit(2)
+            del lines[idx]
+            rules_f.write_text('\n'.join(lines)+('\n' if lines else ''))
+        sys.exit(0)
+    if args[:2] in (['route','flush'],['route','replace']):
         sys.exit(0)
 elif name=='sysupgrade':
     if '-b' in args:
@@ -388,7 +399,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','wg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -399,7 +410,22 @@ class HelperTests(unittest.TestCase):
         (self.root/'sys-net').mkdir(parents=True, exist_ok=True)
         (self.root/'sys-net'/'phy0-ap0').mkdir(parents=True, exist_ok=True)
         (self.root/'backups').mkdir(parents=True, exist_ok=True)
-        self.routes=self.router/'vpn-routes.sh'
+        rc_common = self.root/'rc.common'
+        rc_common.write_text(
+            f'#!/bin/sh\n'
+            f'svc="$(basename "$1")"\n'
+            f'act="$2"\n'
+            f'echo "[\\"rc.common\\", [\\"$svc\\", \\"$act\\"]]" >> "{self.root}/commands.jsonl"\n'
+            f'case "$act" in\n'
+            f'  enable) touch "{self.root}/$svc-enabled" ;;\n'
+            f'  disable) rm -f "{self.root}/$svc-enabled" ;;\n'
+            f'  enabled) [ -f "{self.root}/$svc-enabled" ] ;;\n'
+            f'  start|restart|reload) touch "{self.root}/$svc-started" ;;\n'
+            f'  stop) rm -f "{self.root}/$svc-started" ;;\n'
+            f'esac\n'
+        )
+        rc_common.chmod(0o755)
+        self.routes=self.router/'tunnel-routes.sh'
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
         services=self.root/'services'; services.mkdir()
@@ -422,8 +448,10 @@ class HelperTests(unittest.TestCase):
         replacements={'/etc/vpnsplit':str(self.router),'/root/pilot-backups':str(self.root/'backups'),
                       '/opt/zapret2':str(self.root/'zapret'),'/etc/nftables.d':str(self.root/'nftables'),
                       '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
-                      '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
+                      '/etc/init.d':str(services),'/etc/rc.common':str(rc_common),
+                      '/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
                       '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active'),
+                      '/tmp/vpnsplit.dns-mode':str(self.root/'dns-mode'),
                       '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
                       '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
                       '/proc/uptime':str(self.root/'proc'/'uptime')}
@@ -703,9 +731,20 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('handshake=1', text)
 
     def test_missing_bypass_file_is_not_success(self):
-        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
-        self.assert_no_success(result)
-        self.assertIn('bypass file missing', result.stderr)
+        off_res=self.run_helper('set-bypass','192.0.2.50','off',ok=False)
+        self.assert_no_success(off_res)
+        self.assertIn('bypass file missing', off_res.stderr)
+
+        on_res=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', on_res.stdout)
+        hook = self.root/'hotplug'/'iface'/'30-pc-bypass'
+        self.assertTrue(hook.exists())
+        self.assertIn('BYPASS_IPS="192.0.2.50', hook.read_text())
+
+        hook.write_text('# broken without BYPASS_IPS\n')
+        bad_res=self.run_helper('set-bypass','192.0.2.51','on',ok=False)
+        self.assert_no_success(bad_res)
+        self.assertIn('BYPASS_IPS', bad_res.stderr)
 
     def bypass_file(self):
         path=self.root/'hotplug'/'iface'
@@ -5046,6 +5085,234 @@ echo "wan=$w"
         u_new = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
         self.assertEqual(u_new['rx_total'], 3200)
         self.assertEqual(u_new['tx_total'], 350)
+
+    def test_clean_router_readonly_polls_and_non_vpn_iface_do_not_deploy_scripts(self):
+        self.routes.unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+            'firewall.@zone[1]': 'zone',
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': 'wan',
+        }))
+        for cmd in ('health', 'status', 'settings', 'caps', 'devices', 'domains', 'dns'):
+            self.run_helper(cmd)
+        self.run_helper('iface-set', 'eth9', stdin='create=1\nproto=dhcp\n')
+
+        forbidden = [
+            self.router / 'route.sh',
+            self.router / 'tunnel-routes.sh',
+            self.router / 'dns-mode.sh',
+            self.router / 'failover.sh',
+            self.root / 'services' / 'vpnfailover',
+            self.root / 'hotplug' / 'iface' / '30-pc-bypass',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes',
+            self.root / 'nftables' / '31-vpnsplit-direct.nft',
+            self.root / 'nftables' / '34-pilot-vpn.nft',
+        ]
+        for path in forbidden:
+            self.assertFalse(path.exists(), f'{path} must not be deployed by read-only polls or non-VPN iface-set')
+
+    def test_clean_router_vpn_creation_and_routing_deploys_on_demand_and_canonical_calls(self):
+        self.routes.unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+            'firewall.cfg02': 'zone',
+            'firewall.cfg02.name': 'wan',
+            'firewall.cfg02.network': ['wan'],
+            'dhcp.cfg01': 'dnsmasq',
+            'dhcp.cfg01.noresolv': '0',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        (self.root / 'ifstatus.json').write_text(json.dumps({
+            'up': True,
+            'l3_device': 'eth0',
+            'device': 'eth0',
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '192.0.2.1'}],
+            'dns-server': ['192.0.2.53'],
+        }))
+
+        # 1) Create VPN interface on clean router -> deploys route.sh, tunnel-routes.sh, hotplugs, watchdog
+        res_iface = self.run_helper(
+            'iface-set', 'wg0',
+            stdin='create=1\nproto=wireguard\n',
+        )
+        self.assertIn('ok', res_iface.stdout)
+        for path in [
+            self.router / 'route.sh',
+            self.router / 'tunnel-routes.sh',
+            self.router / 'failover.sh',
+            self.root / 'services' / 'vpnfailover',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes',
+        ]:
+            self.assertTrue(path.exists(), f'Expected on-demand file {path} after VPN creation')
+        self.assertTrue((self.root / 'vpnfailover-enabled').exists())
+        self.assertTrue((self.root / 'vpnfailover-started').exists())
+        self.assertTrue((self.root / 'active').exists())
+
+        # 2) Add direct domain list and direct IP list -> nft split sets created, default route via VPN
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.run_helper('name-put', 'myru', 'direct', stdin='yandex.ru\n#pilot-end 1\n')
+        self.run_helper('zone-put', 'ruips', 'direct', stdin='198.51.100.0/24\n#pilot-end 1\n')
+        self.assertTrue((self.root / 'nftables' / '31-vpnsplit-direct.nft').exists())
+        self.assertTrue((self.root / 'nftables' / '34-pilot-vpn.nft').exists())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-myru.conf').exists())
+        cmds_direct = (self.root / 'commands.jsonl').read_text()
+        self.assertIn('["ip", ["route", "replace", "default", "dev", "wg0", "metric", "1"]]', cmds_direct)
+
+        # 3) Reverse case: delete direct lists, add only VPN domain/prefix lists -> VPN-only split (fwmark 0x100 -> table 100, NO default dev wg0 metric 1)
+        self.run_helper('name-del', 'myru')
+        self.run_helper('zone-del', 'ruips')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.run_helper('name-put', 'yt', 'vpn', stdin='youtube.com\n#pilot-end 1\n')
+        self.run_helper('zone-put', 'vpnips', 'vpn', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        cmds_vpn_only = (self.root / 'commands.jsonl').read_text()
+        self.assertNotIn('["ip", ["route", "replace", "default", "dev", "wg0", "metric", "1"]]', cmds_vpn_only)
+        self.assertIn('["ip", ["route", "replace", "default", "dev", "wg0", "table", "100"]]', cmds_vpn_only)
+        self.assertIn('["ip", ["rule", "add", "fwmark", "0x100", "table", "100", "priority", "110"]]', cmds_vpn_only)
+
+        # 4) set-dns & set-mode deploy/run canonical dns-mode.sh (tunnel, never vpn) and never reference vpn-routes.sh
+        res_dns = self.run_helper('set-dns', stdin='ru=192.0.2.53\nglobal=198.51.100.53\nredirect53=1\n')
+        self.assertIn('ok', res_dns.stdout)
+        self.assertTrue((self.router / 'dns-mode.sh').exists())
+        self.assertEqual((self.root / 'dns-mode').read_text().strip(), 'tunnel')
+        self.assertNotIn('vpn-routes.sh', (self.router / 'tunnel-routes.sh').read_text())
+        self.assertNotIn('dns-mode.sh vpn', (self.router / 'failover.sh').read_text())
+
+    def test_existing_scripts_never_overwritten_on_demand_deploy(self):
+        self.bypass_file()
+        sentinels = {
+            self.router / 'tunnel-routes.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'route.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'dns-mode.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'failover.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'services' / 'vpnfailover': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '30-pc-bypass': '# OWNER CUSTOM SENTINEL\nBYPASS_IPS=""\n',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'nftables' / '31-vpnsplit-direct.nft': '# OWNER CUSTOM SENTINEL\nset direct4 { type ipv4_addr; }\n',
+            self.root / 'nftables' / '34-pilot-vpn.nft': '# OWNER CUSTOM SENTINEL\nset vpn4 { type ipv4_addr; }\n',
+        }
+        for path, body in sentinels.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            path.chmod(0o755)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'dhcp.cfg01': 'dnsmasq',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        self.run_helper('iface-set', 'wg0', stdin='create=1\nproto=wireguard\n')
+        self.run_helper('set-mode', 'auto')
+        self.run_helper('set-dns', stdin='ru=192.0.2.53\nglobal=198.51.100.53\nredirect53=0\n')
+        self.run_helper('name-put', 'ruzone', 'direct', stdin='example.ru\n#pilot-end 1\n')
+        self.run_helper('set-bypass', '192.0.2.50', 'on')
+
+        for path in sentinels:
+            self.assertIn('# OWNER CUSTOM SENTINEL', path.read_text(), f'Existing file {path} must not be overwritten')
+
+    def test_active_state_restored_when_missing_in_probe_and_set_mode(self):
+        self.routes.write_text('#!/bin/sh\nexit 0\n')
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.dns': '198.51.100.53',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.bin / 'wg').write_text('#!/bin/sh\n[ "$1" = show ] && [ "$3" = latest-handshakes ] && echo "peer 1792756790"\nexit 0\n')
+        (self.bin / 'wg').chmod(0o755)
+        self.env['PING_OK'] = '192.0.2.53 198.51.100.53'
+        (self.root / 'active').unlink(missing_ok=True)
+
+        # Missing active + live wg0 -> restored to wg0
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'wg0')
+
+        # Missing active + no live VPNs -> restored to direct
+        shutil.rmtree(self.root / 'sys-net' / 'wg0')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+
+        # Missing active + force=direct -> restored to direct even with live wg0
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.router / 'force').write_text('direct\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+
+    def test_script_or_dnsmasq_failures_propagate_without_ok_or_mode_output(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'dhcp.cfg01': 'dnsmasq',
+        }))
+        (self.router / 'dns.conf').write_text('RU_DNS="192.0.2.53"\nGLOBAL_DNS="198.51.100.53"\nREDIRECT_53=0\n')
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+
+        # 1) Failing tunnel-routes.sh stops set-mode without mode=/state=
+        self.routes.write_text('#!/bin/sh\necho "route broken" >&2\nexit 1\n')
+        self.routes.chmod(0o755)
+        res_rt = self.run_helper('set-mode', 'auto', ok=False)
+        self.assertNotIn('mode=', res_rt.stdout)
+        self.assertNotIn('state=', res_rt.stdout)
+
+        # 2) Failing dns-mode.sh stops set-mode and set-dns and restores dns.conf
+        self.routes.write_text('#!/bin/sh\nexit 0\n')
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\necho "dns script failed" >&2\nexit 1\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        res_dm = self.run_helper('set-mode', 'auto', ok=False)
+        self.assertNotIn('mode=', res_dm.stdout)
+        self.assertNotIn('state=', res_dm.stdout)
+
+        res_sdns = self.run_helper('set-dns', stdin='ru=203.0.113.53\nglobal=203.0.113.54\nredirect53=1\n', ok=False)
+        self.assert_no_success(res_sdns)
+        self.assertIn('192.0.2.53', (self.router / 'dns.conf').read_text())
+
+        # 3) dnsmasq restart failure in set-dns propagates non-zero and restores dns.conf
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        self.env['DNSMASQ_RESTART_FAIL'] = '1'
+        res_dm_fail = self.run_helper('set-dns', stdin='ru=203.0.113.53\nglobal=203.0.113.54\nredirect53=1\n', ok=False)
+        self.assert_no_success(res_dm_fail)
+        self.assertIn('192.0.2.53', (self.router / 'dns.conf').read_text())
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

@@ -3279,8 +3279,11 @@ public final class RouterService {
                 _ = try await ssh.helper("set-dns", stdin: Data(body.utf8))
             } catch {
                 // On real routers, fw4/dnsmasq reload can stall or drop the SSH channel
-                // right after applying the change. Re-read `dns` to verify actual state
-                // instead of leaving the progress dialog stuck or falsely reporting failure.
+                // right after applying the change. Re-read `dns` only on transient
+                // transport errors; explicit helper failures must surface directly.
+                guard SSHClient.isTransient(error) else {
+                    throw error
+                }
                 let reloaded = await reloadDNS(reportError: false)
                 let applied = reloaded && (dns.map { current in
                     current.ru == ru
