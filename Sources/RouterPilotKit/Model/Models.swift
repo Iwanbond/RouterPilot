@@ -2631,9 +2631,51 @@ struct SavedKey: Identifiable, Hashable {
 
     var id: String { file }
 
-    /// Router `delete-key` rejects configs whose private key is still on a vpn iface.
-    var requiresDetachBeforeDelete: Bool { !activeOn.isEmpty }
+    /// Assigned configurations can always be removed after user confirmation:
+    /// deleting detaches or replaces the slot first rather than blocking removal (#66).
+    var requiresDetachBeforeDelete: Bool { false }
+    var isAssigned: Bool { !activeOn.isEmpty }
     var isUnassigned: Bool { activeOn.isEmpty }
+
+    struct SlotAssignment: Equatable, Sendable {
+        let assignedIfaces: [String]
+        let activeSlotIfaces: [String]
+        let spareSlotIfaces: [String]
+
+        var isAssigned: Bool { !assignedIfaces.isEmpty }
+        var hasActiveSlot: Bool { !activeSlotIfaces.isEmpty }
+        var isSpareOnly: Bool { !assignedIfaces.isEmpty && activeSlotIfaces.isEmpty }
+    }
+
+    func slotAssignment(in status: RouterStatus?) -> SlotAssignment {
+        guard !activeOn.isEmpty else {
+            return SlotAssignment(assignedIfaces: [], activeSlotIfaces: [], spareSlotIfaces: [])
+        }
+        var activeSlots: [String] = []
+        var spareSlots: [String] = []
+        let primaryLiveID: String? = {
+            guard let vpns = status?.vpns else { return nil }
+            return vpns.first(where: { $0.present })?.id ?? vpns.first?.id
+        }()
+        for iface in activeOn {
+            let isCurrentPath = status?.activePath == iface || status?.forcedMode == iface
+            let isDefaultPrimary = (status?.activePath.isEmpty ?? true) && primaryLiveID == iface
+            if isCurrentPath || isDefaultPrimary {
+                activeSlots.append(iface)
+            } else {
+                spareSlots.append(iface)
+            }
+        }
+        return SlotAssignment(
+            assignedIfaces: activeOn,
+            activeSlotIfaces: activeSlots,
+            spareSlotIfaces: spareSlots
+        )
+    }
+
+    func replacementCandidates(in allKeys: [SavedKey]) -> [SavedKey] {
+        allKeys.filter { $0.file != file }
+    }
 
     var title: String {
         let name = file.hasSuffix(".conf") ? String(file.dropLast(5)) : file

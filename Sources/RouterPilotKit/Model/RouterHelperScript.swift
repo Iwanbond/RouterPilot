@@ -47,12 +47,12 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 			;;
 		*)
 			case "$CMD" in
-				apply-key|delete-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode)
+				apply-key|delete-key|detach-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode)
 					rm -f /tmp/pilot-tuns.cache 2>/dev/null
 					;;
 			esac
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|set-wifi|iface-set) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -2580,6 +2580,84 @@ ensure_active_state() {
 	fi
 	[ -n "$_eas_pick" ] || _eas_pick="direct"
 	echo "$_eas_pick" > /tmp/vpnsplit.active
+}
+
+detach_vpn_key() {
+	_dv_if=$1
+	valid_ifname "$_dv_if" || return 1
+	uci -q get "network.$_dv_if" >/dev/null 2>&1 || uci -q get "network.$_dv_if.proto" >/dev/null 2>&1 || uci -q get "network.$_dv_if.private_key" >/dev/null 2>&1 || return 0
+	ifdown "$_dv_if" >/dev/null 2>&1 || true
+	for _dv_opt in private_key addresses listen_port awg_jc awg_jmin awg_jmax awg_s1 awg_s2 awg_s3 awg_s4 awg_h1 awg_h2 awg_h3 awg_h4 awg_i1 awg_i2 awg_i3 awg_i4 awg_i5 awg_header_protection_key awg_content_padding_addition awg_rekey_after_time awg_rekey_timeout awg_reject_after_time awg_keepalive_timeout awg_max_handshake_attempts; do
+		uci -q delete "network.$_dv_if.$_dv_opt"
+	done
+	for _dv_popt in public_key preshared_key endpoint_host endpoint_port persistent_keepalive route_allowed_ips allowed_ips; do
+		uci -q delete "network.${_dv_if}_peer.$_dv_popt"
+	done
+	uci -q delete "network.${_dv_if}_peer"
+	_dv_g=0
+	while [ "$_dv_g" -lt 64 ] && uci -q get "network.@amneziawg_${_dv_if}[0]" >/dev/null 2>&1; do
+		uci -q delete "network.@amneziawg_${_dv_if}[0]"
+		_dv_g=$((_dv_g + 1))
+	done
+	_dv_g=0
+	while [ "$_dv_g" -lt 64 ] && uci -q get "network.@wireguard_${_dv_if}[0]" >/dev/null 2>&1; do
+		uci -q delete "network.@wireguard_${_dv_if}[0]"
+		_dv_g=$((_dv_g + 1))
+	done
+	uci commit network >/dev/null 2>&1 || true
+	_dv_routes=/etc/vpnsplit/tunnel-routes.sh
+	if [ -f "$_dv_routes" ]; then
+		if [ "$_dv_if" = awg0 ]; then
+			_dv_var=PRIMARY_EP
+		elif [ "$_dv_if" = awg1 ]; then
+			_dv_var=BACKUP_EP
+		else
+			_dv_clean=$(printf '%s' "$_dv_if" | tr '[:lower:]' '[:upper:]' | tr '.-' '__')
+			_dv_var="${_dv_clean}_EP"
+		fi
+		_dv_rtmp=$(mktemp "$_dv_routes.XXXXXX")
+		if [ -n "$_dv_rtmp" ]; then
+			if awk -v name="$_dv_var" 'index($0,name "=")==1 {printf "%s=\047\047\n", name; next} {print}' "$_dv_routes" > "$_dv_rtmp"; then
+				chmod 755 "$_dv_rtmp" && mv "$_dv_rtmp" "$_dv_routes"
+			else
+				rm -f "$_dv_rtmp"
+			fi
+		fi
+	fi
+	_dv_forced=$(read_ifname_file /etc/vpnsplit/force)
+	_dv_active=$(read_ifname_file /tmp/vpnsplit.active)
+	_dv_need_reroute=0
+	if [ "$_dv_forced" = "$_dv_if" ]; then
+		rm -f /etc/vpnsplit/force 2>/dev/null || true
+		_dv_need_reroute=1
+	fi
+	if [ "$_dv_active" = "$_dv_if" ]; then
+		_dv_next=""
+		for _dv_cand in $(list_vpns); do
+			[ "$_dv_cand" = "$_dv_if" ] && continue
+			if vpn_has_fresh_handshake "$_dv_cand"; then
+				_dv_next="$_dv_cand"
+				break
+			fi
+		done
+		[ -n "$_dv_next" ] || _dv_next="direct"
+		echo "$_dv_next" > /tmp/vpnsplit.active
+		_dv_need_reroute=1
+	fi
+	if [ "$_dv_need_reroute" = 1 ]; then
+		_dv_cur=$(read_ifname_file /tmp/vpnsplit.active)
+		[ -n "$_dv_cur" ] || { ensure_active_state; _dv_cur=$(read_ifname_file /tmp/vpnsplit.active); }
+		[ -x /etc/vpnsplit/tunnel-routes.sh ] && /etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+		if [ -x /etc/vpnsplit/dns-mode.sh ]; then
+			case "$_dv_cur" in
+				wan|direct) /etc/vpnsplit/dns-mode.sh direct force >/dev/null 2>&1 || true ;;
+				*) /etc/vpnsplit/dns-mode.sh tunnel force >/dev/null 2>&1 || true ;;
+			esac
+		fi
+		sync_zapret "$_dv_cur"
+		drop_lan_flows
+	fi
+	rm -f /tmp/pilot-tuns.cache /tmp/pilot-exitip
 }
 
 # DNS configured on this vpn, not the shared resolver and not a hardcoded address.
@@ -8219,15 +8297,38 @@ export-key)
 	echo "$(basename "$OUT")"
 	;;
 
+detach-key)
+	_dk_if=$1
+	valid_ifname "$_dk_if" || { echo "bad interface name: $_dk_if" >&2; exit 1; }
+	uci -q get "network.$_dk_if" >/dev/null 2>&1 || { echo "interface $_dk_if not found" >&2; exit 1; }
+	save_backup_uci network
+	detach_vpn_key "$_dk_if" || { echo "failed to detach $_dk_if" >&2; exit 1; }
+	echo "ok"
+	;;
+
 delete-key)
 	f=$SECRETS/$(basename "$1")
 	[ -f "$f" ] || { echo "no such config" >&2; exit 1; }
-	CFG=$(parse_awg "$f") || { echo "invalid config: cannot determine active key" >&2; exit 1; }
-	pk=$(kv PrivateKey)
-	for IF in $(list_vpns); do
-		[ -n "$pk" ] && [ "$pk" = "$(uci -q get "network.$IF.private_key")" ] && { echo "this config is in use on $IF" >&2; exit 1; }
-	done
+	_dk_detached=""
+	if CFG=$(parse_awg "$f" 2>/dev/null); then
+		pk=$(kv PrivateKey)
+		if [ -n "$pk" ]; then
+			_dk_backed=0
+			for IF in $(list_vpns); do
+				if [ "$pk" = "$(uci -q get "network.$IF.private_key")" ]; then
+					if [ "$_dk_backed" = 0 ]; then
+						save_backup_uci network
+						_dk_backed=1
+					fi
+					detach_vpn_key "$IF" || { echo "failed to detach $IF" >&2; exit 1; }
+					_dk_detached="${_dk_detached:+$_dk_detached,}$IF"
+				fi
+			done
+		fi
+	fi
 	rm -f "$f"
+	rm -f /tmp/pilot-tuns.cache
+	[ -n "$_dk_detached" ] && echo "detached=$_dk_detached"
 	echo ok
 	;;
 

@@ -397,8 +397,38 @@ final class ModelRegressionTests: XCTestCase {
     func testSavedKeyRequiresDetachBeforeDeleteWhenAssigned() {
         let free = SavedKey(file: "free.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
         XCTAssertFalse(free.requiresDetachBeforeDelete)
-        let inUse = SavedKey(file: "in-use.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: ["awg0"], modified: nil)
-        XCTAssertTrue(inUse.requiresDetachBeforeDelete)
+        XCTAssertFalse(free.isAssigned)
+
+        // Deleting an assigned config (active or spare) is never blocked (#66);
+        // slotAssignment distinguishes active vs spare slots for confirmation UI.
+        let activeKey = SavedKey(file: "active.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: ["awg0"], modified: nil)
+        let spareKey = SavedKey(file: "spare.conf", endpoint: "1.2.3.5:51820", address: "10.0.0.3/32", activeOn: ["awg1"], modified: nil)
+        XCTAssertFalse(activeKey.requiresDetachBeforeDelete)
+        XCTAssertFalse(spareKey.requiresDetachBeforeDelete)
+        XCTAssertTrue(activeKey.isAssigned)
+        XCTAssertTrue(spareKey.isAssigned)
+
+        var status = RouterStatus()
+        status.activePath = "awg0"
+        status.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: ""),
+            VPNStatus(id: "awg1", role: "Запасной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: ""),
+        ]
+
+        let activeAssign = activeKey.slotAssignment(in: status)
+        XCTAssertTrue(activeAssign.hasActiveSlot)
+        XCTAssertFalse(activeAssign.isSpareOnly)
+        XCTAssertEqual(activeAssign.activeSlotIfaces, ["awg0"])
+
+        let spareAssign = spareKey.slotAssignment(in: status)
+        XCTAssertTrue(spareAssign.isAssigned)
+        XCTAssertTrue(spareAssign.isSpareOnly)
+        XCTAssertEqual(spareAssign.spareSlotIfaces, ["awg1"])
+
+        XCTAssertEqual(
+            spareKey.replacementCandidates(in: [free, activeKey, spareKey]).map(\.file),
+            ["free.conf", "active.conf"]
+        )
     }
 
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {
@@ -1927,5 +1957,46 @@ final class ModelRegressionTests: XCTestCase {
         let assigned = SavedKey(file: "b.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.3/32", activeOn: ["awg0"], modified: nil)
         XCTAssertTrue(unassigned.isUnassigned)
         XCTAssertFalse(assigned.isUnassigned)
+    }
+
+    @MainActor
+    func testDeleteKeyDetachesDirectlyOrAppliesReplacementBeforeDelete() async {
+        let suite = "delete-key-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "delete-key-\(UUID().uuidString).invalid"
+        service.connection = .connected
+
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            if command.contains(" keys") { return SSHResult(code: 0, out: "", err: "") }
+            if command.contains("iface-list") { return SSHResult(code: 0, out: "[]", err: "") }
+            if command.contains("settings") { return SSHResult(code: 0, out: "mode=auto\n", err: "") }
+            if command.contains("caps") { return SSHResult(code: 0, out: "", err: "") }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let spare = SavedKey(file: "spare.conf", endpoint: "198.51.100.2:443", address: "10.0.0.2/32", activeOn: ["awg1"], modified: nil)
+        let replacement = SavedKey(file: "repl.conf", endpoint: "198.51.100.3:443", address: "10.0.0.3/32", activeOn: [], modified: nil)
+
+        // 1) Delete without replacement -> calls delete-key directly and refreshes keys/interfaces/settings
+        await service.deleteKey(spare)
+        XCTAssertTrue(commands.contains { $0.contains("delete-key") && $0.contains("spare.conf") })
+        XCTAssertFalse(commands.contains { $0.contains("apply-key") })
+        XCTAssertTrue(commands.contains { $0.contains("iface-list") })
+
+        // 2) Delete with replacement -> applies replacement first, then deletes old file
+        commands.removeAll()
+        await service.deleteKey(spare, replacement: replacement)
+        guard let applyIdx = commands.firstIndex(where: { $0.contains("apply-key") && $0.contains("awg1") && $0.contains("repl.conf") }),
+              let delIdx = commands.firstIndex(where: { $0.contains("delete-key") && $0.contains("spare.conf") }) else {
+            return XCTFail("Expected apply-key followed by delete-key, got \(commands)")
+        }
+        XCTAssertLessThan(applyIdx, delIdx)
     }
 }

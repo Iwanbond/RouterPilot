@@ -1522,7 +1522,7 @@ class HelperTests(unittest.TestCase):
         res_invalid = self.run_helper('export-key', 'bad/name;echo', 'test', ok=False)
         self.assertIn('unknown vpn interface: bad/name;echo', res_invalid.stderr)
 
-        # 6. delete-key for a config in use on active wg0 is rejected
+        # 6. delete-key for a config assigned to active wg0 detaches wg0 slot and deletes the file (#66)
         in_use_conf = self.router / 'secrets' / 'in_use.conf'
         in_use_conf.write_text(
             f'PrivateKey = {priv_key}\n'
@@ -1530,11 +1530,15 @@ class HelperTests(unittest.TestCase):
             'Address = 10.10.0.2/32\n'
             'Endpoint = wg.example.com:51820\n'
         )
-        del_in_use = self.run_helper('delete-key', 'in_use.conf', ok=False)
-        self.assertIn('this config is in use on wg0', del_in_use.stderr)
-        self.assertTrue(in_use_conf.exists())
+        del_in_use = self.run_helper('delete-key', 'in_use.conf')
+        self.assertIn('detached=wg0', del_in_use.stdout)
+        self.assertIn('ok', del_in_use.stdout)
+        self.assertFalse(in_use_conf.exists())
+        db_detached = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.wg0.private_key', db_detached)
+        self.assertNotIn('network.wg0_peer', db_detached)
 
-        # 7. delete-key for a config NOT in use succeeds
+        # 7. delete-key for a config NOT in use succeeds without detaching anything
         not_in_use_conf = self.router / 'secrets' / 'not_in_use.conf'
         not_in_use_conf.write_text(
             'PrivateKey = b3RoZXItcHJpdmF0ZS1rZXktMTIzNDU2Nzg5MDEyMzQ1Ng==\n'
@@ -1544,6 +1548,7 @@ class HelperTests(unittest.TestCase):
         )
         del_ok = self.run_helper('delete-key', 'not_in_use.conf')
         self.assertIn('ok', del_ok.stdout)
+        self.assertNotIn('detached=', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
 
         # 8. apply-key for dynamic vpn wg0 succeeds and records WG0_EP in routes
@@ -5403,6 +5408,68 @@ echo "wan=$w"
         self.assertNotIn('ok', res_missing.stdout)
         db_after = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('network.awg9', db_after)
+
+    def test_delete_key_detaches_spare_and_active_slots_and_clears_routing_refs(self):
+        priv_primary = 'cHJpbWFyeS1wcml2YXRlLWtleS0xMjM0NTY3ODkwMTIzNDU='
+        priv_spare = 'c3BhcmUtcHJpdmF0ZS1rZXktMTIzNDU2Nzg5MDEyMzQ1Njc='
+        pub_key = 'd2ctcHVibGljLWtleS0xMjM0NTY3ODkwMTIzNDU2Nzg5MDE='
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'active').write_text('awg0\n')
+        (self.router / 'force').write_text('awg0\n')
+        self.routes.write_text("#!/bin/sh\nPRIMARY_EP='198.51.100.10'\nBACKUP_EP='198.51.100.11'\nexit 0\n")
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+
+        db = {
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'network.awg0.private_key': priv_primary,
+            'network.awg0.addresses': '10.0.0.2/32',
+            'network.awg0_peer': 'amneziawg_awg0',
+            'network.awg0_peer.public_key': pub_key,
+            'network.awg1': 'interface',
+            'network.awg1.proto': 'amneziawg',
+            'network.awg1.private_key': priv_spare,
+            'network.awg1.addresses': '10.0.1.2/32',
+            'network.awg1_peer': 'amneziawg_awg1',
+            'network.awg1_peer.public_key': pub_key,
+        }
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        primary_conf = self.router / 'secrets' / 'primary.conf'
+        primary_conf.write_text(
+            f'PrivateKey = {priv_primary}\nPublicKey = {pub_key}\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = 198.51.100.10:443\n'
+        )
+        spare_conf = self.router / 'secrets' / 'spare.conf'
+        spare_conf.write_text(
+            f'PrivateKey = {priv_spare}\nPublicKey = {pub_key}\nAddress = 10.0.1.2/32\nJc = 4\nEndpoint = 198.51.100.11:443\n'
+        )
+
+        # 1) Deleting spare config detaches awg1, clears BACKUP_EP, leaves active awg0 & force intact
+        res_spare = self.run_helper('delete-key', 'spare.conf')
+        self.assertIn('detached=awg1', res_spare.stdout)
+        self.assertFalse(spare_conf.exists())
+        db_after_spare = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg1.private_key', db_after_spare)
+        self.assertNotIn('network.awg1_peer', db_after_spare)
+        self.assertEqual(db_after_spare.get('network.awg0.private_key'), priv_primary)
+        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0')
+        self.assertEqual((self.router / 'force').read_text().strip(), 'awg0')
+        self.assertIn("BACKUP_EP=''", self.routes.read_text())
+        self.assertIn("PRIMARY_EP='198.51.100.10'", self.routes.read_text())
+
+        # 2) Deleting active config detaches awg0, clears PRIMARY_EP & force, falls back active to direct
+        res_primary = self.run_helper('delete-key', 'primary.conf')
+        self.assertIn('detached=awg0', res_primary.stdout)
+        self.assertFalse(primary_conf.exists())
+        db_after_primary = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg0.private_key', db_after_primary)
+        self.assertNotIn('network.awg0_peer', db_after_primary)
+        self.assertFalse((self.router / 'force').exists())
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+        self.assertIn("PRIMARY_EP=''", self.routes.read_text())
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

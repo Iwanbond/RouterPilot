@@ -3433,13 +3433,25 @@ public final class RouterService {
         return ok
     }
 
-    func deleteKey(_ key: SavedKey) async {
+    func deleteKey(_ key: SavedKey, replacement: SavedKey? = nil) async {
         _ = await busy(L("Удалить «\(key.title)»"), L("Удаляю конфигурацию…")) {
             guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
                 throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
             }
+            if let replacement {
+                guard replacement.file != key.file,
+                      !replacement.file.contains("/") && !replacement.file.contains("\\") && !replacement.file.contains("..") else {
+                    throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
+                }
+                for iface in key.activeOn {
+                    _ = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(replacement.file)")
+                }
+            }
             _ = try await ssh.helper("delete-key", key.file)
             await loadKeys()
+            await loadInterfaces()
+            await loadSettings(force: true)
+            if connection != .disconnected { await pollHealth() }
         }
     }
 

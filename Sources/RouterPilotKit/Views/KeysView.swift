@@ -13,7 +13,7 @@ struct KeysView: View {
     @State private var readError: String?
     @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
-    @State private var deleteBlockedKey: SavedKey?
+    @State private var confirmDeleteAssigned: SavedKey?
     @State private var loaded = false
 
     struct PendingImport: Identifiable {
@@ -125,22 +125,18 @@ struct KeysView: View {
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
-        .alert(
-            deleteBlockedKey.map { L("«\($0.title)» используется") } ?? "",
-            isPresented: Binding(
-                get: { deleteBlockedKey != nil },
-                set: { if !$0 { deleteBlockedKey = nil } }
-            ),
-            presenting: deleteBlockedKey
-        ) { _ in
-            Button(L("Понятно"), role: .cancel) {
-                deleteBlockedKey = nil
+        .sheet(item: $confirmDeleteAssigned) { key in
+            ConfirmDeleteAssignedKeySheet(
+                key: key,
+                assignment: key.slotAssignment(in: service.status),
+                replacements: key.replacementCandidates(in: service.savedKeys),
+                ifaceLabel: ifaceName
+            ) { replacement in
+                confirmDeleteAssigned = nil
+                Task { await service.deleteKey(key, replacement: replacement) }
+            } cancel: {
+                confirmDeleteAssigned = nil
             }
-        } message: { key in
-            let vpns = key.activeOn.map { ifaceName($0) }.joined(separator: ", ")
-            Text(
-                L("Конфигурация назначена на VPN \(vpns). Сначала переключите VPN на другую сохранённую конфигурацию кнопкой →, затем удалите файл.")
-            )
         }
     }
 
@@ -275,8 +271,8 @@ struct KeysView: View {
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
-            if k.requiresDetachBeforeDelete {
-                deleteBlockedKey = k
+            if k.isAssigned {
+                confirmDeleteAssigned = k
             } else {
                 confirmDelete = k
             }
@@ -284,11 +280,7 @@ struct KeysView: View {
             Image(systemName: "trash")
         }
         .buttonStyle(.borderless)
-        .help(
-            k.requiresDetachBeforeDelete
-                ? L("Сначала переключите VPN на другую конфигурацию")
-                : L("Удалить с Wi‑Fi роутера")
-        )
+        .help(L("Удалить с Wi‑Fi роутера"))
     }
 
     // MARK: Helpers
@@ -341,5 +333,93 @@ struct KeysView: View {
             Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
         }
         .font(.callout)
+    }
+}
+
+private struct ConfirmDeleteAssignedKeySheet: View {
+    let key: SavedKey
+    let assignment: SavedKey.SlotAssignment
+    let replacements: [SavedKey]
+    let ifaceLabel: (String) -> String
+    let confirm: (SavedKey?) -> Void
+    let cancel: () -> Void
+
+    @State private var selectedReplacementID: String = ""
+
+    private var selectedReplacement: SavedKey? {
+        replacements.first { $0.file == selectedReplacementID }
+    }
+
+    private var slotDescription: String {
+        assignment.assignedIfaces.map { iface in
+            let role = ifaceLabel(iface)
+            return assignment.activeSlotIfaces.contains(iface)
+                ? "\(role) (\(iface), активный)"
+                : "\(role) (\(iface), запасной)"
+        }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label {
+                        Text(
+                            assignment.hasActiveSlot
+                                ? L("Конфигурация сейчас используется на активном VPN.")
+                                : L("Конфигурация назначена на запасной VPN-слот.")
+                        )
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+
+                    LabeledContent(L("Конфигурация"), value: key.title)
+                    LabeledContent(L("Назначена на слот"), value: slotDescription)
+
+                    Text(
+                        selectedReplacement == nil
+                            ? L("После подтверждения конфигурация будет снята со слота \(slotDescription), ключ и пир на интерфейсе будут очищены, а файл конфигурации удалён с Wi‑Fi роутера.")
+                            : L("Перед удалением слот \(slotDescription) будет переключён на выбранную конфигурацию, а затем файл «\(key.title)» будет удалён с Wi‑Fi роутера.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                if !replacements.isEmpty {
+                    Section(L("Замена на слоте")) {
+                        Picker(L("После снятия поставить"), selection: $selectedReplacementID) {
+                            Text(L("Не заменять (снять со слота)")).tag("")
+                            ForEach(replacements) { candidate in
+                                Text("\(candidate.title) (\(candidate.endpoint))").tag(candidate.file)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L("Удалить конфигурацию?"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Отмена"), action: cancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(
+                        selectedReplacement == nil ? L("Снять и удалить") : L("Заменить и удалить"),
+                        role: .destructive
+                    ) {
+                        confirm(selectedReplacement)
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 300)
+        #else
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 }
