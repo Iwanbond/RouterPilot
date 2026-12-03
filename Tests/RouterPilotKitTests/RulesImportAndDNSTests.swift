@@ -722,20 +722,20 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertNil(RoutingRuleEntry.normalize("1.2.3/24"))
     }
 
-    // MARK: - 10. Unified terminology: no "VPN" in user-facing UI copy
+    // MARK: - 10. Unified terminology: the product name is VPN
 
     func testUnifiedTerminologyInNewViews() {
-        // TargetList titles
         XCTAssertEqual(TargetList.direct.title, "Список: Через провайдера")
         XCTAssertEqual(TargetList.vpn.title, "Список: Через VPN")
         XCTAssertFalse(TargetList.direct.title.contains("VPN"))
-        XCTAssertFalse(TargetList.vpn.title.contains("VPN"))
+        XCTAssertTrue(TargetList.vpn.title.contains("VPN"))
+        XCTAssertFalse(TargetList.direct.title.contains("туннел"))
+        XCTAssertFalse(TargetList.vpn.title.contains("туннел"))
 
-        // ImportMode titles
         XCTAssertEqual(ImportMode.merge.title, "Дополнить список (Merge)")
         XCTAssertEqual(ImportMode.replace.title, "Заменить целиком (Replace)")
-        XCTAssertFalse(ImportMode.merge.title.contains("VPN"))
-        XCTAssertFalse(ImportMode.replace.title.contains("VPN"))
+        XCTAssertFalse(ImportMode.merge.title.contains("туннел"))
+        XCTAssertFalse(ImportMode.replace.title.contains("туннел"))
     }
 
     func testImportedRuleSourceRemovePreservesSharedEntries() {

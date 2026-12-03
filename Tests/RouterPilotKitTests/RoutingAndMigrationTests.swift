@@ -36,14 +36,13 @@ final class RoutingAndMigrationTests: XCTestCase {
         XCTAssertFalse(UserDefaults.standard.bool(forKey: keyAwg1))
     }
 
-    func testPathModeSwitchWarningsDoNotMentionWatchdogOrVPN() {
+    func testPathModeSwitchWarningsDoNotMentionWatchdog() {
         let modes: [PathMode] = [.auto, .full, .direct, .wan, .awg0, .awg1, PathMode.vpn("antizapret")]
         for mode in modes {
             let warning = mode.switchWarning(nil)
             XCTAssertFalse(warning.contains("сторож"), "warning for \(mode) contains 'сторож'")
             XCTAssertFalse(warning.contains("watchdog"), "warning for \(mode) contains 'watchdog'")
-            XCTAssertFalse(warning.contains("VPN"), "warning for \(mode) contains 'VPN'")
-            XCTAssertFalse(warning.contains("vpn"), "warning for \(mode) contains 'vpn'")
+            XCTAssertFalse(warning.contains("туннел"), "warning for \(mode) contains 'туннел'")
         }
     }
 

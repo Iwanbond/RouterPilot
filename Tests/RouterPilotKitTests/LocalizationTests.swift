@@ -101,8 +101,6 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(PathMode.auto.title, "Automatic")
             XCTAssertEqual(PathMode.full.title, "All via VPN")
             XCTAssertEqual(PathMode.direct.title, "No VPN")
-            XCTAssertFalse(PathMode.auto.title.localizedCaseInsensitiveContains("VPN"))
-            XCTAssertFalse(PathMode.full.title.localizedCaseInsensitiveContains("VPN"))
 
             XCTAssertEqual(Format.age(45), "45 s")
             XCTAssertEqual(Format.age(120), "2 min")

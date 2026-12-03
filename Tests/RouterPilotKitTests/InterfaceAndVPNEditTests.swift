@@ -287,7 +287,7 @@ final class InterfaceAndVPNEditTests: XCTestCase {
 
     // MARK: - Terminology: No "VPN" in UI strings
 
-    func testNoVPNInInterfaceAndVPNEditUIStrings() throws {
+    func testInterfaceAndVPNEditUIStringsUseVPN() throws {
         // Read the source of InterfaceEditView.swift and VPNEditView.swift
         let currentFile = URL(fileURLWithPath: #file)
         let viewsDir = currentFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -315,25 +315,10 @@ final class InterfaceAndVPNEditTests: XCTestCase {
         let interfaceLiterals = extractStringLiterals(from: interfaceEditSrc)
         let vpnLiterals = extractStringLiterals(from: vpnEditSrc)
 
-        // Only technical values like zone identifier "vpn" are allowed as internal tags.
-        // Visible UI strings must not contain "VPN" or "vpn".
-        let allowedTechnicalLiterals: Set<String> = ["vpn"]
-
-        for lit in interfaceLiterals {
-            if allowedTechnicalLiterals.contains(lit) { continue }
-            XCTAssertFalse(
-                lit.localizedCaseInsensitiveContains("vpn"),
-                "InterfaceEditView contains 'VPN' in string literal: \"\(lit)\""
-            )
+        for lit in interfaceLiterals + vpnLiterals {
+            XCTAssertFalse(lit.contains("туннел"), "UI string still says туннель: \"\(lit)\"")
         }
-
-        for lit in vpnLiterals {
-            if allowedTechnicalLiterals.contains(lit) { continue }
-            XCTAssertFalse(
-                lit.localizedCaseInsensitiveContains("vpn"),
-                "VPNEditView contains 'VPN' in string literal: \"\(lit)\""
-            )
-        }
+        XCTAssertTrue(vpnLiterals.contains("Адрес в VPN"))
     }
 
     func testSecretFieldAndAutoFillIntegrity() throws {

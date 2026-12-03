@@ -1901,7 +1901,7 @@ class HelperTests(unittest.TestCase):
             self.assertIn('Всегда напрямую', text)
             self.assertIn('setBypass(d, on: on)', text)
             self.assertNotIn('setBypass(d, on: !on)', text)
-            self.assertNotIn('VPN', text)
+            self.assertNotIn('туннел', text)
 
     def test_iface_list_json_output(self):
         (self.root / 'sys-net' / 'br-lan' / 'statistics').mkdir(parents=True, exist_ok=True)

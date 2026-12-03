@@ -3,6 +3,12 @@
   "strings" : {
     "%@ · %@" : {
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@"
+          }
+        },
         "ru" : {
           "stringUnit" : {
             "state" : "new",
@@ -12,10 +18,34 @@
       }
     },
     "Wi‑Fi Роутер" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi‑Fi Router"
+          }
+        }
+      }
     },
     "в сети %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ online"
+          }
+        }
+      }
     },
     "из кэша" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "cached"
+          }
+        }
+      }
     },
     "Модель, VPN и страна, устройства в сети." : {
       "localizations" : {
