@@ -5175,10 +5175,14 @@ xray_service_state() {
 	[ -x /etc/init.d/xray ] || { echo missing; return 0; }
 	_xss=$(/etc/init.d/xray status 2>/dev/null | sed -n '1p')
 	case "$_xss" in
-		running*) echo running ;;
-		*"not running"*|inactive*|stopped*|"not found"*) echo stopped ;;
-		*) echo unknown ;;
+		running*) echo running; return 0 ;;
+		*"not running"*|inactive*|stopped*|"not found"*) echo stopped; return 0 ;;
 	esac
+	if pidof xray >/dev/null 2>&1; then
+		echo running
+		return 0
+	fi
+	echo unknown
 }
 
 # UCI interface that owns a vpn device: the section with that name, or the one
@@ -5230,13 +5234,15 @@ vpn_type() {
 xray_probe() {
 	_xp=$1
 	_xp_svc=$(xray_service_state)
+	_xp_ok_file="/tmp/pilot-xray-ok.$_xp"
 	case "$_xp_svc" in
-		stopped|missing) echo 0; return 0 ;;
+		stopped|missing) rm -f "$_xp_ok_file" 2>/dev/null || true; echo 0; return 0 ;;
 	esac
-	[ -d "/sys/class/net/$_xp" ] || { echo 0; return 0; }
+	[ -d "/sys/class/net/$_xp" ] || { rm -f "$_xp_ok_file" 2>/dev/null || true; echo 0; return 0; }
 	if [ "$_xp_svc" = running ]; then
 		for _xp_t in $(vpn_dns_candidates "$_xp" 2>/dev/null || true); do
 			if ping -c 1 -W 2 -I "$_xp" "$_xp_t" >/dev/null 2>&1; then
+				: > "$_xp_ok_file" 2>/dev/null || true
 				echo 1
 				return 0
 			fi
@@ -5249,6 +5255,12 @@ xray_probe() {
 	printf '%s\n' "$_xp_rx" > "$_xp_file" 2>/dev/null || true
 	case "$_xp_prev" in ""|*[!0-9]*) echo unknown; return 0 ;; esac
 	if [ "$_xp_svc" = running ] && [ "$_xp_rx" -gt "$_xp_prev" ]; then
+		: > "$_xp_ok_file" 2>/dev/null || true
+		echo 1
+	elif [ "$_xp_rx" -lt "$_xp_prev" ]; then
+		rm -f "$_xp_ok_file" 2>/dev/null || true
+		echo unknown
+	elif [ "$_xp_svc" = running ] && [ -f "$_xp_ok_file" ]; then
 		echo 1
 	else
 		echo unknown

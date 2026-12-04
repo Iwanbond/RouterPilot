@@ -119,4 +119,54 @@ final class XrayModelTests: XCTestCase {
         XCTAssertEqual(status.vpns[0].role, L("Основной"))
         XCTAssertEqual(status.vpns[1].role, L("Запасной"))
     }
+
+    @MainActor
+    func testMergeHealthPreservesXrayTypeAndInterfaceState() {
+        let service = RouterService()
+        service.status = RouterStatus.parse("""
+        vpns=xray0
+        xray0_type=xray
+        xray0_iface=xray
+        xray0_svc=running
+        xray0_present=1
+        xray0_addr=172.19.0.1/30
+        xray0_probe=1
+        probe_xray0=1
+        probe_xray0_ok=1
+        probe_age=0
+        """)
+        service.status?.interfaces = [
+            NetworkInterfaceInfo(
+                name: "xray",
+                device: "xray0",
+                isUp: true,
+                proto: "static",
+                vpnType: "xray",
+                isVPN: true
+            )
+        ]
+
+        // Simulate 10-second health poll merging into existing status
+        service.mergeHealth("""
+        vpns=xray0
+        xray0_type=xray
+        xray0_iface=xray
+        xray0_svc=running
+        xray0_present=1
+        probe_age=5
+        probe_xray0=1
+        probe_xray0_ok=1
+        """)
+
+        let vpn = service.status?.vpns.first
+        XCTAssertEqual(vpn?.type, .xray)
+        XCTAssertEqual(vpn?.serviceState, .running)
+        XCTAssertEqual(vpn?.uciInterface, "xray")
+        XCTAssertEqual(vpn?.alive, true)
+
+        let iface = service.status?.interfaces.first
+        XCTAssertEqual(iface?.vpnType, "xray")
+        XCTAssertEqual(iface?.resolvedVPNType, .xray)
+        XCTAssertEqual(iface?.isUp, true)
+    }
 }

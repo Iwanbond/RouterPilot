@@ -5543,6 +5543,9 @@ echo "wan=$w"
         self.assertIn('xray0_rx=5000\n', second)
         self.assertIn('xray0_addr=172.19.0.1/30\n', second)
         self.assertNotIn('xray0_endpoint', second)
+        # Idle poll with unchanged rx_bytes stays 1 while service & device stay up
+        third = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', third)
 
     def test_xray_interface_and_device_are_one_row(self):
         self.xray_fixture()

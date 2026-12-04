@@ -2505,11 +2505,15 @@ public final class RouterService {
                     } ?? false
                     vpns[i] = VPNStatus(
                         id: t.id, role: old.role, present: t.present,
-                        endpoint: old.endpoint, address: old.address,
+                        endpoint: old.endpoint, address: t.address.isEmpty ? old.address : t.address,
+                        peerPublicKey: old.peerPublicKey,
                         handshakeAge: t.handshakeAge,
                         probeOK: staleProbe ? false : (t.probeAnswered ? t.probeOK : old.probeOK),
                         probeAnswered: staleProbe ? false : (t.probeAnswered || old.probeAnswered),
-                        pingMs: old.pingMs, rx: old.rx, tx: old.tx
+                        pingMs: old.pingMs, rx: old.rx, tx: old.tx,
+                        type: t.type,
+                        serviceState: t.serviceState ?? old.serviceState,
+                        uciInterface: t.uciInterface ?? old.uciInterface
                     )
                 } else {
                     vpns.append(t)
@@ -2518,13 +2522,17 @@ public final class RouterService {
             updated.vpns = vpns
             var ifaces = updated.interfaces
             for t in vpns {
-                if let idx = ifaces.firstIndex(where: { $0.name == t.id }) {
+                if let idx = ifaces.firstIndex(where: { $0.name == t.id || $0.name == t.uciInterface }) {
                     let current = ifaces[idx]
+                    let ifaceUp = t.type == .xray
+                        ? (t.present && t.serviceState != .stopped && t.serviceState != .missing)
+                        : t.alive
                     ifaces[idx] = NetworkInterfaceInfo(
                         name: current.name,
                         device: current.device,
-                        isUp: t.alive,
+                        isUp: ifaceUp,
                         proto: current.proto,
+                        vpnType: current.vpnType ?? (t.type == .xray ? "xray" : nil),
                         ipAddress: t.address.isEmpty ? current.ipAddress : t.address,
                         netmask: current.netmask,
                         gateway: current.gateway,
@@ -2535,6 +2543,10 @@ public final class RouterService {
                         txBytes: current.txBytes,
                         uptime: current.uptime,
                         protection: current.protection,
+                        reqprefix: current.reqprefix,
+                        ip6Address: current.ip6Address,
+                        ip6Gateway: current.ip6Gateway,
+                        ip6Prefix: current.ip6Prefix,
                         isStale: current.isStale,
                         lastConfirmedAt: current.lastConfirmedAt
                     )

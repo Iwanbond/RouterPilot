@@ -38,7 +38,7 @@ struct KeysView: View {
             VStack(alignment: .leading, spacing: 16) {
                 let vpns = service.status?.vpns ?? []
                 let hasXray = vpns.contains { $0.type == .xray }
-                let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard }
+                let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard } && (!hasXray || vpns.contains { $0.type.isAWGOrWireGuard && $0.present })
 
                 AdaptiveStack {
                     if vpns.isEmpty {
