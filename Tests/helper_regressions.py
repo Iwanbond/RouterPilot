@@ -454,7 +454,7 @@ class HelperTests(unittest.TestCase):
                       '/tmp/vpnsplit.dns-mode':str(self.root/'dns-mode'),
                       '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
                       '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
-                      '/proc/uptime':str(self.root/'proc'/'uptime')}
+                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -5471,6 +5471,103 @@ echo "wan=$w"
         self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
         self.assertIn("PRIMARY_EP=''", self.routes.read_text())
 
+    # --- Xray (#67): detection and status by fact -------------------------------
+
+    def xray_fixture(self, status='running', rx='1000'):
+        """Router with a working Xray: procd service, xray0 tun device, UCI interface."""
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.xray': 'interface',
+            'network.xray.proto': 'static',
+            'network.xray.device': 'xray0',
+            'network.xray.ipaddr': '172.19.0.1/30',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        dev = self.root / 'sys-net' / 'xray0'
+        (dev / 'statistics').mkdir(parents=True)
+        (dev / 'tun_flags').write_text('0x1001\n')
+        (dev / 'statistics' / 'rx_bytes').write_text(rx + '\n')
+        (dev / 'statistics' / 'tx_bytes').write_text('500\n')
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
+        (self.root / 'xray').mkdir()
+        (self.root / 'xray' / 'config.json').write_text(json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'direct', 'protocol': 'freedom'}],
+        }, indent=2))
+        svc = self.root / 'services' / 'xray'
+        svc.write_text(f'#!/bin/sh\n[ "$1" = status ] && echo "{status}"\nexit 0\n')
+        svc.chmod(0o755)
+        # wg/awg show would claim any device; Xray must never be asked.
+        for tool in ('awg', 'wg'):
+            (self.bin / tool).write_text(
+                '#!/bin/sh\necho "$0 $*" >> "$FIXTURE_ROOT/wg-calls"\n'
+                '[ "$2" = awg0 ] && [ "$3" = latest-handshakes ] && echo "peer 1792756790"\n'
+                '[ "$2" = awg0 ] && exit 0\nexit 1\n')
+
+    def test_xray_health_reports_type_service_and_no_handshake(self):
+        self.xray_fixture()
+        out = self.run_helper('health').stdout
+        self.assertIn('xray0_type=xray\n', out)
+        self.assertIn('xray0_iface=xray\n', out)
+        self.assertIn('xray0_svc=running\n', out)
+        self.assertIn('xray0_present=1\n', out)
+        self.assertNotIn('xray0_hs_age', out)
+        self.assertIn('awg0_type=awg\n', out)
+        self.assertIn('awg0_hs_age=', out)
+        calls = (self.root / 'wg-calls').read_text() if (self.root / 'wg-calls').exists() else ''
+        self.assertNotIn('xray0', calls)
+
+    def test_xray_stopped_service_is_down_and_unknown_status_is_not_down(self):
+        self.xray_fixture(status='inactive')
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=stopped\n', out)
+        self.assertIn('xray0_probe=0\n', out)
+        self.xray_fixture_status('weird')
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=unknown\n', out)
+        self.assertNotIn('xray0_probe=0\n', out)
+
+    def xray_fixture_status(self, status):
+        svc = self.root / 'services' / 'xray'
+        svc.write_text(f'#!/bin/sh\n[ "$1" = status ] && echo "{status}"\nexit 0\n')
+
+    def test_xray_traffic_growth_means_alive_without_ping(self):
+        self.xray_fixture(rx='1000')
+        first = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=unknown\n', first)
+        (self.root / 'sys-net' / 'xray0' / 'statistics' / 'rx_bytes').write_text('5000\n')
+        second = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', second)
+        self.assertIn('xray0_rx=5000\n', second)
+        self.assertIn('xray0_addr=172.19.0.1/30\n', second)
+        self.assertNotIn('xray0_endpoint', second)
+
+    def test_xray_interface_and_device_are_one_row(self):
+        self.xray_fixture()
+        out = self.run_helper('iface-list').stdout
+        rows = json.loads(out)
+        names = [r['name'] for r in rows]
+        self.assertIn('xray', names)
+        self.assertNotIn('xray0', names)
+        xray = next(r for r in rows if r['name'] == 'xray')
+        self.assertTrue(xray['isVPN'])
+        self.assertEqual(xray['vpnType'], 'xray')
+        self.assertEqual(xray['device'], 'xray0')
+        awg = next(r for r in rows if r['name'] == 'awg0')
+        self.assertEqual(awg['vpnType'], 'awg')
+        wan = next(r for r in rows if r['name'] == 'wan')
+        self.assertEqual(wan['vpnType'], '')
+
+    def test_plain_tun_device_without_xray_is_tun_not_xray(self):
+        (self.root / 'uci.json').write_text('{}')
+        dev = self.root / 'sys-net' / 'tun0'
+        dev.mkdir(parents=True)
+        (dev / 'tun_flags').write_text('0x1001\n')
+        out = self.run_helper('health').stdout
+        self.assertIn('tun0_type=tun\n', out)
+        self.assertNotIn('tun0_svc', out)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

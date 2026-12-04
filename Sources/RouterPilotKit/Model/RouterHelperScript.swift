@@ -2281,6 +2281,9 @@ discover_vpns() {
 has_fresh_handshake() {
 	_dev=$1
 	[ -d "/sys/class/net/$_dev" ] || return 1
+	_pr=$(uci -q get "network.$_dev.proto" 2>/dev/null)
+	case "$_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
+	[ -e "/sys/class/net/$_dev/tun_flags" ] && return 0
 	_hs=$(awg show "$_dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
 		_hs=$(wg show "$_dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -2290,9 +2293,6 @@ has_fresh_handshake() {
 		[ $((_now - _hs)) -le "$MAX_HANDSHAKE_AGE" ]
 		return $?
 	fi
-	_pr=$(uci -q get "network.$_dev.proto" 2>/dev/null)
-	case "$_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
-	[ -e "/sys/class/net/$_dev/tun_flags" ] && return 0
 	return 1
 }
 vpn_probes() {
@@ -2535,6 +2535,13 @@ EOF
 vpn_has_fresh_handshake() {
 	_vh_if=$1
 	[ -d "/sys/class/net/$_vh_if" ] || return 1
+	if [ "$(vpn_type "$_vh_if")" = xray ]; then
+		[ "$(xray_service_state)" = running ]
+		return $?
+	fi
+	_vh_pr=$(uci -q get "network.${_vh_if}.proto" 2>/dev/null)
+	case "$_vh_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
+	[ -e "/sys/class/net/$_vh_if/tun_flags" ] && return 0
 	_vh_hs=$(awg show "$_vh_if" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -z "$_vh_hs" ] || [ "$_vh_hs" -eq 0 ] 2>/dev/null; then
 		_vh_hs=$(wg show "$_vh_if" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -2544,9 +2551,6 @@ vpn_has_fresh_handshake() {
 		[ $((_vh_now - _vh_hs)) -lt "$HANDSHAKE_MAX_AGE" ]
 		return $?
 	fi
-	_vh_pr=$(uci -q get "network.${_vh_if}.proto" 2>/dev/null)
-	case "$_vh_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
-	[ -e "/sys/class/net/$_vh_if/tun_flags" ] && return 0
 	return 1
 }
 
@@ -5149,14 +5153,106 @@ is_vpn_if() {
 		return 0
 	fi
 
-	# 2. Kernel interface characteristics (AmneziaWG, WireGuard, TUN/TAP driver)
+	# 2. Kernel interface characteristics (TUN/TAP driver, AmneziaWG, WireGuard).
+	# tun_flags first: a tun device (Xray, OpenVPN) is never asked through awg/wg.
 	if [ -d "/sys/class/net/$_dev" ]; then
-		if awg show "$_dev" >/dev/null 2>&1 || wg show "$_dev" >/dev/null 2>&1 || [ -e "/sys/class/net/$_dev/tun_flags" ]; then
+		if [ -e "/sys/class/net/$_dev/tun_flags" ] || awg show "$_dev" >/dev/null 2>&1 || wg show "$_dev" >/dev/null 2>&1; then
 			return 0
 		fi
 	fi
 
 	return 1
+}
+
+# Xray: tun device names declared in /etc/xray/config.json (tun inbound "name").
+xray_tun_names() {
+	[ -f /etc/xray/config.json ] || return 0
+	tr -d ' \t\r\n' < /etc/xray/config.json 2>/dev/null | grep -o '"name":"[A-Za-z0-9_.-]*"' | sed 's/^"name":"//; s/"$//'
+}
+
+# procd state of the Xray service: running|stopped|missing|unknown.
+xray_service_state() {
+	[ -x /etc/init.d/xray ] || { echo missing; return 0; }
+	_xss=$(/etc/init.d/xray status 2>/dev/null | sed -n '1p')
+	case "$_xss" in
+		running*) echo running ;;
+		*"not running"*|inactive*|stopped*|"not found"*) echo stopped ;;
+		*) echo unknown ;;
+	esac
+}
+
+# UCI interface that owns a vpn device: the section with that name, or the one
+# whose device option points at it. Empty when none.
+vpn_uci_iface() {
+	_vui=$1
+	[ -n "$_vui" ] || return 0
+	if [ "$(uci -q get "network.$_vui" 2>/dev/null)" = "interface" ]; then
+		echo "$_vui"
+		return 0
+	fi
+	uci -q show network 2>/dev/null | awk -v d="$_vui" '
+		{
+			eq = index($0, "="); if (eq == 0) next
+			k = substr($0, 1, eq - 1); v = substr($0, eq + 1); gsub(/\047/, "", v)
+			n = split(k, p, ".")
+			if (n == 3 && p[3] == "device" && v == d) { print p[2]; exit }
+		}'
+}
+
+# VPN type of a device by fact: awg|wg|xray|tun|other. Xray is a tun device
+# named in the Xray config, or an xray* tun device while the Xray service exists.
+# Xray never gets awg/wg handshake checks.
+vpn_type() {
+	_vty=$1
+	case "$(uci -q get "network.${_vty}.proto" 2>/dev/null)" in
+		amneziawg) echo awg; return 0 ;;
+		wireguard|wg) echo wg; return 0 ;;
+		xray) echo xray; return 0 ;;
+	esac
+	if [ -e "/sys/class/net/$_vty/tun_flags" ]; then
+		for _vty_n in $(xray_tun_names); do
+			[ "$_vty_n" = "$_vty" ] && { echo xray; return 0; }
+		done
+		case "$_vty" in
+			xray*) [ -x /etc/init.d/xray ] && { echo xray; return 0; } ;;
+		esac
+		echo tun
+		return 0
+	fi
+	if awg show "$_vty" >/dev/null 2>&1; then echo awg; return 0; fi
+	if wg show "$_vty" >/dev/null 2>&1; then echo wg; return 0; fi
+	echo other
+}
+
+# Xray reachability without handshakes: 0 when the service is stopped or the
+# device is gone, 1 when a ping through it answers or its rx counter grew since
+# the last check, otherwise unknown (no traffic is not a failure).
+xray_probe() {
+	_xp=$1
+	_xp_svc=$(xray_service_state)
+	case "$_xp_svc" in
+		stopped|missing) echo 0; return 0 ;;
+	esac
+	[ -d "/sys/class/net/$_xp" ] || { echo 0; return 0; }
+	if [ "$_xp_svc" = running ]; then
+		for _xp_t in $(vpn_dns_candidates "$_xp" 2>/dev/null || true); do
+			if ping -c 1 -W 2 -I "$_xp" "$_xp_t" >/dev/null 2>&1; then
+				echo 1
+				return 0
+			fi
+		done
+	fi
+	_xp_rx=$(cat "/sys/class/net/$_xp/statistics/rx_bytes" 2>/dev/null)
+	case "$_xp_rx" in ""|*[!0-9]*) echo unknown; return 0 ;; esac
+	_xp_file="/tmp/pilot-xray-rx.$_xp"
+	_xp_prev=$(cat "$_xp_file" 2>/dev/null)
+	printf '%s\n' "$_xp_rx" > "$_xp_file" 2>/dev/null || true
+	case "$_xp_prev" in ""|*[!0-9]*) echo unknown; return 0 ;; esac
+	if [ "$_xp_svc" = running ] && [ "$_xp_rx" -gt "$_xp_prev" ]; then
+		echo 1
+	else
+		echo unknown
+	fi
 }
 
 remember_vpn() {
@@ -5608,6 +5704,30 @@ run_probe() {
 	answering_tun=""
 	per_tun_lines=""
 	for d in $tuns; do
+		if [ -d "/sys/class/net/$d" ] && [ "$(vpn_type "$d")" = xray ]; then
+			p_ok=$(xray_probe "$d")
+			if [ "$p_ok" = unknown ]; then
+				any_unknown=1
+				per_tun_lines="${per_tun_lines}probe_${d}=unknown
+probe_${d}_ok=unknown
+${d}_probe=unknown
+"
+			else
+				if [ "$p_ok" = 1 ]; then
+					any_alive=1
+					[ -z "$answering_tun" ] && answering_tun="$d"
+				fi
+				per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
+probe_${d}_ok=${p_ok}
+"
+			fi
+			if [ "$dev" = "$d" ]; then
+				tun="$d"; tok="$p_ok"
+			elif [ -z "$tun" ]; then
+				tun="$d"; tok="$p_ok"
+			fi
+			continue
+		fi
 		if [ -d "/sys/class/net/$d" ]; then
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 			if [ -z "$hs" ] || [ "$hs" -eq 0 ] 2>/dev/null; then
@@ -6298,6 +6418,15 @@ health)
 	echo "vpns=$tuns"
 	if [ -z "$tuns" ]; then echo "vpns_missing=1"; fi
 	for d in $tuns; do
+		_d_type=$(vpn_type "$d")
+		echo "${d}_type=$_d_type"
+		_d_if=$(vpn_uci_iface "$d")
+		[ -n "$_d_if" ] && echo "${d}_iface=$_d_if"
+		if [ "$_d_type" = xray ]; then
+			echo "${d}_svc=$(xray_service_state)"
+			[ -d "/sys/class/net/$d" ] && echo "${d}_present=1" || echo "${d}_present=0"
+			continue
+		fi
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"
 			hs=$(awg show "$d" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
@@ -6365,6 +6494,24 @@ status)
 	echo "vpns=$tuns"
 	if [ -z "$tuns" ]; then echo "vpns_missing=1"; fi
 	for d in $tuns; do
+		_d_type=$(vpn_type "$d")
+		echo "${d}_type=$_d_type"
+		_d_if=$(vpn_uci_iface "$d")
+		[ -n "$_d_if" ] && echo "${d}_iface=$_d_if"
+		if [ "$_d_type" = xray ]; then
+			echo "${d}_svc=$(xray_service_state)"
+			if [ -d "/sys/class/net/$d" ]; then
+				echo "${d}_present=1"
+				_d_addr=""
+				[ -n "$_d_if" ] && _d_addr=$(uci -q get "network.$_d_if.ipaddr" 2>/dev/null)
+				echo "${d}_addr=$_d_addr"
+				echo "${d}_rx=$(cat "/sys/class/net/$d/statistics/rx_bytes" 2>/dev/null)"
+				echo "${d}_tx=$(cat "/sys/class/net/$d/statistics/tx_bytes" 2>/dev/null)"
+			else
+				echo "${d}_present=0"
+			fi
+			continue
+		fi
 		if [ -d "/sys/class/net/$d" ]; then
 			echo "${d}_present=1"
 			echo "${d}_endpoint=$(uci -q get "network.${d}_peer.endpoint_host"):$(uci -q get "network.${d}_peer.endpoint_port")"
@@ -6394,6 +6541,22 @@ status)
 	p_tun=""; p_tok=""
 	per_tun_lines=""
 	for d in $tuns; do
+		if [ "$(vpn_type "$d")" = xray ]; then
+			p_ok=$(xray_probe "$d")
+			echo "${d}_probe=$p_ok"
+			echo "probe_${d}=$p_ok"
+			echo "probe_${d}_ok=$p_ok"
+			per_tun_lines="${per_tun_lines}probe_${d}=${p_ok}
+probe_${d}_ok=${p_ok}
+${d}_probe=${p_ok}
+"
+			if [ "$dev" = "$d" ]; then
+				p_tun="$d"; p_tok="$p_ok"
+			elif [ -z "$p_tun" ]; then
+				p_tun="$d"; p_tok="$p_ok"
+			fi
+			continue
+		fi
 		t_targets=$(vpn_dns_candidates "$d" 2>/dev/null || true)
 		if [ -z "$t_targets" ]; then
 			echo "${d}_probe=unknown"
@@ -9644,13 +9807,18 @@ iface-list)
 				close(state_out)
 			}
 			# Build full interface list: UCI interfaces + dynamic vpns.
+			# A vpn device that a UCI interface already owns (device=xray0) is
+			# the same VPN: one row, the UCI interface.
 			for (i = 1; i <= uci_n; i++) {
 				nm = uci_order[i]
 				if (!(nm in all_seen)) { all_seen[nm] = 1; all_order[++all_n] = nm }
+				od = net[nm SUBSEP "device"]
+				if (od != "" && od != nm) dev_owner[od] = nm
 			}
 			tn = split(tuns, tarr, /[ \t]+/)
 			for (i = 1; i <= tn; i++) {
 				nm = tarr[i]
+				if (nm in dev_owner) continue
 				if (nm != "" && !(nm in all_seen)) { all_seen[nm] = 1; all_order[++all_n] = nm }
 			}
 			for (i = 1; i <= all_n; i++) {
@@ -9856,8 +10024,14 @@ EOF
 			vpn|VPN) _is_vpn="true" ;;
 		esac
 		case " $_tuns " in *" $_name "*) _is_vpn="true" ;; esac
+		_vpn_dev="$_name"
+		if [ -n "$_dev" ] && [ "$_dev" != "$_name" ]; then
+			case " $_tuns " in *" $_dev "*) _is_vpn="true"; _vpn_dev="$_dev" ;; esac
+		fi
+		_vpn_type=""
+		[ "$_is_vpn" = "true" ] && _vpn_type=$(vpn_type "$_vpn_dev")
 
-		if [ "$_is_vpn" = "true" ] && [ ! -d "/sys/class/net/$_name" ]; then
+		if [ "$_is_vpn" = "true" ] && [ ! -d "/sys/class/net/$_vpn_dev" ]; then
 			_is_up="false"
 		fi
 
@@ -9937,8 +10111,8 @@ EOF
 		[ "$_first_iface" -eq 0 ] && printf ','
 		_first_iface=0
 
-		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
-			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" \
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","vpnType":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_vpn_type" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" \
 			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
 	done < "$_meta_tmp"
 	rm -f "$_meta_tmp" "$_rt_tmp" 2>/dev/null
