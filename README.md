@@ -87,9 +87,16 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 - `Mac/` — macOS widget Xcode project, copied into the app by `scripts/build-app.sh`.
 - `scripts/` — Mac app packaging (`build-app.sh`), `.rpbackup` offline decryptor (`decrypt-backup.py`), OUI database builder (`make-oui.py`), icon and device-art helpers.
 - `Tests/` — Swift package tests and offline Python helper tests.
-- `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)) and device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)).
+- `LICENSE` — GNU General Public License v3.0.
+- `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)), device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)), and third-party notices ([THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
 
 ## Connection security
 
 The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). Passwords and per-interface PPPoE credentials are stored in the system Keychain (using the local Data Protection Keychain on macOS with legacy fallback) when saved, and are purged together with RouterCache when you delete a router profile, trust a presented host key (`trustPresentedHostKey`), or forget a host key. On the first connection you confirm the exact displayed SSH host key (silent background key changes before tapping Trust are rejected, pooled sessions for that host are dropped on trust, and live-session reconnect key changes surface as untrusted-key warnings rather than offline errors). Router identity is tracked by its SHA-256 host-key fingerprint for automatic reconnection. Widget snapshots are stored in the App Group container with `completeFileProtectionUntilFirstUserAuthentication`. Destructive Shortcuts actions (`RebootRouterIntent`) require local device authentication (Face ID / Touch ID / passcode), explicit confirmation, and await command delivery.
+
+## License
+
+RouterPilot is licensed under the [GNU General Public License v3.0](LICENSE). The author is the GitHub account [Iwanbond](https://github.com/Iwanbond).
+
+Third-party materials that are not covered by this license are listed in [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md).
