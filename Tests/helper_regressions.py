@@ -5568,6 +5568,139 @@ echo "wan=$w"
         out = self.run_helper('health').stdout
         self.assertIn('tun0_type=tun\n', out)
         self.assertNotIn('tun0_svc', out)
+
+    # --- Xray (#67): hwid, fetch, apply, stop, safe-rollback --------------------
+
+    def test_xray_hwid_generated_once_masked_and_reused(self):
+        res1 = self.run_helper('xray-hwid')
+        hwid_file = self.root / 'xray' / 'hwid'
+        self.assertTrue(hwid_file.exists())
+        self.assertEqual(hwid_file.stat().st_mode & 0o777, 0o600)
+        raw = hwid_file.read_text().strip()
+        self.assertEqual(len(raw), 32)
+        self.assertNotIn(raw, res1.stdout)
+        self.assertIn(f'hwid_masked={raw[:4]}****{raw[-4:]}', res1.stdout)
+        res2 = self.run_helper('xray-hwid')
+        self.assertEqual(hwid_file.read_text().strip(), raw)
+        self.assertEqual(res1.stdout, res2.stdout)
+        cmdlog = (self.root / 'pilot-cmdlog').read_text()
+        self.assertIn('cmd=xray-hwid | args=(hidden)', cmdlog)
+        self.assertNotIn(raw, cmdlog)
+
+    def test_xray_fetch_sends_hwid_via_stdin_url_and_hides_secrets(self):
+        (self.root / 'xray').mkdir(exist_ok=True)
+        (self.root / 'xray' / 'hwid').write_text('0123456789abcdef0123456789abcdef\n')
+        curl = self.bin / 'curl'
+        curl.write_text(
+            '#!/bin/sh\n'
+            'echo "$*" > "$FIXTURE_ROOT/curl-args"\n'
+            'hdr=""; out=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -D) hdr="$2"; shift 2 ;;\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'printf "HTTP/1.1 200 OK\\r\\nProfile-Title: base64:VGVzdA==\\r\\nProfile-Update-Interval: 2\\r\\n\\r\\n" > "$hdr"\n'
+            'printf \'[{"remarks":"Test","outbounds":[]}]\' > "$out"\n'
+            'exit 0\n'
+        )
+        curl.chmod(0o755)
+        res = self.run_helper('xray-fetch', stdin='https://sub.example.invalid/secret-token\n')
+        self.assertIn('header_profile_title=base64:VGVzdA==\n', res.stdout)
+        self.assertIn('header_profile_update_interval=2\n', res.stdout)
+        self.assertIn('---BODY---\n[{"remarks":"Test","outbounds":[]}]', res.stdout)
+        curl_args = (self.root / 'curl-args').read_text()
+        self.assertIn('x-hwid: 0123456789abcdef0123456789abcdef', curl_args)
+        self.assertIn('x-device-os: OpenWrt', curl_args)
+        cmdlog = (self.root / 'pilot-cmdlog').read_text()
+        self.assertIn('cmd=xray-fetch | args=(hidden)', cmdlog)
+        self.assertNotIn('secret-token', cmdlog)
+
+    def test_xray_apply_validates_config_creates_uci_reloads_and_stops(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'xray.enabled': 'xray',
+            'xray.enabled.enabled': '0',
+            'xray.config': 'xray',
+            'xray.config.confdir': '/etc/xray',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+        }))
+        (self.root / 'config' / 'xray').write_text('config xray enabled\n')
+        (self.root / 'config' / 'network').write_text('')
+        (self.root / 'config' / 'firewall').write_text('')
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "$XRAY_TEST_FAIL" ]; then exit 1; fi\n'
+            'exit 0\n'
+        )
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+
+        cfg = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'proxy', 'protocol': 'vless'}],
+        })
+
+        # 1) Invalid config fails before writing /etc/xray/config.json
+        self.env['XRAY_TEST_FAIL'] = '1'
+        self.run_helper('xray-apply', 'xray', stdin=cfg, ok=False)
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        del self.env['XRAY_TEST_FAIL']
+
+        # 2) First apply creates UCI interface, route, rule, vpn zone, forwarding
+        res1 = self.run_helper('xray-apply', 'xray', stdin=cfg)
+        self.assertIn('mode=create\n', res1.stdout)
+        self.assertTrue((self.root / 'xray' / 'config.json').exists())
+        self.assertEqual((self.root / 'xray' / 'config.json').stat().st_mode & 0o777, 0o600)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.device'), 'xray0')
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        self.assertEqual(db.get('xray.enabled.enabled'), '1')
+        self.assertNotIn('xray.config.confdir', db)
+
+        # 3) Second apply reloads xray without recreating UCI
+        (self.root / 'xray-svc-calls').unlink(missing_ok=True)
+        res2 = self.run_helper('xray-apply', 'xray', stdin=cfg)
+        self.assertIn('mode=reload\n', res2.stdout)
+        self.assertIn('reload', (self.root / 'xray-svc-calls').read_text())
+
+        # 4) Safe Apply rollback restores previous /etc/xray/config.json
+        (self.root / 'xray' / 'hwid').write_text('keep-hwid-value\n')
+        self.run_helper('safe-arm', '90', 'network', 'firewall', 'xray', stdin='Xray server switch\n')
+        cfg2 = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1400}}],
+            'outbounds': [{'tag': 'proxy2', 'protocol': 'vless'}],
+        })
+        self.run_helper('xray-apply', 'xray', stdin=cfg2)
+        self.assertIn('1400', (self.root / 'xray' / 'config.json').read_text())
+        self.run_helper('safe-rollback', 'app')
+        self.assertIn('1500', (self.root / 'xray' / 'config.json').read_text())
+
+        # 5) xray-stop removes config.json but keeps hwid
+        self.run_helper('xray-stop')
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        self.assertEqual((self.root / 'xray' / 'hwid').read_text().strip(), 'keep-hwid-value')
+
+    def test_kmod_tun_is_allowlisted(self):
+        opkg = self.bin / 'opkg'
+        opkg.write_text('#!/bin/sh\n[ "$1" = list-installed ] && echo "xray-core - 26.11.9"\nexit 0\n')
+        opkg.chmod(0o755)
+        out = self.run_helper('pkg-status').stdout
+        self.assertIn('pkg:kmod-tun|', out)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

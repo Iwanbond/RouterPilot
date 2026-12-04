@@ -47,12 +47,12 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 			;;
 		*)
 			case "$CMD" in
-				apply-key|delete-key|detach-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode)
+				apply-key|delete-key|detach-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode|xray-apply|xray-stop)
 					rm -f /tmp/pilot-tuns.cache 2>/dev/null
 					;;
 			esac
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set|xray-hwid|xray-fetch|xray-apply|xray-stop) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -495,7 +495,7 @@ pkg_manager() {
 # Packages the app may install. Anything else is refused.
 pkg_allowed() {
 	case "$1" in
-		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|adblock-fast|banip|https-dns-proxy) return 0 ;;
+		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|kmod-tun|adblock-fast|banip|https-dns-proxy) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -7722,7 +7722,7 @@ pkg-status)
 	_ps_mgr=$(pkg_manager)
 	echo "manager=$_ps_mgr"
 	[ "$_ps_mgr" = none ] && exit 0
-	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core adblock-fast banip https-dns-proxy; do
+	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core kmod-tun adblock-fast banip https-dns-proxy; do
 		pkg_report_one "$_ps_pkg" "$_ps_mgr"
 	done
 	;;
@@ -8499,6 +8499,12 @@ restart-vpn)
 	IF=$1
 	valid_ifname "$IF" || { echo "bad interface" >&2; exit 1; }
 	ensure_vpn_scripts || { echo "could not install vpn scripts" >&2; exit 1; }
+	if [ "$(vpn_type "$IF")" = xray ]; then
+		/etc/init.d/xray restart >/dev/null 2>&1 || { echo "xray restart failed" >&2; exit 1; }
+		sh "$0" probe >/dev/null 2>&1 || true
+		echo "ok"
+		exit 0
+	fi
 	ifdown "$IF"
 	sleep 1
 	ifup "$IF" || { echo "ifup $IF failed" >&2; exit 1; }
@@ -8512,6 +8518,205 @@ restart-vpn)
 	if [ -n "$hs" ] && [ "$hs" -gt 0 ]; then age=$((now - hs)); else age=-1; fi
 	echo "hs_age=$age"
 	if [ "$age" -ge 0 ] && [ "$age" -lt 180 ]; then echo "handshake=1"; else echo "handshake=0"; fi
+	;;
+
+xray-hwid)
+	ensure_xray_hwid() {
+		umask 077
+		mkdir -p /etc/xray 2>/dev/null || { echo "cannot create /etc/xray" >&2; return 1; }
+		chmod 700 /etc/xray 2>/dev/null || true
+		if [ ! -s /etc/xray/hwid ]; then
+			_xh_new=""
+			if command -v hexdump >/dev/null 2>&1; then
+				_xh_new=$(head -c 16 /dev/urandom | hexdump -v -e '16/1 "%02x"' 2>/dev/null)
+			fi
+			if [ -z "$_xh_new" ] && command -v od >/dev/null 2>&1; then
+				_xh_new=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' 2>/dev/null)
+			fi
+			[ -n "$_xh_new" ] || { echo "failed to generate hwid" >&2; return 1; }
+			printf '%s\n' "$_xh_new" > /etc/xray/hwid.$$ && chmod 600 /etc/xray/hwid.$$ && mv -f /etc/xray/hwid.$$ /etc/xray/hwid || { rm -f /etc/xray/hwid.$$; return 1; }
+		fi
+		chmod 600 /etc/xray/hwid 2>/dev/null || true
+		_xh_val=$(tr -d ' \t\r\n' < /etc/xray/hwid 2>/dev/null)
+		[ -n "$_xh_val" ] || { echo "empty hwid" >&2; return 1; }
+		printf '%s\n' "$_xh_val"
+	}
+	_xh_raw=$(ensure_xray_hwid) || exit 1
+	_xh_len=${#_xh_raw}
+	if [ "$_xh_len" -gt 8 ]; then
+		_xh_head=$(printf '%s' "$_xh_raw" | cut -c1-4)
+		_xh_tail=$(printf '%s' "$_xh_raw" | awk '{print substr($0, length($0)-3)}')
+		echo "hwid_masked=${_xh_head}****${_xh_tail}"
+	else
+		echo "hwid_masked=****"
+	fi
+	echo "hwid_present=1"
+	;;
+
+xray-fetch)
+	# stdin: subscription URL (never passed in argv, never persisted on router).
+	_xf_url=$(head -n 1 | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+	case "$_xf_url" in
+		http://*|https://*) ;;
+		*) echo "invalid subscription URL" >&2; exit 1 ;;
+	esac
+	case "$_xf_url" in
+		*[[:space:]]*) echo "invalid subscription URL" >&2; exit 1 ;;
+	esac
+	umask 077
+	mkdir -p /etc/xray 2>/dev/null || { echo "cannot create /etc/xray" >&2; exit 1; }
+	chmod 700 /etc/xray 2>/dev/null || true
+	if [ ! -s /etc/xray/hwid ]; then
+		_xf_new=""
+		if command -v hexdump >/dev/null 2>&1; then
+			_xf_new=$(head -c 16 /dev/urandom | hexdump -v -e '16/1 "%02x"' 2>/dev/null)
+		fi
+		if [ -z "$_xf_new" ] && command -v od >/dev/null 2>&1; then
+			_xf_new=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' 2>/dev/null)
+		fi
+		[ -n "$_xf_new" ] || { echo "failed to generate hwid" >&2; exit 1; }
+		printf '%s\n' "$_xf_new" > /etc/xray/hwid.$$ && chmod 600 /etc/xray/hwid.$$ && mv -f /etc/xray/hwid.$$ /etc/xray/hwid || { rm -f /etc/xray/hwid.$$; exit 1; }
+	fi
+	chmod 600 /etc/xray/hwid 2>/dev/null || true
+	_xf_hwid=$(tr -d ' \t\r\n' < /etc/xray/hwid 2>/dev/null)
+	[ -n "$_xf_hwid" ] || { echo "empty hwid" >&2; exit 1; }
+	command -v curl >/dev/null 2>&1 || { echo "curl is required on the router to fetch Xray subscriptions with x-hwid" >&2; exit 1; }
+	_xf_hdr="/tmp/pilot-xfetch.hdr.$$"
+	_xf_body="/tmp/pilot-xfetch.body.$$"
+	: > "$_xf_hdr"; chmod 600 "$_xf_hdr"
+	: > "$_xf_body"; chmod 600 "$_xf_body"
+	if ! curl -sS -f -m 30 -L -A 'Happ/2.0' -H "x-hwid: $_xf_hwid" -H 'x-device-os: OpenWrt' -D "$_xf_hdr" -o "$_xf_body" "$_xf_url"; then
+		rm -f "$_xf_hdr" "$_xf_body"
+		echo "subscription download failed" >&2
+		exit 1
+	fi
+	_xf_title=$(awk -F':' 'tolower($1)=="profile-title"{sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit}' "$_xf_hdr" 2>/dev/null)
+	_xf_int=$(awk -F':' 'tolower($1)=="profile-update-interval"{sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit}' "$_xf_hdr" 2>/dev/null)
+	echo "header_profile_title=$_xf_title"
+	echo "header_profile_update_interval=$_xf_int"
+	echo "---BODY---"
+	cat "$_xf_body"
+	rm -f "$_xf_hdr" "$_xf_body"
+	;;
+
+xray-apply)
+	# xray-apply [iface]; stdin: router-ready Xray JSON config.
+	_xa_if="${1:-xray}"
+	valid_ifname "$_xa_if" || { echo "bad interface" >&2; exit 1; }
+	_xa_tun_dev="${PILOT_TUN_DEV:-/dev/net/tun}"
+	[ -e "$_xa_tun_dev" ] || { echo "tun device missing ($_xa_tun_dev); install kmod-tun" >&2; exit 1; }
+	command -v xray >/dev/null 2>&1 || [ -x /usr/bin/xray ] || { echo "xray-core is not installed" >&2; exit 1; }
+	umask 077
+	_xa_tmp="/tmp/xray-new.$$.json"
+	cat > "$_xa_tmp"
+	chmod 600 "$_xa_tmp"
+	[ -s "$_xa_tmp" ] || { rm -f "$_xa_tmp"; echo "empty xray config" >&2; exit 1; }
+	if ! xray run -test -format json -config "$_xa_tmp" >/dev/null 2>&1; then
+		rm -f "$_xa_tmp"
+		echo "xray config test failed" >&2
+		exit 1
+	fi
+	_xa_dev=$(tr -d ' \t\r\n' < "$_xa_tmp" | grep -o '"name":"[A-Za-z0-9_.-]*"' | head -n 1 | sed 's/^"name":"//; s/"$//')
+	[ -n "$_xa_dev" ] || _xa_dev="xray0"
+	valid_ifname "$_xa_dev" || { rm -f "$_xa_tmp"; echo "bad tun device name" >&2; exit 1; }
+	mkdir -p /etc/xray 2>/dev/null || { rm -f "$_xa_tmp"; echo "cannot create /etc/xray" >&2; exit 1; }
+	chmod 700 /etc/xray 2>/dev/null || true
+	mv -f "$_xa_tmp" /etc/xray/config.json || { rm -f "$_xa_tmp"; echo "failed to save /etc/xray/config.json" >&2; exit 1; }
+	chmod 600 /etc/xray/config.json
+
+	uci -q delete xray.config.confdir 2>/dev/null || true
+	uci -q set xray.enabled.enabled='1'
+	uci commit xray >/dev/null 2>&1 || true
+	/etc/init.d/xray enable >/dev/null 2>&1 || true
+
+	_xa_existing_dev=$(uci -q get "network.${_xa_if}.device" 2>/dev/null)
+	if [ "$(uci -q get "network.${_xa_if}" 2>/dev/null)" = "interface" ] && [ "$_xa_existing_dev" = "$_xa_dev" ]; then
+		/etc/init.d/xray reload >/dev/null 2>&1 || /etc/init.d/xray restart >/dev/null 2>&1 || { echo "xray reload failed" >&2; exit 1; }
+		echo "ok"
+		echo "mode=reload"
+		echo "iface=$_xa_if"
+		echo "device=$_xa_dev"
+		exit 0
+	fi
+
+	uci -q set "network.${_xa_if}=interface"
+	uci -q set "network.${_xa_if}.proto=static"
+	uci -q set "network.${_xa_if}.device=$_xa_dev"
+	uci -q set "network.${_xa_if}.ipaddr=172.19.0.1"
+	uci -q set "network.${_xa_if}.netmask=255.255.255.252"
+	uci -q set "network.${_xa_if}.defaultroute=0"
+	uci -q set "network.${_xa_if}.peerdns=0"
+	uci -q set "network.${_xa_if}_rt=route"
+	uci -q set "network.${_xa_if}_rt.interface=$_xa_if"
+	uci -q set "network.${_xa_if}_rt.target=0.0.0.0/0"
+	uci -q set "network.${_xa_if}_rt.table=100"
+	uci -q set "network.${_xa_if}_rule=rule"
+	uci -q set "network.${_xa_if}_rule.src=172.19.0.1/32"
+	uci -q set "network.${_xa_if}_rule.lookup=100"
+	uci commit network >/dev/null 2>&1 || true
+
+	# Ensure firewall zone 'vpn' includes this interface and forwarding lan -> vpn.
+	_xa_zidx=""
+	_xa_zi=0
+	while :; do
+		_xa_zn=$(uci -q get "firewall.@zone[$_xa_zi].name" 2>/dev/null)
+		[ -z "$_xa_zn" ] && break
+		if [ "$_xa_zn" = "vpn" ]; then
+			_xa_zidx="$_xa_zi"
+			break
+		fi
+		_xa_zi=$((_xa_zi + 1))
+	done
+	if [ -z "$_xa_zidx" ]; then
+		_xa_zsec=$(uci add firewall zone 2>/dev/null)
+		uci -q set "firewall.${_xa_zsec}.name=vpn"
+		uci -q set "firewall.${_xa_zsec}.input=REJECT"
+		uci -q set "firewall.${_xa_zsec}.output=ACCEPT"
+		uci -q set "firewall.${_xa_zsec}.forward=REJECT"
+		uci -q set "firewall.${_xa_zsec}.masq=1"
+		uci -q set "firewall.${_xa_zsec}.mtu_fix=1"
+		uci -q add_list "firewall.${_xa_zsec}.network=$_xa_if"
+	else
+		_xa_nets=$(uci -q get "firewall.@zone[$_xa_zidx].network" 2>/dev/null)
+		case " $_xa_nets " in
+			*" $_xa_if "*) ;;
+			*) uci -q add_list "firewall.@zone[$_xa_zidx].network=$_xa_if" ;;
+		esac
+	fi
+	_xa_fwd_ok=0
+	_xa_fi=0
+	while :; do
+		_xa_fs=$(uci -q get "firewall.@forwarding[$_xa_fi].src" 2>/dev/null)
+		_xa_fd=$(uci -q get "firewall.@forwarding[$_xa_fi].dest" 2>/dev/null)
+		[ -z "$_xa_fs" ] && [ -z "$_xa_fd" ] && break
+		if [ "$_xa_fs" = "lan" ] && [ "$_xa_fd" = "vpn" ]; then
+			_xa_fwd_ok=1
+			break
+		fi
+		_xa_fi=$((_xa_fi + 1))
+	done
+	if [ "$_xa_fwd_ok" = 0 ]; then
+		_xa_fsec=$(uci add firewall forwarding 2>/dev/null)
+		uci -q set "firewall.${_xa_fsec}.src=lan"
+		uci -q set "firewall.${_xa_fsec}.dest=vpn"
+	fi
+	uci commit firewall >/dev/null 2>&1 || true
+
+	trigger_config_change network || { echo "network reload failed" >&2; exit 1; }
+	trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
+	/etc/init.d/xray restart >/dev/null 2>&1 || /etc/init.d/xray start >/dev/null 2>&1 || { echo "xray start failed" >&2; exit 1; }
+	ensure_vpn_scripts >/dev/null 2>&1 || true
+	echo "ok"
+	echo "mode=create"
+	echo "iface=$_xa_if"
+	echo "device=$_xa_dev"
+	;;
+
+xray-stop)
+	/etc/init.d/xray stop >/dev/null 2>&1 || true
+	/etc/init.d/xray disable >/dev/null 2>&1 || true
+	rm -f /etc/xray/config.json 2>/dev/null || true
+	echo "ok"
 	;;
 
 usage)
@@ -9310,7 +9515,7 @@ safe-arm)
 	[ "$s" -ge 20 ] && [ "$s" -le 600 ] || { echo "seconds must be 20..600" >&2; exit 1; }
 	[ $# -gt 0 ] || { echo "no configs given" >&2; exit 1; }
 	for c in "$@"; do
-		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
+		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules|xray) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
 	_rpcd_snap="${PILOT_RPCD_SNAPSHOT_DIR:-/var/run/rpcd/snapshot-files}"
 	if [ -d "$_rpcd_snap" ]; then
@@ -9348,9 +9553,14 @@ safe-arm)
 			fi
 			continue
 		fi
-		if [ ! -f "$SAFE_DIR/$c.cfg" ]; then
+		if [ ! -f "$SAFE_DIR/$c.cfg" ] && [ -f "/etc/config/$c" ]; then
 			cp "/etc/config/$c" "$SAFE_DIR/$c.cfg"
 			chmod 600 "$SAFE_DIR/$c.cfg"
+		fi
+		if [ "$c" = xray ]; then
+			if [ ! -f "$SAFE_DIR/side.xray-config" ] && [ ! -f "$SAFE_DIR/side.xray-config.absent" ]; then
+				[ -f /etc/xray/config.json ] && { cp -p /etc/xray/config.json "$SAFE_DIR/side.xray-config"; chmod 600 "$SAFE_DIR/side.xray-config"; } || : > "$SAFE_DIR/side.xray-config.absent"
+			fi
 		fi
 		if [ "$c" = dhcp ]; then
 			_LEASES=${PILOT_DHCP_LEASES:-/tmp/dhcp.leases}
@@ -9526,11 +9736,22 @@ safe-rollback)
 		fi
 		changed="$changed rules"
 	fi
+	if [ -f "$R/side.xray-config" ]; then
+		if [ ! -f /etc/xray/config.json ] || [ "$(md5sum < "$R/side.xray-config")" != "$(md5sum < /etc/xray/config.json)" ]; then
+			mkdir -p /etc/xray 2>/dev/null || true
+			cp -p "$R/side.xray-config" /etc/xray/config.json
+			chmod 600 /etc/xray/config.json
+			changed="$changed xray"
+		fi
+	elif [ -f "$R/side.xray-config.absent" ] && [ -f /etc/xray/config.json ]; then
+		rm -f /etc/xray/config.json
+		changed="$changed xray"
+	fi
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
 	# Reload services in dependency order (network before firewall/dhcp).
 	_rb_reload_err=0
-	for c in network firewall wireless dhcp system upnpd rules; do
+	for c in network firewall wireless dhcp system upnpd rules xray; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
 			wireless) wifi reload >/dev/null 2>&1 ;;
@@ -9551,6 +9772,13 @@ safe-rollback)
 					/etc/init.d/miniupnpd enable >/dev/null 2>&1; /etc/init.d/miniupnpd restart >/dev/null 2>&1
 				else
 					/etc/init.d/miniupnpd stop >/dev/null 2>&1; /etc/init.d/miniupnpd disable >/dev/null 2>&1
+				fi
+				;;
+			xray)
+				if [ -f /etc/xray/config.json ] && [ "$(uci -q get xray.enabled.enabled 2>/dev/null)" = "1" ]; then
+					/etc/init.d/xray reload >/dev/null 2>&1 || /etc/init.d/xray restart >/dev/null 2>&1 || true
+				else
+					/etc/init.d/xray stop >/dev/null 2>&1 || true
 				fi
 				;;
 		esac
@@ -10165,8 +10393,25 @@ iface-delete)
 	fi
 	_old_dev=$(uci -q get "network.$_name.device" 2>/dev/null)
 	[ -n "$_old_dev" ] || _old_dev=$(uci -q get "network.$_name.ifname" 2>/dev/null)
+	_old_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+	_is_xray_del=0
+	if [ "$_old_proto" = "xray" ]; then
+		_is_xray_del=1
+	elif [ -n "$_old_dev" ]; then
+		for _xd in $(xray_tun_names); do
+			[ "$_xd" = "$_old_dev" ] && _is_xray_del=1
+		done
+		case "$_old_dev" in xray*) [ -x /etc/init.d/xray ] && _is_xray_del=1 ;; esac
+	fi
 	uci -q delete "network.$_name"
 	uci -q delete "network.${_name}_peer"
+	uci -q delete "network.${_name}_rt"
+	uci -q delete "network.${_name}_rule"
+	if [ "$_is_xray_del" = 1 ]; then
+		/etc/init.d/xray stop >/dev/null 2>&1 || true
+		/etc/init.d/xray disable >/dev/null 2>&1 || true
+		rm -f /etc/xray/config.json 2>/dev/null || true
+	fi
 	_id_noglob=0
 	case "$-" in *f*) _id_noglob=1 ;; esac
 	set -f
@@ -10246,6 +10491,9 @@ iface-create-options)
 	set -f
 
 	_protos="static none"
+	if [ -x /usr/bin/xray ] || [ -x /etc/init.d/xray ] || command -v xray >/dev/null 2>&1; then
+		_protos="$_protos xray"
+	fi
 	_pdir="${PILOT_NETIFD_PROTO_DIR:-/lib/netifd/proto}"
 	if [ -d "$_pdir" ]; then
 		set +f
@@ -10298,7 +10546,7 @@ iface-create-options)
 			case "$_dn" in
 				br-*) _dk="bridge" ;;
 				phy*-*|wlan*) _dk="wireless" ;;
-				awg*|wg*|tun*|tap*) _dk="vpn" ;;
+				awg*|wg*|xray*|tun*|tap*) _dk="vpn" ;;
 				*.*) _dk="vlan" ;;
 				eth*|lan*|wan*) _dk="ethernet" ;;
 				*)

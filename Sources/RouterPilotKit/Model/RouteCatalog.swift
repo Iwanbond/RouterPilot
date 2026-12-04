@@ -407,7 +407,7 @@ struct RouterAppOffer: Identifiable, Sendable {
         RouterAppOffer(
             id: "xray",
             title: "Xray",
-            packages: ["xray-core"]
+            packages: ["xray-core", "kmod-tun"]
         ),
         RouterAppOffer(
             id: "adblock",
