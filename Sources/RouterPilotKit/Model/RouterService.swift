@@ -295,12 +295,14 @@ public final class RouterService {
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
         Keychain.deleteAllInterfacePasswords(for: trimmed)
+        Keychain.deleteAllXraySubscriptions(for: trimmed)
         RouterCache.remove(host: trimmed)
         if h != trimmed {
             defaults.removeObject(forKey: "routerName.\(h)")
             defaults.removeObject(forKey: "rememberPassword.\(h)")
             defaults.removeObject(forKey: "authorizedHost.\(h)")
             Keychain.deleteAllInterfacePasswords(for: h)
+            Keychain.deleteAllXraySubscriptions(for: h)
             RouterCache.remove(host: h)
         }
         invalidateAutoConnectSnapshot()
@@ -1062,6 +1064,7 @@ public final class RouterService {
     private func purgeHostCredentialsAndCache(for trimmedHost: String) {
         Keychain.delete(for: trimmedHost)
         Keychain.deleteAllInterfacePasswords(for: trimmedHost)
+        Keychain.deleteAllXraySubscriptions(for: trimmedHost)
         RouterCache.remove(host: trimmedHost)
         if trimmedHost == host.trimmingCharacters(in: .whitespacesAndNewlines) {
             secretWarmupTask?.cancel()
@@ -5192,8 +5195,9 @@ public final class RouterService {
         for recorded in Keychain.interfacePasswordAccounts(for: targetHost) {
             ifaceSet.insert(recorded)
         }
+        let xraySubAccounts = Keychain.xraySubscriptionAccounts(for: targetHost)
         let ifaceNames = Array(ifaceSet)
-        guard needRouterPw || !ifaceNames.isEmpty else { return nil }
+        guard needRouterPw || !ifaceNames.isEmpty || !xraySubAccounts.isEmpty else { return nil }
         secretWarmupTask?.cancel()
         let task = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
@@ -5202,6 +5206,11 @@ public final class RouterService {
             for name in ifaceNames where !Task.isCancelled {
                 if let pw = Keychain.interfacePassword(host: targetHost, interface: name), !pw.isEmpty {
                     ifacePws.append(pw)
+                }
+            }
+            for subIface in xraySubAccounts where !Task.isCancelled {
+                if let url = Keychain.xraySubscriptionURL(host: targetHost, interface: subIface), !url.isEmpty {
+                    ifacePws.append(url)
                 }
             }
             guard !Task.isCancelled else { return }
