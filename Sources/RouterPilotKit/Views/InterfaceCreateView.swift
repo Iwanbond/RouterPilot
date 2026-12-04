@@ -60,6 +60,12 @@ public struct InterfaceCreateView: View {
     @State private var confReadError: String?
     @State private var selectedSavedKeyID = ""
 
+    @State private var xrayURLText = ""
+    @State private var xraySubscription: XraySubscription?
+    @State private var xraySelectedProfileID: String?
+    @State private var xrayFetchError: String?
+    @State private var isFetchingXray = false
+
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
     @State private var isSaving = false
@@ -172,6 +178,16 @@ public struct InterfaceCreateView: View {
                 }
             case .later:
                 break
+            }
+        }
+        if proto == "xray" {
+            let trimmedURL = xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let sub = xraySubscription {
+                if xraySelectedProfileID == nil || !sub.profiles.contains(where: { $0.id == xraySelectedProfileID }) {
+                    return L("Выберите сервер из списка подписки.")
+                }
+            } else if !trimmedURL.isEmpty {
+                return L("Нажмите «Загрузить список» и выберите сервер, либо очистите ссылку.")
             }
         }
         return nil
@@ -355,6 +371,8 @@ public struct InterfaceCreateView: View {
         switch proto {
         case "amneziawg":
             amneziawgSection
+        case "xray":
+            xraySection
         case "wireguard":
             Section {
                 Text(L("Ключи и пиры WireGuard настраиваются после создания в параметрах интерфейса."))
@@ -608,6 +626,88 @@ public struct InterfaceCreateView: View {
         }
     }
 
+    @ViewBuilder
+    private var xraySection: some View {
+        Section {
+            TextField(L("Ссылка подписки (https://…)"), text: $xrayURLText)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+
+            Button {
+                Task { await fetchXraySubscription() }
+            } label: {
+                HStack {
+                    Label(L("Загрузить список серверов"), systemImage: "arrow.down.circle")
+                    if isFetchingXray {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isFetchingXray || isSaving)
+
+            if let xrayFetchError {
+                Text(xrayFetchError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if let sub = xraySubscription {
+                if let title = sub.title, !title.isEmpty {
+                    LabeledContent(L("Подписка"), value: title)
+                        .font(.caption)
+                }
+                ForEach(sub.profiles) { profile in
+                    Button {
+                        xraySelectedProfileID = profile.id
+                    } label: {
+                        HStack(spacing: 10) {
+                            if let flag = profile.flag {
+                                Text(flag)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.displayName)
+                                    .foregroundStyle(.primary)
+                                Text(profile.protocolSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if xraySelectedProfileID == profile.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(L("Можно оставить пустым и добавить подписку позже на вкладке «VPN»."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(L("Подписка Xray"))
+        }
+    }
+
+    private func fetchXraySubscription() async {
+        xrayFetchError = nil
+        xraySelectedProfileID = nil
+        isFetchingXray = true
+        defer { isFetchingXray = false }
+        let targetName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "xray" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            xraySubscription = try await service.fetchXraySubscription(url: xrayURLText, for: targetName)
+        } catch {
+            xraySubscription = nil
+            xrayFetchError = error.localizedDescription
+        }
+    }
+
     private var devicePickerBinding: Binding<String> {
         Binding(
             get: { useCustomDevice ? "__custom__" : selectedDevice },
@@ -754,6 +854,19 @@ public struct InterfaceCreateView: View {
                 savedKey: selectedSavedKey,
                 zone: zone,
                 mtu: mtuClean
+            )
+            if ok {
+                finishCreateAfterApply()
+            }
+            return
+        }
+
+        if proto == "xray" {
+            let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
+            let ok = await service.createXrayInterface(
+                name: trimmed,
+                zone: zone,
+                profile: selectedProfile
             )
             if ok {
                 finishCreateAfterApply()

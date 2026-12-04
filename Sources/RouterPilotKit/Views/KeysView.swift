@@ -36,8 +36,11 @@ struct KeysView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                let vpns = service.status?.vpns ?? []
+                let hasXray = vpns.contains { $0.type == .xray }
+                let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard }
+
                 AdaptiveStack {
-                    let vpns = service.status?.vpns ?? []
                     if vpns.isEmpty {
                         Card(title: L("VPN")) {
                             Text(service.status?.vpnsMissingTitle ?? L("VPN не настроены"))
@@ -45,12 +48,27 @@ struct KeysView: View {
                         }
                     } else {
                         ForEach(vpns) { t in
-                            vpnCard(t)
+                            if t.type == .xray {
+                                xrayVPNCard(t)
+                            } else {
+                                vpnCard(t)
+                            }
                         }
                     }
                 }
 
-                savedCard
+                if hasXray {
+                    ForEach(vpns.filter { $0.type == .xray }) { t in
+                        XraySubscriptionCard(
+                            interfaceName: t.uciInterface ?? t.id,
+                            vpnStatus: t
+                        )
+                    }
+                }
+
+                if hasAWG {
+                    savedCard
+                }
 
                 if let readError {
                     Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -141,6 +159,47 @@ struct KeysView: View {
     }
 
     // MARK: Cards
+
+    private func xrayVPNCard(_ t: VPNStatus) -> some View {
+        let ifaceName = t.uciInterface ?? t.id
+        let alive = service.status?.vpnAlive(t.id) ?? t.alive
+        let pending = service.status?.vpnProbePending(t.id) == true
+        let stopped = t.serviceState == .stopped || t.serviceState == .missing || !t.present
+        let unknown = t.serviceState == .unknown || (!alive && !pending && !stopped && !t.probeAnswered)
+        let statusLabel: String = {
+            if stopped { return t.handshakeText }
+            if alive { return L("Живой") }
+            if pending { return L("Проверяется") }
+            if unknown { return L("Состояние неизвестно") }
+            return L("Не отвечает")
+        }()
+        return Card(title: L("\(t.role) VPN"), trailing: ifaceName) {
+            HStack(spacing: 8) {
+                StatusDot(ok: alive, neutral: stopped || pending || unknown)
+                Text(statusLabel).fontWeight(.medium)
+                Spacer()
+            }
+            row(L("Сервер"), service.activeXrayProfileName(for: ifaceName) ?? L("не выбран"))
+            if !t.address.isEmpty {
+                row(L("Адрес в VPN"), t.address)
+            }
+            row(L("Сервис"), t.handshakeText)
+            if let hwid = service.xrayHWIDMasked, !hwid.isEmpty {
+                row("HWID", hwid)
+            }
+            HStack {
+                Button {
+                    service.requestApply(description: L("VPN \(ifaceName) будет перезапущен.")) {
+                        await service.restartVPN(ifaceName)
+                    }
+                } label: {
+                    Label(L("Перезапустить"), systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+            }
+            .padding(.top, 4)
+        }
+    }
 
     private func vpnCard(_ t: VPNStatus) -> some View {
         let current = service.savedKeys.first { $0.activeOn.contains(t.id) }

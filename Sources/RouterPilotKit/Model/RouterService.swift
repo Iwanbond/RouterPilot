@@ -413,6 +413,10 @@ public final class RouterService {
     var errorJournal: [ErrorJournalEvent] = []
     var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
+    var xraySubscriptions: [String: XraySubscription] = [:]
+    var xraySelectedProfileName: [String: String] = [:]
+    var xrayLastUpdated: [String: Date] = [:]
+    var xrayHWIDMasked: String?
     let telemetry = TelemetryCoordinator()
     enum ClientUsageLoadState: Equatable, Sendable {
         case loading
@@ -3376,6 +3380,143 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
         }
         if ok { noteVPNResult(iface, handshake: handshake, title: L("Новая конфигурация для \(iface) из \(originalName)"), result: applied) }
+        return ok
+    }
+
+    // MARK: Xray Subscriptions
+
+    static func parseXrayFetchOutput(_ raw: String) throws -> XraySubscription {
+        let marker = "---BODY---\n"
+        guard let range = raw.range(of: marker) else {
+            throw XraySubscriptionError.unsupportedFormat
+        }
+        let headerPart = String(raw[..<range.lowerBound])
+        let bodyPart = String(raw[range.upperBound...])
+        var headers: [String: String] = [:]
+        for line in headerPart.split(whereSeparator: \.isNewline) {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let k = String(line[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if k == "header_profile_title", !v.isEmpty {
+                headers["profile-title"] = v
+            } else if k == "header_profile_update_interval", !v.isEmpty {
+                headers["profile-update-interval"] = v
+            }
+        }
+        return try XraySubscription.parse(data: Data(bodyPart.utf8), headers: headers)
+    }
+
+    func loadXrayHWID() async {
+        do {
+            let out = try await ssh.helper("xray-hwid")
+            for line in out.split(whereSeparator: \.isNewline) {
+                if line.hasPrefix("hwid_masked=") {
+                    xrayHWIDMasked = String(line.dropFirst("hwid_masked=".count))
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        } catch {
+            // Non-fatal: HWID will be created on first xray-fetch.
+        }
+    }
+
+    func hasXraySubscription(for interface: String) -> Bool {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return false }
+        return !(Keychain.xraySubscriptionURL(host: h, interface: interface) ?? "").isEmpty
+    }
+
+    func activeXrayProfileName(for interface: String) -> String? {
+        if let name = xraySelectedProfileName[interface], !name.isEmpty { return name }
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return nil }
+        return defaults.string(forKey: "xrayActiveProfile.\(h).\(interface)")
+    }
+
+    func lastXrayUpdateDate(for interface: String) -> Date? {
+        if let d = xrayLastUpdated[interface] { return d }
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { return nil }
+        let ts = defaults.double(forKey: "xrayUpdatedAt.\(h).\(interface)")
+        return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+    }
+
+    @discardableResult
+    func fetchXraySubscription(url rawURL: String, for interface: String) async throws -> XraySubscription {
+        let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://"),
+              !url.contains(where: \.isWhitespace) else {
+            throw SSHError.failed(L("Введите корректную ссылку подписки (http:// или https://)."))
+        }
+        rememberSecret(url)
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let out = try await ssh.helper(["xray-fetch"], stdin: Data((url + "\n").utf8), timeout: 35)
+        let sub = try Self.parseXrayFetchOutput(out)
+        if !h.isEmpty {
+            _ = Keychain.saveXraySubscriptionURL(url, host: h, interface: interface)
+            let now = Date()
+            xrayLastUpdated[interface] = now
+            defaults.set(now.timeIntervalSince1970, forKey: "xrayUpdatedAt.\(h).\(interface)")
+        }
+        xraySubscriptions[interface] = sub
+        return sub
+    }
+
+    @discardableResult
+    func refreshXraySubscription(for interface: String) async throws -> XraySubscription? {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty,
+              let url = Keychain.xraySubscriptionURL(host: h, interface: interface),
+              !url.isEmpty else {
+            return nil
+        }
+        return try await fetchXraySubscription(url: url, for: interface)
+    }
+
+    @discardableResult
+    func createXrayInterface(
+        name: String,
+        zone: String?,
+        profile: XrayProfile?
+    ) async -> Bool {
+        if let profile {
+            return await applyXrayProfile(profile, to: name)
+        }
+        var params: [String: String] = [
+            "proto": "static",
+            "device": "xray0",
+            "ipaddr": "172.19.0.1",
+            "netmask": "255.255.255.252",
+            "defaultroute": "0",
+            "peerdns": "0",
+            "enabled": "1",
+        ]
+        if let zone, !zone.isEmpty {
+            params["zone"] = zone
+        }
+        return await createInterface(name: name, params: params)
+    }
+
+    @discardableResult
+    func applyXrayProfile(_ profile: XrayProfile, to interface: String) async -> Bool {
+        let configData: Data
+        do {
+            configData = try XrayRouterConfig.build(profile: profile)
+        } catch {
+            lastError = error.localizedDescription
+            return false
+        }
+        let title = L("Профиль Xray «\(profile.displayName)» на \(interface)")
+        let ok = await guarded(["network", "firewall", "xray"], title, L("Применяю профиль Xray и перезапускаю сервис…"), celebrate: true) {
+            _ = try await ssh.helper(["xray-apply", interface], stdin: configData, timeout: 30)
+            let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !h.isEmpty {
+                defaults.set(profile.displayName, forKey: "xrayActiveProfile.\(h).\(interface)")
+            }
+            xraySelectedProfileName[interface] = profile.displayName
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
         return ok
     }
 

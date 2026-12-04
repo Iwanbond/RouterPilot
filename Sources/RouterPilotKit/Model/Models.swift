@@ -1686,7 +1686,7 @@ public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable 
         case .internet:
             return L("Основное или резервное подключение к провайдеру (зона wan).")
         case .vpn:
-            return L("VPN: AmneziaWG, WireGuard, PPTP, L2TP или PPPoE.")
+            return L("VPN: AmneziaWG, Xray (подписка), WireGuard, PPTP, L2TP или PPPoE.")
         case .local:
             return L("Дополнительная внутренняя или гостевая сеть (зона lan).")
         }
@@ -1699,7 +1699,7 @@ public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable 
         case .internet:
             preferred = ["dhcp", "dhcpv6", "pppoe", "static"]
         case .vpn:
-            preferred = ["amneziawg", "wireguard", "pptp", "l2tp", "pppoe"]
+            preferred = ["amneziawg", "xray", "wireguard", "pptp", "l2tp", "pppoe"]
         case .local:
             preferred = ["static", "none"]
         }
@@ -1772,6 +1772,10 @@ public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable 
             switch proto {
             case "wireguard":
                 for idx in 0...99 where !used.contains("wg\(idx)") { return "wg\(idx)" }
+                return ""
+            case "xray":
+                if !used.contains("xray") { return "xray" }
+                for idx in 1...99 where !used.contains("xray\(idx)") { return "xray\(idx)" }
                 return ""
             case "pptp":
                 if !used.contains("pptp") { return "pptp" }
