@@ -29,6 +29,54 @@ public enum InternetState: String, Equatable, Sendable {
     }
 }
 
+public enum VPNType: String, Codable, Sendable, Equatable, CaseIterable {
+    case awg
+    case wireguard
+    case xray
+    case tun
+    case other
+
+    public init(rawHelper: String) {
+        switch rawHelper.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "awg", "amneziawg": self = .awg
+        case "wg", "wireguard": self = .wireguard
+        case "xray": self = .xray
+        case "tun", "openvpn": self = .tun
+        default: self = .other
+        }
+    }
+
+    public var isAWGOrWireGuard: Bool {
+        self == .awg || self == .wireguard
+    }
+
+    public var title: String {
+        switch self {
+        case .awg: return "AmneziaWG"
+        case .wireguard: return "WireGuard"
+        case .xray: return "Xray"
+        case .tun: return "TUN"
+        case .other: return "VPN"
+        }
+    }
+}
+
+public enum XrayServiceState: String, Codable, Sendable, Equatable {
+    case running
+    case stopped
+    case missing
+    case unknown
+
+    public init(rawHelper: String) {
+        switch rawHelper.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running": self = .running
+        case "stopped": self = .stopped
+        case "missing": self = .missing
+        default: self = .unknown
+        }
+    }
+}
+
 struct VPNStatus: Identifiable, Equatable {
     static let maxHandshakeAge = 180
 
@@ -46,6 +94,9 @@ struct VPNStatus: Identifiable, Equatable {
     let pingMs: Int?
     let rx: String
     let tx: String
+    var type: VPNType = .awg
+    var serviceState: XrayServiceState? = nil
+    var uciInterface: String? = nil
 
     init(
         id: String,
@@ -59,7 +110,10 @@ struct VPNStatus: Identifiable, Equatable {
         probeAnswered: Bool,
         pingMs: Int?,
         rx: String,
-        tx: String
+        tx: String,
+        type: VPNType = .awg,
+        serviceState: XrayServiceState? = nil,
+        uciInterface: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -73,6 +127,9 @@ struct VPNStatus: Identifiable, Equatable {
         self.pingMs = pingMs
         self.rx = rx
         self.tx = tx
+        self.type = type
+        self.serviceState = serviceState
+        self.uciInterface = uciInterface
     }
 
     /// Probe succeeded through this vpn.
@@ -80,15 +137,25 @@ struct VPNStatus: Identifiable, Equatable {
         probeAnswered && probeOK
     }
 
-    /// Alive means a fresh handshake and an answering probe through the vpn
-    /// (helper `probe`, cron). It does not depend on the optional watchdog.
-    /// A stale or missing probe is not alive.
+    /// Alive means a fresh handshake (or running Xray service + tun device)
+    /// and an answering probe through the vpn. A stale or missing probe is not alive.
     var alive: Bool {
+        if type == .xray {
+            return serviceState == .running && present && probeOK && probeAnswered
+        }
         guard let age = handshakeAge else { return false }
         return age < Self.maxHandshakeAge && probeOK && probeAnswered
     }
 
     var handshakeText: String {
+        if type == .xray {
+            switch serviceState ?? .unknown {
+            case .running: return present ? L("Сервис работает") : L("Нет устройства TUN")
+            case .stopped: return L("Сервис остановлен")
+            case .missing: return L("Сервис не найден")
+            case .unknown: return L("Статус сервиса неизвестен")
+            }
+        }
         guard let age = handshakeAge else { return L("рукопожатия не было") }
         return L("рукопожатие \(Format.age(age)) назад")
     }
@@ -413,19 +480,33 @@ struct RouterStatus: Equatable {
     }
 
     public func vpn(named id: String) -> VPNStatus? {
-        vpns.first { $0.id == id }
+        vpns.first { $0.id == id || $0.uciInterface == id }
+    }
+
+    /// Primary and backup slots hold one VPN family at a time: AWG and Xray
+    /// never occupy Основной and Запасной simultaneously.
+    public var slotVPNs: [VPNStatus] {
+        guard let first = vpns.first else { return [] }
+        let sameFamily: (VPNStatus) -> Bool = { candidate in
+            if first.type == .xray { return candidate.type == .xray }
+            return candidate.type != .xray
+        }
+        return Array(vpns.filter(sameFamily).prefix(2))
     }
 
     func vpnAlive(_ id: String) -> Bool {
-        guard let t = vpns.first(where: { $0.id == id }) else { return false }
+        guard let t = vpns.first(where: { $0.id == id || $0.uciInterface == id }) else { return false }
         return t.alive
     }
 
     /// Handshake is young, but the probe is missing or older than a couple of minutes.
     func vpnProbePending(_ id: String) -> Bool {
-        guard let t = vpns.first(where: { $0.id == id }) else { return false }
+        guard let t = vpns.first(where: { $0.id == id || $0.uciInterface == id }) else { return false }
         if t.alive { return false }
         if t.probeAnswered && !t.probeOK { return false }
+        if t.type == .xray {
+            return t.serviceState == .running && t.present && !t.probeAnswered
+        }
         guard let age = t.handshakeAge, age < VPNStatus.maxHandshakeAge else { return false }
         return !t.probeAnswered
     }
@@ -499,7 +580,7 @@ struct RouterStatus: Equatable {
                   seen.insert(raw).inserted else { return }
             out.append(raw)
         }
-        let suffixes = ["_present", "_hs_age", "_endpoint", "_addr", "_probe"]
+        let suffixes = ["_present", "_hs_age", "_endpoint", "_addr", "_probe", "_type", "_svc", "_iface"]
         for key in kv.keys.sorted() {
             for suffix in suffixes where key.hasSuffix(suffix) {
                 add(String(key.dropLast(suffix.count)))
@@ -609,8 +690,38 @@ struct RouterStatus: Equatable {
             s.vpnsMissing = true
         }
 
+        var primaryType: VPNType?
+        var backupAssigned = false
         for (idx, dev) in vpnIDs.enumerated() {
-            let role = idx == 0 ? L("Основной") : (idx == 1 ? L("Запасной") : L("VPN \(dev)"))
+            let vpnType: VPNType = {
+                if let raw = kv["\(dev)_type"], !raw.isEmpty {
+                    return VPNType(rawHelper: raw)
+                }
+                if kv["\(dev)_svc"] != nil || dev.hasPrefix("xray") {
+                    return .xray
+                }
+                if dev.hasPrefix("wg") {
+                    return .wireguard
+                }
+                return .awg
+            }()
+            if idx == 0 { primaryType = vpnType }
+            let sameSlotFamily: Bool = {
+                guard let primaryType else { return true }
+                if primaryType == .xray { return vpnType == .xray }
+                return vpnType != .xray
+            }()
+            let role: String
+            if idx == 0 {
+                role = L("Основной")
+            } else if !backupAssigned && sameSlotFamily {
+                backupAssigned = true
+                role = L("Запасной")
+            } else {
+                role = L("VPN \(dev)")
+            }
+            let serviceState = kv["\(dev)_svc"].map(XrayServiceState.init(rawHelper:))
+            let uciIface = kv["\(dev)_iface"]
             let present = kv["\(dev)_present"] == "1"
             let ageRaw = Int(kv["\(dev)_hs_age"] ?? "") ?? -1
             let pingRaw = Int(Double(kv["\(dev)_ping_ms"] ?? "") ?? -1)
@@ -619,7 +730,7 @@ struct RouterStatus: Equatable {
             // current handshake) is not a live answer. A ping in this same
             // status command (`awg0_probe`) still is.
             let fileFresh = s.probeAge.map { $0 >= 0 && $0 <= Self.maxProbeAge } ?? true
-            let handshakeNotNewer = (ageRaw >= 0 && s.probeAge != nil) ? (s.probeAge! <= ageRaw + 5) : true
+            let handshakeNotNewer = vpnType == .xray ? true : ((ageRaw >= 0 && s.probeAge != nil) ? (s.probeAge! <= ageRaw + 5) : true)
             let probeAnswerRaw = kv["probe_\(dev)_ok"] ?? (s.probeVPN == dev ? kv["probe_vpn_ok"] : nil)
             let perVPNOK: Bool? = {
                 guard let raw = probeAnswerRaw, !raw.isEmpty, raw != "unknown" else { return nil }
@@ -640,12 +751,15 @@ struct RouterStatus: Equatable {
                 endpoint: kv["\(dev)_endpoint"] ?? "",
                 address: kv["\(dev)_addr"] ?? "",
                 peerPublicKey: peerPk,
-                handshakeAge: ageRaw >= 0 ? ageRaw : nil,
+                handshakeAge: vpnType == .xray ? nil : (ageRaw >= 0 ? ageRaw : nil),
                 probeOK: ok,
                 probeAnswered: answered,
                 pingMs: pingRaw >= 0 ? pingRaw : nil,
                 rx: kv["\(dev)_rx"] ?? "",
-                tx: kv["\(dev)_tx"] ?? ""
+                tx: kv["\(dev)_tx"] ?? "",
+                type: vpnType,
+                serviceState: serviceState,
+                uciInterface: uciIface
             ))
         }
 
@@ -1685,7 +1799,7 @@ public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable 
 /// LuCI compatibility rules for interface creation (`iface-set create=1`) (#55).
 public enum InterfaceCreateRule {
     public static let supportedProtocols: [String] = [
-        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard", "pptp", "l2tp",
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard", "xray", "pptp", "l2tp",
     ]
 
     /// Fallback protocols before router `iface-create-options` arrive (omits optional
@@ -1704,7 +1818,7 @@ public enum InterfaceCreateRule {
     }
 
     public static func isVPNProtocol(_ proto: String) -> Bool {
-        proto == "amneziawg" || proto == "wireguard" || proto == "pptp" || proto == "l2tp"
+        proto == "amneziawg" || proto == "wireguard" || proto == "xray" || proto == "pptp" || proto == "l2tp"
     }
 
     public static func protocolTitle(_ proto: String) -> String {
@@ -1716,6 +1830,7 @@ public enum InterfaceCreateRule {
         case "none": return L("Неуправляемый (Unmanaged)")
         case "amneziawg": return L("AmneziaWG (VPN)")
         case "wireguard": return L("WireGuard (VPN)")
+        case "xray": return L("Xray (подписка)")
         case "pptp": return L("PPTP (VPN)")
         case "l2tp": return L("L2TP (VPN)")
         default: return proto.uppercased()
@@ -1738,6 +1853,8 @@ public enum InterfaceCreateRule {
             return L("VPN AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки.")
         case "wireguard":
             return L("VPN WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту.")
+        case "xray":
+            return L("VPN Xray по подписке: вставьте ссылку, выберите сервер и включите маршрутизацию через xray0.")
         case "pptp":
             return L("VPN PPTP к серверу по адресу, логину и паролю.")
         case "l2tp":
@@ -1756,7 +1873,7 @@ public enum InterfaceCreateRule {
     }
 
     public static func isVPNDeviceName(_ name: String) -> Bool {
-        name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("tun") || name.hasPrefix("tap")
+        name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("xray") || name.hasPrefix("tun") || name.hasPrefix("tap")
     }
 
     public static func isDeviceCompatible(_ dev: InterfaceCreateOptions.DeviceOption, proto: String) -> Bool {
@@ -2324,6 +2441,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var isUp: Bool { upState == true }
     public var isUpKnown: Bool { upState != nil }
     public let proto: String
+    public let vpnType: String?
     public let ipAddress: String?
     public let netmask: String?
     public let gateway: String?
@@ -2345,7 +2463,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name, device
         case upState = "isUp"
-        case proto, ipAddress, netmask, gateway, broadcast, dnsServers, zone, isVPN
+        case proto, vpnType, ipAddress, netmask, gateway, broadcast, dnsServers, zone, isVPN
         case rxBytes, txBytes, uptime, protection, reqprefix, ip6Address, ip6Gateway, ip6Prefix
         case isStale, lastConfirmedAt
     }
@@ -2357,11 +2475,12 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
             .filter { !$0.isEmpty && !$0.contains("/") }
     }
 
-    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", vpnType: String? = nil, ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.upState = isUp
         self.proto = proto
+        self.vpnType = vpnType
         self.ipAddress = ipAddress
         self.netmask = netmask
         self.gateway = gateway
@@ -2387,6 +2506,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.device = try? container.decodeIfPresent(String.self, forKey: .device)
         self.upState = try? container.decodeIfPresent(Bool.self, forKey: .upState)
         self.proto = (try? container.decode(String.self, forKey: .proto)) ?? "dhcp"
+        self.vpnType = try? container.decodeIfPresent(String.self, forKey: .vpnType)
         self.ipAddress = try? container.decodeIfPresent(String.self, forKey: .ipAddress)
         self.netmask = try? container.decodeIfPresent(String.self, forKey: .netmask)
         self.gateway = try? container.decodeIfPresent(String.self, forKey: .gateway)
@@ -2406,9 +2526,31 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
     }
 
+    public var resolvedVPNType: VPNType {
+        if let vt = vpnType, !vt.isEmpty {
+            return VPNType(rawHelper: vt)
+        }
+        let p = proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch p {
+        case "xray": return .xray
+        case "amneziawg": return .awg
+        case "wireguard", "wg": return .wireguard
+        case "tun", "openvpn": return .tun
+        default:
+            if let dev = device?.lowercased(), dev.hasPrefix("xray") { return .xray }
+            if name.lowercased().hasPrefix("xray"), isVPN { return .xray }
+            return .other
+        }
+    }
+
+    public var displayProtocolTitle: String {
+        if resolvedVPNType == .xray { return "XRAY" }
+        return proto.uppercased()
+    }
+
     public var kind: InterfaceKind {
         let normalizedProto = proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let vpnProtocols: Set<String> = ["amneziawg", "wireguard", "openvpn", "pptp", "l2tp"]
+        let vpnProtocols: Set<String> = ["amneziawg", "wireguard", "xray", "openvpn", "pptp", "l2tp"]
 
         if isVPN || vpnProtocols.contains(normalizedProto) { return .vpn }
         guard let normalizedZone = zone?.lowercased(), !normalizedZone.isEmpty else { return .other }
@@ -2501,6 +2643,18 @@ extension RouterStatus {
         }
         guard let t = vpn(named: iface.name) else {
             return .unknown
+        }
+        if t.type == .xray {
+            switch t.serviceState {
+            case .stopped, .missing: return .stopped
+            case .unknown: return .unknown
+            case .running, .none:
+                if !t.present { return .stopped }
+                if vpnAlive(t.id) && t.answering { return .working }
+                if vpnProbePending(t.id) { return .checking }
+                if t.probeAnswered && !t.probeOK { return .notAnswering }
+                return .unknown
+            }
         }
         if vpnAlive(t.id) && t.answering {
             return .working

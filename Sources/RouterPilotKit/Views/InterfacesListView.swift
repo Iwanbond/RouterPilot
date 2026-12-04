@@ -307,11 +307,11 @@ public struct InterfacesListView: View {
                         .foregroundStyle(.primary)
 
                     if let dev = iface.device, !dev.isEmpty, dev != iface.name {
-                        Text("\(dev) · \(iface.proto.uppercased())")
+                        Text("\(dev) · \(iface.displayProtocolTitle)")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text(iface.proto.uppercased())
+                        Text(iface.displayProtocolTitle)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
