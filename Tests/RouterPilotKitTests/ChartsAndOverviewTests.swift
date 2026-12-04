@@ -38,7 +38,7 @@ final class ChartsAndOverviewTests: XCTestCase {
             conns: 80
         )
 
-        // 1. .vpn: download through tunnel only, no upload graph
+        // 1. .vpn: download through vpn only, no upload graph
         XCTAssertEqual(SpeedFilter.vpn.down(p), 20.0, accuracy: 0.0001)
         XCTAssertEqual(SpeedFilter.vpn.up(p), 0.0, accuracy: 0.0001)
         XCTAssertEqual(SpeedFilter.vpn.nowText(p), "↓ \(Format.mbit(20.0))")
@@ -64,7 +64,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
     }
 
-    func testUsageSeriesSumsSameDayTunnelsAndLeavesUnmatchedDaysAtZero() {
+    func testUsageSeriesSumsSameDayVPNsAndLeavesUnmatchedDaysAtZero() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         let day1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 1))!
@@ -105,7 +105,7 @@ final class ChartsAndOverviewTests: XCTestCase {
             let date = cal.date(byAdding: .day, value: d, to: baseDate)!
             // Provider: 1000 rx, 500 tx (total 1500)
             dailyWan.append(UsagePeriod(date: date, rx: 1000, tx: 500))
-            // Tunnel: 400 rx, 200 tx (total 600) -> Direct: 600 rx, 300 tx (total 900)
+            // VPN: 400 rx, 200 tx (total 600) -> Direct: 600 rx, 300 tx (total 900)
             dailyAwg.append(UsagePeriod(date: date, rx: 400, tx: 200))
         }
 
@@ -117,7 +117,7 @@ final class ChartsAndOverviewTests: XCTestCase {
             let date = cal.date(byAdding: .month, value: m, to: baseDate)!
             // Provider: 10_000 rx, 5000 tx (total 15_000)
             monthlyWan.append(UsagePeriod(date: date, rx: 10_000, tx: 5000))
-            // Tunnel: 4000 rx, 2000 tx (total 6000) -> Direct: 6000 rx, 3000 tx (total 9000)
+            // VPN: 4000 rx, 2000 tx (total 6000) -> Direct: 6000 rx, 3000 tx (total 9000)
             monthlyAwg.append(UsagePeriod(date: date, rx: 4000, tx: 2000))
         }
 
@@ -201,10 +201,10 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
 
         let period = UsageSummaryFigures.period(report.window(provider: "wan", byMonth: false, limit: 7))
-        XCTAssertEqual(period.tunnel.rx, 7 * 400)
-        XCTAssertEqual(period.tunnel.tx, 7 * 200)
-        XCTAssertNil(period.tunnel.sum)
-        XCTAssertTrue(period.tunnel.showsDirection)
+        XCTAssertEqual(period.vpn.rx, 7 * 400)
+        XCTAssertEqual(period.vpn.tx, 7 * 200)
+        XCTAssertNil(period.vpn.sum)
+        XCTAssertTrue(period.vpn.showsDirection)
         XCTAssertEqual(period.direct.rx, 7 * 600)
         XCTAssertEqual(period.direct.tx, 7 * 300)
         XCTAssertEqual(period.total.rx, 7 * 1000)
@@ -213,25 +213,25 @@ final class ChartsAndOverviewTests: XCTestCase {
 
         let day = report.series(provider: "wan", byMonth: false, limit: 7).last!
         let selected = UsageSummaryFigures.selection(day)
-        XCTAssertEqual(selected.tunnel.sum, 600)
+        XCTAssertEqual(selected.vpn.sum, 600)
         XCTAssertEqual(selected.direct.sum, 900)
         XCTAssertEqual(selected.total.sum, 1500)
-        XCTAssertNil(selected.tunnel.rx)
-        XCTAssertNil(selected.tunnel.tx)
+        XCTAssertNil(selected.vpn.rx)
+        XCTAssertNil(selected.vpn.tx)
         XCTAssertNil(selected.direct.rx)
         XCTAssertNil(selected.direct.tx)
         XCTAssertNil(selected.total.rx)
         XCTAssertNil(selected.total.tx)
-        XCTAssertFalse(selected.tunnel.showsDirection)
+        XCTAssertFalse(selected.vpn.showsDirection)
         XCTAssertFalse(selected.total.showsDirection)
 
         let uncountedDay = cal.date(byAdding: .day, value: 20, to: baseDate)!
         var providerOnly = UsageReport()
         providerOnly.daily["wan"] = [UsagePeriod(date: uncountedDay, rx: 800, tx: 200)]
-        let missingTunnel = providerOnly.series(provider: "wan", byMonth: false, limit: 7)[0]
-        let partial = UsageSummaryFigures.selection(missingTunnel)
-        XCTAssertNil(partial.tunnel.sum)
-        XCTAssertNil(partial.tunnel.rx)
+        let missingVPN = providerOnly.series(provider: "wan", byMonth: false, limit: 7)[0]
+        let partial = UsageSummaryFigures.selection(missingVPN)
+        XCTAssertNil(partial.vpn.sum)
+        XCTAssertNil(partial.vpn.rx)
         XCTAssertNil(partial.direct.sum)
         XCTAssertNil(partial.direct.rx)
         XCTAssertEqual(partial.total.sum, 1000)
@@ -264,7 +264,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(week.visibleDays, 3)
         XCTAssertEqual(week.seriesLimit, 30)
         XCTAssertEqual(week.periodFigures(in: report, provider: "wan").total.rx, 7 * 1000)
-        XCTAssertEqual(week.periodFigures(in: report, provider: "wan").tunnel.rx, 7 * 400)
+        XCTAssertEqual(week.periodFigures(in: report, provider: "wan").vpn.rx, 7 * 400)
 
         let days = UsageRangeSelection(range: 1)
         XCTAssertFalse(days.byMonth)
@@ -272,7 +272,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(days.visibleDays, 7)
         XCTAssertEqual(days.seriesLimit, 30)
         XCTAssertEqual(days.periodFigures(in: report, provider: "wan").total.rx, 10 * 1000)
-        XCTAssertEqual(days.periodFigures(in: report, provider: "wan").tunnel.rx, 10 * 400)
+        XCTAssertEqual(days.periodFigures(in: report, provider: "wan").vpn.rx, 10 * 400)
 
         let months = UsageRangeSelection(range: 2)
         XCTAssertTrue(months.byMonth)
@@ -280,16 +280,16 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNil(months.visibleDays)
         XCTAssertEqual(months.seriesLimit, 12)
         XCTAssertEqual(months.periodFigures(in: report, provider: "wan").total.rx, 4 * 10_000)
-        XCTAssertEqual(months.periodFigures(in: report, provider: "wan").tunnel.rx, 4 * 4000)
+        XCTAssertEqual(months.periodFigures(in: report, provider: "wan").vpn.rx, 4 * 4000)
         XCTAssertNotEqual(week.periodFigures(in: report, provider: "wan"), days.periodFigures(in: report, provider: "wan"))
         XCTAssertNotEqual(days.periodFigures(in: report, provider: "wan"), months.periodFigures(in: report, provider: "wan"))
     }
 
-    /// Seven-day totals use the last seven provider days. Two tunnels on one
-    /// day add their first rows only; a later duplicate row on the same tunnel
+    /// Seven-day totals use the last seven provider days. Two vpns on one
+    /// day add their first rows only; a later duplicate row on the same vpn
     /// does not change the daily figure. That is the same first-match sum the
-    /// chart used before tunnel days were indexed once per window.
-    func testSevenDayTotalsKeepFirstMatchSumsForTwoTunnels() {
+    /// chart used before vpn days were indexed once per window.
+    func testSevenDayTotalsKeepFirstMatchSumsForTwoVPNs() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         let start = cal.date(from: DateComponents(year: 2026, month: 4, day: 1))!
@@ -319,14 +319,14 @@ final class ChartsAndOverviewTests: XCTestCase {
         let week = UsageRangeSelection(range: 0)
         let weekFigures = week.periodFigures(in: report, provider: "wan")
         XCTAssertEqual(week.totalLimit, 7)
-        XCTAssertEqual(weekFigures.tunnel.rx, 2065)
-        XCTAssertEqual(weekFigures.tunnel.tx, 217)
+        XCTAssertEqual(weekFigures.vpn.rx, 2065)
+        XCTAssertEqual(weekFigures.vpn.tx, 217)
         XCTAssertEqual(weekFigures.direct.rx, 2835)
         XCTAssertEqual(weekFigures.direct.tx, 273)
         XCTAssertEqual(weekFigures.total.rx, 4900)
         XCTAssertEqual(weekFigures.total.tx, 490)
-        XCTAssertTrue(weekFigures.tunnel.showsDirection)
-        XCTAssertNil(weekFigures.tunnel.sum)
+        XCTAssertTrue(weekFigures.vpn.showsDirection)
+        XCTAssertNil(weekFigures.vpn.sum)
 
         let daily = report.series(provider: "wan", byMonth: false, limit: week.seriesLimit)
         let shown = report.series(provider: "wan", byMonth: false, limit: week.totalLimit)
@@ -339,7 +339,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(daily.suffix(7).map(\.directBytes), shown.map(\.directBytes))
 
         let month = UsageRangeSelection(range: 1)
-        XCTAssertEqual(month.periodFigures(in: report, provider: "wan").tunnel.rx, 2325)
+        XCTAssertEqual(month.periodFigures(in: report, provider: "wan").vpn.rx, 2325)
         XCTAssertGreaterThan(
             month.periodFigures(in: report, provider: "wan").total.rx ?? 0,
             weekFigures.total.rx ?? 0
@@ -348,47 +348,47 @@ final class ChartsAndOverviewTests: XCTestCase {
         let months = UsageRangeSelection(range: 2)
         let monthFigures = months.periodFigures(in: report, provider: "wan")
         XCTAssertEqual(monthFigures.total.rx, 50_000)
-        XCTAssertEqual(monthFigures.tunnel.rx, 8_000)
+        XCTAssertEqual(monthFigures.vpn.rx, 8_000)
         XCTAssertNotEqual(monthFigures, weekFigures)
     }
 
-    func testRouterStatusIndependentWANInternetStateVsTunnelState() {
-        // Case 1: WAN is OK while tunnels are completely absent
-        let noTunnelsStatus = RouterStatus.parse([
+    func testRouterStatusIndependentWANInternetStateVsVPNState() {
+        // Case 1: WAN is OK while vpns are completely absent
+        let noVPNsStatus = RouterStatus.parse([
             "wan_dev": "eth0",
             "wan_gw": "192.168.1.1",
             "probe_age": "5",
             "wan_state": "ok",
-            "tunnels": ""
+            "vpns": ""
         ])
-        XCTAssertEqual(noTunnelsStatus.internetState, .ok)
-        XCTAssertEqual(noTunnelsStatus.internetState.title, "есть")
-        XCTAssertFalse(noTunnelsStatus.internetState.isDown)
-        XCTAssertTrue(noTunnelsStatus.tunnels.isEmpty)
+        XCTAssertEqual(noVPNsStatus.internetState, .ok)
+        XCTAssertEqual(noVPNsStatus.internetState.title, "есть")
+        XCTAssertFalse(noVPNsStatus.internetState.isDown)
+        XCTAssertTrue(noVPNsStatus.vpns.isEmpty)
 
-        // Case 2: WAN is OK while tunnel is unresponsive (probe fails)
-        let brokenTunnelStatus = RouterStatus.parse([
+        // Case 2: WAN is OK while vpn is unresponsive (probe fails)
+        let brokenVPNStatus = RouterStatus.parse([
             "wan_dev": "eth0",
             "wan_gw": "192.168.1.1",
             "probe_age": "5",
             "wan_state": "ok",
-            "tunnels": "awg0",
+            "vpns": "awg0",
             "awg0_present": "1",
             "awg0_hs_age": "100",
             "probe_awg0_ok": "0",
             "probe_awg0_ans": "1"
         ])
-        XCTAssertEqual(brokenTunnelStatus.internetState, .ok)
-        XCTAssertEqual(brokenTunnelStatus.internetState.title, "есть")
-        XCTAssertFalse(brokenTunnelStatus.tunnelAlive("awg0"))
+        XCTAssertEqual(brokenVPNStatus.internetState, .ok)
+        XCTAssertEqual(brokenVPNStatus.internetState.title, "есть")
+        XCTAssertFalse(brokenVPNStatus.vpnAlive("awg0"))
 
-        // Case 3: WAN is confirmed DOWN while tunnel exists and is alive
+        // Case 3: WAN is confirmed DOWN while vpn exists and is alive
         let wanDownStatus = RouterStatus.parse([
             "wan_dev": "eth0",
             "wan_gw": "192.168.1.1",
             "probe_age": "5",
             "wan_state": "down",
-            "tunnels": "awg0",
+            "vpns": "awg0",
             "awg0_present": "1",
             "awg0_hs_age": "10",
             "probe_awg0_ok": "1",
@@ -397,7 +397,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(wanDownStatus.internetState, .down)
         XCTAssertEqual(wanDownStatus.internetState.title, "нет интернета")
         XCTAssertTrue(wanDownStatus.internetState.isDown)
-        XCTAssertTrue(wanDownStatus.tunnelAlive("awg0"))
+        XCTAssertTrue(wanDownStatus.vpnAlive("awg0"))
 
         // Case 4: WAN state ISP only and Unknown
         let ispOnlyStatus = RouterStatus.parse([
@@ -453,7 +453,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(devicesRow.monospaced)
     }
 
-    func testOverviewTunnelBottomRowLocationAndExitCountry() async {
+    func testOverviewVPNBottomRowLocationAndExitCountry() async {
         let country = ExitCountry.Info(code: "NL")
         XCTAssertEqual(country.flag, "🇳🇱")
         XCTAssertEqual(country.name, "Нидерланды")
@@ -497,59 +497,59 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertFalse(exitLine.contains("Выход:"), "Label must be 'Внешний', not vague 'Выход'")
     }
 
-    func testOverviewTunnelCardHiddenWhenNoTunnelsUp() {
+    func testOverviewVPNCardHiddenWhenNoVPNsUp() {
         var statusStopped = RouterStatus()
-        statusStopped.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0"),
-            TunnelStatus(id: "awg1", role: "Запасной", present: false, endpoint: "198.51.100.2:51820", address: "10.9.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0")
+        statusStopped.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: false, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0"),
+            VPNStatus(id: "awg1", role: "Запасной", present: false, endpoint: "198.51.100.2:51820", address: "10.9.0.2/24", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0", tx: "0")
         ]
-        XCTAssertFalse(statusStopped.hasUpTunnels, "When all tunnels are stopped, hasUpTunnels must be false")
+        XCTAssertFalse(statusStopped.hasUpVPNs, "When all vpns are stopped, hasUpVPNs must be false")
 
         var statusEmpty = RouterStatus()
-        statusEmpty.tunnels = []
-        XCTAssertFalse(statusEmpty.hasUpTunnels, "When no tunnels exist, hasUpTunnels must be false")
+        statusEmpty.vpns = []
+        XCTAssertFalse(statusEmpty.hasUpVPNs, "When no vpns exist, hasUpVPNs must be false")
 
         var statusActive = RouterStatus()
-        statusActive.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: 15, probeOK: true, probeAnswered: true, pingMs: 25, rx: "1000", tx: "500")
+        statusActive.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "198.51.100.1:51820", address: "10.8.0.2/24", handshakeAge: 15, probeOK: true, probeAnswered: true, pingMs: 25, rx: "1000", tx: "500")
         ]
-        XCTAssertTrue(statusActive.hasUpTunnels, "When at least one tunnel is present/up, hasUpTunnels must be true")
+        XCTAssertTrue(statusActive.hasUpVPNs, "When at least one vpn is present/up, hasUpVPNs must be true")
     }
 
-    func testRoutingModeReflectionWhenNoTunnelsUp() {
+    func testRoutingModeReflectionWhenNoVPNsUp() {
         var statusStopped = RouterStatus()
-        statusStopped.fullTunnel = true
-        statusStopped.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
+        statusStopped.fullVPN = true
+        statusStopped.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
         ]
 
-        // Stopped tunnels are not the path. The card stays on the provider path.
-        XCTAssertEqual(statusStopped.tunnelCardMode, .hidden)
-        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (туннели остановлены)")
+        // Stopped vpns are not the path. The card stays on the provider path.
+        XCTAssertEqual(statusStopped.vpnCardMode, .hidden)
+        XCTAssertEqual(statusStopped.actualPathSummary, "Через провайдера (VPN остановлены)")
 
         var statusUp = RouterStatus()
-        statusUp.fullTunnel = true
-        statusUp.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: 15, rx: "", tx: "")
+        statusUp.fullVPN = true
+        statusUp.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: 15, rx: "", tx: "")
         ]
-        XCTAssertEqual(statusUp.actualPathSummary, "Всё через туннель")
-        XCTAssertEqual(statusUp.tunnelCardMode, .visible)
+        XCTAssertEqual(statusUp.actualPathSummary, "Всё через VPN")
+        XCTAssertEqual(statusUp.vpnCardMode, .visible)
     }
 
-    func testTunnelCardHidesWhenNothingIsUpAndKeepsAnUnansweredTunnel() {
+    func testVPNCardHidesWhenNothingIsUpAndKeepsAnUnansweredVPN() {
         var missing = RouterStatus()
-        missing.tunnelsMissing = true
-        XCTAssertEqual(missing.tunnelCardMode, .hidden)
+        missing.vpnsMissing = true
+        XCTAssertEqual(missing.vpnCardMode, .hidden)
 
         var unknown = RouterStatus()
-        XCTAssertEqual(unknown.tunnelCardMode, .unknown)
+        XCTAssertEqual(unknown.vpnCardMode, .unknown)
         XCTAssertFalse(unknown.glanceHeadline.contains("отключён"))
 
         var silent = RouterStatus()
-        silent.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "10.8.0.2/32", handshakeAge: 4, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        silent.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "10.8.0.2/32", handshakeAge: 4, probeOK: false, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertEqual(silent.tunnelCardMode, .visible)
+        XCTAssertEqual(silent.vpnCardMode, .visible)
 
         var checked = RouterStatus()
         checked.exitIP = "203.0.113.8"
@@ -1079,7 +1079,7 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     @MainActor
-    func testSampleStatsSuppressesTunnelEncapsulationOverheadInDirectSpeed() async {
+    func testSampleStatsSuppressesVPNEncapsulationOverheadInDirectSpeed() async {
         let suiteName = "RouterPilotTests-encap-\(UUID().uuidString)"
         let customDefaults = UserDefaults(suiteName: suiteName)!
         defer { customDefaults.removePersistentDomain(forName: suiteName) }
@@ -1087,7 +1087,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         var step = 0
         let service = RouterService(defaults: customDefaults)
         service.connection = .connected
-        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\ntunnels=awg0\nawg0_present=1\nawg0_hs_age=250\n")
+        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\ndefault_dev=awg0\nvpns=awg0\nawg0_present=1\nawg0_hs_age=250\n")
         service.commandRunner = { _, cmd, _ in
             guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
             step += 1
@@ -1099,7 +1099,7 @@ final class ChartsAndOverviewTests: XCTestCase {
                 )
             }
             // 1 s later: awg0 inner = 100 Mbit/s (12,500,000 B), wan outer = 105 Mbit/s (13,125,000 B, 5% overhead).
-            // Even with stale hs_age=250 from old health, live awg0 bytes must count as tunnel and not fake direct.
+            // Even with stale hs_age=250 from old health, live awg0 bytes must count as vpn and not fake direct.
             return SSHResult(
                 code: 0,
                 out: "ts=1001\nuptime_s=101.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=13125000\nif_wan_tx=1312500\nif_awg0_rx=12500000\nif_awg0_tx=1250000\nstate=awg0\n",
@@ -1117,7 +1117,7 @@ final class ChartsAndOverviewTests: XCTestCase {
     }
 
     @MainActor
-    func testSampleStatsShowsRealBypassInFullTunnelAndBelowOldEightPercentGate() async {
+    func testSampleStatsShowsRealBypassInFullVPNAndBelowOldEightPercentGate() async {
         let suiteName = "RouterPilotTests-bypass-\(UUID().uuidString)"
         let customDefaults = UserDefaults(suiteName: suiteName)!
         defer { customDefaults.removePersistentDomain(forName: suiteName) }
@@ -1125,8 +1125,8 @@ final class ChartsAndOverviewTests: XCTestCase {
         var step = 0
         let service = RouterService(defaults: customDefaults)
         service.connection = .connected
-        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=1\ntunnels=awg0\nawg0_present=1\n")
-        XCTAssertEqual(service.status?.fullTunnel, true)
+        service.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=1\nvpns=awg0\nawg0_present=1\n")
+        XCTAssertEqual(service.status?.fullVPN, true)
         service.commandRunner = { _, cmd, _ in
             guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
             step += 1
@@ -1137,7 +1137,7 @@ final class ChartsAndOverviewTests: XCTestCase {
                     err: ""
                 )
             }
-            // 1 s: tunnel 100 Mbit/s, provider 120 Mbit/s. The extra 20 Mbit/s bypasses the tunnel.
+            // 1 s: vpn 100 Mbit/s, provider 120 Mbit/s. The extra 20 Mbit/s bypasses the vpn.
             return SSHResult(
                 code: 0,
                 out: "ts=1001\nuptime_s=101.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=15000000\nif_wan_tx=0\nif_awg0_rx=12500000\nif_awg0_tx=0\nstate=awg0\n",
@@ -1153,7 +1153,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         step = 0
         let split = RouterService(defaults: customDefaults)
         split.connection = .connected
-        split.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=0\ntunnels=awg0\nawg0_present=1\n")
+        split.status = RouterStatus.parse("hostname=openwrt\nstate=awg0\nfull=0\nvpns=awg0\nawg0_present=1\n")
         split.commandRunner = { _, cmd, _ in
             guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
             step += 1
@@ -1164,7 +1164,7 @@ final class ChartsAndOverviewTests: XCTestCase {
                     err: ""
                 )
             }
-            // 7 Mbit/s beside a 100 Mbit/s tunnel used to be hidden by the 8% gate.
+            // 7 Mbit/s beside a 100 Mbit/s vpn used to be hidden by the 8% gate.
             return SSHResult(
                 code: 0,
                 out: "ts=2001\nuptime_s=201.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=13375000\nif_wan_tx=0\nif_awg0_rx=12500000\nif_awg0_tx=0\nstate=awg0\n",
@@ -1315,39 +1315,39 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(Format.mbit(-0.5), "0 кбит/с")
     }
 
-    func testChartSeriesModeFromTunnelAndPolicy() {
+    func testChartSeriesModeFromVPNAndPolicy() {
         let policies: [PathMode] = [.auto, .full, .direct, .wan, .awg0]
         for policy in policies {
-            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: nil, policy: policy), .split)
-            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .unknown, policy: policy), .split)
-            XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: policy), .noTunnel)
+            XCTAssertEqual(ChartSeriesMode.resolve(vpn: nil, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(vpn: .unknown, policy: policy), .split)
+            XCTAssertEqual(ChartSeriesMode.resolve(vpn: .hidden, policy: policy), .noVPN)
         }
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .hidden, policy: nil), .split)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: nil), .split)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .direct), .noTunnel)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .full), .tunnelOnly)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .auto), .split)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .wan), .split)
-        XCTAssertEqual(ChartSeriesMode.resolve(tunnel: .visible, policy: .awg0), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .hidden, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: nil), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: .direct), .noVPN)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: .full), .vpnOnly)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: .auto), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: .wan), .split)
+        XCTAssertEqual(ChartSeriesMode.resolve(vpn: .visible, policy: .awg0), .split)
 
         var stopped = RouterStatus()
-        stopped.tunnelsMissing = true
+        stopped.vpnsMissing = true
         stopped.forcedMode = "direct"
         XCTAssertEqual(stopped.routingPolicy, .direct)
-        XCTAssertEqual(ChartSeriesMode.current(status: stopped), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: stopped), .noVPN)
 
         var up = RouterStatus()
-        up.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        up.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        up.fullTunnel = true
-        XCTAssertEqual(ChartSeriesMode.current(status: up), .tunnelOnly)
+        up.fullVPN = true
+        XCTAssertEqual(ChartSeriesMode.current(status: up), .vpnOnly)
         var directLive = up
-        directLive.fullTunnel = false
+        directLive.fullVPN = false
         directLive.forcedMode = "direct"
-        XCTAssertEqual(ChartSeriesMode.current(status: directLive), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: directLive), .noVPN)
         var unreadable = up
-        unreadable.fullTunnel = false
+        unreadable.fullVPN = false
         unreadable.forcedMode = "bad name"
         XCTAssertNil(unreadable.routingPolicy)
         XCTAssertEqual(ChartSeriesMode.current(status: unreadable), .split)
@@ -1356,38 +1356,38 @@ final class ChartsAndOverviewTests: XCTestCase {
 
     func testOptimisticSettingsModeDoesNotChangeChartsUntilStatus() {
         var live = RouterStatus()
-        live.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        live.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         live.forcedMode = "direct"
-        XCTAssertEqual(ChartSeriesMode.current(status: live), .noTunnel)
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .noVPN)
         let before = ChartSeriesMode.current(status: live)
-        live.fullTunnel = true
+        live.fullVPN = true
         live.forcedMode = ""
-        XCTAssertEqual(before, .noTunnel)
-        XCTAssertEqual(ChartSeriesMode.current(status: live), .tunnelOnly)
+        XCTAssertEqual(before, .noVPN)
+        XCTAssertEqual(ChartSeriesMode.current(status: live), .vpnOnly)
         XCTAssertNotEqual(ChartSeriesMode.current(status: live), before)
     }
 
     func testEmptyModeIsSplitNotAuto() {
         var empty = RouterStatus()
-        empty.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        empty.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
         empty.forcedMode = ""
         XCTAssertNil(empty.routingPolicy)
         XCTAssertEqual(ChartSeriesMode.current(status: empty), .split)
 
         var missing = RouterStatus.parse("hostname=r\n")
-        missing.tunnels = empty.tunnels
+        missing.vpns = empty.vpns
         XCTAssertEqual(missing.forcedMode, "")
         XCTAssertNil(missing.routingPolicy)
         XCTAssertEqual(ChartSeriesMode.current(status: missing), .split)
 
         var down = RouterStatus()
-        down.tunnelsMissing = true
+        down.vpnsMissing = true
         down.forcedMode = ""
-        XCTAssertEqual(down.tunnelCardMode, .hidden)
+        XCTAssertEqual(down.vpnCardMode, .hidden)
         XCTAssertNil(down.routingPolicy)
         XCTAssertEqual(ChartSeriesMode.current(status: down), .split)
 
@@ -1397,9 +1397,9 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(ChartSeriesMode.current(status: namedAuto), .split)
     }
 
-    func testChartTunnelSeriesStaysVisibleUntilEveryTunnelIsDown() {
-        func tunnel(_ id: String, present: Bool, age: Int? = nil, probeOK: Bool = false, answered: Bool = false) -> TunnelStatus {
-            TunnelStatus(
+    func testChartVPNSeriesStaysVisibleUntilEveryVPNIsDown() {
+        func vpn(_ id: String, present: Bool, age: Int? = nil, probeOK: Bool = false, answered: Bool = false) -> VPNStatus {
+            VPNStatus(
                 id: id, role: id, present: present, endpoint: "", address: "",
                 handshakeAge: age, probeOK: probeOK, probeAnswered: answered,
                 pingMs: nil, rx: "", tx: ""
@@ -1407,55 +1407,55 @@ final class ChartsAndOverviewTests: XCTestCase {
         }
 
         var oneOfTwo = RouterStatus()
-        oneOfTwo.tunnels = [
-            tunnel("awg0", present: true, age: 400, probeOK: false, answered: true),
-            tunnel("awg1", present: false),
+        oneOfTwo.vpns = [
+            vpn("awg0", present: true, age: 400, probeOK: false, answered: true),
+            vpn("awg1", present: false),
         ]
-        XCTAssertFalse(oneOfTwo.tunnels[0].alive)
-        XCTAssertEqual(oneOfTwo.tunnelCardMode, .visible)
-        XCTAssertFalse(oneOfTwo.tunnelCardMode.hidesTunnelSeries)
+        XCTAssertFalse(oneOfTwo.vpns[0].alive)
+        XCTAssertEqual(oneOfTwo.vpnCardMode, .visible)
+        XCTAssertFalse(oneOfTwo.vpnCardMode.hidesVPNSeries)
 
         var bothDown = RouterStatus()
-        bothDown.tunnels = [tunnel("awg0", present: false), tunnel("awg1", present: false)]
-        XCTAssertEqual(bothDown.tunnelCardMode, .hidden)
-        XCTAssertTrue(bothDown.tunnelCardMode.hidesTunnelSeries)
+        bothDown.vpns = [vpn("awg0", present: false), vpn("awg1", present: false)]
+        XCTAssertEqual(bothDown.vpnCardMode, .hidden)
+        XCTAssertTrue(bothDown.vpnCardMode.hidesVPNSeries)
 
         var missing = RouterStatus()
-        missing.tunnelsMissing = true
-        XCTAssertEqual(missing.tunnelCardMode, .hidden)
-        XCTAssertTrue(missing.tunnelCardMode.hidesTunnelSeries)
+        missing.vpnsMissing = true
+        XCTAssertEqual(missing.vpnCardMode, .hidden)
+        XCTAssertTrue(missing.vpnCardMode.hidesVPNSeries)
 
         let unknown = RouterStatus()
-        XCTAssertEqual(unknown.tunnelCardMode, .unknown)
-        XCTAssertFalse(unknown.tunnelCardMode.hidesTunnelSeries)
+        XCTAssertEqual(unknown.vpnCardMode, .unknown)
+        XCTAssertFalse(unknown.vpnCardMode.hidesVPNSeries)
     }
 
     func testSpeedFilterSegmentsAndTitlesForEachChartMode() {
-        XCTAssertEqual(SpeedFilter.segments(for: .noTunnel).map { $0.title(for: .noTunnel) }, ["Приём", "Отдача", "Все"])
-        XCTAssertEqual(SpeedFilter.segments(for: .tunnelOnly).map { $0.title(for: .tunnelOnly) }, ["Туннель", "Отдача", "Все"])
-        XCTAssertEqual(SpeedFilter.segments(for: .split).map { $0.title(for: .split) }, ["Туннель", "Напрямую", "Отдача", "Все"])
-        for mode in [ChartSeriesMode.noTunnel, .tunnelOnly, .split] {
+        XCTAssertEqual(SpeedFilter.segments(for: .noVPN).map { $0.title(for: .noVPN) }, ["Приём", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .vpnOnly).map { $0.title(for: .vpnOnly) }, ["VPN", "Отдача", "Все"])
+        XCTAssertEqual(SpeedFilter.segments(for: .split).map { $0.title(for: .split) }, ["VPN", "Напрямую", "Отдача", "Все"])
+        for mode in [ChartSeriesMode.noVPN, .vpnOnly, .split] {
             for filter in SpeedFilter.segments(for: mode) {
                 XCTAssertFalse(filter.title(for: mode).contains("Скорость"))
             }
         }
-        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .noTunnel), "Приём")
-        XCTAssertEqual(SpeedFilter.all.receptionTitle(for: .noTunnel), "Приём")
-        XCTAssertFalse(SpeedFilter.direct.receptionTitle(for: .noTunnel).contains("оценка"))
+        XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .noVPN), "Приём")
+        XCTAssertEqual(SpeedFilter.all.receptionTitle(for: .noVPN), "Приём")
+        XCTAssertFalse(SpeedFilter.direct.receptionTitle(for: .noVPN).contains("оценка"))
         XCTAssertEqual(SpeedFilter.direct.receptionTitle(for: .split), "Приём (оценка)")
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .noTunnel), "Трафик")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .noVPN), "Трафик")
         XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .split), "Напрямую")
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .tunnelOnly), "Напрямую")
-        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.tunnel.label(for: .tunnelOnly), "Туннель")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.direct.label(for: .vpnOnly), "Напрямую")
+        XCTAssertEqual(UsageReport.UsageBarColumn.Kind.vpn.label(for: .vpnOnly), "VPN")
     }
 
     func testMissingSpeedFilterFallsBackAndReturns() {
-        XCTAssertEqual(SpeedFilter.nearest(to: .vpn, in: SpeedFilter.segments(for: .noTunnel)), .direct)
-        XCTAssertEqual(SpeedFilter.nearest(to: .direct, in: SpeedFilter.segments(for: .tunnelOnly)), .vpn)
-        XCTAssertEqual(SpeedFilter.nearest(to: .all, in: SpeedFilter.segments(for: .noTunnel)), .all)
+        XCTAssertEqual(SpeedFilter.nearest(to: .vpn, in: SpeedFilter.segments(for: .noVPN)), .direct)
+        XCTAssertEqual(SpeedFilter.nearest(to: .direct, in: SpeedFilter.segments(for: .vpnOnly)), .vpn)
+        XCTAssertEqual(SpeedFilter.nearest(to: .all, in: SpeedFilter.segments(for: .noVPN)), .all)
 
-        let chosenTunnel = SpeedFilterSelection(chosen: .vpn, displayed: .vpn)
-        let hidden = chosenTunnel.aligned(to: .noTunnel).displayedChanged(.direct)
+        let chosenVPN = SpeedFilterSelection(chosen: .vpn, displayed: .vpn)
+        let hidden = chosenVPN.aligned(to: .noVPN).displayedChanged(.direct)
         XCTAssertEqual(hidden.chosen, .vpn)
         XCTAssertEqual(hidden.displayed, .direct)
         let restored = hidden.aligned(to: .split).displayedChanged(.vpn)
@@ -1463,39 +1463,39 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(restored.displayed, .vpn)
 
         let chosenDirect = SpeedFilterSelection(chosen: .direct, displayed: .direct)
-        let onlyTunnel = chosenDirect.aligned(to: .tunnelOnly).displayedChanged(.vpn)
-        XCTAssertEqual(onlyTunnel.chosen, .direct)
-        XCTAssertEqual(onlyTunnel.displayed, .vpn)
-        XCTAssertEqual(onlyTunnel.aligned(to: .split).visible(for: .split), .direct)
+        let onlyVPN = chosenDirect.aligned(to: .vpnOnly).displayedChanged(.vpn)
+        XCTAssertEqual(onlyVPN.chosen, .direct)
+        XCTAssertEqual(onlyVPN.displayed, .vpn)
+        XCTAssertEqual(onlyVPN.aligned(to: .split).visible(for: .split), .direct)
 
         let overridden = hidden.userPicked(.upload)
         XCTAssertEqual(overridden.aligned(to: .split).visible(for: .split), .upload)
     }
 
-    func testHiddenTunnelFoldsRatesAndUsageWithoutDeletingStoredData() {
+    func testHiddenVPNFoldsRatesAndUsageWithoutDeletingStoredData() {
         let point = RatePoint(
             time: Date(), segment: 0, speedKnown: true,
             vpnDown: 20, vpnUp: 5, directDown: 30, directUp: 10,
             cpuPercent: 1, memUsedPercent: 1, load1: 0, tempC: nil, conns: 1
         )
-        XCTAssertEqual(point.displayedDirectDown(for: .noTunnel), 50, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .noVPN), 50, accuracy: 0.0001)
         XCTAssertEqual(point.displayedDirectDown(for: .split), 30, accuracy: 0.0001)
-        XCTAssertEqual(point.displayedDirectDown(for: .tunnelOnly), 30, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedDirectDown(for: .vpnOnly), 30, accuracy: 0.0001)
         XCTAssertEqual(point.vpnDown, 20, accuracy: 0.0001)
         XCTAssertEqual(point.directDown, 30, accuracy: 0.0001)
         XCTAssertEqual(point.wanDown, 50, accuracy: 0.0001)
-        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .noTunnel), "↓ \(Format.mbit(50))")
+        XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .noVPN), "↓ \(Format.mbit(50))")
         XCTAssertEqual(SpeedFilter.direct.nowText(point, mode: .split), "↓ \(Format.mbit(30))")
-        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .noTunnel), SpeedFilter.all.nowText(point, mode: .split))
-        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .tunnelOnly), 20, accuracy: 0.0001)
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .noVPN), SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .vpnOnly), 20, accuracy: 0.0001)
         XCTAssertEqual(SpeedFilter.all.allReception(point, mode: .split), 50, accuracy: 0.0001)
-        XCTAssertEqual(point.displayedUpload(for: .tunnelOnly), 5, accuracy: 0.0001)
+        XCTAssertEqual(point.displayedUpload(for: .vpnOnly), 5, accuracy: 0.0001)
         XCTAssertEqual(point.displayedUpload(for: .split), 15, accuracy: 0.0001)
-        XCTAssertEqual(point.displayedUpload(for: .noTunnel), 15, accuracy: 0.0001)
-        let tunnelNow = "↓ \(Format.mbit(20))  ↑ \(Format.mbit(5))"
-        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .tunnelOnly), tunnelNow)
-        XCTAssertNotEqual(tunnelNow, SpeedFilter.all.nowText(point, mode: .split))
-        XCTAssertEqual(SpeedFilter.upload.nowText(point, mode: .tunnelOnly), "↑ \(Format.mbit(5))")
+        XCTAssertEqual(point.displayedUpload(for: .noVPN), 15, accuracy: 0.0001)
+        let vpnNow = "↓ \(Format.mbit(20))  ↑ \(Format.mbit(5))"
+        XCTAssertEqual(SpeedFilter.all.nowText(point, mode: .vpnOnly), vpnNow)
+        XCTAssertNotEqual(vpnNow, SpeedFilter.all.nowText(point, mode: .split))
+        XCTAssertEqual(SpeedFilter.upload.nowText(point, mode: .vpnOnly), "↑ \(Format.mbit(5))")
 
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -1515,32 +1515,32 @@ final class ChartsAndOverviewTests: XCTestCase {
         let storedAwgTx = report.daily["awg0"]?.map(\.tx)
 
         let original = report.series(provider: "wan", byMonth: false, limit: 7)
-        let folded = original.map { $0.displayed(for: .noTunnel) }
-        let tunnelOnly = original.map { $0.displayed(for: .tunnelOnly) }
+        let folded = original.map { $0.displayed(for: .noVPN) }
+        let vpnOnly = original.map { $0.displayed(for: .vpnOnly) }
         XCTAssertEqual(original.map(\.vpnBytes), [550, 0])
         XCTAssertEqual(original.map(\.directBytes), [550, 0])
         XCTAssertEqual(folded.map(\.vpnBytes), [0, 0])
         XCTAssertEqual(folded.map(\.directBytes), [1100, 0])
         XCTAssertEqual(folded.map(\.totalBytes), original.map(\.totalBytes))
-        XCTAssertEqual(tunnelOnly.map(\.vpnBytes), original.map(\.vpnBytes))
-        XCTAssertEqual(tunnelOnly.map(\.directBytes), original.map(\.directBytes))
-        XCTAssertEqual(tunnelOnly.map(\.totalBytes), original.map(\.vpnBytes))
-        XCTAssertNotEqual(tunnelOnly[0].totalBytes, original[0].directBytes + original[0].vpnBytes)
+        XCTAssertEqual(vpnOnly.map(\.vpnBytes), original.map(\.vpnBytes))
+        XCTAssertEqual(vpnOnly.map(\.directBytes), original.map(\.directBytes))
+        XCTAssertEqual(vpnOnly.map(\.totalBytes), original.map(\.vpnBytes))
+        XCTAssertNotEqual(vpnOnly[0].totalBytes, original[0].directBytes + original[0].vpnBytes)
         let split = original[0].barColumns(for: .split)
-        let foldedBars = original[0].barColumns(for: .noTunnel)
-        let tunnelBars = original[0].barColumns(for: .tunnelOnly)
-        XCTAssertEqual(split.map(\.kind), [.tunnel, .direct])
+        let foldedBars = original[0].barColumns(for: .noVPN)
+        let vpnBars = original[0].barColumns(for: .vpnOnly)
+        XCTAssertEqual(split.map(\.kind), [.vpn, .direct])
         XCTAssertEqual(split.map(\.bytes), [550, 550])
         XCTAssertEqual(foldedBars.map(\.kind), [.direct])
         XCTAssertEqual(foldedBars.map(\.bytes), [1100])
-        XCTAssertEqual(foldedBars.map { $0.kind.label(for: .noTunnel) }, ["Трафик"])
-        XCTAssertEqual(tunnelBars.map(\.kind), [.tunnel])
-        XCTAssertEqual(tunnelBars.map(\.bytes), [550])
-        XCTAssertEqual(original[1].barColumns(for: .noTunnel).map(\.bytes), [0])
+        XCTAssertEqual(foldedBars.map { $0.kind.label(for: .noVPN) }, ["Трафик"])
+        XCTAssertEqual(vpnBars.map(\.kind), [.vpn])
+        XCTAssertEqual(vpnBars.map(\.bytes), [550])
+        XCTAssertEqual(original[1].barColumns(for: .noVPN).map(\.bytes), [0])
 
         let window = report.window(provider: "wan", byMonth: false, limit: 7)
-        let foldedWindow = window.displayed(for: .noTunnel)
-        let tunnelWindow = window.displayed(for: .tunnelOnly)
+        let foldedWindow = window.displayed(for: .noVPN)
+        let vpnWindow = window.displayed(for: .vpnOnly)
         XCTAssertEqual(window.vpnRx, 500)
         XCTAssertEqual(window.vpnTx, 50)
         XCTAssertEqual(foldedWindow.vpnRx, 0)
@@ -1549,26 +1549,26 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(foldedWindow.directTx, window.directTx + window.vpnTx)
         XCTAssertEqual(foldedWindow.wanRx, window.wanRx)
         XCTAssertEqual(foldedWindow.wanTx, window.wanTx)
-        XCTAssertEqual(tunnelWindow.vpnRx, window.vpnRx)
-        XCTAssertEqual(tunnelWindow.vpnTx, window.vpnTx)
-        XCTAssertEqual(tunnelWindow.directRx, window.directRx)
-        XCTAssertEqual(tunnelWindow.directTx, window.directTx)
-        XCTAssertEqual(tunnelWindow.wanRx, window.vpnRx)
-        XCTAssertEqual(tunnelWindow.wanTx, window.vpnTx)
-        XCTAssertNotEqual(tunnelWindow.wanRx, window.directRx + window.vpnRx)
-        let tunnelFigures = UsageSummaryFigures.period(tunnelWindow)
-        XCTAssertEqual(tunnelFigures.total.rx, .some(window.vpnRx))
-        XCTAssertEqual(tunnelFigures.total.tx, .some(window.vpnTx))
-        XCTAssertEqual(tunnelFigures.tunnel.rx, .some(window.vpnRx))
-        let held = UsageSummaryFigures.selection(tunnelOnly[0])
+        XCTAssertEqual(vpnWindow.vpnRx, window.vpnRx)
+        XCTAssertEqual(vpnWindow.vpnTx, window.vpnTx)
+        XCTAssertEqual(vpnWindow.directRx, window.directRx)
+        XCTAssertEqual(vpnWindow.directTx, window.directTx)
+        XCTAssertEqual(vpnWindow.wanRx, window.vpnRx)
+        XCTAssertEqual(vpnWindow.wanTx, window.vpnTx)
+        XCTAssertNotEqual(vpnWindow.wanRx, window.directRx + window.vpnRx)
+        let vpnFigures = UsageSummaryFigures.period(vpnWindow)
+        XCTAssertEqual(vpnFigures.total.rx, .some(window.vpnRx))
+        XCTAssertEqual(vpnFigures.total.tx, .some(window.vpnTx))
+        XCTAssertEqual(vpnFigures.vpn.rx, .some(window.vpnRx))
+        let held = UsageSummaryFigures.selection(vpnOnly[0])
         XCTAssertEqual(held.total.sum, .some(original[0].vpnBytes))
-        XCTAssertEqual(held.tunnel.sum, .some(original[0].vpnBytes))
+        XCTAssertEqual(held.vpn.sum, .some(original[0].vpnBytes))
         XCTAssertNotEqual(held.total.sum, .some(original[0].vpnBytes + original[0].directBytes))
         let figures = UsageSummaryFigures.period(foldedWindow)
         XCTAssertEqual(figures.total.rx, .some(window.wanRx))
         XCTAssertEqual(figures.total.tx, .some(window.wanTx))
         XCTAssertEqual(figures.direct.rx, .some(window.directRx + window.vpnRx))
-        XCTAssertEqual(figures.tunnel.rx, .some(0))
+        XCTAssertEqual(figures.vpn.rx, .some(0))
         XCTAssertEqual(window.displayed(for: .split).vpnRx, window.vpnRx)
 
         XCTAssertEqual(report.series(provider: "wan", byMonth: false, limit: 7), original)
@@ -1634,8 +1634,8 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: [], cardHeights: cardHeights))
         XCTAssertNil(SpeedChartHeightInterpolator.interpolatedHeight(visualIndex: 2, filters: allFilters, cardHeights: [:]))
 
-        // When tunnels are hidden: [.direct, .upload, .all]
-        let hiddenFilters = SpeedFilter.segments(for: .noTunnel)
+        // When vpns are hidden: [.direct, .upload, .all]
+        let hiddenFilters = SpeedFilter.segments(for: .noVPN)
         let hiddenHeights: [SpeedFilter: CGFloat] = [
             .direct: 185,
             .upload: 185,

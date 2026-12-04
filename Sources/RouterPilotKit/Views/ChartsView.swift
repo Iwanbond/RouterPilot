@@ -113,7 +113,7 @@ public struct ChartTimeAxisConfig: Equatable, Sendable {
 }
 
 
-/// Live throughput: tunnel traffic vs. direct traffic, Mbit/s, last ~12 min.
+/// Live throughput: vpn traffic vs. direct traffic, Mbit/s, last ~12 min.
 struct SpeedChart: View {
     var isRefreshing: Bool = false
 
@@ -543,17 +543,17 @@ private struct SpeedFilterCardContent: View {
     private func chartBody(known: [RatePoint], lastKnown: RatePoint?) -> some View {
         let segmentCounts = Dictionary(known.map { ($0.segment, 1) }, uniquingKeysWith: +)
         let mode = revision.seriesMode
-        let fold = mode.foldsTunnelIntoDirect
+        let fold = mode.foldsVPNIntoDirect
         return VStack(alignment: .leading, spacing: 8) {
             switch filter {
             case .vpn:
-                downloadRow(filter.receptionTitle(for: mode), known: known, segmentCounts: segmentCounts, showTunnel: true, showDirect: false, foldTunnelIntoDirect: false)
+                downloadRow(filter.receptionTitle(for: mode), known: known, segmentCounts: segmentCounts, showVPN: true, showDirect: false, foldVPNIntoDirect: false)
             case .direct:
-                downloadRow(filter.receptionTitle(for: mode), known: known, segmentCounts: segmentCounts, showTunnel: false, showDirect: true, foldTunnelIntoDirect: fold)
+                downloadRow(filter.receptionTitle(for: mode), known: known, segmentCounts: segmentCounts, showVPN: false, showDirect: true, foldVPNIntoDirect: fold)
             case .upload:
                 uploadRow(L("Отдача"), known: known, segmentCounts: segmentCounts)
             case .all:
-                downloadRow(L("Приём"), known: known, segmentCounts: segmentCounts, showTunnel: mode.showsTunnelSeries, showDirect: mode.showsDirectSeries, foldTunnelIntoDirect: fold)
+                downloadRow(L("Приём"), known: known, segmentCounts: segmentCounts, showVPN: mode.showsVPNSeries, showDirect: mode.showsDirectSeries, foldVPNIntoDirect: fold)
                 uploadRow(L("Отдача"), known: known, segmentCounts: segmentCounts)
             }
             legendBlock(lastKnown: lastKnown)
@@ -587,15 +587,15 @@ private struct SpeedFilterCardContent: View {
     private func legendBlock(lastKnown: RatePoint?, placeholder: Bool = false, immediate: Bool = false) -> some View {
         let mode = revision.seriesMode
         let reception = lastKnown.map { point -> Double in
-            if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
+            if filter == .all && mode == .vpnOnly { return filter.allReception(point, mode: mode) }
             return point.vpnDown
         }
-        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
+        let vpn = legend(L("VPN"), .green, placeholder ? nil : reception.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
         let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
         let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
-        let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)."))
+        let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик VPN (оценка)."))
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
@@ -620,7 +620,7 @@ private struct SpeedFilterCardContent: View {
         case .upload:
             upload
         case .all:
-            if mode.showsTunnelSeries {
+            if mode.showsVPNSeries {
                 vpn
             }
             if mode.showsDirectSeries {
@@ -630,14 +630,14 @@ private struct SpeedFilterCardContent: View {
         }
     }
 
-    private func downloadRow(_ title: String, known: [RatePoint], segmentCounts: [Int: Int], showTunnel: Bool, showDirect: Bool, foldTunnelIntoDirect: Bool) -> some View {
+    private func downloadRow(_ title: String, known: [RatePoint], segmentCounts: [Int: Int], showVPN: Bool, showDirect: Bool, foldVPNIntoDirect: Bool) -> some View {
         let peak = known.reduce(0.0) { acc, p in
             var v = acc
-            if showTunnel {
+            if showVPN {
                 v = max(v, p.vpnDown < 0.0005 ? 0 : p.vpnDown)
             }
             if showDirect {
-                let direct = p.displayedDirectDown(for: foldTunnelIntoDirect ? .noTunnel : .split)
+                let direct = p.displayedDirectDown(for: foldVPNIntoDirect ? .noVPN : .split)
                 v = max(v, direct < 0.0005 ? 0 : direct)
             }
             return v
@@ -648,7 +648,7 @@ private struct SpeedFilterCardContent: View {
             Chart {
                 ForEach(known) { p in
                     let isolated = segmentCounts[p.segment] == 1
-                    if showTunnel {
+                    if showVPN {
                         let y = p.vpnDown < 0.0005 ? 0 : p.vpnDown
                         LineMark(
                             x: .value(L("Время"), p.time),
@@ -664,7 +664,7 @@ private struct SpeedFilterCardContent: View {
                         }
                     }
                     if showDirect {
-                        let direct = p.displayedDirectDown(for: foldTunnelIntoDirect ? .noTunnel : .split)
+                        let direct = p.displayedDirectDown(for: foldVPNIntoDirect ? .noVPN : .split)
                         let y = direct < 0.0005 ? 0 : direct
                         LineMark(
                             x: .value(L("Время"), p.time),
@@ -673,12 +673,12 @@ private struct SpeedFilterCardContent: View {
                         )
                         .foregroundStyle(Color.orange.hdrBoost(0.35))
                         .interpolationMethod(.linear)
-                        .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
+                        .accessibilityLabel(foldVPNIntoDirect ? L("Приём") : L("Напрямую"))
                         if isolated {
                             PointMark(x: .value(L("Время"), p.time), y: .value(L("Мбит/с"), y))
                                 .symbolSize(24)
                                 .foregroundStyle(Color.orange.hdrBoost(0.35))
-                                .accessibilityLabel(foldTunnelIntoDirect ? L("Приём") : L("Напрямую"))
+                                .accessibilityLabel(foldVPNIntoDirect ? L("Приём") : L("Напрямую"))
                         }
                     }
                 }
@@ -1114,20 +1114,20 @@ struct UsageChart: View {
     @Environment(RouterService.self) private var service
     @State private var isReloading = false
 
-    private var tunnelIDs: Set<String> {
-        Set(service.status?.tunnels.map(\.id) ?? [])
+    private var vpnIDs: Set<String> {
+        Set(service.status?.vpns.map(\.id) ?? [])
     }
 
     private var seriesMode: ChartSeriesMode {
         ChartSeriesMode.current(status: service.status)
     }
 
-    /// vnstat name of the ISP interface. The live default route is a tunnel
+    /// vnstat name of the ISP interface. The live default route is a vpn
     /// while the house is on VPN, and that name has no "direct" remainder.
     private func accountedProvider(_ u: UsageReport) -> String {
         let name = service.providerInterface
-        let tunnel = tunnelIDs.contains(name) || u.isTunnelInterface(name)
-        if !tunnel, u.daily[name] != nil || u.monthly[name] != nil || u.totals[name] != nil {
+        let vpn = vpnIDs.contains(name) || u.isVPNInterface(name)
+        if !vpn, u.daily[name] != nil || u.monthly[name] != nil || u.totals[name] != nil {
             return name
         }
         return "wan"
@@ -1174,13 +1174,13 @@ struct UsageChart: View {
             provider: provider,
             byMonth: selection.byMonth,
             limit: selection.seriesLimit,
-            knownTunnels: tunnelIDs
+            knownVPNs: vpnIDs
         )
         let slice = u.window(
             provider: provider,
             byMonth: selection.byMonth,
             limit: selection.totalLimit,
-            knownTunnels: tunnelIDs
+            knownVPNs: vpnIDs
         ).displayed(for: mode)
         let periodFigures = UsageSummaryFigures.period(slice)
         let periodSummary = summaryColumns(shown: periodFigures, held: periodFigures, mode: mode)
@@ -1189,7 +1189,7 @@ struct UsageChart: View {
         rows.reserveCapacity(items.count * (mode == .split ? 2 : 1))
         for item in items {
             for column in item.barColumns(for: mode) {
-                let suffix = column.kind == .tunnel ? "v" : "d"
+                let suffix = column.kind == .vpn ? "v" : "d"
                 rows.append(UsagePagerBarRow(
                     id: DeviceUsageSeries.stableRowID(for: item.date, suffix: suffix, byMonth: selection.byMonth),
                     date: item.date,
@@ -1213,7 +1213,7 @@ struct UsageChart: View {
 
         let buckets = items.map { item -> UsagePagerBucket in
             let shown = item.displayed(for: mode)
-            let vpn = mode.showsTunnelSeries ? shown.vpnBytes : 0
+            let vpn = mode.showsVPNSeries ? shown.vpnBytes : 0
             let direct = mode.showsDirectSeries ? shown.directBytes : 0
             let selFigures = UsageSummaryFigures.selection(vpnBytes: vpn, directBytes: direct, totalBytes: shown.totalBytes)
             let badge = UsagePagerBadge(
@@ -1239,7 +1239,7 @@ struct UsageChart: View {
             byMonth: selection.byMonth
         )
         let styles = [
-            UsagePagerSeriesStyle(label: L("Туннель"), color: Color.green.opacity(0.8)),
+            UsagePagerSeriesStyle(label: L("VPN"), color: Color.green.opacity(0.8)),
             UsagePagerSeriesStyle(label: L("Напрямую"), color: Color.orange.opacity(0.75)),
             UsagePagerSeriesStyle(label: L("Трафик"), color: Color.orange.opacity(0.75))
         ]
@@ -1260,8 +1260,8 @@ struct UsageChart: View {
 
     private func skeletonColumns(for mode: ChartSeriesMode) -> [UsagePagerSkeletonColumn] {
         var cols: [UsagePagerSkeletonColumn] = []
-        if mode.showsTunnelSeries {
-            cols.append(UsagePagerSkeletonColumn(id: "tunnel", title: L("Через туннель"), color: .green))
+        if mode.showsVPNSeries {
+            cols.append(UsagePagerSkeletonColumn(id: "vpn", title: L("Через VPN"), color: .green))
         }
         if mode.showsDirectSeries {
             cols.append(UsagePagerSkeletonColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange))
@@ -1276,8 +1276,8 @@ struct UsageChart: View {
         mode: ChartSeriesMode
     ) -> [UsagePagerSummaryColumn] {
         var cols: [UsagePagerSummaryColumn] = []
-        if mode.showsTunnelSeries {
-            cols.append(UsagePagerSummaryColumn(id: "tunnel", title: L("Через туннель"), color: .green, shown: shown.tunnel, held: held.tunnel))
+        if mode.showsVPNSeries {
+            cols.append(UsagePagerSummaryColumn(id: "vpn", title: L("Через VPN"), color: .green, shown: shown.vpn, held: held.vpn))
         }
         if mode.showsDirectSeries {
             cols.append(UsagePagerSummaryColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange, shown: shown.direct, held: held.direct))

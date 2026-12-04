@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// VPN page: both tunnels, the configs stored on the router, and switching
+/// VPN page: both vpns, the configs stored on the router, and switching
 /// between them. A config file is read once, sent to the router and stays
 /// there; the app itself keeps nothing.
 struct KeysView: View {
@@ -13,7 +13,7 @@ struct KeysView: View {
     @State private var readError: String?
     @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
-    @State private var deleteBlockedKey: SavedKey?
+    @State private var confirmDeleteAssigned: SavedKey?
     @State private var loaded = false
 
     struct PendingImport: Identifiable {
@@ -29,28 +29,46 @@ struct KeysView: View {
     }
 
     enum ImportMode {
-        case apply(String)   // put on this tunnel right away
+        case apply(String)   // put on this vpn right away
         case store           // just save on the router
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                let vpns = service.status?.vpns ?? []
+                let hasXray = vpns.contains { $0.type == .xray }
+                let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard } && (!hasXray || vpns.contains { $0.type.isAWGOrWireGuard && $0.present })
+
                 AdaptiveStack {
-                    let tunnels = service.status?.tunnels ?? []
-                    if tunnels.isEmpty {
-                        Card(title: L("Туннели")) {
-                            Text(service.status?.tunnelsMissingTitle ?? L("Туннели не настроены"))
+                    if vpns.isEmpty {
+                        Card(title: L("VPN")) {
+                            Text(service.status?.vpnsMissingTitle ?? L("VPN не настроены"))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        ForEach(tunnels) { t in
-                            tunnelCard(t)
+                        ForEach(vpns) { t in
+                            if t.type == .xray {
+                                xrayVPNCard(t)
+                            } else {
+                                vpnCard(t)
+                            }
                         }
                     }
                 }
 
-                savedCard
+                if hasXray {
+                    ForEach(vpns.filter { $0.type == .xray }) { t in
+                        XraySubscriptionCard(
+                            interfaceName: t.uciInterface ?? t.id,
+                            vpnStatus: t
+                        )
+                    }
+                }
+
+                if hasAWG {
+                    savedCard
+                }
 
                 if let readError {
                     Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -74,12 +92,12 @@ struct KeysView: View {
         .sheet(item: $pending) { p in
             switch importMode {
             case .apply(let iface):
-                let tunnel = L("\(ifaceName(iface)) туннель")
+                let vpn = L("\(ifaceName(iface)) VPN")
                 ConfirmKeySheet(
-                    title: L("Поставить эту конфигурацию на \(tunnel)?"),
+                    title: L("Поставить эту конфигурацию на \(vpn)?"),
                     rows: rows(for: p.config, file: p.name),
                     isPrimary: isPrimary(iface),
-                    tunnelName: tunnel,
+                    vpnName: vpn,
                     action: L("Поставить")
                 ) {
                     let cfg = p.config, name = p.name
@@ -100,12 +118,12 @@ struct KeysView: View {
             }
         }
         .sheet(item: $confirmUse) { c in
-            let tunnel = L("\(ifaceName(c.iface)) туннель")
+            let vpn = L("\(ifaceName(c.iface)) VPN")
             ConfirmKeySheet(
-                title: L("Переключить \(tunnel) на «\(c.key.title)»?"),
-                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в туннеле"), c.key.address)],
+                title: L("Переключить \(vpn) на «\(c.key.title)»?"),
+                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в VPN"), c.key.address)],
                 isPrimary: isPrimary(c.iface),
-                tunnelName: tunnel,
+                vpnName: vpn,
                 action: L("Переключить")
             ) {
                 let k = c.key, i = c.iface
@@ -125,32 +143,69 @@ struct KeysView: View {
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
-        .alert(
-            deleteBlockedKey.map { L("«\($0.title)» используется") } ?? "",
-            isPresented: Binding(
-                get: { deleteBlockedKey != nil },
-                set: { if !$0 { deleteBlockedKey = nil } }
-            ),
-            presenting: deleteBlockedKey
-        ) { _ in
-            Button(L("Понятно"), role: .cancel) {
-                deleteBlockedKey = nil
+        .sheet(item: $confirmDeleteAssigned) { key in
+            ConfirmDeleteAssignedKeySheet(
+                key: key,
+                assignment: key.slotAssignment(in: service.status),
+                replacements: key.replacementCandidates(in: service.savedKeys),
+                ifaceLabel: ifaceName
+            ) { replacement in
+                confirmDeleteAssigned = nil
+                Task { await service.deleteKey(key, replacement: replacement) }
+            } cancel: {
+                confirmDeleteAssigned = nil
             }
-        } message: { key in
-            let tunnels = key.activeOn.map { ifaceName($0) }.joined(separator: ", ")
-            Text(
-                L("Конфигурация назначена на туннель \(tunnels). Сначала переключите туннель на другую сохранённую конфигурацию кнопкой →, затем удалите файл.")
-            )
         }
     }
 
     // MARK: Cards
 
-    private func tunnelCard(_ t: TunnelStatus) -> some View {
+    private func xrayVPNCard(_ t: VPNStatus) -> some View {
+        let ifaceName = t.uciInterface ?? t.id
+        let alive = service.status?.vpnAlive(t.id) ?? t.alive
+        let pending = service.status?.vpnProbePending(t.id) == true
+        let stopped = t.serviceState == .stopped || t.serviceState == .missing || !t.present
+        let unknown = t.serviceState == .unknown || (!alive && !pending && !stopped && !t.probeAnswered)
+        let statusLabel: String = {
+            if stopped { return t.handshakeText }
+            if alive { return L("Живой") }
+            if pending { return L("Проверяется") }
+            if unknown { return L("Состояние неизвестно") }
+            return L("Не отвечает")
+        }()
+        return Card(title: L("\(t.role) VPN"), trailing: ifaceName) {
+            HStack(spacing: 8) {
+                StatusDot(ok: alive, neutral: stopped || pending || unknown)
+                Text(statusLabel).fontWeight(.medium)
+                Spacer()
+            }
+            row(L("Сервер"), service.activeXrayProfileName(for: ifaceName) ?? L("не выбран"))
+            if !t.address.isEmpty {
+                row(L("Адрес в VPN"), t.address)
+            }
+            row(L("Сервис"), t.handshakeText)
+            if let hwid = service.xrayHWIDMasked, !hwid.isEmpty {
+                row("HWID", hwid)
+            }
+            HStack {
+                Button {
+                    service.requestApply(description: L("VPN \(ifaceName) будет перезапущен.")) {
+                        await service.restartVPN(ifaceName)
+                    }
+                } label: {
+                    Label(L("Перезапустить"), systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func vpnCard(_ t: VPNStatus) -> some View {
         let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
-        let alive = service.status?.tunnelAlive(t.id) ?? t.alive
-        let pending = service.status?.tunnelProbePending(t.id) == true
-        return Card(title: L("\(t.role) туннель"), trailing: t.id) {
+        let alive = service.status?.vpnAlive(t.id) ?? t.alive
+        let pending = service.status?.vpnProbePending(t.id) == true
+        return Card(title: L("\(t.role) VPN"), trailing: t.id) {
             if t.present {
                 HStack(spacing: 8) {
                     StatusDot(ok: alive, neutral: pending)
@@ -172,8 +227,8 @@ struct KeysView: View {
                     Label(L("Из файла…"), systemImage: "doc.badge.plus")
                 }
                 Button {
-                    service.requestApply(description: L("Туннель \(t.id) будет перезапущен.")) {
-                        await service.restartTunnel(t.id)
+                    service.requestApply(description: L("VPN \(t.id) будет перезапущен.")) {
+                        await service.restartVPN(t.id)
                     }
                 } label: {
                     Label(L("Перезапустить"), systemImage: "arrow.triangle.2.circlepath")
@@ -187,14 +242,14 @@ struct KeysView: View {
 
     private var savedCard: some View {
         Card(title: L("Сохранённые конфигурации"), trailing: L("на Wi‑Fi роутере, /etc/vpnsplit/secrets")) {
-            Text(L("«Добавить конфигурацию…» только сохраняет файл на роутере — туннель сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного туннеля."))
+            Text(L("«Добавить конфигурацию…» только сохраняет файл на роутере — VPN сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного VPN."))
                 .font(.callout).foregroundStyle(.secondary)
-            Text(L("Текущая конфигурация туннеля перед заменой сохраняется автоматически. Если туннель «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила»."))
+            Text(L("Текущая конфигурация VPN перед заменой сохраняется автоматически. Если VPN «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила»."))
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
                 Text(loaded ? L("Пока ничего не сохранено.") : L("Загружаю…")).foregroundStyle(.secondary)
-            } else if (service.status?.tunnels ?? []).isEmpty {
-                Text(L("На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»."))
+            } else if (service.status?.vpns ?? []).isEmpty {
+                Text(L("На Wi‑Fi роутере пока нет VPN интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»."))
                     .font(.callout)
                     .foregroundStyle(.orange)
             }
@@ -269,14 +324,14 @@ struct KeysView: View {
 
     @ViewBuilder
     private func keyActions(_ k: SavedKey) -> some View {
-        let tunnels = service.status?.tunnels ?? []
-        ForEach(tunnels) { t in
+        let vpns = service.status?.vpns ?? []
+        ForEach(vpns) { t in
             Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
-            if k.requiresDetachBeforeDelete {
-                deleteBlockedKey = k
+            if k.isAssigned {
+                confirmDeleteAssigned = k
             } else {
                 confirmDelete = k
             }
@@ -284,18 +339,14 @@ struct KeysView: View {
             Image(systemName: "trash")
         }
         .buttonStyle(.borderless)
-        .help(
-            k.requiresDetachBeforeDelete
-                ? L("Сначала переключите туннель на другую конфигурацию")
-                : L("Удалить с Wi‑Fi роутера")
-        )
+        .help(L("Удалить с Wi‑Fi роутера"))
     }
 
     // MARK: Helpers
 
     private func isPrimary(_ iface: String?) -> Bool {
         guard let iface else { return false }
-        return service.status?.tunnels.first?.id == iface
+        return service.status?.vpns.first?.id == iface
     }
 
     private func readConfig(_ url: URL) {
@@ -318,7 +369,7 @@ struct KeysView: View {
         var r: [(String, String)] = [
             (L("Файл"), file),
             (L("Сервер"), c.endpoint),
-            (L("Адрес в туннеле"), c.address),
+            (L("Адрес в VPN"), c.address),
         ]
         if !c.paramsSummary.isEmpty {
             r.append((L("Параметры AWG"), c.paramsSummary))
@@ -328,7 +379,7 @@ struct KeysView: View {
     }
 
     private func ifaceName(_ i: String) -> String {
-        if let t = service.status?.tunnels.first(where: { $0.id == i }) {
+        if let t = service.status?.vpns.first(where: { $0.id == i }) {
             return t.role.lowercased()
         }
         return i
@@ -341,5 +392,93 @@ struct KeysView: View {
             Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
         }
         .font(.callout)
+    }
+}
+
+private struct ConfirmDeleteAssignedKeySheet: View {
+    let key: SavedKey
+    let assignment: SavedKey.SlotAssignment
+    let replacements: [SavedKey]
+    let ifaceLabel: (String) -> String
+    let confirm: (SavedKey?) -> Void
+    let cancel: () -> Void
+
+    @State private var selectedReplacementID: String = ""
+
+    private var selectedReplacement: SavedKey? {
+        replacements.first { $0.file == selectedReplacementID }
+    }
+
+    private var slotDescription: String {
+        assignment.assignedIfaces.map { iface in
+            let role = ifaceLabel(iface)
+            return assignment.activeSlotIfaces.contains(iface)
+                ? "\(role) (\(iface), активный)"
+                : "\(role) (\(iface), запасной)"
+        }.joined(separator: ", ")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Label {
+                        Text(
+                            assignment.hasActiveSlot
+                                ? L("Конфигурация сейчас используется на активном VPN.")
+                                : L("Конфигурация назначена на запасной VPN-слот.")
+                        )
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+
+                    LabeledContent(L("Конфигурация"), value: key.title)
+                    LabeledContent(L("Назначена на слот"), value: slotDescription)
+
+                    Text(
+                        selectedReplacement == nil
+                            ? L("После подтверждения конфигурация будет снята со слота \(slotDescription), ключ и пир на интерфейсе будут очищены, а файл конфигурации удалён с Wi‑Fi роутера.")
+                            : L("Перед удалением слот \(slotDescription) будет переключён на выбранную конфигурацию, а затем файл «\(key.title)» будет удалён с Wi‑Fi роутера.")
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+
+                if !replacements.isEmpty {
+                    Section(L("Замена на слоте")) {
+                        Picker(L("После снятия поставить"), selection: $selectedReplacementID) {
+                            Text(L("Не заменять (снять со слота)")).tag("")
+                            ForEach(replacements) { candidate in
+                                Text("\(candidate.title) (\(candidate.endpoint))").tag(candidate.file)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(L("Удалить конфигурацию?"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Отмена"), action: cancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(
+                        selectedReplacement == nil ? L("Снять и удалить") : L("Заменить и удалить"),
+                        role: .destructive
+                    ) {
+                        confirm(selectedReplacement)
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, minHeight: 300)
+        #else
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 }

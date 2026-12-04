@@ -38,17 +38,17 @@ struct ModeView: View {
 
     private func modeCard(_ s: RouterSettings) -> some View {
         let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
-        let modes = PathMode.availableModes(tunnels: service.status?.tunnels ?? [], zapretInstalled: zapretInstalled, current: s.mode)
-        let card = service.status?.tunnelCardMode ?? .unknown
-        let showNoTunnelsFallback = card != .visible && (s.mode == .full || s.mode.isTunnel || s.mode == .auto)
+        let modes = PathMode.availableModes(vpns: service.status?.vpns ?? [], zapretInstalled: zapretInstalled, current: s.mode)
+        let card = service.status?.vpnCardMode ?? .unknown
+        let showNoVPNsFallback = card != .visible && (s.mode == .full || s.mode.isVPN || s.mode == .auto)
 
         return Card(title: L("Куда пускать трафик")) {
-            if showNoTunnelsFallback {
+            if showNoVPNsFallback {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
-                        Text(card == .unknown ? L("Состояние туннеля неизвестно") : L("Туннели остановлены"))
+                        Text(card == .unknown ? L("Состояние VPN неизвестно") : L("VPN остановлены"))
                             .font(.subheadline.weight(.semibold))
                     }
                     Text(L("Настроенный режим: \(s.mode.title)"))
@@ -64,13 +64,13 @@ struct ModeView: View {
             } else if s.mode.isManual {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
-                    Text(L("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через туннель»), если хотите вернуть обычный маршрут."))
+                    Text(L("Путь закреплён вручную. Снимите закрепление («Автоматически» или «Всё через VPN»), если хотите вернуть обычный маршрут."))
                         .font(.callout)
                 }
                 .padding(.top, 4)
             }
 
-            Text(L("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через туннель), всё через туннель или ручное закрепление пути."))
+            Text(L("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через VPN), всё через VPN или ручное закрепление пути."))
                 .font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(modes) { m in
@@ -112,18 +112,18 @@ struct ModeView: View {
 
     @ViewBuilder
     private func modeTitle(_ m: PathMode, selected: Bool) -> some View {
-        let card = service.status?.tunnelCardMode ?? .unknown
+        let card = service.status?.vpnCardMode ?? .unknown
         Text(m.title).fontWeight(selected ? .semibold : .regular)
-        if card == .unknown && selected && (m == .full || m.isTunnel || m == .auto) {
-            Text(L("состояние туннеля неизвестно"))
+        if card == .unknown && selected && (m == .full || m.isVPN || m == .auto) {
+            Text(L("состояние VPN неизвестно"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        } else if card == .hidden && selected && (m == .full || m.isTunnel) {
-            Text(L("не активен: туннели остановлены"))
+        } else if card == .hidden && selected && (m == .full || m.isVPN) {
+            Text(L("не активен: VPN остановлены"))
                 .font(.caption)
                 .foregroundStyle(.orange)
         } else if card == .hidden && selected && m == .auto {
-            Text(L("туннели остановлены"))
+            Text(L("VPN остановлены"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -137,8 +137,8 @@ struct ModeView: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
         }
-        if let hint = m.tunnelHint(service.status) {
-            Text(hint).font(.caption).foregroundStyle(m.isTunnelHintDead(service.status) ? .red : .secondary)
+        if let hint = m.vpnHint(service.status) {
+            Text(hint).font(.caption).foregroundStyle(m.isVPNHintDead(service.status) ? .red : .secondary)
         }
     }
 }
@@ -176,13 +176,13 @@ struct LegacyModeBanner: View {
     var body: some View {
         if let migratedFrom = activeMigratedFrom,
            !isDismissed(for: migratedFrom) {
-            let label = migratedFrom == "awg0" ? L("основной туннель") : L("запасной туннель")
+            let label = migratedFrom == "awg0" ? L("основной VPN") : L("запасной VPN")
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "info.circle.fill")
                         .font(.title3)
                         .foregroundStyle(.blue)
-                    Text(L("Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (раздельное туннелирование). Все ваши туннели сохранены в разделе «Туннели»."))
+                    Text(L("Режим «Только \(label)» устарел. Маршрутизация переведена в режим «Автоматически» (разделение через VPN). Все ваши VPN сохранены в разделе «VPN»."))
                         .font(.callout)
                     Spacer()
                 }
@@ -205,44 +205,44 @@ struct LegacyModeBanner: View {
 }
 
 extension PathMode {
-    private func pinnedTunnel(_ status: RouterStatus?) -> TunnelStatus? {
-        guard let st = status, isTunnel else { return nil }
+    private func pinnedVPN(_ status: RouterStatus?) -> VPNStatus? {
+        guard let st = status, isVPN else { return nil }
         let targetID: String = {
-            if self == .awg0 { return st.tunnels.first?.id ?? rawValue }
-            if self == .awg1 { return st.tunnels.count > 1 ? st.tunnels[1].id : rawValue }
+            if self == .awg0 { return st.vpns.first?.id ?? rawValue }
+            if self == .awg1 { return st.vpns.count > 1 ? st.vpns[1].id : rawValue }
             return rawValue
         }()
-        return st.tunnels.first(where: { $0.id == targetID })
+        return st.vpns.first(where: { $0.id == targetID })
     }
 
-    func isTunnelHintDead(_ status: RouterStatus?) -> Bool {
-        guard let t = pinnedTunnel(status) else { return false }
+    func isVPNHintDead(_ status: RouterStatus?) -> Bool {
+        guard let t = pinnedVPN(status) else { return false }
         return !t.alive
     }
 
-    /// Live state of the tunnel this mode pins, if it pins one.
-    func tunnelHint(_ status: RouterStatus?) -> String? {
-        guard let t = pinnedTunnel(status) else { return nil }
+    /// Live state of the vpn this mode pins, if it pins one.
+    func vpnHint(_ status: RouterStatus?) -> String? {
+        guard let t = pinnedVPN(status) else { return nil }
         return t.alive ? L("сейчас живой") : L("сейчас не отвечает")
     }
 
     /// What the confirmation before switching to this mode warns about.
     func switchWarning(_ status: RouterStatus?) -> String {
-        let dead = isTunnelHintDead(status)
+        let dead = isVPNHintDead(status)
         switch self {
         case .wan:
-            return L("Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (раздельное туннелирование) или другому обычному режиму.")
+            return L("Все устройства пойдут напрямую через провайдера. Заблокированные сайты будет пробивать zapret, но не факт, что все. Это временный закреплённый путь — когда закончите, вернитесь к «Автоматически» (разделение через VPN) или другому обычному режиму.")
         case .direct:
-            return L("Туннель и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим.")
+            return L("VPN и zapret выключаются полностью. Заблокированные сайты и сервисы перестанут открываться на всех устройствах. Это закрепление пути — не забудьте вернуть «Автоматически» или другой обычный режим.")
         case .full:
-            return L("Раздельное туннелирование выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через туннель. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути.")
+            return L("Разделение через VPN выключится: весь трафик прямого доступа и сохранённый список «Через провайдера» пойдут через VPN. Список не удаляется — в «Автоматически» он снова работает. Почта и устройства с переключателем «Напрямую» не меняются. Уже открытые соединения доработают по прежнему пути.")
         default:
-            if isTunnel {
-                let tunnelName = (self == .awg0 ? L("Основной туннель") : L("Туннель \(rawValue)"))
+            if isVPN {
+                let vpnName = (self == .awg0 ? L("Основной VPN") : L("VPN \(rawValue)"))
                 if dead {
-                    return L("\(tunnelName) сейчас не отвечает. Трафик через туннель перестанет открываться, пока он не оживёт или вы не смените режим.")
+                    return L("\(vpnName) сейчас не отвечает. Трафик через VPN перестанет открываться, пока он не оживёт или вы не смените режим.")
                 }
-                return L("Путь будет закреплён вручную на туннель \(rawValue). Если этот туннель упадёт, связь через туннель пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через туннель» или не смените путь.")
+                return L("Путь будет закреплён вручную на VPN \(rawValue). Если этот VPN упадёт, связь через VPN пропадёт, пока вы не вернётесь к «Автоматически» / «Всё через VPN» или не смените путь.")
             }
             return ""
         }

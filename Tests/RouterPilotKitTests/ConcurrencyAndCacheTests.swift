@@ -83,7 +83,7 @@ final class ConcurrencyAndCacheTests: XCTestCase {
         let staleSnapshot = WidgetSnapshot(
             updatedAt: Date(),
             hostname: "old-router",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: "VPN работает",
             model: "AX3000",
             firmware: "24.10",
             country: "Нидерланды",

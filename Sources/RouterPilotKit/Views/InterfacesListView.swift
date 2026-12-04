@@ -8,7 +8,7 @@ public struct InterfacesListView: View {
     @State private var expandedInterfaceID: String?
     @State private var editingTarget: InterfaceEditTarget?
     @State private var loadingInterfaceName: String?
-    @State private var editingTunnel: TunnelTarget?
+    @State private var editingVPN: VPNTarget?
     @State private var restartingIface: String?
 
     struct InterfaceEditTarget: Identifiable {
@@ -17,7 +17,7 @@ public struct InterfacesListView: View {
         let liveSeed: InterfaceEditorSeed
     }
 
-    struct TunnelTarget: Identifiable {
+    struct VPNTarget: Identifiable {
         let id: String
     }
     @State private var confirmingDown: NetworkInterfaceInfo?
@@ -75,8 +75,8 @@ public struct InterfacesListView: View {
         .onDisappear {
             loadingInterfaceName = nil
         }
-        .sheet(item: $editingTunnel) { tunnel in
-            TunnelEditView(tunnel: tunnel.id)
+        .sheet(item: $editingVPN) { vpn in
+            VPNEditView(vpn: vpn.id)
         }
         .sheet(isPresented: $showingCreateInterface) {
             InterfaceCreateView()
@@ -136,7 +136,7 @@ public struct InterfacesListView: View {
             ForEach(InterfaceKind.allCases, id: \.self) { kind in
                 let items = interfaces.filter { $0.kind == kind }
                 if !items.isEmpty {
-                    Card(title: kind.title) {
+                    Card(title: kind.sectionTitle) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
                                 VStack(spacing: 12) {
@@ -164,13 +164,13 @@ public struct InterfacesListView: View {
             set: { if !$0 && confirmingDelete?.name == iface.name { confirmingDelete = nil } }
         )
 
-        let isRoutingTunnel = iface.kind == .vpn && (
+        let isRoutingVPN = iface.kind == .vpn && (
             iface.protection.isDefaultGateway ||
-            service.status?.shownTunnel?.id == iface.name ||
+            service.status?.shownVPN?.id == iface.name ||
             service.status?.activePath == iface.name ||
             service.settings?.mode == .full
         )
-        let stopMessage = isRoutingTunnel
+        let stopMessage = isRoutingVPN
             ? L("Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано.")
             : L("Соединение через этот интерфейс будет разорвано.")
 
@@ -178,14 +178,14 @@ public struct InterfacesListView: View {
             if iface.kind == .vpn {
                 #if os(macOS)
                 Button {
-                    pageRaw = Page.tunnels.rawValue
+                    pageRaw = Page.vpns.rawValue
                 } label: {
                     interfaceRowContent(iface)
                 }
                 .buttonStyle(.plain)
                 .contextMenu { contextMenuItems(for: iface) }
                 #else
-                NavigationLink(value: MobileRoute.page(.tunnels)) {
+                NavigationLink(value: MobileRoute.page(.vpns)) {
                     interfaceRowContent(iface)
                 }
                 .buttonStyle(.plain)
@@ -307,11 +307,11 @@ public struct InterfacesListView: View {
                         .foregroundStyle(.primary)
 
                     if let dev = iface.device, !dev.isEmpty, dev != iface.name {
-                        Text("\(dev) · \(iface.proto.uppercased())")
+                        Text("\(dev) · \(iface.displayProtocolTitle)")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text(iface.proto.uppercased())
+                        Text(iface.displayProtocolTitle)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -367,7 +367,7 @@ public struct InterfacesListView: View {
         VStack(alignment: .leading, spacing: 4) {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? L("Адрес в туннеле:") : L("IP:")
+                let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
                 HStack(spacing: 4) {
                     Text(label)
                         .font(.footnote)
@@ -398,7 +398,7 @@ public struct InterfacesListView: View {
         VStack(alignment: .leading, spacing: 6) {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? L("Адрес в туннеле") : L("IP-адрес")
+                let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
                 InfoRow(label, formatted)
             }
             if let gw = iface.gateway, !gw.isEmpty {
@@ -719,9 +719,9 @@ public struct InterfacesListView: View {
 
         if iface.kind == .vpn {
             Button {
-                editingTunnel = TunnelTarget(id: iface.name)
+                editingVPN = VPNTarget(id: iface.name)
             } label: {
-                Label(L("Редактировать туннель"), systemImage: "gearshape")
+                Label(L("Редактировать VPN"), systemImage: "gearshape")
             }
         }
 

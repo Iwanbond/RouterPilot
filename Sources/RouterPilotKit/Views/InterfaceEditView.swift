@@ -69,6 +69,8 @@ public struct InterfaceEditView: View {
     @State private var isSaving = false
     @State private var isClosing = false
     @State private var liveLoaded: Bool
+    @State private var showProviderRequirements = false
+    @State private var showOpenWrtAdvanced = false
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
     /// Shown when this port carries the current SSH session. Apply does not send.
@@ -367,11 +369,8 @@ public struct InterfaceEditView: View {
                     }
 
                     generalSection
-                    advancedSection
-                    if proto != "dhcpv6" {
-                        ipv6Section
-                    }
-                    firewallSection
+                    providerRequirementsCard
+                    openWrtAdvancedCard
 
                     if isLAN {
                         dhcpSection
@@ -419,6 +418,9 @@ public struct InterfaceEditView: View {
                     seedDHCP(from: s)
                 }
             }
+        }
+        .onAppear {
+            updateDisclosureDefaults()
         }
         #if os(iOS)
         .onChange(of: scenePhase) { _, newPhase in
@@ -493,6 +495,17 @@ public struct InterfaceEditView: View {
         baseline.ip6gw = ip6gwValue
         baseline.ip6prefix = ip6prefixValue
         baseline.mtu = mtuValue
+        updateDisclosureDefaults()
+    }
+
+    private func updateDisclosureDefaults() {
+        let defaultMtu = interface.kind == .vpn ? "1280" : "1500"
+        if !dnsAddresses.isEmpty || !macaddrValue.isEmpty || mtuValue != defaultMtu {
+            showProviderRequirements = true
+        }
+        if !broadcastValue.isEmpty || !metricValue.isEmpty || !ip6addrValue.isEmpty || !ip6gwValue.isEmpty || !ip6prefixValue.isEmpty || mssfixValue {
+            showOpenWrtAdvanced = true
+        }
     }
 
     private func seedDHCP(from s: RouterSettings) {
@@ -513,7 +526,7 @@ public struct InterfaceEditView: View {
     // MARK: - Sections
 
     private var generalSection: some View {
-        Card(title: L("Общие настройки")) {
+        Card(title: L("Основное")) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L("Имя интерфейса"))
@@ -525,7 +538,7 @@ public struct InterfaceEditView: View {
 
                 if isSupportedProto {
                     Picker(L("Протокол"), selection: $protoValue) {
-                        Text(L("DHCP-клиент")).tag("dhcp")
+                        Text(L("Автоматически (DHCP)")).tag("dhcp")
                         Text(L("DHCPv6-клиент")).tag("dhcpv6")
                         Text(L("Статический IP")).tag("static")
                         Text("PPPoE").tag("pppoe")
@@ -599,12 +612,6 @@ public struct InterfaceEditView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("MTU (576–9200)"))
-                    TextField("1500", text: $mtuValue)
-                        .inputField(.address)
-                }
-
                 Toggle(L("Включен"), isOn: $enabledValue)
                 if !upStateKnown && enabledValue == baseline.enabled {
                     Text(L("Состояние интерфейса не прочитано с Wi‑Fi роутера."))
@@ -676,10 +683,82 @@ public struct InterfaceEditView: View {
         }
     }
 
-    private var advancedSection: some View {
-        Card(title: L("Расширенные настройки")) {
+    private var providerSummary: String {
+        var parts: [String] = []
+        if !dnsAddresses.isEmpty { parts.append(L("DNS: \(dnsAddresses.count)")) }
+        parts.append("MTU \(mtuValue)")
+        if !macaddrValue.isEmpty { parts.append(L("свой MAC")) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var openWrtSummary: String {
+        let z = zoneValue.isEmpty ? L("не назначена") : zoneValue.uppercased()
+        return L("Зона: \(z)")
+    }
+
+    private var providerRequirementsCard: some View {
+        DisclosureGroup(isExpanded: $showProviderRequirements) {
             VStack(alignment: .leading, spacing: 12) {
                 dnsEditor
+                Text(L("Используются вместо или вместе с DNS провайдера."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel(L("MTU (576–9200)"))
+                    TextField("1500", text: $mtuValue)
+                        .inputField(.address)
+                    Text(L("Обычно 1500 для Ethernet и 1492 для PPPoE. Меняйте только по требованию провайдера."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel(L("Клонирование MAC-адреса"))
+                    TextField("AA:BB:CC:DD:EE:FF", text: $macaddrValue)
+                        .inputField(.address)
+                    Text(L("Нужно, если провайдер привязывает доступ к MAC-адресу старого роутера."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Требования провайдера"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                if !showProviderRequirements {
+                    Text(providerSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .cardPadding()
+        .glassCard()
+    }
+
+    private var openWrtAdvancedCard: some View {
+        DisclosureGroup(isExpanded: $showOpenWrtAdvanced) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(L("Зона брандмауэра"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $zoneValue) {
+                        Text(L("Не назначено")).tag("")
+                        Text("WAN").tag("wan")
+                        Text("LAN").tag("lan")
+                        Text(L("VPN")).tag("vpn")
+                    }
+                    .pickerStyle(.menu)
+                }
+                Text(L("Определяет правила доступа и NAT (обычно WAN для интернета, LAN для домашней сети)."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle(L("MSS Clamping (mssfix)"), isOn: $mssfixValue)
 
                 if proto != "dhcpv6" {
                     VStack(alignment: .leading, spacing: 4) {
@@ -690,63 +769,50 @@ public struct InterfaceEditView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Клонирование MAC-адреса"))
-                    TextField("AA:BB:CC:DD:EE:FF", text: $macaddrValue)
-                        .inputField(.address)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Метрика шлюза (0–65535)"))
                     TextField("10", text: $metricValue)
                         .inputField(.address)
                 }
-            }
-        }
-    }
 
-    private var ipv6Section: some View {
-        Card(title: L("Статический IPv6")) {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("IPv6-адрес (с префиксом)"))
-                    TextField("2001:db8::1/64", text: $ip6addrValue)
-                        .inputField(.address)
-                }
+                if proto != "dhcpv6" {
+                    Divider()
+                    Text(L("Статический IPv6"))
+                        .font(.subheadline.weight(.medium))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("IPv6-шлюз"))
-                    TextField("2001:db8::ffff", text: $ip6gwValue)
-                        .inputField(.address)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Пользовательский IPv6-префикс"))
-                    TextField("2001:db8:1::/48", text: $ip6prefixValue)
-                        .inputField(.address)
-                }
-            }
-        }
-    }
-
-    private var firewallSection: some View {
-        Card(title: L("Брандмауэр")) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(L("Зона"))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("", selection: $zoneValue) {
-                        Text(L("Не назначено")).tag("")
-                        Text("WAN").tag("wan")
-                        Text("LAN").tag("lan")
-                        Text(L("Туннель")).tag("vpn")
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("IPv6-адрес (с префиксом)"))
+                        TextField("2001:db8::1/64", text: $ip6addrValue)
+                            .inputField(.address)
                     }
-                    .pickerStyle(.menu)
-                }
 
-                Toggle(L("MSS Clamping (mssfix)"), isOn: $mssfixValue)
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("IPv6-шлюз"))
+                        TextField("2001:db8::ffff", text: $ip6gwValue)
+                            .inputField(.address)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("Пользовательский IPv6-префикс"))
+                        TextField("2001:db8:1::/48", text: $ip6prefixValue)
+                            .inputField(.address)
+                    }
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Параметры OpenWrt"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                if !showOpenWrtAdvanced {
+                    Text(openWrtSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
+        .cardPadding()
+        .glassCard()
     }
 
     private var dhcpSection: some View {

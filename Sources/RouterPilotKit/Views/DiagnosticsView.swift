@@ -26,7 +26,7 @@ private struct PathCheckCard: View {
 
     var body: some View {
         Card(title: L("Как открывается сайт")) {
-            Text(L("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера."))
+            Text(L("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField(L("например, youtube.com"), text: $host)
@@ -51,10 +51,10 @@ private struct PathCheckCard: View {
                             .font(.title2)
                             .foregroundStyle(direct ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? L("\(r.host) идёт напрямую через провайдера") : (mixed ? L("\(r.host): часть адресов напрямую, часть через туннель") : L("\(r.host) идёт через туннель")))
+                            Text(direct ? L("\(r.host) идёт напрямую через провайдера") : (mixed ? L("\(r.host): часть адресов напрямую, часть через VPN") : L("\(r.host) идёт через VPN")))
                                 .fontWeight(.medium)
                             if !direct {
-                                Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
+                                Text(vpnNote(r.active)).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -64,7 +64,7 @@ private struct PathCheckCard: View {
                             Text(h.title).font(.callout).foregroundStyle(.secondary)
                         }
                     }
-                    Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта."))
+                    Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -72,7 +72,7 @@ private struct PathCheckCard: View {
     }
 
     #if os(iOS)
-    private var rulesPlace: String { L("Туннели → Маршруты") }
+    private var rulesPlace: String { L("VPN → Маршруты") }
     #else
     private var rulesPlace: String { L("Сайты и правила") }
     #endif
@@ -85,15 +85,15 @@ private struct PathCheckCard: View {
         return h
     }
 
-    private func tunnelNote(_ active: String) -> String {
-        if let tunnel = service.status?.tunnels.first(where: { $0.id == active }) {
-            return L("Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id)).")
+    private func vpnNote(_ active: String) -> String {
+        if let vpn = service.status?.vpns.first(where: { $0.id == active }) {
+            return L("Сейчас работает \(vpn.role.lowercased()) VPN (\(vpn.id)).")
         }
         switch active {
-        case "wan": return L("Сейчас туннели молчат: такой трафик идёт напрямую через zapret.")
-        case "direct": return L("Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую.")
+        case "wan": return L("Сейчас VPN молчат: такой трафик идёт напрямую через zapret.")
+        case "direct": return L("Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую.")
         case "": return L("Сейчас путь неизвестен.")
-        default: return L("Сейчас работает туннель \(active).")
+        default: return L("Сейчас работает VPN \(active).")
         }
     }
 
@@ -192,12 +192,12 @@ private struct NetToolsCard: View {
     private var viaPicker: some View {
         Picker(L("Через"), selection: $via) {
             Text(L("Как обычно")).tag("")
-            let tunnels = service.status?.tunnels ?? []
-            if tunnels.isEmpty {
-                Text(service.status?.tunnelsMissingTitle ?? L("туннели не найдены")).tag("")
+            let vpns = service.status?.vpns ?? []
+            if vpns.isEmpty {
+                Text(service.status?.vpnsMissingTitle ?? L("VPN не найдены")).tag("")
             } else {
-                ForEach(tunnels) { tunnel in
-                    Text("\(tunnel.role) (\(tunnel.id))").tag(tunnel.id)
+                ForEach(vpns) { vpn in
+                    Text("\(vpn.role) (\(vpn.id))").tag(vpn.id)
                 }
             }
             Text(L("Напрямую")).tag("wan")
@@ -211,7 +211,7 @@ private struct NetToolsCard: View {
 
     private var hint: String {
         switch tool {
-        case "ping": return L("Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима.")
+        case "ping": return L("Есть ли связь и какая задержка. «Через основной VPN» быстро покажет, отвечает ли VPN, независимо от текущего режима.")
         case "trace": return L("Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь.")
         default: return L("Какие адреса Wi‑Fi роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы).")
         }

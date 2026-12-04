@@ -8,15 +8,15 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     func title(for mode: ChartSeriesMode) -> String {
         switch self {
-        case .vpn: return L("Туннель")
-        case .direct: return mode == .noTunnel ? L("Приём") : L("Напрямую")
+        case .vpn: return L("VPN")
+        case .direct: return mode == .noVPN ? L("Приём") : L("Напрямую")
         case .upload: return L("Отдача")
         case .all: return L("Все")
         }
     }
 
     /// Caption above the reception graph. The estimate mark stays only while
-    /// direct traffic is still a remainder beside the tunnel.
+    /// direct traffic is still a remainder beside the vpn.
     func receptionTitle(for mode: ChartSeriesMode) -> String {
         if self == .direct && mode == .split { return L("Приём (оценка)") }
         return L("Приём")
@@ -40,10 +40,10 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Reception beside the «Все» legend and in «сейчас». «Только туннель»
-    /// is the tunnel download. Direct traffic is not added.
+    /// Reception beside the «Все» legend and in «сейчас». «Только VPN»
+    /// is the vpn download. Direct traffic is not added.
     func allReception(_ p: RatePoint, mode: ChartSeriesMode) -> Double {
-        mode == .tunnelOnly ? p.vpnDown : p.wanDown
+        mode == .vpnOnly ? p.vpnDown : p.wanDown
     }
 
     func nowText(_ p: RatePoint?, mode: ChartSeriesMode = .split, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
@@ -59,8 +59,8 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
     /// Segments for one chart state, in picker order.
     static func segments(for mode: ChartSeriesMode) -> [SpeedFilter] {
         switch mode {
-        case .noTunnel: return [.direct, .upload, .all]
-        case .tunnelOnly: return [.vpn, .upload, .all]
+        case .noVPN: return [.direct, .upload, .all]
+        case .vpnOnly: return [.vpn, .upload, .all]
         case .split: return [.vpn, .direct, .upload, .all]
         }
     }
