@@ -1,0 +1,38 @@
+{
+  "images" : [
+    {
+      "filename" : "SVG image 3.svg",
+      "idiom" : "universal",
+      "scale" : "1x"
+    },
+    {
+      "filename" : "SVG image 4.svg",
+      "idiom" : "universal",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "SVG image 5.svg",
+      "idiom" : "universal",
+      "scale" : "3x"
+    },
+    {
+      "filename" : "SVG image 6.svg",
+      "idiom" : "iphone",
+      "scale" : "1x"
+    },
+    {
+      "filename" : "SVG image 7.svg",
+      "idiom" : "iphone",
+      "scale" : "2x"
+    },
+    {
+      "filename" : "SVG image 8.svg",
+      "idiom" : "iphone",
+      "scale" : "3x"
+    }
+  ],
+  "info" : {
+    "author" : "xcode",
+    "version" : 1
+  }
+}
