@@ -7,7 +7,12 @@ import Charts
 /// so high-frequency rate updates do not invalidate parent overview views or the hero card.
 struct OverviewSpeedCard: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     var openTraffic: (() -> Void)? = nil
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     #if os(macOS)
     @State private var isHovering = false
@@ -62,7 +67,7 @@ struct OverviewSpeedCard: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("overview.speed")
         .accessibilityLabel(last.map {
-            L("Приём \(Format.mbit($0.wanDown))")
+            L("Приём \(Format.speedFromMbit($0.wanDown, unit: speedUnit))")
         } ?? L("Скорость ещё не измерена"))
     }
 
@@ -72,7 +77,7 @@ struct OverviewSpeedCard: View {
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 1) {
-                Text(last.map { Format.mbit($0.wanDown) } ?? "—")
+                Text(last.map { Format.speedFromMbit($0.wanDown, unit: speedUnit) } ?? "—")
                     .font(.title2.monospacedDigit().weight(.semibold))
                     .contentTransition(.numericText())
                     .animation(.easeInOut(duration: 0.25), value: last?.id)

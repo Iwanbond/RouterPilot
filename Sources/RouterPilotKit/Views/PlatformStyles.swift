@@ -81,15 +81,20 @@ extension View {
         #endif
     }
 
-    /// Red cancel action style so "Отменить" / "Отмена" buttons are consistently red instead of accent blue.
+    /// Red cancel action style matching `primaryActionButtonStyle` dimensions at the same `controlSize`.
     @ViewBuilder
-    func cancelActionButtonStyle() -> some View {
+    func cancelActionButtonStyle(controlSize: ControlSize = .regular) -> some View {
         #if os(iOS)
         self
-            .font(.subheadline.weight(.semibold))
+            .font(controlSize == .large ? .headline : .subheadline.weight(.semibold))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .controlSize(controlSize)
             .tint(.red)
         #else
         self
+            .buttonStyle(.bordered)
+            .controlSize(controlSize)
             .tint(.red)
         #endif
     }

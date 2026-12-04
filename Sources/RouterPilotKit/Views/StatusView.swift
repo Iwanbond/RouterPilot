@@ -196,13 +196,18 @@ struct StatusView: View {
 
 private struct NowCard: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     @Binding var page: Page
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     var body: some View {
         Card(title: L("Сейчас")) {
             let last = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
-            row(L("Приём"), last.map { Format.mbit($0.wanDown) } ?? "—")
-            row(L("Отдача"), last.map { Format.mbit($0.wanUp) } ?? "—")
+            row(L("Приём"), last.map { Format.speedFromMbit($0.wanDown, unit: speedUnit) } ?? "—")
+            row(L("Отдача"), last.map { Format.speedFromMbit($0.wanUp, unit: speedUnit) } ?? "—")
             row(L("в сети"), service.onlineCountText)
             #if os(macOS)
             Button(L("Графики и потребление…")) { page = .traffic }

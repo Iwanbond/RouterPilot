@@ -13,6 +13,7 @@ struct KeysView: View {
     @State private var readError: String?
     @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
+    @State private var deleteBlockedKey: SavedKey?
     @State private var loaded = false
 
     struct PendingImport: Identifiable {
@@ -124,6 +125,23 @@ struct KeysView: View {
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
+        .alert(
+            deleteBlockedKey.map { L("«\($0.title)» используется") } ?? "",
+            isPresented: Binding(
+                get: { deleteBlockedKey != nil },
+                set: { if !$0 { deleteBlockedKey = nil } }
+            ),
+            presenting: deleteBlockedKey
+        ) { _ in
+            Button(L("Понятно"), role: .cancel) {
+                deleteBlockedKey = nil
+            }
+        } message: { key in
+            let tunnels = key.activeOn.map { ifaceName($0) }.joined(separator: ", ")
+            Text(
+                L("Конфигурация назначена на туннель \(tunnels). Сначала переключите туннель на другую сохранённую конфигурацию кнопкой →, затем удалите файл.")
+            )
+        }
     }
 
     // MARK: Cards
@@ -169,10 +187,16 @@ struct KeysView: View {
 
     private var savedCard: some View {
         Card(title: L("Сохранённые конфигурации"), trailing: L("на Wi‑Fi роутере, /etc/vpnsplit/secrets")) {
-            Text(L("Любую из них можно поставить на выбранный туннель одной кнопкой. Текущая конфигурация туннеля перед заменой сохраняется автоматически."))
+            Text(L("«Добавить конфигурацию…» только сохраняет файл на роутере — туннель сам не поднимется. Чтобы интерфейс заработал, назначьте конфигурацию кнопкой → у нужного туннеля."))
+                .font(.callout).foregroundStyle(.secondary)
+            Text(L("Текущая конфигурация туннеля перед заменой сохраняется автоматически. Если туннель «Не отвечает», проверьте рукопожатие и зону интерфейса; маршруты — в разделе «Правила»."))
                 .font(.callout).foregroundStyle(.secondary)
             if service.savedKeys.isEmpty {
                 Text(loaded ? L("Пока ничего не сохранено.") : L("Загружаю…")).foregroundStyle(.secondary)
+            } else if (service.status?.tunnels ?? []).isEmpty {
+                Text(L("На Wi‑Fi роутере пока нет туннельных интерфейсов — создайте или настройте его в разделе «Интерфейсы», затем назначьте конфигурацию кнопкой →, выберите зону firewall и настройте «Режим интернета» и «Правила»."))
+                    .font(.callout)
+                    .foregroundStyle(.orange)
             }
             ForEach(service.savedKeys) { k in
                 Group {
@@ -217,11 +241,19 @@ struct KeysView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(k.title).fontWeight(.medium)
-                ForEach(k.activeOn, id: \.self) { i in
-                    Text(ifaceName(i))
+                if k.isUnassigned {
+                    Text(L("Сохранена, не назначена"))
                         .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.green.opacity(0.18), in: Capsule())
+                        .background(Color.secondary.opacity(0.15), in: Capsule())
+                } else {
+                    ForEach(k.activeOn, id: \.self) { i in
+                        Text(ifaceName(i))
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.green.opacity(0.18), in: Capsule())
+                    }
                 }
             }
             ViewThatFits(in: .horizontal) {
@@ -243,13 +275,20 @@ struct KeysView: View {
                 .disabled(k.activeOn.contains(t.id))
         }
         Button {
-            confirmDelete = k
+            if k.requiresDetachBeforeDelete {
+                deleteBlockedKey = k
+            } else {
+                confirmDelete = k
+            }
         } label: {
             Image(systemName: "trash")
         }
         .buttonStyle(.borderless)
-        .disabled(!k.activeOn.isEmpty)
-        .help(k.activeOn.isEmpty ? L("Удалить с Wi‑Fi роутера") : L("Используется — удалить нельзя"))
+        .help(
+            k.requiresDetachBeforeDelete
+                ? L("Сначала переключите туннель на другую конфигурацию")
+                : L("Удалить с Wi‑Fi роутера")
+        )
     }
 
     // MARK: Helpers
@@ -263,7 +302,7 @@ struct KeysView: View {
         readError = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else {
+        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
             readError = L("Не удалось прочитать файл.")
             return
         }

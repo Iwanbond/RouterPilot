@@ -126,14 +126,23 @@ public final class RouterService {
         hostKeyProbeRevision += 1
     }
 
+    /// Skips unstubbed Keychain queries when a mock `commandRunner` is active so unit tests cannot hang on macOS Keychain prompts.
+    private var canReadKeychainInCurrentContext: Bool {
+        commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil
+    }
+
     /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
     public var currentHostKeyFingerprint: String? {
-        SSHSessionPool.hostKeyFingerprint(host: host)
+        hostKeyFingerprint(for: host)
     }
 
     /// Returns the SHA256 host key fingerprint for the given host or current router.
     public func hostKeyFingerprint(for targetHost: String? = nil) -> String? {
-        SSHSessionPool.hostKeyFingerprint(host: targetHost ?? host)
+        let resolvedHost = targetHost ?? host
+        guard canReadKeychainInCurrentContext else {
+            return SSHSessionPool.presentedHostKeyFingerprint(host: resolvedHost)
+        }
+        return SSHSessionPool.hostKeyFingerprint(host: resolvedHost)
     }
 
     /// True when the user has completed at least one successful authenticated root session with this router.
@@ -361,7 +370,8 @@ public final class RouterService {
     var exitCountryName = L("страна неизвестна")
     var domains: [String] = []          // user list: bypass the tunnel
     var vpnDomains: [String] = []       // user list: force through the tunnel
-    var builtinDomains: [String] = []   // read-only rules shipped with the router
+    var builtinDomains: [String] = []   // router exceptions (direct-psn.conf)
+    var ruleSources: [ImportedRuleSource] = []
     var journal: String = ""
     var discovered: [DiscoveredRouter] = []
     var isScanning = false
@@ -387,9 +397,18 @@ public final class RouterService {
     var pendingActionFailure: ActionFailure?
     var savedKeys: [SavedKey] = []
     let telemetry = TelemetryCoordinator()
+    enum ClientUsageLoadState: Equatable, Sendable {
+        case loading
+        case loaded(ClientUsageResponse)
+        case failed(String)
+    }
+
     var rates: [RatePoint] = []
     var deviceRates: [String: DeviceRate] = [:]
     var deviceRateHistory: [String: [DeviceRatePoint]] = [:]
+    var deviceUsage: [String: ClientUsageResponse] = [:]
+    var deviceUsageState: [String: ClientUsageLoadState] = [:]
+    private var clientUsageInFlight: [String: (id: UUID, force: Bool, task: Task<Void, Never>)] = [:]
     static let maxDeviceRatePoints = 60
     var usage: UsageReport?
     var usageLoadedAt: Date?
@@ -520,6 +539,11 @@ public final class RouterService {
     public private(set) var isLoadingInterfaces = false
     /// Live-port reads must not share the poll lane with a 20 s iface-list.
     static let liveInterfaceLane = "iface"
+    /// Fixed timeout for watching an interface come up after the user confirms Safe Apply.
+    static let postConfirmWatchSeconds: TimeInterval = 30
+    var postConfirmWatchTimeout: TimeInterval = postConfirmWatchSeconds
+    /// True when the active Safe Apply round contains an interface create/edit.
+    private var pendingIncludesInterfaceChange = false
     /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
     @ObservationIgnored private var autoConnectSnapshot: AutoConnectSnapshot?
     @ObservationIgnored nonisolated(unsafe) private var presentedHostKeyObserver: NSObjectProtocol?
@@ -591,9 +615,10 @@ public final class RouterService {
     private func clearRouterData() {
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
-        domains = []; vpnDomains = []; builtinDomains = []; savedKeys = []; journal = ""
+        domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         deviceRates = [:]; deviceRateHistory = [:]
+        deviceUsage = [:]; deviceUsageState = [:]
         limits = DeviceLimitsState(); keyResult = nil; lastRefresh = nil; devicesRefreshedAt = nil
         devicesConfirmed = false; lanPorts = []; statusFromCache = false; modeApply = .none
         linkNote = nil; missingInterfaceCounter = nil; providerInterface = "wan"; busyWiFiLine = nil
@@ -775,6 +800,12 @@ public final class RouterService {
         cache.saveAsync(host: cacheHost)
     }
 
+    /// Breaks the in-progress live chart segment so the next stats point re-anchors
+    /// to wall clock instead of uptime deltas across a sampling pause (iOS background).
+    func breakLiveChartSegmentAfterPause() {
+        chartSegment += 1
+    }
+
     #if os(iOS)
     /// iOS suspends the process in the background and often reclaims TCP sockets while frozen.
     /// Stop background polling loops so wake-up restarts cleanly on fresh sockets; the widget reads
@@ -782,6 +813,7 @@ public final class RouterService {
     public func didEnterBackground() {
         backgroundedAt = Date()
         sceneInBackground = true
+        breakLiveChartSegmentAfterPause()
         stopPolling()
         LocalAlerts.schedule()
     }
@@ -817,6 +849,7 @@ public final class RouterService {
     /// After sleep, drop potentially half-open sockets and refresh immediately without duplicating work.
     public func didWake() async {
         lastActiveAt = Date()
+        breakLiveChartSegmentAfterPause()
         await runCoalescedResume(attempts: 4, dropStaleSockets: true)
     }
 
@@ -838,9 +871,16 @@ public final class RouterService {
     #endif
 
     private func runCoalescedResume(attempts: Int, dropStaleSockets: Bool) async {
-        pendingResumeAttempts = max(pendingResumeAttempts, attempts)
+        if let existing = resumeTask {
+            await existing.value
+            return
+        }
+        let queuedAttempts = pendingResumeAttempts
+        pendingResumeAttempts = max(queuedAttempts, attempts)
         pendingResumeDropSockets = pendingResumeDropSockets || dropStaleSockets
         if let existing = resumeTask {
+            // A concurrent wake already owns resume work; don't re-queue another pass.
+            pendingResumeAttempts = queuedAttempts
             await existing.value
             return
         }
@@ -1406,7 +1446,8 @@ public final class RouterService {
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
-            domains = []; vpnDomains = []; builtinDomains = []
+            deviceUsage = [:]; deviceUsageState = [:]
+            domains = []; vpnDomains = []; builtinDomains = []; ruleSources = []
             restoreCache()
         }
         connection = .connecting
@@ -1715,7 +1756,7 @@ public final class RouterService {
         TelemetryCoordinator.visibleDirectMbps(residual: residual, tunnel: tunnel)
     }
 
-    func sampleStats() async {
+    func sampleStats(at now: Date? = nil) async {
         let generation = sessionID
         let out: String
         do {
@@ -1731,7 +1772,7 @@ public final class RouterService {
             if generation == sessionID { chartSegment += 1 }
             return
         }
-        let receivedAt = Date()
+        let receivedAt = now ?? Date()
         lastActiveAt = receivedAt
         lastStatsReceivedAt = receivedAt
         if status?.activePath != s.state {
@@ -1795,7 +1836,13 @@ public final class RouterService {
         let sampleTime: Date
         if let lastPoint = rates.last, lastPoint.segment == chartSegment {
             if s.uptimeSeconds != nil && p.uptimeSeconds != nil {
-                sampleTime = lastPoint.time.addingTimeInterval(dt)
+                let candidate = lastPoint.time.addingTimeInterval(dt)
+                if abs(receivedAt.timeIntervalSince(candidate)) > 5 {
+                    chartSegment += 1
+                    sampleTime = max(receivedAt, lastPoint.time.addingTimeInterval(0.5))
+                } else {
+                    sampleTime = candidate
+                }
             } else {
                 sampleTime = receivedAt > lastPoint.time ? receivedAt : lastPoint.time.addingTimeInterval(dt)
             }
@@ -1881,6 +1928,89 @@ public final class RouterService {
         deviceRateHistory[device.id] ?? (!device.mac.isEmpty ? (deviceRateHistory["mac:\(device.mac.lowercased())"] ?? []) : [])
     }
 
+    func loadClientUsage(for device: LANDevice, forceRefresh: Bool = false) async {
+        await loadClientUsage(deviceID: device.id, mac: device.mac, forceRefresh: forceRefresh)
+    }
+
+    func loadClientUsage(deviceID: String, mac rawMAC: String, forceRefresh: Bool = false) async {
+        let mac = rawMAC.lowercased()
+        guard !mac.isEmpty else {
+            deviceUsageState[deviceID] = .failed(L("Устройство не передало MAC-адрес."))
+            return
+        }
+        if let existing = clientUsageInFlight[mac], existing.force || !forceRefresh {
+            await existing.task.value
+            return
+        }
+        let expectedSession = sessionID
+        let expectedHost = host
+        let requestID = UUID()
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            if self.clientUsage(deviceID: deviceID, mac: mac) == nil {
+                self.setClientUsageState(.loading, deviceID: deviceID, mac: mac)
+            }
+            do {
+                let lane = forceRefresh ? "main" : "poll"
+                let timeout = forceRefresh ? 15 : 10
+                let out = forceRefresh
+                    ? try await self.ssh.helper("client-usage", mac, "force", timeout: timeout, lane: lane)
+                    : try await self.ssh.helper("client-usage", mac, timeout: timeout, lane: lane)
+                guard !Task.isCancelled, self.sessionID == expectedSession, self.host == expectedHost else { return }
+                guard let parsed = ClientUsageResponse.parse(out) else {
+                    self.setClientUsageState(.failed(L("Не удалось прочитать данные расхода.")), deviceID: deviceID, mac: mac)
+                    return
+                }
+                self.deviceUsage[deviceID] = parsed
+                self.deviceUsage["mac:\(mac)"] = parsed
+                self.setClientUsageState(.loaded(parsed), deviceID: deviceID, mac: mac)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, self.sessionID == expectedSession, self.host == expectedHost else { return }
+                let msg = self.redactSecrets(self.friendly(error.localizedDescription))
+                self.setClientUsageState(.failed(msg), deviceID: deviceID, mac: mac)
+            }
+        }
+        clientUsageInFlight[mac] = (requestID, forceRefresh, task)
+        await task.value
+        if clientUsageInFlight[mac]?.id == requestID {
+            clientUsageInFlight.removeValue(forKey: mac)
+        }
+    }
+
+    private func setClientUsageState(_ state: ClientUsageLoadState, deviceID: String, mac rawMAC: String) {
+        deviceUsageState[deviceID] = state
+        let mac = rawMAC.lowercased()
+        if !mac.isEmpty {
+            deviceUsageState["mac:\(mac)"] = state
+        }
+    }
+
+    func clientUsage(for device: LANDevice) -> ClientUsageResponse? {
+        clientUsage(deviceID: device.id, mac: device.mac)
+    }
+
+    func clientUsage(deviceID: String, mac rawMAC: String) -> ClientUsageResponse? {
+        let mac = rawMAC.lowercased()
+        return deviceUsage[deviceID] ?? (!mac.isEmpty ? deviceUsage["mac:\(mac)"] : nil)
+    }
+
+    func clientUsageState(for device: LANDevice) -> ClientUsageLoadState? {
+        clientUsageState(deviceID: device.id, mac: device.mac)
+    }
+
+    func clientUsageState(deviceID: String, mac rawMAC: String) -> ClientUsageLoadState? {
+        let mac = rawMAC.lowercased()
+        if let state = deviceUsageState[deviceID] ?? (!mac.isEmpty ? deviceUsageState["mac:\(mac)"] : nil) {
+            return state
+        }
+        if let cached = clientUsage(deviceID: deviceID, mac: mac) {
+            return .loaded(cached)
+        }
+        return nil
+    }
+
     public func loadClientRates() async {
         do {
             let out = try await ssh.helper("client-rates", timeout: 4, lane: "stats")
@@ -1898,7 +2028,11 @@ public final class RouterService {
                     rxRate: entry.rx_rate,
                     txRate: entry.tx_rate,
                     timestamp: now,
-                    isStale: !isOnline
+                    isStale: !isOnline,
+                    source: entry.source,
+                    scope: entry.scope,
+                    isPartial: entry.partial ?? false,
+                    accuracyReason: entry.accuracy_reason
                 )
                 deviceRates[key] = rate
                 if let rx = entry.rx_rate, let tx = entry.tx_rate {
@@ -2453,7 +2587,7 @@ public final class RouterService {
         let unknown = status?.reading.shown == HousePath.unknown || status?.internetState == .unknown || (status?.isProbeFresh == false)
         LocalAlerts.shared.consider(
             host: host,
-            hostKey: SSHSessionPool.pinnedHostKey(host: host),
+            hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
             internetDown: badInternet >= 2,
             vpnDown: badVPN >= 2,
             unreachable: healthFailures >= 2,
@@ -2528,7 +2662,7 @@ public final class RouterService {
             devicesConfirmed = true
             LocalAlerts.shared.considerDevices(
                 host: host,
-                hostKey: SSHSessionPool.pinnedHostKey(host: host),
+                hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
                 devices: devices,
                 fromCache: statusFromCache,
                 confirmed: devicesConfirmed
@@ -2653,38 +2787,124 @@ public final class RouterService {
         }
     }
 
-    private func applyDomains(_ text: String) {
+    func applyDomains(_ text: String) {
         var direct: [String] = [], vpn: [String] = [], builtin: [String] = []
+        var sourceOrder: [String] = []
+        var sourceMap: [String: ImportedRuleSource] = [:]
+
         for line in text.split(whereSeparator: \.isNewline) {
             guard let c = line.firstIndex(of: ":") else { continue }
-            let kind = line[..<c], name = String(line[line.index(after: c)...])
+            let kind = line[..<c], value = String(line[line.index(after: c)...])
             switch kind {
-            case "direct": direct.append(name)
-            case "vpn": vpn.append(name)
-            case "builtin": builtin.append(name)
-            default: break
+            case "direct":
+                direct.append(value)
+            case "vpn":
+                vpn.append(value)
+            case "builtin":
+                builtin.append(value)
+            case "source_meta":
+                // id|target|kind|name|ts
+                let parts = value.split(separator: "|", omittingEmptySubsequences: false)
+                guard parts.count >= 5 else { continue }
+                let sid = String(parts[0])
+                let target = String(parts[1])
+                let srcKind = String(parts[2])
+                let tsVal = TimeInterval(String(parts[parts.count - 1])) ?? 0
+                let srcName = parts[3..<(parts.count - 1)].map(String.init).joined(separator: " ")
+                guard !sid.isEmpty, target == "direct" || target == "vpn" else { continue }
+                if sourceMap[sid] == nil { sourceOrder.append(sid) }
+                sourceMap[sid] = ImportedRuleSource(
+                    id: sid,
+                    target: target,
+                    kind: srcKind,
+                    name: srcName.isEmpty ? sid : srcName,
+                    importedAt: tsVal > 0 ? Date(timeIntervalSince1970: tsVal) : Date(),
+                    entries: []
+                )
+            case "source_entry":
+                // id|entry
+                guard let bar = value.firstIndex(of: "|") else { continue }
+                let sid = String(value[..<bar])
+                let entry = String(value[value.index(after: bar)...])
+                guard !sid.isEmpty, !entry.isEmpty else { continue }
+                sourceMap[sid]?.entries.append(entry)
+            default:
+                break
             }
         }
         domains = direct
         vpnDomains = vpn
         builtinDomains = builtin
+        ruleSources = sourceOrder.compactMap { sourceMap[$0] }
     }
 
-    func saveDomainLists(direct: [String], vpn: [String]) async {
+    @discardableResult
+    func saveDomainLists(
+        direct: [String],
+        vpn: [String],
+        builtin: [String]? = nil,
+        sources: [ImportedRuleSource]? = nil
+    ) async -> Bool {
         func clean(_ l: [String]) -> [String] {
             var seen = Set<String>()
             return l.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
                 .filter { !$0.isEmpty && seen.insert($0).inserted }
         }
         let d = clean(direct), v = clean(vpn).filter { !d.contains($0) }
+        let b = builtin.map(clean)
         var body = ""
         for x in d { body += "direct=\(x)\n" }
         for x in v { body += "vpn=\(x)\n" }
-        _ = await busy(L("Домены: напрямую \(d.count), через туннель \(v.count)"), L("Сохраняю списки доменов…")) {
-            _ = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+        if let b {
+            body += "builtin_managed=1\n"
+            for x in b { body += "builtin=\(x)\n" }
+        }
+        let cleanedSources: [ImportedRuleSource]? = sources.map { list in
+            list.map { src in
+                var copy = src
+                let validSet = src.target == "direct" ? Set(d) : Set(v)
+                copy.entries = clean(src.entries).filter { validSet.contains($0) }
+                copy.name = src.name
+                    .replacingOccurrences(of: "|", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .replacingOccurrences(of: "\r", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return copy
+            }
+            .filter { !$0.entries.isEmpty }
+        }
+        let managesSources = cleanedSources != nil && (!cleanedSources!.isEmpty || !ruleSources.isEmpty)
+        if let cleanedSources {
+            body += "sources_managed=1\n"
+            for src in cleanedSources {
+                let ts = Int(src.importedAt.timeIntervalSince1970)
+                body += "source_meta=\(src.id)|\(src.target)|\(src.kind)|\(src.name)|\(ts)\n"
+                for entry in src.entries {
+                    body += "source_entry=\(src.id)|\(entry)\n"
+                }
+            }
+        }
+        let desc = b.map {
+            L("Правила: напрямую \(d.count), через туннель \(v.count), исключения \( $0.count )")
+        } ?? L("Домены: напрямую \(d.count), через туннель \(v.count)")
+        let ok = await guarded(["rules"], desc, L("Сохраняю правила маршрутизации…")) {
+            if managesSources, settings?.ruleSourcesSupported == false {
+                throw SSHError.failed(L("Скрипт на Wi‑Fi роутере не поддерживает управление импортированными файлами правил. Переподключитесь к роутеру, чтобы обновить скрипт."))
+            }
+            let out = try await ssh.helper("set-domains", stdin: Data(body.utf8))
+            if managesSources, !out.contains("sources_saved=1") {
+                throw SSHError.failed(L("Скрипт на Wi‑Fi роутере не подтвердил сохранение импортированных файлов правил. Переподключитесь к роутеру и повторите попытку."))
+            }
             domains = d
             vpnDomains = v
+            if let b {
+                builtinDomains = b
+            }
+            if let cleanedSources {
+                ruleSources = cleanedSources
+            }
         }
+        return ok
     }
 
     // MARK: DNS
@@ -2756,9 +2976,11 @@ public final class RouterService {
 
     // MARK: Keys
 
-    func applyKey(_ config: AWGConfig, to iface: String, originalName: String) async {
-        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return }
+    @discardableResult
+    func applyKey(_ config: AWGConfig, to iface: String, originalName: String, isNewInterface: Bool = false) async -> Bool {
+        guard config.isComplete else { lastError = config.problems.joined(separator: ", "); return false }
         keyResult = nil
+        let generation = sessionID
         let stamp = Self.stamp()
         let base = originalName
             .replacingOccurrences(of: ".conf", with: "")
@@ -2767,7 +2989,13 @@ public final class RouterService {
         var handshake = false
         var applied: KeyApplyResult?
         let ok = await busy(L("Новая конфигурация для \(iface) из \(originalName)"), L("Ставлю конфигурацию на \(iface)… туннель перезапустится"), celebrate: false) {
-            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
+            let stillActive = await backupActiveKeyIfNeeded(
+                for: iface,
+                stamp: stamp,
+                isNewInterface: isNewInterface,
+                expectedSession: generation
+            )
+            guard stillActive else { throw CancellationError() }
             let q = SSHClient.quote
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(iface)) \(q(remote))"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
@@ -2779,6 +3007,7 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
         }
         if ok { noteTunnelResult(iface, handshake: handshake, title: L("Новая конфигурация для \(iface) из \(originalName)"), result: applied) }
+        return ok
     }
 
     /// Stores a config on the router without applying it to any tunnel.
@@ -2788,7 +3017,11 @@ public final class RouterService {
             .replacingOccurrences(of: ".conf", with: "")
             .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
         let remote = "/etc/vpnsplit/secrets/\(base)-\(Self.stamp()).conf"
-        _ = await busy(L("Сохранена конфигурация «\(base)»"), L("Сохраняю конфигурацию на Wi‑Fi роутер…")) {
+        let savedTitle = L("Сохранена конфигурация «\(base)»")
+        let savedNextSteps = L(
+            "Дальше: в «Сохранённые конфигурации» нажмите → у нужного туннеля, чтобы назначить файл и поднять интерфейс. Зону файрвола — в редакторе интерфейса, маршрутизацию — в «Режим интернета» и «Правила»."
+        )
+        _ = await busy("\(savedTitle)\n\n\(savedNextSteps)", L("Сохраняю конфигурацию на Wi‑Fi роутер…")) {
             let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(SSHClient.quote(remote)) && echo ok"
             let r = try await ssh.run(upload, stdin: Data(config.raw.utf8))
             guard r.ok else { throw SSHError.failed(friendly(r.err)) }
@@ -2805,8 +3038,10 @@ public final class RouterService {
     }
 
     /// Switches a tunnel to a config already stored on the router.
-    func useKey(_ key: SavedKey, on iface: String) async {
+    @discardableResult
+    func useKey(_ key: SavedKey, on iface: String, isNewInterface: Bool = false) async -> Bool {
         keyResult = nil
+        let generation = sessionID
         var handshake = false
         var applied: KeyApplyResult?
         let stamp = Self.stamp()
@@ -2814,7 +3049,13 @@ public final class RouterService {
             guard !key.file.contains("/") && !key.file.contains("\\") && !key.file.contains("..") else {
                 throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
             }
-            try await backupActiveKeyIfNeeded(for: iface, stamp: stamp)
+            let stillActive = await backupActiveKeyIfNeeded(
+                for: iface,
+                stamp: stamp,
+                isNewInterface: isNewInterface,
+                expectedSession: generation
+            )
+            guard stillActive else { throw CancellationError() }
             let out = try await ssh.helper("apply-key", iface, "/etc/vpnsplit/secrets/\(key.file)")
             applied = Self.parseApply(out, iface: iface, fallbackEndpoint: key.endpoint, fallbackAddress: key.address)
             keyResult = applied
@@ -2823,6 +3064,7 @@ public final class RouterService {
             if connection != .disconnected { await pollHealth() }
         }
         if ok { noteTunnelResult(iface, handshake: handshake, title: "\(iface) ← «\(key.title)»", result: applied) }
+        return ok
     }
 
     func deleteKey(_ key: SavedKey) async {
@@ -2835,10 +3077,33 @@ public final class RouterService {
         }
     }
 
-    private func backupActiveKeyIfNeeded(for iface: String, stamp: String) async throws {
-        if !savedKeys.contains(where: { $0.activeOn.contains(iface) }) {
-            _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+    /// Backs up the active tunnel config before replacing it, skipping new/keyless targets
+    /// and never failing the main apply operation if backup is unavailable.
+    private func backupActiveKeyIfNeeded(
+        for iface: String,
+        stamp: String,
+        isNewInterface: Bool = false,
+        expectedSession: UUID
+    ) async -> Bool {
+        guard !isNewInterface else { return expectedSession == sessionID && !Task.isCancelled }
+        guard !savedKeys.contains(where: { $0.activeOn.contains(iface) }) else {
+            return expectedSession == sessionID && !Task.isCancelled
         }
+        if let status {
+            if let tun = status.tunnels.first(where: { $0.id == iface }) {
+                guard tun.present else { return expectedSession == sessionID && !Task.isCancelled }
+            } else if !status.interfaces.contains(where: { $0.name == iface }) {
+                return expectedSession == sessionID && !Task.isCancelled
+            }
+        }
+        do {
+            _ = try await ssh.helper("export-key", iface, "\(iface)-before-\(stamp)")
+        } catch is CancellationError {
+            return false
+        } catch {
+            // Backup is best-effort (e.g. target has no private_key or no section yet).
+        }
+        return expectedSession == sessionID && !Task.isCancelled
     }
 
     func restartTunnel(_ iface: String) async {
@@ -3633,6 +3898,7 @@ public final class RouterService {
         // A port edit is not «Готово» until the live port matches. Keeping the
         // change early must not show success ahead of that.
         let portStillWaiting = interfaceApplyWatch?.mark == .spinning
+        let hadInterfaceChange = pendingIncludesInterfaceChange || interfaceApplyWatch != nil
         let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: !portStillWaiting) {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
@@ -3644,7 +3910,21 @@ public final class RouterService {
             if let current = pendingConfirm, (id == nil || current.id == id) {
                 setPending(nil)
             }
+            if interfaceApplyWatch?.mark == .spinning {
+                interfaceApplyWatch?.deadline = Date().addingTimeInterval(postConfirmWatchTimeout)
+            }
             await loadDNS()
+            if hadInterfaceChange {
+                await loadInterfaces()
+                if let watch = interfaceApplyWatch, watch.mark == .spinning,
+                   let live = status?.interfaces.first(where: { $0.name == watch.port }),
+                   live.isUp == true {
+                    interfaceWatchGeneration += 1
+                    interfaceWatchTask?.cancel()
+                    interfaceWatchTask = nil
+                    interfaceApplyWatch?.mark = .ready
+                }
+            }
         } else {
             let savedError = lastError
             let savedStage = commandStage
@@ -3714,6 +3994,9 @@ public final class RouterService {
 
     private func setPending(_ p: PendingChange?) {
         pendingConfirm = p
+        if p == nil {
+            pendingIncludesInterfaceChange = false
+        }
         pendingTask?.cancel()
         guard let p else { return }
         pendingTask = Task { [weak self] in
@@ -3831,7 +4114,7 @@ public final class RouterService {
         status?.interfaces = merged
         _ = warmKnownSecretsIfAllowed()
         remember("iface-list", out)
-        if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
+        if let fp = currentHostKeyFingerprint {
             InterfaceCache.saveAsync(merged, forFingerprint: fp)
         }
     }
@@ -3881,6 +4164,121 @@ public final class RouterService {
     }
 
     @discardableResult
+    public func loadInterfaceCreateOptions() async -> InterfaceCreateOptions? {
+        guard connection == .connected else { return nil }
+        do {
+            let out = try await ssh.helper("iface-create-options", timeout: 6, lane: "poll")
+            return InterfaceCreateOptions.parse(out)
+        } catch {
+            return nil
+        }
+    }
+
+    public func createInterface(name: String, params: [String: String]) async -> Bool {
+        var merged = params
+        merged["create"] = "1"
+        let ok = await ifaceSet(name, params: merged)
+        if ok {
+            await loadInterfaces()
+        }
+        return ok
+    }
+
+    /// Creates a new AmneziaWG tunnel interface from a `.conf` file under Safe Apply (`network`, `firewall`),
+    /// arming rollback BEFORE `apply-key` runs so «Отменить» leaves no interface, peer, or firewall zone behind.
+    @discardableResult
+    func createAmneziaWGInterface(
+        name: String,
+        config: AWGConfig,
+        originalName: String,
+        zone: String = ""
+    ) async -> Bool {
+        guard config.isComplete else {
+            lastError = config.problems.joined(separator: ", ")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
+            lastError = L("Не удалось применить настройки интерфейса")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        keyResult = nil
+        let router = host
+        let stamp = Self.stamp()
+        let base = originalName
+            .replacingOccurrences(of: ".conf", with: "")
+            .replacingOccurrences(of: "[^A-Za-z0-9_-]", with: "_", options: .regularExpression)
+        let remote = "/etc/vpnsplit/secrets/\(name)-\(base)-\(stamp).conf"
+        var handshake = false
+        var applied: KeyApplyResult?
+        let title = L("Создание туннеля \(name)")
+        let ok = await guarded(["network", "firewall"], title, L("Ставлю конфигурацию на \(name)… туннель перезапустится"), celebrate: false, showVerify: false) {
+            let q = SSHClient.quote
+            let upload = "umask 077; mkdir -p /etc/vpnsplit/secrets && set -C && cat > \(q(remote)) && \(SSHClient.helperCommand) apply-key \(q(name)) \(q(remote))"
+            let r = try await ssh.run(upload, stdin: Data(config.raw.utf8), connectTimeout: 8)
+            guard r.ok else { throw SSHError.failed(friendly(r.err)) }
+            applied = Self.parseApply(r.out, iface: name, fallbackEndpoint: config.endpoint, fallbackAddress: config.address)
+            keyResult = applied
+            handshake = r.out.contains("handshake=1") || applied?.ok == true
+            if !zone.isEmpty {
+                try await self.sendInterfaceEdit(router: router, port: name, params: ["zone": zone])
+            }
+            await loadKeys()
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
+        if ok {
+            if pendingConfirm != nil {
+                pendingIncludesInterfaceChange = true
+            }
+            noteTunnelResult(name, handshake: handshake, title: title, result: applied)
+        }
+        return ok
+    }
+
+    /// Creates a new AmneziaWG tunnel interface from a saved router key under Safe Apply (`network`, `firewall`),
+    /// arming rollback BEFORE `apply-key` runs so «Отменить» leaves no interface, peer, or firewall zone behind.
+    @discardableResult
+    func createAmneziaWGInterface(
+        name: String,
+        savedKey: SavedKey,
+        zone: String = ""
+    ) async -> Bool {
+        guard InterfaceStateRow.isOnePort(name), Self.isRouterName(host) else {
+            lastError = L("Не удалось применить настройки интерфейса")
+            commandStage = .error(description: lastError ?? "")
+            return false
+        }
+        keyResult = nil
+        let router = host
+        var handshake = false
+        var applied: KeyApplyResult?
+        let title = L("Создание туннеля \(name)")
+        let ok = await guarded(["network", "firewall"], title, L("Переключаю \(name) на «\(savedKey.title)»… туннель перезапустится"), celebrate: false, showVerify: false) {
+            guard !savedKey.file.contains("/") && !savedKey.file.contains("\\") && !savedKey.file.contains("..") else {
+                throw SSHError.failed(L("Недопустимое имя файла конфигурации"))
+            }
+            let out = try await ssh.helper("apply-key", name, "/etc/vpnsplit/secrets/\(savedKey.file)")
+            applied = Self.parseApply(out, iface: name, fallbackEndpoint: savedKey.endpoint, fallbackAddress: savedKey.address)
+            keyResult = applied
+            handshake = out.contains("handshake=1") || applied?.ok == true
+            if !zone.isEmpty {
+                try await self.sendInterfaceEdit(router: router, port: name, params: ["zone": zone])
+            }
+            await loadKeys()
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
+        if ok {
+            if pendingConfirm != nil {
+                pendingIncludesInterfaceChange = true
+            }
+            noteTunnelResult(name, handshake: handshake, title: title, result: applied)
+        }
+        return ok
+    }
+
     public func ifaceSet(_ name: String, params: [String: String]) async -> Bool {
         let router = host
         guard InterfaceStateRow.isOnePort(name), Self.isRouterName(router) else {
@@ -3924,13 +4322,18 @@ public final class RouterService {
         if let pw = params["password"], !pw.isEmpty {
             saveInterfacePassword(pw, interface: name)
         }
+        if pendingConfirm != nil {
+            pendingIncludesInterfaceChange = true
+        }
         let deadline = pendingConfirm?.deadline ?? Date().addingTimeInterval(TimeInterval(Self.confirmSeconds))
         interfaceWatchGeneration += 1
         let generation = interfaceWatchGeneration
         interfaceApplyWatch = InterfaceApplyWatch(port: name, mark: .spinning, deadline: deadline)
-        let settled = await pollInterfaceApply(router: router, port: name, sent: params, generation: generation)
+        var watchParams = params
+        watchParams.removeValue(forKey: "create")
+        let settled = await pollInterfaceApply(router: router, port: name, sent: watchParams, generation: generation)
         if !settled, interfaceApplyWatch?.mark == .spinning, interfaceWatchGeneration == generation {
-            let sent = params
+            let sent = watchParams
             interfaceWatchTask = Task { [weak self] in
                 await self?.watchInterfaceApply(router: router, port: name, sent: sent, generation: generation)
             }
@@ -3991,11 +4394,13 @@ public final class RouterService {
         let qPort = SSHClient.quote(port)
         return """
         PILOT_SKIP_RELOAD=1 \(helper) iface-set \(qPort) || exit $?
-        # Reload after this command returns. The progress dialog does not wait for it.
-        if command -v start-stop-daemon >/dev/null 2>&1; then
-          start-stop-daemon -S -b -x /bin/sh -- -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1
+        # Trigger procd/rpcd reload events detached from SSH (same mechanism as LuCI).
+        if command -v ubus >/dev/null 2>&1; then
+          ubus call service event '{"type":"config.change","data":{"package":"network"}}' >/dev/null || exit $?
+          ubus call service event '{"type":"config.change","data":{"package":"firewall"}}' >/dev/null || exit $?
         else
-          /bin/sh -c '/etc/init.d/network reload >/dev/null 2>&1; fw4 reload >/dev/null 2>&1' </dev/null >/dev/null 2>&1 &
+          /etc/init.d/network reload >/dev/null 2>&1 || exit $?
+          fw4 reload >/dev/null 2>&1 || exit $?
         fi
         exit 0
         """
@@ -4028,8 +4433,15 @@ public final class RouterService {
         }
         guard let live = InterfaceStateFile.parseLive(liveText, port: port) else { return .unknown }
         let mine = InterfaceStateFile.parse(fileText).filter { $0.name == port }
-        guard mine.count == 1, let row = mine.first else { return .wrong(live) }
-        if row.matches(live) { return .matched(row) }
+        guard mine.count == 1, var row = mine.first else { return .wrong(live) }
+        if row.matches(live) {
+            for key in ["netifd_present", "netifd_up", "netifd_device"] {
+                if let val = live.fields[key] {
+                    row.fields[key] = val
+                }
+            }
+            return .matched(row)
+        }
         return .wrong(live)
     }
 
@@ -4095,7 +4507,7 @@ public final class RouterService {
         switch await compareInterfaceFile(router: router, port: port) {
         case .matched(let row):
             guard interfaceWatchGeneration == generation else { return true }
-            if row.matchesSent(sent) {
+            if row.matchesSent(sent), row.matchesNetifd(sent: sent) {
                 var confirmed = row
                 if confirmed.timestamp <= 0 {
                     confirmed.timestamp = Int(Date().timeIntervalSince1970)
@@ -4108,7 +4520,7 @@ public final class RouterService {
             guard interfaceWatchGeneration == generation else { return true }
             // Rewrite this port only once the live row is the one we sent, and only
             // because the file does not already match it.
-            if live.matchesSent(sent) {
+            if live.matchesSent(sent), live.matchesNetifd(sent: sent) {
                 var confirmed = live
                 if confirmed.timestamp <= 0 {
                     confirmed.timestamp = Int(Date().timeIntervalSince1970)
@@ -4182,8 +4594,8 @@ public final class RouterService {
             let old = list[index]
             replacement = NetworkInterfaceInfo(
                 name: old.name,
-                device: old.device,
-                isUp: row.upState ?? old.upState,
+                device: row.netifdDevice ?? old.device,
+                isUp: row.netifdUp ?? row.upState ?? old.upState,
                 proto: row.proto.isEmpty ? old.proto : row.proto,
                 ipAddress: row.text("ipaddr"),
                 netmask: row.text("netmask"),
@@ -4207,7 +4619,8 @@ public final class RouterService {
         } else {
             replacement = NetworkInterfaceInfo(
                 name: row.name,
-                isUp: row.upState,
+                device: row.netifdDevice,
+                isUp: row.netifdUp ?? row.upState,
                 proto: row.proto.isEmpty ? "dhcp" : row.proto,
                 ipAddress: row.text("ipaddr"),
                 netmask: row.text("netmask"),
@@ -4354,7 +4767,7 @@ public final class RouterService {
 
     @discardableResult
     private func warmKnownSecretsIfAllowed() -> Task<Void, Never>? {
-        guard commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil else { return nil }
+        guard canReadKeychainInCurrentContext else { return nil }
         return warmKnownSecrets()
     }
 

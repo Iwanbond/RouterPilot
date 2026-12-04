@@ -635,15 +635,20 @@ final class ChartsAndOverviewTests: XCTestCase {
 
     func testDeviceRateZeroVsMissingVsStale() {
         let now = Date()
+        UserDefaults.standard.removeObject(forKey: SpeedDisplayUnit.storageKey)
+        defer { UserDefaults.standard.removeObject(forKey: SpeedDisplayUnit.storageKey) }
 
-        // 1. Active traffic (>0)
+        // 1. Active traffic (>0) — default matches Overview (Мбит/с)
         let active = DeviceRate(mac: "aa:bb:cc:dd:ee:01", ip: "192.168.1.10", rxRate: 1_500_000, txRate: 250_000, timestamp: now, isStale: false)
         XCTAssertTrue(active.hasActiveTraffic)
         XCTAssertFalse(active.isZeroTraffic)
         XCTAssertFalse(active.isUnsupported)
         XCTAssertFalse(active.isStale)
-        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
-        XCTAssertEqual(active.formattedTxRate, "244 КБ/с")
+        XCTAssertEqual(active.formattedRxRate, "12.0 Мбит/с")
+        XCTAssertEqual(active.formattedTxRate, "2.00 Мбит/с")
+        XCTAssertEqual(active.formattedRxRate(unit: .mbytes), "1.4 МБ/с")
+        XCTAssertEqual(active.formattedTxRate(unit: .mbytes), "244 КБ/с")
+        XCTAssertEqual(active.formattedRxRate(unit: .gbytes), "0.001 ГБ/с")
 
         // 2. Zero traffic (0)
         let zero = DeviceRate(mac: "aa:bb:cc:dd:ee:02", ip: "192.168.1.11", rxRate: 0, txRate: 0, timestamp: now, isStale: false)
@@ -651,10 +656,22 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(zero.isZeroTraffic)
         XCTAssertFalse(zero.isUnsupported)
         XCTAssertFalse(zero.isStale)
-        XCTAssertEqual(zero.formattedRxRate, "0 Б/с")
-        XCTAssertEqual(zero.formattedTxRate, "0 Б/с")
+        XCTAssertEqual(zero.formattedRxRate, "0 кбит/с")
+        XCTAssertEqual(zero.formattedTxRate, "0 кбит/с")
+        XCTAssertEqual(zero.formattedRxRate(unit: .mbytes), "0 Б/с")
+        XCTAssertEqual(zero.formattedRxRate(unit: .gbytes), "0 ГБ/с")
 
-        // 3. Unsupported / missing measurement (null)
+        // 3. Switching UserDefaults speed unit updates defaults cleanly across Overview & DeviceRate
+        UserDefaults.standard.set(SpeedDisplayUnit.mbytes.rawValue, forKey: SpeedDisplayUnit.storageKey)
+        XCTAssertEqual(SpeedDisplayUnit.current, .mbytes)
+        XCTAssertEqual(active.formattedRxRate, "1.4 МБ/с")
+        XCTAssertEqual(Format.speedFromMbit(100), "11.9 МБ/с")
+
+        UserDefaults.standard.set(SpeedDisplayUnit.gbytes.rawValue, forKey: SpeedDisplayUnit.storageKey)
+        XCTAssertEqual(SpeedDisplayUnit.current, .gbytes)
+        XCTAssertEqual(Format.speedFromMbit(100), "0.012 ГБ/с")
+
+        // 4. Unsupported / missing measurement (null)
         let missing = DeviceRate(mac: "aa:bb:cc:dd:ee:03", ip: "192.168.1.12", rxRate: nil, txRate: nil, timestamp: now, isStale: false)
         XCTAssertFalse(missing.hasActiveTraffic)
         XCTAssertFalse(missing.isZeroTraffic)
@@ -663,7 +680,7 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertEqual(missing.formattedRxRate, "—")
         XCTAssertEqual(missing.formattedTxRate, "—")
 
-        // 4. Stale measurement
+        // 5. Stale measurement
         let stale = DeviceRate(mac: "aa:bb:cc:dd:ee:04", ip: "192.168.1.13", rxRate: nil, txRate: nil, timestamp: now, isStale: true)
         XCTAssertTrue(stale.isStale)
     }
@@ -1731,5 +1748,280 @@ final class ChartsAndOverviewTests: XCTestCase {
         XCTAssertTrue(commands.contains { $0.contains("usage") }, "Traffic reload must refresh vnStat usage")
         XCTAssertTrue(commands.contains { $0.contains("client-rates") }, "Traffic reload must refresh client rates")
         XCTAssertTrue(commands.contains { $0.contains("status") }, "Traffic reload must refresh router status")
+    }
+
+    @MainActor
+    func testPausingLiveChartsBreaksSegmentForWallClockReanchor() async {
+        let suiteName = "RouterPilotTests-bgchart-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            switch step {
+            case 1:
+                return SSHResult(code: 0, out: "ts=1000\nuptime_s=100.0\ncpu_busy=100\ncpu_idle=900\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=1000\nif_wan_tx=1000\nstate=wan\n", err: "")
+            case 2:
+                return SSHResult(code: 0, out: "ts=1003\nuptime_s=103.0\ncpu_busy=110\ncpu_idle=990\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=2000\nif_wan_tx=2000\nstate=wan\n", err: "")
+            default:
+                return SSHResult(code: 0, out: "ts=1006\nuptime_s=106.0\ncpu_busy=120\ncpu_idle=1080\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=3000\nif_wan_tx=3000\nstate=wan\n", err: "")
+            }
+        }
+
+        await service.sampleStats()
+        await service.sampleStats()
+        XCTAssertEqual(service.rates.count, 1)
+        let segmentBeforeBackground = service.rates[0].segment
+
+        service.breakLiveChartSegmentAfterPause()
+        await service.sampleStats()
+
+        XCTAssertEqual(service.rates.count, 2)
+        XCTAssertGreaterThan(service.rates[1].segment, segmentBeforeBackground)
+    }
+
+    @MainActor
+    func testSampleStatsBreaksSegmentWhenWallClockDriftExceedsFiveSeconds() async {
+        let suiteName = "RouterPilotTests-drift-\(UUID().uuidString)"
+        let customDefaults = UserDefaults(suiteName: suiteName)!
+        defer { customDefaults.removePersistentDomain(forName: suiteName) }
+
+        var step = 0
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.commandRunner = { _, cmd, _ in
+            guard cmd.contains("stats") else { return SSHResult(code: 0, out: "", err: "") }
+            step += 1
+            let uptime = 100.0 + Double(step - 1) * 3.0
+            let bytes = step * 1000
+            return SSHResult(
+                code: 0,
+                out: "ts=\(1000 + step * 3)\nuptime_s=\(uptime)\ncpu_busy=\(100 + step * 10)\ncpu_idle=\(900 + step * 90)\nmem_total_kb=1000\nmem_avail_kb=500\nwan_dev=wan\nif_wan_rx=\(bytes)\nif_wan_tx=\(bytes)\nstate=wan\n",
+                err: ""
+            )
+        }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        await service.sampleStats(at: t0)
+        await service.sampleStats(at: t0.addingTimeInterval(3))
+        await service.sampleStats(at: t0.addingTimeInterval(6.5)) // small jitter (0.5 s) -> same segment
+        await service.sampleStats(at: t0.addingTimeInterval(16))  // drift > 5 s from candidate (t0+9) -> re-anchor
+
+        XCTAssertEqual(service.rates.count, 3)
+        XCTAssertEqual(service.rates[0].segment, service.rates[1].segment)
+        XCTAssertGreaterThan(service.rates[2].segment, service.rates[1].segment)
+        XCTAssertEqual(service.rates[2].time.timeIntervalSince(t0.addingTimeInterval(16)), 0, accuracy: 0.01)
+    }
+
+    func testDeviceUsageSeriesDailyAndMonthlyGapFillingAndBoundaries() throws {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+
+        // 0 days (empty history and nil totals) -> empty
+        let empty = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"","mac":"aa:bb:cc:dd:ee:ff","wired":false,"partial":false,"history":[]}"#))
+        XCTAssertTrue(DeviceUsageSeries.dailyItems(from: empty, limit: 30, calendar: utcCal).isEmpty)
+        XCTAssertTrue(DeviceUsageSeries.monthlyItems(from: empty, limit: 12, calendar: utcCal).isEmpty)
+
+        // 1 day with limit 30 -> 30 contiguous days ending on that day, 29 zeros + 1 real day
+        let oneDay = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20250305","mac":"aa:bb:cc:dd:ee:ff","rx_total":500,"tx_total":200,"wired":false,"partial":false,"history":[]}"#))
+        let filled30 = DeviceUsageSeries.dailyItems(from: oneDay, limit: 30, calendar: utcCal)
+        XCTAssertEqual(filled30.count, 30)
+        XCTAssertEqual(filled30.last?.rxBytes, 500)
+        XCTAssertEqual(filled30.last?.txBytes, 200)
+        XCTAssertTrue(filled30.dropLast().allSatisfy { $0.rxBytes == 0 && $0.txBytes == 0 })
+        // Crosses month boundary (Feb 28 -> Mar 1) cleanly without gaps
+        for i in 1..<filled30.count {
+            let diff = utcCal.dateComponents([.day], from: filled30[i - 1].date, to: filled30[i].date).day
+            XCTAssertEqual(diff, 1)
+        }
+
+        // Gaps + 31+ days (35 days span across 3 months)
+        var historyEntries: [String] = []
+        let end = utcCal.date(from: DateComponents(year: 2025, month: 4, day: 10))!
+        for offset in stride(from: -34, through: 0, by: 2) {
+            let d = utcCal.date(byAdding: .day, value: offset, to: end)!
+            let c = utcCal.dateComponents([.year, .month, .day], from: d)
+            let stamp = String(format: "%04d%02d%02d", c.year!, c.month!, c.day!)
+            historyEntries.append(#"{"day":"\#(stamp)","rx_total":100,"tx_total":50}"#)
+        }
+        let gappedJSON = #"{"day":"20250410","mac":"aa:bb:cc:dd:ee:ff","wired":false,"partial":false,"history":[\#(historyEntries.joined(separator: ","))]}"#
+        let gapped = try XCTUnwrap(ClientUsageResponse.parse(gappedJSON))
+        let daily30 = DeviceUsageSeries.dailyItems(from: gapped, limit: 30, today: end, calendar: utcCal)
+        XCTAssertEqual(daily30.count, 30)
+        XCTAssertEqual(daily30.filter { $0.rxBytes == 0 }.count, 15, "Every missing day in the 30-day window must be zero-filled")
+        let monthly12 = DeviceUsageSeries.monthlyItems(from: gapped, limit: 12, today: end, calendar: utcCal)
+        XCTAssertEqual(monthly12.count, 12, "Monthly series with limit 12 must fill missing months with zero")
+        XCTAssertEqual(monthly12.reduce(0) { $0 + $1.rxBytes }, historyEntries.count * 100, "Monthly totals must include all 35 raw days, not only the 30-day window")
+        for i in 1..<monthly12.count {
+            let diff = utcCal.dateComponents([.month], from: monthly12[i - 1].date, to: monthly12[i].date).month
+            XCTAssertEqual(diff, 1)
+        }
+
+        // DST transition (spring forward 2025-03-09 and fall back 2025-11-02 in America/New_York)
+        var nyCal = Calendar(identifier: .gregorian)
+        nyCal.timeZone = TimeZone(identifier: "America/New_York")!
+        let springUsage = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20250311","mac":"aa:bb:cc:dd:ee:ff","rx_total":400,"tx_total":100,"wired":false,"partial":false,"history":[{"day":"20250307","rx_total":300,"tx_total":50}]}"#))
+        let springDays = DeviceUsageSeries.dailyItems(from: springUsage, limit: 7, calendar: nyCal)
+        XCTAssertEqual(springDays.count, 7)
+        let springIDs = DeviceUsageSeries.columns(from: springDays, direction: .both, calendar: nyCal).map(\.id)
+        XCTAssertEqual(Set(springIDs).count, 14, "Row IDs must stay unique and stable across DST spring-forward")
+        XCTAssertEqual(springIDs, DeviceUsageSeries.columns(from: springDays, direction: .both, calendar: nyCal).map(\.id))
+
+        let fallUsage = try XCTUnwrap(ClientUsageResponse.parse(#"{"day":"20251104","mac":"aa:bb:cc:dd:ee:ff","rx_total":900,"tx_total":300,"wired":false,"partial":false,"history":[{"day":"20251101","rx_total":200,"tx_total":40}]}"#))
+        let fallDays = DeviceUsageSeries.dailyItems(from: fallUsage, limit: 7, calendar: nyCal)
+        XCTAssertEqual(fallDays.count, 7)
+        let fallIDs = DeviceUsageSeries.columns(from: fallDays, direction: .download, calendar: nyCal).map(\.id)
+        XCTAssertEqual(Set(fallIDs).count, 7, "Row IDs must stay unique and stable across DST fall-back")
+    }
+
+    func testUsageScrollEdgeShortAndFullSeriesAndXDomain() {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let d1 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 1))!
+        let d3 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 3))!
+        let d30 = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 30))!
+
+        // Short series (3 days with visibleDays 3 or 7) cannot scroll either way
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d3, current: d1, visibleDays: 3, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d3, current: d1, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+
+        // Full 30-day series with 7-day visible window
+        let newestPos = utcCal.date(byAdding: .day, value: -6, to: d30)!
+        let midPos = utcCal.date(from: DateComponents(year: 2025, month: 5, day: 12))!
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: newestPos, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: true, canNewer: false)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: midPos, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: true, canNewer: true)
+        )
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: d1, visibleDays: 7, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: true)
+        )
+
+        // Monthly (visibleDays == nil) never scrolls horizontally
+        XCTAssertEqual(
+            UsageScrollEdge.compute(first: d1, last: d30, current: d1, visibleDays: nil, calendar: utcCal),
+            UsageScrollEdge(canOlder: false, canNewer: false)
+        )
+
+        // Explicit X-domain spans first ... (last + 1 unit)
+        let dayDomain = UsageChartDomain.xDomain(first: d1, last: d30, byMonth: false, calendar: utcCal)
+        XCTAssertEqual(dayDomain?.lowerBound, d1)
+        XCTAssertEqual(dayDomain?.upperBound, utcCal.date(byAdding: .day, value: 1, to: d30))
+        let monthDomain = UsageChartDomain.xDomain(first: d1, last: d30, byMonth: true, calendar: utcCal)
+        XCTAssertEqual(monthDomain?.lowerBound, d1)
+        XCTAssertEqual(monthDomain?.upperBound, utcCal.date(byAdding: .month, value: 1, to: d30))
+    }
+
+    func testUsagePagerMathRebaseSettleAndCancelToNearestPage() {
+        // Rebase folds fractional drag into page and zeroes drag
+        let rebased = UsagePagerMath.rebase(page: 1.0, drag: -100, travel: 400)
+        XCTAssertEqual(rebased.page, 1.25, accuracy: 0.0001)
+        XCTAssertEqual(rebased.drag, 0)
+
+        // Edge resistance rubber-bands at page 0 (positive dx) and page 2 (negative dx)
+        XCTAssertLessThan(UsagePagerMath.resisted(200, origin: 0, pageCount: 3, travel: 400), 72)
+        XCTAssertGreaterThan(UsagePagerMath.resisted(-200, origin: 2, pageCount: 3, travel: 400), -72)
+        XCTAssertEqual(UsagePagerMath.resisted(-150, origin: 0, pageCount: 3, travel: 400), -150)
+
+        // Swipe threshold and clamping
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 0, dx: -100, predicted: -120, width: 350), 1)
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 1, dx: 20, predicted: 30, width: 350), 1)
+        XCTAssertEqual(UsagePagerMath.targetPage(origin: 2, dx: -200, predicted: -300, width: 350), 2)
+
+        // Cancelled drag settles to nearest whole page
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: -120, travel: 400), 0)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: -260, travel: 400), 1)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 1, drag: -300, travel: 400), 2)
+        XCTAssertEqual(UsagePagerMath.cancelledTargetPage(page: 0, drag: 80, travel: 400), 0)
+
+        // Settle target offset
+        XCTAssertEqual(UsagePagerMath.settleTarget(page: 1.25, next: 1, travel: 400), 100, accuracy: 0.0001)
+        XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: 400, delta: 200), 2.0, accuracy: 0.0001)
+        XCTAssertEqual(UsagePagerMath.initialVelocity(velocity: -200, delta: 200), 0)
+
+        // Monthly X-axis label stride keeps every month labeled when not overlapping
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let jan = utcCal.date(from: DateComponents(year: 2026, month: 1, day: 1))!
+        let months12 = (0..<12).compactMap { utcCal.date(byAdding: .month, value: $0, to: jan) }
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 3, compact: true), 1)
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 6, compact: true), 1)
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 12, compact: true), 3)
+        XCTAssertEqual(UsagePagerMath.monthAxisStride(bucketCount: 12, compact: false), 1)
+        let compactLabels = UsagePagerMath.monthAxisDates(from: months12, compact: true)
+        XCTAssertEqual(compactLabels.count, 4)
+        XCTAssertEqual(compactLabels.last, months12.last, "Latest month must always be labeled")
+        let wideLabels = UsagePagerMath.monthAxisDates(from: months12, compact: false)
+        XCTAssertEqual(wideLabels.count, 12, "Every month stays labeled when plot width fits")
+    }
+
+    @MainActor
+    func testLoadClientUsageForceRefreshRunsOnMainLaneDeduplicatesAndUpdatesValues() async throws {
+        let customDefaults = UserDefaults(suiteName: "test-client-usage-refresh-\(UUID().uuidString)")!
+        let service = RouterService(defaults: customDefaults)
+        service.connection = .connected
+        service.host = "refresh-test.invalid"
+
+        var counter = 0
+        var shouldFail = false
+        var capturedCmds: [String] = []
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("client-usage aa:bb:cc:dd:ee:01") {
+                capturedCmds.append(cmd)
+                if shouldFail {
+                    return SSHResult(code: 1, out: "", err: "timeout")
+                }
+                counter += 1
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                return SSHResult(
+                    code: 0,
+                    out: #"{"day":"20261201","mac":"aa:bb:cc:dd:ee:01","updated_at":1796159100,"rx_total":\#(counter * 5000),"tx_total":1200,"wired":false,"partial":false,"history":[{"day":"20261201","rx_total":\#(counter * 5000),"tx_total":1200}]}"#,
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        // Rapid concurrent forceRefresh taps for the same MAC must deduplicate into one helper execution.
+        async let r1: Void = service.loadClientUsage(deviceID: "dev-1", mac: "AA:BB:CC:DD:EE:01", forceRefresh: true)
+        async let r2: Void = service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        _ = await (r1, r2)
+
+        XCTAssertEqual(counter, 1, "Concurrent forceRefresh taps for the same MAC should deduplicate")
+        XCTAssertTrue(capturedCmds.last?.contains("'force'") == true || capturedCmds.last?.contains("force") == true, "forceRefresh must pass force flag to helper")
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 5000)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.updated_at, 1_796_159_100)
+
+        // Default non-forced load must NOT pass force flag so flash stays clean.
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: false)
+        XCTAssertEqual(counter, 2)
+        XCTAssertFalse(capturedCmds.last?.contains("force") == true, "Passive loadClientUsage must not force flash flush")
+
+        // A subsequent forceRefresh after completion runs a fresh recalculation.
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        XCTAssertEqual(counter, 3)
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 15000)
+
+        // A failing refresh exposes `.failed` state (while keeping cached `clientUsage` available for display).
+        shouldFail = true
+        await service.loadClientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01", forceRefresh: true)
+        if case .failed = service.clientUsageState(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01") {} else {
+            XCTFail("Expected .failed state after refresh failure")
+        }
+        XCTAssertEqual(service.clientUsage(deviceID: "dev-1", mac: "aa:bb:cc:dd:ee:01")?.rx_total, 15000)
     }
 }

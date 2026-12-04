@@ -653,6 +653,37 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(liveLAN?.proto, "static")
     }
 
+    @MainActor
+    func testCreateInterfaceSendsCreateFlag() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var capturedStdin: String?
+        service.commandRunner = { _, command, stdin in
+            if command.contains("iface-set newlan") {
+                capturedStdin = stdin.map { String(data: $0, encoding: .utf8) } ?? nil
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("iface-live newlan") {
+                return SSHResult(code: 0, out: "name=newlan\tts=0\tproto=static\tenabled=0\tzone=lan\n", err: "")
+            }
+            if command.contains("safe-arm") || command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let ok = await service.createInterface(
+            name: "newlan",
+            params: ["proto": "static", "zone": "lan", "enabled": "0"]
+        )
+        XCTAssertTrue(ok)
+        XCTAssertNotNil(capturedStdin)
+        XCTAssertTrue(capturedStdin?.contains("create=1") == true)
+        XCTAssertTrue(capturedStdin?.contains("proto=static") == true)
+    }
+
     func testInterfaceEditTargetUsesFreshUUIDIdentity() {
         let iface = NetworkInterfaceInfo(name: "wan", isUp: true, proto: "dhcp", zone: "wan")
         let liveRow = InterfaceStateFile.parseLine(
@@ -662,5 +693,15 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         let first = InterfacesListView.InterfaceEditTarget(interface: iface, liveSeed: seed)
         let second = InterfacesListView.InterfaceEditTarget(interface: iface, liveSeed: seed)
         XCTAssertNotEqual(first.id, second.id, "Reopening the same interface must produce a distinct sheet identity")
+    }
+
+    func testInterfaceCreateValidationRejectsDuplicatesLeadingDashAndBadZones() {
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "awg2", proto: "amneziawg", zone: "vpn", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "wg0", proto: "wireguard", zone: "", existingNames: ["wan", "lan"]))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "wan", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "-bad", proto: "static", zone: "lan", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "pptp", zone: "lan", existingNames: []))
     }
 }

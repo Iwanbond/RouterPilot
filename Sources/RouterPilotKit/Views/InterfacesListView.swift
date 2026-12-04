@@ -22,6 +22,7 @@ public struct InterfacesListView: View {
     }
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
+    @State private var showingCreateInterface = false
 
     public init() {}
 
@@ -76,6 +77,20 @@ public struct InterfacesListView: View {
         }
         .sheet(item: $editingTunnel) { tunnel in
             TunnelEditView(tunnel: tunnel.id)
+        }
+        .sheet(isPresented: $showingCreateInterface) {
+            InterfaceCreateView()
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    showingCreateInterface = true
+                } label: {
+                    Label(L("Добавить интерфейс"), systemImage: "plus")
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+                .accessibilityIdentifier("interfaces.addButton")
+            }
         }
     }
 
@@ -407,24 +422,7 @@ public struct InterfacesListView: View {
                 InfoRow(L("Состояние данных"), L("данные устарели"))
             }
 
-            HStack {
-                Spacer()
-                Button {
-                    Task { await openInterfaceEditor(for: iface) }
-                } label: {
-                    if loadingInterfaceName == iface.name {
-                        HStack(spacing: 6) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text(L("Загрузка…"))
-                        }
-                    } else {
-                        Label(L("Редактировать интерфейс"), systemImage: "pencil")
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
-            }
+            expandedActionButtons(for: iface)
             .padding(.top, 4)
         }
         .padding(.top, 4)
@@ -456,6 +454,220 @@ public struct InterfacesListView: View {
     }
 
     @ViewBuilder
+    private func expandedActionButtons(for iface: NetworkInterfaceInfo) -> some View {
+        let restartDisabled = Self.isStartRestartDisabled(
+            iface: iface,
+            restartingName: restartingIface,
+            isBusy: service.isBusy,
+            editLocked: service.interfaceEditIsLocked(iface.name)
+        )
+        let stopDisabled = Self.isStopDisabled(
+            iface: iface,
+            isBusy: service.isBusy,
+            editLocked: service.interfaceEditIsLocked(iface.name)
+        )
+        let showStart = iface.upState == false
+
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: false
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапустить"),
+                    disabled: restartDisabled,
+                    compact: false
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Остановить"),
+                        disabled: stopDisabled,
+                        compact: false
+                    )
+                    .fixedSize(horizontal: true, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            HStack(spacing: 6) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: true
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапуск"),
+                    disabled: restartDisabled,
+                    compact: true
+                )
+                .fixedSize(horizontal: true, vertical: true)
+
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Стоп"),
+                        disabled: stopDisabled,
+                        compact: true
+                    )
+                    .fixedSize(horizontal: true, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            VStack(alignment: .trailing, spacing: 6) {
+                editActionButton(
+                    for: iface,
+                    title: L("Изменить"),
+                    compact: false,
+                    fillWidth: true
+                )
+                restartActionButton(
+                    for: iface,
+                    showStart: showStart,
+                    title: showStart ? L("Запустить") : L("Перезапустить"),
+                    disabled: restartDisabled,
+                    compact: false,
+                    fillWidth: true
+                )
+                if !showStart {
+                    stopActionButton(
+                        for: iface,
+                        title: L("Остановить"),
+                        disabled: stopDisabled,
+                        compact: false,
+                        fillWidth: true
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func editActionButton(
+        for iface: NetworkInterfaceInfo,
+        title: String,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            Task { await openInterfaceEditor(for: iface) }
+        } label: {
+            Group {
+                if loadingInterfaceName == iface.name {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(L("Загрузка…"))
+                            .lineLimit(1)
+                    }
+                } else {
+                    Label(title, systemImage: "pencil")
+                        .lineLimit(1)
+                }
+            }
+            .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .accessibilityLabel(L("Редактировать интерфейс"))
+        .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
+    }
+
+    @ViewBuilder
+    private func restartActionButton(
+        for iface: NetworkInterfaceInfo,
+        showStart: Bool,
+        title: String,
+        disabled: Bool,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            Task { await restartOrStartInterface(iface) }
+        } label: {
+            Label(
+                title,
+                systemImage: showStart ? "play.circle" : "arrow.clockwise"
+            )
+            .lineLimit(1)
+            .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+            .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.yellow)
+        .accessibilityLabel(showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"))
+        .disabled(disabled)
+    }
+
+    @ViewBuilder
+    private func stopActionButton(
+        for iface: NetworkInterfaceInfo,
+        title: String,
+        disabled: Bool,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            confirmingDown = iface
+        } label: {
+            Label(title, systemImage: "stop.circle")
+                .lineLimit(1)
+                .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.red)
+        .accessibilityLabel(L("Остановить интерфейс"))
+        .disabled(disabled)
+    }
+
+    private func restartOrStartInterface(_ iface: NetworkInterfaceInfo) async {
+        let msg = iface.isUp
+            ? L("Интерфейс \(iface.name) будет перезапущен.")
+            : L("Интерфейс \(iface.name) будет запущен.")
+        guard await service.askToApply(description: msg) else { return }
+        restartingIface = iface.name
+        await service.ifaceUp(iface.name)
+        restartingIface = nil
+    }
+
+    static func isStartRestartDisabled(
+        iface: NetworkInterfaceInfo,
+        restartingName: String?,
+        isBusy: Bool,
+        editLocked: Bool
+    ) -> Bool {
+        restartingName != nil || isBusy || editLocked
+    }
+
+    static func isStopDisabled(
+        iface: NetworkInterfaceInfo,
+        isBusy: Bool,
+        editLocked: Bool
+    ) -> Bool {
+        !iface.protection.canDown || iface.protection.isActiveSession || isBusy || editLocked
+    }
+
+    @ViewBuilder
     private func contextMenuItems(for iface: NetworkInterfaceInfo) -> some View {
         if service.status == nil {
             Text(L("Состояние интерфейса не подтверждено"))
@@ -463,37 +675,39 @@ public struct InterfacesListView: View {
 
         if iface.upState == false {
             Button {
-                Task {
-                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
-                    guard await service.askToApply(description: msg) else { return }
-                    restartingIface = iface.name
-                    await service.ifaceUp(iface.name)
-                    restartingIface = nil
-                }
+                Task { await restartOrStartInterface(iface) }
             } label: {
                 Label(L("Запустить интерфейс"), systemImage: "play.circle")
             }
-            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStartRestartDisabled(
+                iface: iface,
+                restartingName: restartingIface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
         } else {
             Button {
-                Task {
-                    let msg = iface.isUp ? L("Интерфейс \(iface.name) будет перезапущен.") : L("Интерфейс \(iface.name) будет запущен.")
-                    guard await service.askToApply(description: msg) else { return }
-                    restartingIface = iface.name
-                    await service.ifaceUp(iface.name)
-                    restartingIface = nil
-                }
+                Task { await restartOrStartInterface(iface) }
             } label: {
                 Label(L("Перезапустить интерфейс"), systemImage: "arrow.clockwise")
             }
-            .disabled(restartingIface != nil || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStartRestartDisabled(
+                iface: iface,
+                restartingName: restartingIface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
 
             Button {
                 confirmingDown = iface
             } label: {
                 Label(L("Остановить интерфейс"), systemImage: "stop.circle")
             }
-            .disabled(!iface.protection.canDown || iface.protection.isActiveSession || service.isBusy || service.interfaceEditIsLocked(iface.name))
+            .disabled(Self.isStopDisabled(
+                iface: iface,
+                isBusy: service.isBusy,
+                editLocked: service.interfaceEditIsLocked(iface.name)
+            ))
         }
 
         Button {

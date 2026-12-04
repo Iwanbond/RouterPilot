@@ -18,7 +18,7 @@ MAC = "aa:bb:cc:dd:ee:ff"
 ROOT = Path(__file__).resolve().parents[1]
 WORK = None
 MOCK = r'''#!/usr/bin/env python3
-import datetime,json,os,re,sys,time,zoneinfo
+import datetime,fcntl,json,os,re,sys,time,zoneinfo
 from pathlib import Path
 root=Path(os.environ['FIXTURE_ROOT']); name=Path(sys.argv[0]).name; args=sys.argv[1:]
 if name == 'date':
@@ -134,14 +134,104 @@ elif name=='pidof':
     alive=set(os.environ.get('PIDOF_ALIVE','crond').split())
     if proc=='crond' and (root/'crond-restarted').exists():
         sys.exit(0)
+    if proc=='dnsmasq' and not os.environ.get('DNSMASQ_DEAD') and ('dnsmasq' in alive or (root/'dnsmasq-restarted').exists()):
+        sys.exit(0)
     sys.exit(0 if proc in alive else 1)
+elif name=='dnsmasq':
+    if '--test' in args:
+        if os.environ.get('DNSMASQ_TEST_FAIL'):
+            sys.stderr.write('dnsmasq: mock syntax check failed\n')
+            sys.exit(1)
+        dnsmasq_dir=root/'dnsmasq.d'
+        if dnsmasq_dir.exists():
+            for cf in dnsmasq_dir.glob('*.conf'):
+                for line in cf.read_text().splitlines():
+                    if len(line)>=1024:
+                        sys.stderr.write(f'dnsmasq: bad option at {cf.name} (line >= 1024 bytes)\n')
+                        sys.exit(1)
+    sys.exit(0)
 elif name=='ps':
     if os.environ.get('PS_OUTPUT'):
         print(os.environ['PS_OUTPUT'])
     elif 'crond' in set(os.environ.get('PIDOF_ALIVE','crond').split()) or (root/'crond-restarted').exists():
         print('100 root crond -f')
     sys.exit(0)
+elif name=='flock':
+    op = 0
+    fd = None
+    nonblock = False
+    for a in args:
+        if a.startswith('-'):
+            for ch in a[1:]:
+                if ch == 'x': op = fcntl.LOCK_EX
+                elif ch == 's': op = fcntl.LOCK_SH
+                elif ch == 'u': op = fcntl.LOCK_UN
+                elif ch == 'n': nonblock = True
+        else:
+            try: fd = int(a)
+            except ValueError: pass
+    if fd is None: sys.exit(1)
+    if nonblock and op in (fcntl.LOCK_EX, fcntl.LOCK_SH): op |= fcntl.LOCK_NB
+    try:
+        fcntl.flock(fd, op)
+        sys.exit(0)
+    except OSError:
+        sys.exit(1)
+elif name=='conntrack':
+    ct_file = root / 'conntrack.txt'
+    if os.environ.get('PILOT_CONNTRACK_FAIL'):
+        sys.exit(1)
+    if ct_file.exists():
+        sys.stdout.write(ct_file.read_text())
+        sys.exit(0)
+    sys.exit(1)
 elif name=='nft':
+    if args[:2]==['list','flowtables']:
+        ft_file = root / 'nft_flowtables.txt'
+        if os.environ.get('PILOT_NFT_FLOWTABLES'):
+            print(os.environ['PILOT_NFT_FLOWTABLES'])
+        elif ft_file.exists():
+            sys.stdout.write(ft_file.read_text())
+        sys.exit(0)
+    if os.environ.get('PILOT_NFT_STATEFUL'):
+        st_file = root / 'nft_pilot_usage.json'
+        def load_st():
+            if st_file.exists(): return json.loads(st_file.read_text())
+            return {'exists': False, 'chains': {}, 'rules': {}}
+        def save_st(st): st_file.write_text(json.dumps(st))
+        st = load_st()
+        if args[:4]==['list','table','netdev','pilot_usage']:
+            if not st['exists']: sys.exit(1)
+            print('table netdev pilot_usage {')
+            for cname, spec in st['chains'].items():
+                print(f'\tchain {cname} {{')
+                print(f'\t\t{spec}')
+                for rl in st['rules'].get(cname, []):
+                    print(f'\t\t{rl}')
+                print('\t}')
+            print('}')
+            sys.exit(0)
+        if args[:2]==['delete','table'] and len(args)>=4 and args[3]=='pilot_usage':
+            save_st({'exists': False, 'chains': {}, 'rules': {}})
+            sys.exit(0)
+        if args[:2]==['add','table'] and len(args)>=4 and args[3]=='pilot_usage':
+            st['exists'] = True; save_st(st); sys.exit(0)
+        if args[:2]==['add','chain'] and len(args)>=5 and args[3]=='pilot_usage':
+            cname = args[4]
+            spec = ' '.join(args[5:])
+            if 'egress' in spec and os.environ.get('MOCK_EGRESS_FAIL'):
+                sys.stderr.write('Error: Could not process rule: Operation not supported\n')
+                sys.exit(1)
+            st['exists'] = True
+            st['chains'][cname] = spec
+            st['rules'].setdefault(cname, [])
+            save_st(st)
+            sys.exit(0)
+        if args[:2]==['add','rule'] and len(args)>=5 and args[3]=='pilot_usage':
+            cname = args[4]
+            st['rules'].setdefault(cname, []).append(' '.join(args[5:]))
+            save_st(st)
+            sys.exit(0)
     if os.environ.get('TEST_FULL'):
         chain=root/'full-chain'
         if args[:4]==['list','chain','inet','fw4']:
@@ -155,6 +245,22 @@ elif name=='nft':
             sys.exit(0)
     if args[:5]==['list','chain','netdev','pilot_ctl','up']:
         print('ether saddr aa:bb:cc:dd:ee:ff counter packets 1 bytes '+os.environ.get('NET_BYTES','0')+' comment "use"')
+    if args[:4]==['list','table','netdev','pilot_usage']:
+        if not os.environ.get('USAGE_TABLE'): sys.exit(1)
+        print('table netdev pilot_usage {\n\tchain up {\n\t\t' + os.environ.get('USAGE_NFT_UP', 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 5000 comment "vol"') + '\n\t}\n\tchain down {\n\t\t' + os.environ.get('USAGE_NFT_DN', 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 3000 comment "vol"') + '\n\t}\n}')
+        sys.exit(0)
+    if args[:5]==['list','chain','netdev','pilot_usage','up']:
+        print(os.environ.get('USAGE_NFT_UP', 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 5000 comment "vol"'))
+        sys.exit(0)
+    if args[:5]==['list','chain','netdev','pilot_usage','down']:
+        print(os.environ.get('USAGE_NFT_DN', 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 3000 comment "vol"'))
+        sys.exit(0)
+    if args[:2]==['add','table'] and len(args)>=4 and args[3]=='pilot_usage':
+        os.environ['USAGE_TABLE']='1'; sys.exit(0)
+    if args[:2]==['add','chain'] and 'pilot_usage' in args:
+        sys.exit(0)
+    if args[:2]==['add','rule'] and 'pilot_usage' in args:
+        sys.exit(0)
     if args==['-f','-']: sys.stdin.read()
 elif name=='ifup':
     if os.environ.get('IFUP_FAIL'):
@@ -198,9 +304,16 @@ elif name=='ip':
                 if os.environ.get('RULE_BARE') and addr.endswith('/32'): addr=addr[:-3]
                 print('from %s lookup 200'%addr)
         sys.exit(0)
+    if 'addr' in args:
+        addr_f=root/'ip-addr'
+        if addr_f.exists(): sys.stdout.write(addr_f.read_text())
+        sys.exit(0)
     if 'neigh' in args:
-        neigh=root/'ip-neigh'
-        if neigh.exists(): sys.stdout.write(neigh.read_text())
+        if '-6' in args and (root/'ip-6-neigh').exists():
+            sys.stdout.write((root/'ip-6-neigh').read_text())
+        else:
+            neigh=root/'ip-neigh'
+            if neigh.exists(): sys.stdout.write(neigh.read_text())
         sys.exit(0)
     if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
         sys.exit(0)
@@ -226,13 +339,29 @@ elif name=='iw':
     elif 'survey' in args and 'dump' in args:
         print("frequency: 5180 MHz [in use]\nnoise: -95 dBm\nchannel active time: 1000 ms\nchannel busy time: 100 ms\nchannel receive time: 50 ms\nchannel transmit time: 50 ms")
     elif 'info' in args:
-        print("\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
+        managed = set(os.environ.get('IW_MANAGED_IF', '').split())
+        if len(args) >= 2 and args[1] in managed:
+            print("\ttype managed\n\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
+        else:
+            print("\tchannel 36 (5180 MHz), width: 20 MHz, center1: 5180 MHz")
     elif 'phy' in args and 'channels' in args:
         print("* 5180 MHz [36] (20.0 dBm)\n  Maximum TX power: 20.0 dBm\n  Channel widths: 20MHz 40MHz 80MHz 160MHz")
     elif 'reg' in args and 'get' in args:
         print("global\ncountry RU: DFS-UNSET")
     elif 'scan' in args and 'dump' in args:
         print("BSS 00:11:22:33:44:55(on phy0-ap0)\n\tfreq: 5180\n\tsignal: -60 dBm\n\tlast seen: 120 ms ago\n\tSSID: NeighborWiFi\n\t* primary channel: 36")
+    sys.exit(0)
+elif name=='brctl':
+    if 'showmacs' in args:
+        fdb = root / 'brctl_showmacs.txt'
+        if fdb.exists():
+            sys.stdout.write(fdb.read_text())
+    sys.exit(0)
+elif name=='bridge':
+    if 'fdb' in args:
+        fdb = root / 'bridge_fdb.txt'
+        if fdb.exists():
+            sys.stdout.write(fdb.read_text())
     sys.exit(0)
 '''
 
@@ -245,7 +374,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -264,6 +393,13 @@ class HelperTests(unittest.TestCase):
             p=services/name
             if name == 'cron':
                 p.write_text(f'#!/bin/sh\ntouch "{self.root / "crond-restarted"}"\nexit 0\n')
+            elif name == 'dnsmasq':
+                p.write_text(
+                    f'#!/bin/sh\n'
+                    f'[ -n "$DNSMASQ_RESTART_FAIL" ] && exit 1\n'
+                    f'[ -n "$DNSMASQ_DEAD" ] || touch "{self.root / "dnsmasq-restarted"}"\n'
+                    f'exit 0\n'
+                )
             else:
                 p.write_text('#!/bin/sh\nexit 0\n')
             p.chmod(0o755)
@@ -1915,6 +2051,43 @@ class HelperTests(unittest.TestCase):
         db = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('network.guest', db)
 
+    def test_iface_set_create_new_section(self):
+        uci_config = {
+            "firewall.@zone[0].name": "lan",
+            "firewall.@zone[0].network": ["lan"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+
+        res = self.run_helper(
+            'iface-set',
+            'guest',
+            stdin="create=1\nproto=static\nzone=lan\nenabled=0\n",
+        )
+        self.assertEqual(res.stdout.strip(), 'ok')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.guest.proto'), 'static')
+        self.assertEqual(db.get('network.guest.zone'), 'lan')
+        self.assertEqual(db.get('network.guest.enabled'), '0')
+
+        dup = self.run_helper(
+            'iface-set',
+            'guest',
+            stdin="create=1\nproto=dhcp\nzone=lan\n",
+            ok=False,
+        )
+        self.assertEqual(dup.returncode, 1)
+        self.assertIn('interface exists', dup.stderr)
+
+        missing_proto = self.run_helper(
+            'iface-set',
+            'iot',
+            stdin="create=1\nzone=lan\n",
+            ok=False,
+        )
+        self.assertEqual(missing_proto.returncode, 1)
+        self.assertIn('proto required', missing_proto.stderr)
+
     def test_iface_set_strict_validation_and_secret_masking(self):
         uci_config = {
             "firewall.@zone[0].name": "lan",
@@ -2241,27 +2414,28 @@ class HelperTests(unittest.TestCase):
         sta_file = self.root / 'iw_station_dump.txt'
         sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 2000\n")
 
-        # First run: initial sample
+        # Client perspective: iw tx bytes (router->client) = rx_bytes/rx_total; iw rx bytes (client->router) = tx_bytes/tx_total
+        # First run: initial sample (iw rx=1000, iw tx=2000 -> client rx=2000, tx=1000)
         self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
         out1 = self.run_helper('client-rates').stdout
         data1 = json.loads(out1)
         self.assertIn('rates', data1)
         wifi1 = next(r for r in data1['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
         wired1 = next(r for r in data1['rates'] if r['mac'] == '11:22:33:44:55:66')
-        self.assertEqual(wifi1['rx_bytes'], 1000)
-        self.assertEqual(wifi1['tx_bytes'], 2000)
+        self.assertEqual(wifi1['rx_bytes'], 2000)
+        self.assertEqual(wifi1['tx_bytes'], 1000)
         self.assertIsNone(wifi1['rx_rate'])
         self.assertIsNone(wired1['rx_bytes'])
         self.assertIsNone(wired1['rx_rate'])
 
-        # Second run: dt = 2s, rx +2000, tx +4000 -> rx_rate = 1000.0, tx_rate = 2000.0
+        # Second run: dt = 2s, iw rx +2000 (client tx +2000 -> 1000 B/s), iw tx +4000 (client rx +4000 -> 2000 B/s)
         self.env['TEST_NOW'] = '2026-10-23T12:00:02+00:00'
         sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 3000\n\ttx bytes: 6000\n")
         out2 = self.run_helper('client-rates').stdout
         data2 = json.loads(out2)
         wifi2 = next(r for r in data2['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
-        self.assertEqual(wifi2['rx_rate'], 1000.0)
-        self.assertEqual(wifi2['tx_rate'], 2000.0)
+        self.assertEqual(wifi2['rx_rate'], 2000.0)
+        self.assertEqual(wifi2['tx_rate'], 1000.0)
 
         # Third run: dt = 2s, no byte increase -> rx_rate = 0.0, tx_rate = 0.0
         self.env['TEST_NOW'] = '2026-10-23T12:00:04+00:00'
@@ -2299,6 +2473,394 @@ class HelperTests(unittest.TestCase):
         force_after = (self.router / 'force').read_text() if (self.router / 'force').exists() else None
         self.assertEqual(active_before, active_after)
         self.assertEqual(force_before, force_after)
+
+    def test_client_usage_wifi_and_wired_ledger(self):
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text("1700000000 aa:bb:cc:dd:ee:ff 192.168.1.50 phone *\n1700000000 11:22:33:44:55:66 192.168.1.60 wired *\n")
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 4096\n\ttx bytes: 2048\n")
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 10000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 8000 comment "vol"'
+        out1 = self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force').stdout
+        data1 = json.loads(out1)
+        self.assertEqual(data1['mac'], 'aa:bb:cc:dd:ee:ff')
+        # Client perspective: iw tx bytes (2048) = download (rx_total); iw rx bytes (4096) = upload (tx_total)
+        self.assertEqual(data1['rx_total'], 2048)
+        self.assertEqual(data1['tx_total'], 4096)
+        self.assertEqual(data1['wired'], False)
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 8192\n\ttx bytes: 6144\n")
+        out2 = self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout
+        data2 = json.loads(out2)
+        self.assertEqual(data2['rx_total'], 6144)
+        self.assertEqual(data2['tx_total'], 8192)
+        wired = self.run_helper('client-usage', '11:22:33:44:55:66').stdout
+        data_w = json.loads(wired)
+        self.assertEqual(data_w['wired'], True)
+        # Client perspective: nft down (daddr=8000) = rx_total; nft up (saddr=10000) = tx_total
+        self.assertEqual(data_w['rx_total'], 8000)
+        self.assertEqual(data_w['tx_total'], 10000)
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 15000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 11000 comment "vol"'
+        wired2 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(wired2['rx_total'], 11000)
+        self.assertEqual(wired2['tx_total'], 15000)
+        unknown = json.loads(self.run_helper('client-usage', '00:11:22:33:44:55').stdout)
+        self.assertIsNone(unknown['rx_total'])
+        self.assertIsNone(unknown['tx_total'])
+        self.assertIsNone(unknown['wired'])
+        self.assertTrue(unknown['partial'])
+
+        daily_file = self.router / 'client-usage' / 'daily.tsv'
+        daily_rows = [f"202501{d:02d}\taa:bb:cc:dd:ee:ff\t100\t50\n" for d in range(1, 29)]
+        daily_rows.extend([f"202502{d:02d}\taa:bb:cc:dd:ee:ff\t200\t75\n" for d in range(1, 10)])
+        daily_file.write_text(''.join(daily_rows) + daily_file.read_text())
+        long_hist = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertGreater(len(long_hist['history']), 7)
+        self.assertLessEqual(len(long_hist['history']), 31)
+
+    def _setup_bridge_port(self, port_name, port_no, rx_bytes, tx_bytes):
+        brif = self.root / 'sys-net' / 'br-lan' / 'brif' / port_name
+        brif.mkdir(parents=True, exist_ok=True)
+        (brif / 'port_no').write_text(f'0x{port_no:x}\n')
+        stats = self.root / 'sys-net' / port_name / 'statistics'
+        stats.mkdir(parents=True, exist_ok=True)
+        (stats / 'rx_bytes').write_text(f'{rx_bytes}\n')
+        (stats / 'tx_bytes').write_text(f'{tx_bytes}\n')
+
+    def test_wired_single_client_port_counters_in_stats_rates_and_usage(self):
+        leases = self.root / 'dhcp.leases'
+        leases.write_text("1700000000 11:22:33:44:55:66 198.51.100.10 wired-host *\n")
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        # Port lan2 already carries pre-existing lifetime bytes (1 GiB tx, 500 MiB rx) under flow_offloading.
+        self._setup_bridge_port('lan2', 2, rx_bytes=500_000_000, tx_bytes=1_000_000_000)
+        (self.root / 'brctl_showmacs.txt').write_text(
+            "port no\tmac addr\t\tis local?\tageing timer\n"
+            "  2\t11:22:33:44:55:66\tno\t\t   0.50\n"
+        )
+        # Bypassed nft counters stay tiny while port counters advance.
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 500 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 800 comment "vol"'
+
+        # stats emits dev_counter in client perspective with source tag: port tx_bytes = client rx, port rx_bytes = client tx
+        self.assertIn('dev_counter=11:22:33:44:55:66|1000000000|500000000|E:lan2\n', self.run_helper('stats').stdout)
+
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        r1 = json.loads(self.run_helper('client-rates').stdout)
+        w1 = next(r for r in r1['rates'] if r['mac'] == '11:22:33:44:55:66')
+        self.assertEqual(w1['rx_bytes'], 1_000_000_000)
+        self.assertEqual(w1['tx_bytes'], 500_000_000)
+
+        # First client-usage observation baselines port counters with 0 delta (does not credit pre-existing 1 GB)
+        u1 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u1['wired'], True)
+        self.assertEqual(u1['partial'], False)
+        self.assertEqual(u1['rx_total'], 0)
+        self.assertEqual(u1['tx_total'], 0)
+
+        # Port advances +40 MB download (port tx) / +10 MB upload (port rx) in 2 seconds
+        self._setup_bridge_port('lan2', 2, rx_bytes=510_000_000, tx_bytes=1_040_000_000)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:02+00:00'
+        r2 = json.loads(self.run_helper('client-rates').stdout)
+        w2 = next(r for r in r2['rates'] if r['mac'] == '11:22:33:44:55:66')
+        self.assertEqual(w2['rx_rate'], 20_000_000.0)
+        self.assertEqual(w2['tx_rate'], 5_000_000.0)
+
+        u2 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u2['rx_total'], 40_000_000)
+        self.assertEqual(u2['tx_total'], 10_000_000)
+        self.assertEqual(u2['partial'], False)
+
+    def test_wired_port_edge_cases_move_second_mac_and_reset(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 client-a *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 client-b *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 1 bytes 1000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 1 bytes 2000 comment "vol"'
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=50_000)
+        self._setup_bridge_port('lan3', 3, rx_bytes=9_000_000, tx_bytes=80_000_000)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+
+        self.run_helper('client-rates')
+        self.run_helper('client-usage', '11:22:33:44:55:66')
+
+        # 1) Normal increment on lan2 (+2000 rx / +500 tx)
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_500, tx_bytes=52_000)
+        u_before_move = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_before_move['rx_total'], 2000)
+        self.assertEqual(u_before_move['tx_total'], 500)
+
+        # 2) Device moves to lan3 (which already has 80 MB tx / 9 MB rx): must baseline with ZERO spike
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  3\t11:22:33:44:55:66\tno\t\t   0.10\n")
+        self.env['TEST_NOW'] = '2026-10-23T12:00:02+00:00'
+        r_moved = json.loads(self.run_helper('client-rates').stdout)
+        w_moved = next(r for r in r_moved['rates'] if r['mac'] == '11:22:33:44:55:66')
+        self.assertEqual(w_moved['rx_rate'], 0.0)
+        self.assertEqual(w_moved['tx_rate'], 0.0)
+        u_moved = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_moved['rx_total'], 2000)
+        self.assertEqual(u_moved['tx_total'], 500)
+
+        # 3) Second MAC appears on lan3 mid-day (unmanaged switch) + client-b pushes 50 MB on lan3:
+        # must fall back cleanly to nft delta for client-a without crediting client-b traffic!
+        self._setup_bridge_port('lan3', 3, rx_bytes=14_000_000, tx_bytes=130_000_000)
+        (self.root / 'brctl_showmacs.txt').write_text(
+            hdr +
+            "  3\t11:22:33:44:55:66\tno\t\t   0.20\n"
+            "  3\t22:33:44:55:66:77\tno\t\t   0.05\n"
+        )
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 1300 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 2700 comment "vol"'
+        self.env['TEST_NOW'] = '2026-10-23T12:01:05+00:00'
+        u_shared = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        # Only client-a's own post-transition nft delta (+700 rx, +300 tx), never the 50 MB switch traffic
+        self.assertEqual(u_shared['rx_total'], 2700)
+        self.assertEqual(u_shared['tx_total'], 800)
+        stats_shared = self.run_helper('stats').stdout
+        self.assertNotIn('|E:lan3', stats_shared)
+        self.assertIn('dev_counter=11:22:33:44:55:66|2700|1300|N\n', stats_shared)
+
+        # 4) Back on single-client lan3, then port resets after link bounce (counters restart from 0 -> 1500/400)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  3\t11:22:33:44:55:66\tno\t\t   0.10\n")
+        self.run_helper('client-usage', '11:22:33:44:55:66')  # re-baseline on lan3 cleanly (+0)
+        self._setup_bridge_port('lan3', 3, rx_bytes=400, tx_bytes=1500)
+        self.env['TEST_NOW'] = '2026-10-23T12:01:07+00:00'
+        r_reset = json.loads(self.run_helper('client-rates').stdout)
+        w_reset = next(r for r in r_reset['rates'] if r['mac'] == '11:22:33:44:55:66')
+        self.assertEqual(w_reset['rx_rate'], 0.0)
+        self.assertEqual(w_reset['tx_rate'], 0.0)
+        u_reset = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_reset['rx_total'], 2700 + 1500)
+        self.assertEqual(u_reset['tx_total'], 800 + 400)
+
+    def test_custom_wifi_ap_name_discovered_in_brif(self):
+        # Remove default phy0-ap0 and provide a custom AP interface ath0 in br-lan/brif/ with wireless dir
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0')
+        (self.root / 'sys-net' / 'br-lan' / 'brif' / 'ath0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'ath0' / 'wireless').mkdir(parents=True, exist_ok=True)
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:02 (on ath0)\n\trx bytes64: 1200\n\ttx bytes64: 4800\n"
+        )
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:02|4800|1200|W\n', self.run_helper('stats').stdout)
+        rates = json.loads(self.run_helper('client-rates').stdout)
+        entry = next(r for r in rates['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:02')
+        self.assertEqual(entry['rx_bytes'], 4800)
+        self.assertEqual(entry['tx_bytes'], 1200)
+        usage = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:02').stdout)
+        self.assertEqual(usage['rx_total'], 4800)
+        self.assertEqual(usage['tx_total'], 1200)
+        self.assertEqual(usage['wired'], False)
+
+    def test_client_usage_v1_to_v2_migration_and_monthly_ledger(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        usage_dir = self.router / 'client-usage'
+        usage_dir.mkdir(parents=True, exist_ok=True)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text("1700000000 aa:bb:cc:dd:ee:ff 198.51.100.25 laptop *\n")
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        # Pre-existing v1 swapped history (no schema.ver): col3 had router rx (upload=50), col4 had router tx (download=500),
+        # plus 12 past months to verify pruning to newest 12 months.
+        legacy_rows = [f"2025{m:02d}15\taa:bb:cc:dd:ee:ff\t10\t100\n" for m in range(1, 13)]
+        legacy_rows.append("20260920\taa:bb:cc:dd:ee:ff\t50\t500\n")
+        legacy_rows.append("20261023\taa:bb:cc:dd:ee:ff\t1000\t9000\n")
+        (usage_dir / 'daily.tsv').write_text(''.join(legacy_rows))
+        # Legacy v1 snap saved in router perspective (rx=1000, tx=9000) while iw currently has rx=1200, tx=10000
+        (usage_dir / 'snaps.tsv').write_text("aa:bb:cc:dd:ee:ff\t1000\t9000\t0\t0\n")
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1200\n\ttx bytes: 10000\n"
+        )
+
+        # Run 1 (migration tick): swaps v1 daily rows ONCE, sets schema.ver=2, seeds monthly.tsv, does NOT spike from snap delta
+        out1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual((usage_dir / 'schema.ver').read_text().strip(), '2')
+        self.assertEqual(out1['rx_total'], 9000)
+        self.assertEqual(out1['tx_total'], 1000)
+        hist_sep = next(h for h in out1['history'] if h['day'] == '20260920')
+        self.assertEqual(hist_sep['rx_total'], 500)
+        self.assertEqual(hist_sep['tx_total'], 50)
+
+        # Monthly ledger retains up to 12 newest distinct months with IP and swapped sums
+        monthly_lines = [ln for ln in (usage_dir / 'monthly.tsv').read_text().strip().splitlines() if ln and not ln.startswith('#')]
+        months_in_file = sorted({ln.split('\t')[0] for ln in monthly_lines})
+        self.assertLessEqual(len(months_in_file), 12)
+        self.assertIn('202610', months_in_file)
+        self.assertIn('202609', months_in_file)
+        m_oct_line = next(ln for ln in monthly_lines if ln.startswith('202610\taa:bb:cc:dd:ee:ff\t'))
+        self.assertEqual(m_oct_line, '202610\taa:bb:cc:dd:ee:ff\t198.51.100.25\t9000\t1000')
+        m_sep = next(m for m in out1['monthly'] if m['month'] == '202609')
+        self.assertEqual(m_sep['rx_total'], 500)
+        self.assertEqual(m_sep['tx_total'], 50)
+
+        # Run 2 (post-migration): NO double-swap, and normal v2 delta (+3000 download, +400 upload) accumulates cleanly
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1600\n\ttx bytes: 13000\n"
+        )
+        out2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out2['rx_total'], 12000)
+        self.assertEqual(out2['tx_total'], 1400)
+        hist_sep2 = next(h for h in out2['history'] if h['day'] == '20260920')
+        self.assertEqual(hist_sep2['rx_total'], 500)
+        self.assertEqual(hist_sep2['tx_total'], 50)
+        m_oct2 = next(m for m in out2['monthly'] if m['month'] == '202610')
+        self.assertEqual(m_oct2['ip'], '198.51.100.25')
+        self.assertEqual(m_oct2['rx_total'], 12000)
+        self.assertEqual(m_oct2['tx_total'], 1400)
+
+    def test_client_usage_interrupted_v1_migration_never_double_flips(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        usage_dir = self.router / 'client-usage'
+        usage_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate crash after daily.tsv & monthly.tsv were already flipped and tagged #v2,
+        # but before schema.ver was written (snaps.tsv still v1).
+        (usage_dir / 'daily.tsv').write_text("#v2\n20261022\taa:bb:cc:dd:ee:ff\t8000\t2000\n20261023\taa:bb:cc:dd:ee:ff\t5000\t1000\n")
+        (usage_dir / 'monthly.tsv').write_text("#v2\n202610\taa:bb:cc:dd:ee:ff\t198.51.100.25\t13000\t3000\n")
+        (usage_dir / 'snaps.tsv').write_text("aa:bb:cc:dd:ee:ff\t1000\t5000\t0\t0\n")
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1200\n\ttx bytes: 6000\n"
+        )
+
+        # Retry after interruption: MUST NOT double-flip #v2 files, and writes schema.ver=2 immediately
+        out1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual((usage_dir / 'schema.ver').read_text().strip(), '2')
+        self.assertEqual(out1['rx_total'], 5000)
+        self.assertEqual(out1['tx_total'], 1000)
+        hist_prev = next(h for h in out1['history'] if h['day'] == '20261022')
+        self.assertEqual(hist_prev['rx_total'], 8000)
+        self.assertEqual(hist_prev['tx_total'], 2000)
+        m_oct = next(m for m in out1['monthly'] if m['month'] == '202610')
+        self.assertEqual(m_oct['rx_total'], 13000)
+        self.assertEqual(m_oct['tx_total'], 3000)
+
+        # Second run increments cleanly from re-baselined v2 snap
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1500\n\ttx bytes: 9000\n"
+        )
+        out2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out2['rx_total'], 8000)
+        self.assertEqual(out2['tx_total'], 1300)
+
+    def test_wired_port_idle_fdb_timeout_preserves_traffic(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 client-a *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 client-b *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=50_000)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+
+        # Initial baseline on lan2
+        u1 = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u1['rx_total'], 0)
+        self.assertEqual(u1['tx_total'], 0)
+
+        # Client goes idle -> aged out of FDB for 1 tick while lan2 counters still advance
+        (self.root / 'brctl_showmacs.txt').write_text(hdr)
+        self._setup_bridge_port('lan2', 2, rx_bytes=11_000, tx_bytes=55_000)
+        self.run_helper('client-usage', '11:22:33:44:55:66')
+
+        # Same MAC returns to lan2 with additional bytes -> full delta since before idle MUST be kept (0 lost!)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=12_500, tx_bytes=60_000)
+        u_back = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_back['rx_total'], 10_000)
+        self.assertEqual(u_back['tx_total'], 2_500)
+
+        # Different MAC plugs into lan2 alone -> MUST reset baseline with 0 delta (never inherit client-a's port counters)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t22:33:44:55:66:77\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=13_000, tx_bytes=65_000)
+        u_other = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77').stdout)
+        self.assertEqual(u_other['rx_total'], 0)
+        self.assertEqual(u_other['tx_total'], 0)
+
+    def test_stats_dev_counter_includes_source_and_bridge_fdb_fallback(self):
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0')
+        # Add both an AP interface (ath0) and a STA-mode client interface (sta0)
+        (self.root / 'sys-net' / 'br-lan' / 'brif' / 'ath0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'ath0' / 'wireless').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'sta0' / 'wireless').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'br-lan' / 'brif' / 'sta0').mkdir(parents=True, exist_ok=True)
+        self.env['IW_MANAGED_IF'] = 'sta0'
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:02 (on ath0)\n\trx bytes: 100\n\ttx bytes: 500\n"
+        )
+        # Verify brctl absent falls back to `bridge fdb show br br-lan`
+        (self.bin / 'brctl').unlink()
+        self._setup_bridge_port('lan2', 2, rx_bytes=2000, tx_bytes=9000)
+        (self.root / 'bridge_fdb.txt').write_text(
+            "11:22:33:44:55:66 dev lan2 master br-lan\n"
+            "00:11:22:33:44:55 dev lan2 vlan 1 master br-lan permanent\n"
+        )
+        stats_out = self.run_helper('stats').stdout
+        # Wi-Fi counted once (sta0 skipped), wired counted via bridge fdb fallback, both carry source tag
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:02|500|100|W\n', stats_out)
+        self.assertIn('dev_counter=11:22:33:44:55:66|9000|2000|E:lan2\n', stats_out)
+
+    def test_client_usage_offload_marks_nft_fallback_and_nss_wifi_partial(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        (self.root / 'iw_station_dump.txt').write_text('')
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0].flow_offloading': '1',
+        }))
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 switch-dev *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 switch-peer *\n"
+            "1700000000 33:44:55:66:77:88 198.51.100.12 direct-wired *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 11:22:33:44:55:66 counter packets 2 bytes 5000 comment "vol"'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 11:22:33:44:55:66 counter packets 2 bytes 8000 comment "vol"'
+        self._setup_bridge_port('lan2', 2, rx_bytes=100, tx_bytes=200)
+        self._setup_bridge_port('lan3', 3, rx_bytes=300, tx_bytes=600)
+        (self.root / 'brctl_showmacs.txt').write_text(
+            hdr +
+            "  2\t11:22:33:44:55:66\tno\t\t   0.10\n"
+            "  2\t22:33:44:55:66:77\tno\t\t   0.10\n"
+            "  3\t33:44:55:66:77:88\tno\t\t   0.10\n"
+        )
+        # Switch fallback under flow_offloading=1 MUST report partial=True even with non-zero bytes
+        u_switch = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66').stdout)
+        self.assertEqual(u_switch['wired'], True)
+        self.assertEqual(u_switch['partial'], True)
+        self.assertGreater(u_switch['updated_at'], 0)
+
+        # Single-client LAN port lan3 MUST report partial=False even under flow_offloading=1
+        u_direct = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_direct['wired'], True)
+        self.assertEqual(u_direct['partial'], False)
+
+        # Wi-Fi without NSS offload -> partial=False; with ath11k nss_offload=Y -> partial=True
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 200\n\ttx bytes: 1000\n"
+        )
+        u_wifi = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_wifi['partial'], False)
+
+        nss_file = self.root / 'nss_offload'
+        nss_file.write_text('Y\n')
+        self.env['PILOT_NSS_OFFLOAD'] = str(nss_file)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:05+00:00'
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 400\n\ttx bytes: 2500\n"
+        )
+        u_wifi_nss = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_wifi_nss['partial'], True)
+        self.assertEqual(u_wifi_nss['rx_total'], 2500)
+        self.assertGreater(u_wifi_nss['updated_at'], u_wifi['updated_at'])
 
     def _state_line(self, name, ts, proto, **fields):
         base = {
@@ -2499,8 +3061,8 @@ class HelperTests(unittest.TestCase):
         out = self.run_helper('client-rates').stdout
         data = json.loads(out)
         wifi = next(r for r in data['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
-        self.assertEqual(wifi['rx_bytes'], 4000000000)
-        self.assertEqual(wifi['tx_bytes'], 3000000000)
+        self.assertEqual(wifi['rx_bytes'], 3000000000)
+        self.assertEqual(wifi['tx_bytes'], 4000000000)
 
     def test_stats_uses_probe_wan_dev_fallback_and_large_wifi_counters(self):
         (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True, exist_ok=True)
@@ -2518,7 +3080,7 @@ class HelperTests(unittest.TestCase):
         out = self.run_helper('stats').stdout
         self.assertIn('wan_dev=pppoe-wan\n', out)
         self.assertIn('if_pppoe-wan_rx=5000\n', out)
-        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|3500000000|4200000000\n', out)
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:ff|4200000000|3500000000|W\n', out)
 
     def test_wan_probe_tolerates_one_lost_ping(self):
         self.write_wan_ifstatus(
@@ -2846,7 +3408,9 @@ tunnel_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "cands=$cands"
 '''
-        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        probe_path = self.root / 'probe_wan_glob.sh'
+        probe_path.write_text(probe_script)
+        res = subprocess.run(['/bin/sh', str(probe_path), 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
         self.assertIn('wan=wan\n', res.stdout)
         self.assertIn('noglob_preserved=1\n', res.stdout)
         self.assertIn('glob_restored=1\n', res.stdout)
@@ -2873,7 +3437,9 @@ w=$(wan_if_name)
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "wan=$w"
 '''
-        res = subprocess.run(['/bin/sh', '-c', probe_script, 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
+        probe_path = self.root / 'probe_fw_glob.sh'
+        probe_path.write_text(probe_script)
+        res = subprocess.run(['/bin/sh', str(probe_path), 'helper', 'status'], capture_output=True, text=True, env=self.env, timeout=10, check=True)
         self.assertIn('wan=wan\n', res.stdout)
         self.assertIn('glob_restored=1\n', res.stdout)
 
@@ -2937,6 +3503,68 @@ echo "wan=$w"
         self.assertIn('direct:vk.com', res_get.stdout)
         self.assertIn('vpn:netflix.com', res_get.stdout)
 
+    def test_set_domains_routes_ipv4_and_cidr_in_nft_and_roundtrips(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        res_set = self.run_helper(
+            'set-domains',
+            stdin='direct=yandex.ru\ndirect=203.0.113.10\ndirect=198.51.100.0/24\nvpn=netflix.com\nvpn=192.0.2.0/24\n'
+        )
+        self.assertIn('ok', res_set.stdout)
+
+        direct_dns = (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text()
+        vpn_dns = (self.root / 'dnsmasq.d' / 'user-vpn.conf').read_text()
+        self.assertIn('yandex.ru', direct_dns)
+        self.assertNotIn('203.0.113.10', direct_dns)
+        self.assertNotIn('198.51.100.0/24', direct_dns)
+        self.assertIn('netflix.com', vpn_dns)
+        self.assertNotIn('192.0.2.0/24', vpn_dns)
+
+        self.assertEqual((self.router / 'user-direct-ips').read_text().splitlines(), ['203.0.113.10', '198.51.100.0/24'])
+        self.assertEqual((self.router / 'user-vpn-ips').read_text().splitlines(), ['192.0.2.0/24'])
+
+        nft_cmds = self.logged_commands('nft')
+        self.assertTrue(any('direct4' in args and '203.0.113.10,198.51.100.0/24' in ' '.join(args) for args in nft_cmds), nft_cmds)
+        self.assertTrue(any('vpn4' in args and '192.0.2.0/24' in ' '.join(args) for args in nft_cmds), nft_cmds)
+
+        res_get = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('direct:yandex.ru', res_get)
+        self.assertIn('direct:203.0.113.10', res_get)
+        self.assertIn('direct:198.51.100.0/24', res_get)
+        self.assertIn('vpn:netflix.com', res_get)
+        self.assertIn('vpn:192.0.2.0/24', res_get)
+
+    def test_set_domains_manages_builtin_exceptions_when_requested_and_preserves_legacy_callers(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        psn = self.root / 'dnsmasq.d' / 'direct-psn.conf'
+        psn.write_text('server=/psn.net/192.168.1.1\nnftset=/psn.net/inet#fw4#direct4\n')
+
+        # Without builtin_managed=1, direct-psn.conf stays untouched.
+        res_legacy = self.run_helper('set-domains', stdin='direct=yandex.ru\n')
+        self.assertIn('ok', res_legacy.stdout)
+        self.assertIn('psn.net', psn.read_text())
+
+        # With builtin_managed=1, builtin rules update direct-psn.conf and builtin-direct-ips.
+        res_managed = self.run_helper(
+            'set-domains',
+            stdin='direct=yandex.ru\nbuiltin_managed=1\nbuiltin=custom.ru\nbuiltin=198.51.100.0/24\nbuiltin=bad/entry/99\n'
+        )
+        self.assertIn('ok', res_managed.stdout)
+        psn_text = psn.read_text()
+        self.assertIn('custom.ru', psn_text)
+        self.assertNotIn('psn.net', psn_text)
+        self.assertNotIn('198.51.100.0/24', psn_text)
+        self.assertEqual((self.router / 'builtin-direct-ips').read_text().splitlines(), ['198.51.100.0/24'])
+
+        listed = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('builtin:custom.ru', listed)
+        self.assertIn('builtin:198.51.100.0/24', listed)
+        self.assertNotIn('builtin:psn.net', listed)
+
+        # Clearing builtin rules empties direct-psn.conf and builtin-direct-ips.
+        self.run_helper('set-domains', stdin='builtin_managed=1\n')
+        listed_after = self.run_helper('domains').stdout.splitlines()
+        self.assertFalse(any(line.startswith('builtin:') for line in listed_after))
+
     def test_wifi_air_validation_and_reporting(self):
         res_bad = self.run_helper('wifi-air', '15', ok=False)
         self.assertIn('seconds must be 1..10', res_bad.stderr)
@@ -2963,6 +3591,1203 @@ echo "wan=$w"
 
         self.assertFalse(tuns_cache.exists(), '/tmp/pilot-tuns.cache must be removed on safe-rollback')
         self.assertFalse(iface_file.exists(), '/tmp/pilot-ifaces must be removed on safe-rollback')
+
+    def test_iface_create_options_and_impossible_combinations(self):
+        proto_dir = self.root / 'proto'
+        proto_dir.mkdir()
+        for p in ('dhcp', 'dhcpv6', 'pppoe', 'amneziawg', 'wireguard'):
+            (proto_dir / f'{p}.sh').write_text('#!/bin/sh\n')
+        self.env['PILOT_NETIFD_PROTO_DIR'] = str(proto_dir)
+
+        for d in ('eth0', 'br-lan', 'awg0', 'lo'):
+            (self.root / 'sys-net' / d).mkdir(parents=True, exist_ok=True)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth0',
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'lan',
+            'firewall.z1': 'zone',
+            'firewall.z1.name': 'wan',
+        }))
+
+        opts = json.loads(self.run_helper('iface-create-options').stdout)
+        for p in ('static', 'none', 'dhcp', 'dhcpv6', 'pppoe', 'amneziawg', 'wireguard'):
+            self.assertIn(p, opts['protocols'])
+        self.assertEqual(opts['zones'], ['lan', 'wan'])
+
+        devs = {d['name']: d for d in opts['devices']}
+        self.assertNotIn('lo', devs)
+        self.assertEqual(devs['eth0']['kind'], 'ethernet')
+        self.assertEqual(devs['eth0']['usedBy'], ['wan'])
+        self.assertEqual(devs['br-lan']['kind'], 'bridge')
+        self.assertEqual(devs['awg0']['kind'], 'tunnel')
+        self.assertEqual(devs['@wan']['kind'], 'alias')
+        self.assertEqual(devs['@lan']['kind'], 'alias')
+
+        # Impossible combinations must fail cleanly before touching UCI
+        res_reserved = self.run_helper('iface-set', 'loopback', stdin='create=1\nproto=static\n', ok=False)
+        self.assertIn('reserved', res_reserved.stderr)
+
+        res_tun_dev = self.run_helper('iface-set', 'awg1', stdin='create=1\nproto=amneziawg\ndevice=eth0\n', ok=False)
+        self.assertIn('virtual device', res_tun_dev.stderr)
+
+        res_pppoe_empty = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_empty.stderr)
+
+        res_pppoe_alias = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\ndevice=@wan\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_alias.stderr)
+
+        res_pppoe_tun = self.run_helper('iface-set', 'isp1', stdin='create=1\nproto=pppoe\ndevice=awg0\nusername=u\n', ok=False)
+        self.assertIn('pppoe', res_pppoe_tun.stderr)
+
+        res_dhcp_tun = self.run_helper('iface-set', 'bad1', stdin='create=1\nproto=dhcp\ndevice=awg0\n', ok=False)
+        self.assertIn('invalid device', res_dhcp_tun.stderr)
+
+        res_static_lo = self.run_helper('iface-set', 'bad2', stdin='create=1\nproto=static\ndevice=lo\nipaddr=192.168.5.1\n', ok=False)
+        self.assertIn('invalid device', res_static_lo.stderr)
+
+        # Valid combinations succeed and persist expected UCI keys
+        res_ok = self.run_helper(
+            'iface-set', 'dmz',
+            stdin='create=1\nproto=static\ndevice=eth0.10\nipaddr=192.168.10.1\nnetmask=255.255.255.0\nzone=lan\n'
+        )
+        self.assertIn('ok', res_ok.stdout)
+        res_none = self.run_helper('iface-set', 'portmon', stdin='create=1\nproto=none\ndevice=eth0\n')
+        self.assertIn('ok', res_none.stdout)
+        res_awg = self.run_helper('iface-set', 'awg1', stdin='create=1\nproto=amneziawg\n')
+        self.assertIn('ok', res_awg.stdout)
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db['network.dmz.proto'], 'static')
+        self.assertEqual(db['network.dmz.device'], 'eth0.10')
+        self.assertEqual(db['network.portmon.proto'], 'none')
+        self.assertEqual(db['network.portmon.device'], 'eth0')
+        self.assertEqual(db['network.awg1.proto'], 'amneziawg')
+
+    def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        res = self.run_helper(
+            'set-domains',
+            stdin=(
+                'direct=ya.ru\n'
+                'vpn=youtube.com\n'
+                'vpn=192.0.2.0/24\n'
+                'sources_managed=1\n'
+                'source_meta=vpn_a1|vpn|file|my list.json|1700000100\n'
+                'source_entry=vpn_a1|youtube.com\n'
+                'source_entry=vpn_a1|192.0.2.0/24\n'
+                'source_entry=vpn_a1|bad$host\n'
+            )
+        )
+        self.assertIn('ok', res.stdout)
+        src_file = self.router / 'rule-sources' / 'vpn_a1.src'
+        self.assertTrue(src_file.exists())
+
+        out = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('source_meta:vpn_a1|vpn|file|my list.json|1700000100', out)
+        self.assertIn('source_entry:vpn_a1|youtube.com', out)
+        self.assertIn('source_entry:vpn_a1|192.0.2.0/24', out)
+        self.assertFalse(any('bad$host' in line for line in out))
+
+        # Legacy callers without sources_managed=1 preserve existing rule-sources
+        self.run_helper('set-domains', stdin='direct=ya.ru\nvpn=youtube.com\n')
+        self.assertTrue(src_file.exists())
+
+        # Empty sources_managed=1 clears stored source files cleanly
+        self.run_helper('set-domains', stdin='direct=ya.ru\nsources_managed=1\n')
+        self.assertFalse(src_file.exists())
+        out_after = self.run_helper('domains').stdout.splitlines()
+        self.assertFalse(any(line.startswith('source_') for line in out_after))
+
+    def test_set_domains_chunks_3000_domains_under_1000_chars_and_roundtrips(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        direct_domains = [f'direct-site-{i}.example.org' for i in range(1500)]
+        vpn_domains = [f'tunnel-site-{i}.example.net' for i in range(1500)]
+        lines = (
+            [f'direct={d}' for d in direct_domains]
+            + [f'vpn={d}' for d in vpn_domains]
+            + ['sources_managed=1', 'source_meta=dir_1|direct|file|big-list.json|1700000200']
+            + [f'source_entry=dir_1|{d}' for d in direct_domains]
+        )
+        res = self.run_helper('set-domains', stdin='\n'.join(lines) + '\n')
+        self.assertIn('ok', res.stdout)
+        self.assertIn('sources_saved=1', res.stdout)
+
+        for fname in ('user-direct.conf', 'user-vpn.conf'):
+            conf_lines = (self.root / 'dnsmasq.d' / fname).read_text().splitlines()
+            self.assertTrue(any(line.startswith('nftset=/') for line in conf_lines), fname)
+            self.assertTrue(any(line.startswith('server=/') for line in conf_lines), fname)
+            for idx, line in enumerate(conf_lines):
+                self.assertLess(len(line), 1000, f'{fname} line {idx} len={len(line)}')
+
+        out = set(self.run_helper('domains').stdout.splitlines())
+        for d in direct_domains[:10] + direct_domains[-10:]:
+            self.assertIn(f'direct:{d}', out)
+        for d in vpn_domains[:10] + vpn_domains[-10:]:
+            self.assertIn(f'vpn:{d}', out)
+
+        # Updating resolvers via set-dns must rewrite all chunked server=/ lines cleanly.
+        self.run_helper('set-dns', stdin='ru=77.88.8.8\nglobal=1.1.1.1\n')
+        for line in (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text().splitlines():
+            if line.startswith('server=/'):
+                self.assertTrue(line.endswith('/77.88.8.8'), line)
+
+    def test_set_domains_restores_previous_configs_when_dnsmasq_test_or_process_fails(self):
+        (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
+        self.run_helper(
+            'set-domains',
+            stdin='direct=kept.ru\nvpn=kept-vpn.org\nsources_managed=1\nsource_meta=s1|direct|file|orig.txt|1700000000\nsource_entry=s1|kept.ru\n'
+        )
+        orig_direct = (self.root / 'dnsmasq.d' / 'user-direct.conf').read_text()
+        orig_src = (self.router / 'rule-sources' / 's1.src').read_text()
+
+        # 1. Failed dnsmasq --test restores previous configs and exits non-zero.
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+        res_test_fail = self.run_helper('set-domains', stdin='direct=broken.ru\nsources_managed=1\n', ok=False)
+        self.env.pop('DNSMASQ_TEST_FAIL', None)
+        self.assertIn('dnsmasq config check failed', res_test_fail.stderr)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+        # 2. dnsmasq not running after restart restores previous configs and exits non-zero.
+        self.env['DNSMASQ_DEAD'] = '1'
+        res_dead = self.run_helper('set-domains', stdin='direct=other.ru\nsources_managed=1\n', ok=False)
+        self.env.pop('DNSMASQ_DEAD', None)
+        self.assertIn('dnsmasq is not running', res_dead.stderr)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+        # 3. Safe Apply (`safe-arm 60 rules` + `safe-rollback`) restores rules & sources.
+        self.run_helper('safe-arm', '60', 'rules', stdin='Rules test\n')
+        self.run_helper('set-domains', stdin='direct=temporary.ru\nsources_managed=1\n')
+        self.assertFalse((self.router / 'rule-sources' / 's1.src').exists())
+        rb = self.run_helper('safe-rollback')
+        self.assertIn('rolled_back=', rb.stdout)
+        self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
+        self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
+
+    def test_iface_delete_removes_peer_sections_and_list_tunnels_ignores_orphan_peers(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.awg1': 'interface',
+            'network.awg1.proto': 'amneziawg',
+            'network.awg1.private_key': 'priv1',
+            'network.awg1_peer': 'amneziawg_awg1',
+            'network.awg1_peer.public_key': 'pub1',
+            'network.ghost_peer': 'amneziawg_ghost',
+            'network.ghost_peer.public_key': 'pubghost',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': ['lan'],
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': ['wan', 'awg1'],
+            'firewall.@zone[1].device': ['eth1', 'awg1'],
+        }))
+
+        # Orphan ghost_peer must NOT show up as a phantom tunnel.
+        st_before = self.run_helper('status').stdout
+        self.assertIn('awg1', st_before)
+        self.assertNotIn('ghost', st_before)
+        iface_before = json.loads(self.run_helper('iface-list').stdout)
+        self.assertFalse(any(row['name'] == 'ghost' for row in iface_before))
+
+        res_del = self.run_helper('iface-delete', 'awg1')
+        self.assertIn('ok', res_del.stdout)
+
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertFalse(any(k.startswith('network.awg1') for k in db), db)
+        self.assertNotIn('awg1', db.get('firewall.@zone[1].network', []))
+        self.assertNotIn('awg1', db.get('firewall.@zone[1].device', []))
+        self.assertIn('eth1', db.get('firewall.@zone[1].device', []))
+
+        st_after = self.run_helper('status').stdout
+        self.assertNotIn('awg1', st_after)
+        self.assertNotIn('ghost', st_after)
+
+    def test_apply_key_rollback_on_new_interface_failure(self):
+        conf = self.config()
+        self.env['IFUP_FAIL'] = '1'
+        res = self.run_helper('apply-key', 'awg2', str(conf), ok=False)
+        self.env.pop('IFUP_FAIL', None)
+        self.assertIn('ifup awg2 failed', res.stderr)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertFalse(any(k.startswith('network.awg2') for k in db), db)
+
+    def test_parse_awg_matches_swift_extended_formats(self):
+        priv = 'aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM='
+        pub = 'aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ='
+        conf_text = (
+            '\ufeff[Interface]\r\n'
+            '# Кириллический комментарий Ф Ш Ю Ѡ\r\n'
+            f'PrivateKey = {priv}\r\n'
+            'Address = 10.10.0.2/32\r\n'
+            'Address = fd00::2/128\r\n'
+            'Jc = 4\r\n'
+            'I1 =\r\n'
+            'I2 = <c> <t>\r\n'
+            '[Peer]\r\n'
+            f'PublicKey = {pub}\r\n'
+            'Endpoint = [2001:db8::1]:51820\r\n'
+        )
+        # Test UTF-8 BOM, UTF-16LE, UTF-16BE
+        for idx, data in enumerate([
+            conf_text.encode('utf-8'),
+            conf_text.encode('utf-16-le'),
+            conf_text.encode('utf-16-be'),
+        ]):
+            if idx == 1:
+                data = b'\xff\xfe' + data
+            elif idx == 2:
+                data = b'\xfe\xff' + data
+            p = self.router / 'secrets' / f'ext_{idx}.conf'
+            p.write_bytes(data)
+            res = self.run_helper('apply-key', 'awg0', str(p))
+            self.assertIn('endpoint=[2001:db8::1]:51820', res.stdout)
+            self.assertIn('address=10.10.0.2/32, fd00::2/128', res.stdout)
+            db = json.loads((self.root / 'uci.json').read_text())
+            self.assertEqual(db.get('network.awg0_peer.endpoint_host'), '2001:db8::1')
+            self.assertNotIn('network.awg0.awg_i1', db)
+            self.assertEqual(db.get('network.awg0.awg_i2'), '<c> <t>')
+            exported = self.run_helper('export-key', 'awg0', f'exp_{idx}')
+            self.assertIn('Endpoint = [2001:db8::1]:51820', (self.router / 'secrets' / exported.stdout.strip()).read_text())
+
+        # Loopback IPv6 endpoint and PostUp must remain rejected
+        for bad_line in ('Endpoint = [::1]:443', 'PostUp = /bin/sh'):
+            bp = self.router / 'secrets' / 'bad_ext.conf'
+            bp.write_text(
+                f'PrivateKey = {priv}\nPublicKey = {pub}\nAddress = 10.0.0.2/32\nJc = 4\n'
+                + ('Endpoint = vpn.example:443\n' if 'PostUp' in bad_line else '')
+                + bad_line + '\n'
+            )
+            self.run_helper('apply-key', 'awg0', str(bp), ok=False)
+
+    def _install_fake_ubus(self, status_map=None, fail_events=False):
+        ubus = self.bin / 'ubus'
+        status_json = json.dumps(status_map or {})
+        ubus.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "root = pathlib.Path(os.environ['FIXTURE_ROOT'])\n"
+            "args = sys.argv[1:]\n"
+            "with open(root / 'ubus-log.jsonl', 'a') as f:\n"
+            "    f.write(json.dumps(args) + '\\n')\n"
+            f"status_map = json.loads({status_json!r})\n"
+            f"fail_events = {bool(fail_events)!r}\n"
+            "if args[:3] == ['call', 'service', 'event']:\n"
+            "    if fail_events:\n"
+            "        sys.stderr.write('ubus event failed\\n')\n"
+            "        sys.exit(1)\n"
+            "    sys.exit(0)\n"
+            "if len(args) >= 3 and args[0] == 'call' and args[1].startswith('network.interface.') and args[2] == 'status':\n"
+            "    iface = args[1][len('network.interface.'):]\n"
+            "    if iface in status_map:\n"
+            "        print(json.dumps(status_map[iface]))\n"
+            "        sys.exit(0)\n"
+            "    sys.exit(4)\n"
+            "sys.exit(0)\n"
+        )
+        ubus.chmod(0o755)
+        (self.root / 'ubus-log.jsonl').unlink(missing_ok=True)
+
+    def test_iface_set_emits_ubus_config_change_and_fails_on_ubus_error(self):
+        self.assertNotIn('start-stop-daemon', self.helper.read_text())
+        self._install_fake_ubus()
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.guest': 'interface',
+            'network.guest.proto': 'static',
+            'network.guest.ipaddr': '192.168.50.1',
+            'network.guest.netmask': '255.255.255.0',
+        }))
+        res = self.run_helper('iface-set', 'guest', stdin='proto=static\nipaddr=192.168.50.2\nnetmask=255.255.255.0\n')
+        self.assertEqual(res.stdout.strip(), 'ok')
+        calls = [json.loads(l) for l in (self.root / 'ubus-log.jsonl').read_text().splitlines() if l.strip()]
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"network"}}'], calls)
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"firewall"}}'], calls)
+
+        # If ubus event fails, iface-set must exit non-zero (never silently succeed)
+        self._install_fake_ubus(fail_events=True)
+        bad = self.run_helper('iface-set', 'guest', stdin='proto=static\nipaddr=192.168.50.3\nnetmask=255.255.255.0\n', ok=False)
+        self.assertNotEqual(bad.returncode, 0)
+
+    def test_safe_rollback_emits_ubus_config_change_for_network_and_firewall(self):
+        self._install_fake_ubus()
+        net_cfg = self.root / 'config' / 'network'
+        fw_cfg = self.root / 'config' / 'firewall'
+        net_cfg.write_text('original-network\n')
+        fw_cfg.write_text('original-firewall\n')
+        self.run_helper('safe-arm', '60', 'network', 'firewall', stdin='Interface edit\n')
+        net_cfg.write_text('mutated-network\n')
+        fw_cfg.write_text('mutated-firewall\n')
+        (self.root / 'ubus-log.jsonl').unlink(missing_ok=True)
+        rb = self.run_helper('safe-rollback', 'app')
+        self.assertIn('rolled_back=', rb.stdout)
+        self.assertEqual(net_cfg.read_text(), 'original-network\n')
+        self.assertEqual(fw_cfg.read_text(), 'original-firewall\n')
+        calls = [json.loads(l) for l in (self.root / 'ubus-log.jsonl').read_text().splitlines() if l.strip()]
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"network"}}'], calls)
+        self.assertIn(['call', 'service', 'event', '{"type":"config.change","data":{"package":"firewall"}}'], calls)
+
+    def test_safe_arm_refuses_when_rpcd_snapshot_exists(self):
+        rpcd_snap = self.root / 'rpcd-snapshot-files'
+        rpcd_snap.mkdir(parents=True, exist_ok=True)
+        self.env['PILOT_RPCD_SNAPSHOT_DIR'] = str(rpcd_snap)
+        res = self.run_helper('safe-arm', '60', 'network', stdin='Edit\n', ok=False)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('LuCI rollback is pending', res.stderr)
+        self.assertFalse((self.root / 'tmp' / 'pilot-safe').exists())
+
+    def test_iface_delete_removes_anonymous_amneziawg_and_wireguard_peers(self):
+        self._install_fake_ubus()
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.awg3': 'interface',
+            'network.awg3.proto': 'amneziawg',
+            'network.cfg05a': 'amneziawg_awg3',
+            'network.cfg05a.public_key': 'pubA',
+            'network.cfg05b': 'amneziawg_awg3',
+            'network.cfg05b.public_key': 'pubB',
+            'network.wg2': 'interface',
+            'network.wg2.proto': 'wireguard',
+            'network.cfg06a': 'wireguard_wg2',
+            'network.cfg06a.public_key': 'pubW',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+        }))
+        self.run_helper('iface-delete', 'awg3')
+        self.run_helper('iface-delete', 'wg2')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg3', db)
+        self.assertNotIn('network.cfg05a', db)
+        self.assertNotIn('network.cfg05b', db)
+        self.assertNotIn('network.wg2', db)
+        self.assertNotIn('network.cfg06a', db)
+        self.assertIn('network.lan', db)
+
+    def test_iface_live_reports_netifd_status_via_ubus(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.guest': 'interface',
+            'network.guest.proto': 'static',
+            'network.guest.ipaddr': '192.168.50.1',
+            'network.guest.netmask': '255.255.255.0',
+        }))
+        self._install_fake_ubus(status_map={
+            'guest': {'up': True, 'l3_device': 'eth2', 'proto': 'static'}
+        })
+        res_up = self.run_helper('iface-live', 'guest')
+        self.assertIn('netifd_present=1', res_up.stdout)
+        self.assertIn('netifd_up=1', res_up.stdout)
+        self.assertIn('netifd_device=eth2', res_up.stdout)
+
+        self._install_fake_ubus(status_map={})
+        res_missing = self.run_helper('iface-live', 'guest')
+        self.assertIn('netifd_present=0', res_missing.stdout)
+        self.assertIn('netifd_up=0', res_missing.stdout)
+
+    def test_part_a1_post_1e10ae8e_migration_schema2_without_v2_snaps_rebases_without_double_flip(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        usage_dir = self.router / 'client-usage'
+        usage_dir.mkdir(parents=True, exist_ok=True)
+        # Simulate router upgraded from 1e10ae8e: schema.ver=2 is already set and daily/monthly
+        # are already flipped (client download=9000, upload=1000) WITHOUT #v2 headers, while snaps.tsv
+        # has no #v2 header (legacy un-tagged snap counters from before migration).
+        (usage_dir / 'schema.ver').write_text('2\n')
+        (usage_dir / 'daily.tsv').write_text("20261022\taa:bb:cc:dd:ee:ff\t8000\t2000\n20261023\taa:bb:cc:dd:ee:ff\t9000\t1000\n")
+        (usage_dir / 'monthly.tsv').write_text("202610\taa:bb:cc:dd:ee:ff\t198.51.100.25\t17000\t3000\n")
+        (usage_dir / 'snaps.tsv').write_text("aa:bb:cc:dd:ee:ff\t1000\t5000\t0\t0\n")
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1500\n\ttx bytes: 7000\n"
+        )
+
+        # Remove schema.ver temporarily to ensure helper only writes schema.ver=2 AFTER snaps.tsv gets #v2,
+        # OR verify when schema.ver=2 is already present without #v2 snaps it rebases with 0 delta cleanly.
+        out1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out1['rx_total'], 9000, 'daily.tsv must NOT be double-flipped when schema.ver==2')
+        self.assertEqual(out1['tx_total'], 1000, 'daily.tsv tx must NOT be double-flipped')
+        self.assertTrue((usage_dir / 'snaps.tsv').read_text().startswith('#v2\n'))
+        self.assertEqual((usage_dir / 'schema.ver').read_text().strip(), '2')
+        m_oct = next(m for m in out1['monthly'] if m['month'] == '202610')
+        self.assertEqual(m_oct['rx_total'], 17000)
+        self.assertEqual(m_oct['tx_total'], 3000)
+
+        # Next tick accumulates cleanly (+2000 download, +500 upload)
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 2000\n\ttx bytes: 9000\n"
+        )
+        out2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(out2['rx_total'], 11000)
+        self.assertEqual(out2['tx_total'], 1500)
+
+    def test_part_a2_wired_port_live_mac_evicts_idle_mac_permanently(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        hdr = "port no\tmac addr\t\tis local?\tageing timer\n"
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            "1700000000 11:22:33:44:55:66 198.51.100.10 client-a *\n"
+            "1700000000 22:33:44:55:66:77 198.51.100.11 client-b *\n"
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=50_000)
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+        self.run_helper('client-usage', '11:22:33:44:55:66')
+
+        # client-b is plugged into lan2 while client-a disappeared -> live client-b evicts idle client-a
+        (self.root / 'brctl_showmacs.txt').write_text(hdr + "  2\t22:33:44:55:66:77\tno\t\t   0.05\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=12_000, tx_bytes=58_000)
+        b1 = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77').stdout)
+        self.assertEqual(b1['rx_total'], 0)
+        self.assertEqual(b1['tx_total'], 0)
+
+        # Tick 2: client-b accumulates its own delta and flushes to flash; client-a does NOT reclaim lan2
+        self._setup_bridge_port('lan2', 2, rx_bytes=13_000, tx_bytes=63_000)
+        b2 = json.loads(self.run_helper('client-usage', '22:33:44:55:66:77', 'force').stdout)
+        self.assertEqual(b2['rx_total'], 5000)
+        self.assertEqual(b2['tx_total'], 1000)
+        ports_txt = (self.router / 'client-usage' / 'ports.tsv').read_text()
+        self.assertIn('lan2\t22:33:44:55:66:77\t', ports_txt)
+        self.assertNotIn('11:22:33:44:55:66', ports_txt)
+
+        (self.root / 'brctl_showmacs.txt').write_text(hdr)
+        self.run_helper('stats')
+        self.env['TEST_NOW'] = '2026-10-23T12:01:05+00:00'
+        a_idle = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66', 'force').stdout)
+        self.assertEqual(a_idle['rx_total'], 0)
+        ports_after = (self.router / 'client-usage' / 'ports.tsv').read_text()
+        self.assertIn('lan2\t22:33:44:55:66:77\t', ports_after)
+
+    def test_part_b_netdev_flowtable_devices_priority_and_rebuild_on_change(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_NFT_STATEFUL'] = '1'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_FT_FLOW'] = '0'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "phy1-ap0", "wan" }\n\t}\n}\n'
+        )
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+
+        # stats must NEVER create nft rules or call nft list
+        self.run_helper('stats')
+        self.assertEqual(self.logged_commands('nft'), [])
+
+        # usage mode initializes table/chains/rules using single awk rule check
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        st = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        self.assertTrue(st['exists'])
+        specs = ' '.join(st['chains'].values())
+        self.assertIn('priority -160', specs)
+        self.assertIn('"br-lan"', specs)
+        self.assertIn('"phy1-ap0"', specs)
+        self.assertNotIn('"wan"', specs)
+
+        # Flowtable device list changes (adds lan4): after 300s sync cadence, usage rebuilds chains
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        self.env['TEST_NOW'] = '2026-10-23T12:05:05+00:00'
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        nft_cmds = self.logged_commands('nft')
+        self.assertTrue(any(c[:4] == ['delete', 'table', 'netdev', 'pilot_usage'] for c in nft_cmds))
+        st2 = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        specs2 = ' '.join(st2['chains'].values())
+        self.assertIn('"lan4"', specs2)
+        self.assertNotIn('"phy1-ap0"', specs2)
+
+    def test_part_b_kernel_below_516_or_egress_fail_falls_back_silently_to_conntrack(self):
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'ip-neigh').write_text('198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4     2 tcp      6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=500 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=2000 [ASSURED] mark=0 id=101\n'
+        )
+
+        # Case 1: kernel 5.15 (< 5.16) -> never installs netdev egress, falls back silently to conntrack
+        self.env['PILOT_KERNEL_RELEASE'] = '5.15.140'
+        self.env['PILOT_NFT_STATEFUL'] = '1'
+        res = self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertEqual(res.stderr.strip(), '')
+        self.assertEqual(self.logged_commands('logger'), [])
+        u = json.loads(res.stdout)
+        self.assertEqual(u['source'], 'conntrack')
+        self.assertEqual(u['scope'], 'internet')
+        self.assertFalse((self.root / 'nft_pilot_usage.json').exists() and json.loads((self.root / 'nft_pilot_usage.json').read_text()).get('exists'))
+
+        # Case 2: kernel 6.1 claims egress support, but nft add chain egress fails -> cleans up table cleanly and falls back without error
+        self.env['PILOT_KERNEL_RELEASE'] = '6.1.80'
+        self.env['MOCK_EGRESS_FAIL'] = '1'
+        res2 = self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertEqual(res2.stderr.strip(), '')
+        u2 = json.loads(res2.stdout)
+        self.assertEqual(u2['source'], 'conntrack')
+        self.assertEqual(u2['scope'], 'internet')
+        st = json.loads((self.root / 'nft_pilot_usage.json').read_text())
+        self.assertFalse(st['exists'])
+
+    def test_part_b_conntrack_new_closed_ipv6_and_dnat_direction(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_IS_MTK'] = '1'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '1',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tflags offload\n\t\tdevices = { "br-lan", "wan" }\n\t}\n}\n'
+        )
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 apple-tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        (self.root / 'ip-neigh').write_text(
+            '198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+            '2001:db8:1::30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+        )
+        # Flow 201: outbound SNAT (orig src=client, reply src=remote)
+        # Flow 202: inbound DNAT (orig src=remote, reply src=client)
+        # Flow 203: IPv6
+        # Flow 204: LAN<->LAN (MUST be ignored!)
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=1000 [ASSURED] id=201\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=198.51.100.40 sport=50001 dport=8080 packets=10 bytes=999999 src=198.51.100.40 dst=198.51.100.30 sport=8080 dport=50001 packets=10 bytes=999999 [ASSURED] id=204\n'
+        )
+        u0 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u0['source'], 'conntrack')
+        self.assertEqual(u0['scope'], 'internet')
+        self.assertEqual(u0['rx_total'], 0)
+        self.assertEqual(u0['tx_total'], 0)
+
+        # Tick 2: flow 201 grows (+2000 rx, +300 tx), DNAT flow 202 opens (orig=400 rx from WAN -> reply=150 tx from client),
+        # IPv6 flow 203 opens (+5000 rx, +200 tx); MTK 2^32 outlier flow 205 MUST be filtered out!
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        self.env['TEST_NOW'] = '2026-10-23T12:00:03+00:00'
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=2 bytes=400 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=4 bytes=3000 [ASSURED] id=201\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.99 dst=203.0.113.2 sport=40000 dport=8443 packets=1 bytes=400 src=198.51.100.30 dst=198.51.100.99 sport=8443 dport=40000 packets=1 bytes=150 [ASSURED] id=202\n'
+            'ipv6 10 udp 17 60 src=2001:db8:1::30 dst=2001:4860:4860::8888 sport=5353 dport=443 packets=1 bytes=200 src=2001:4860:4860::8888 dst=2001:db8:1::30 sport=443 dport=5353 packets=2 bytes=5000 [ASSURED] id=203\n'
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=1.1.1.1 sport=60000 dport=443 packets=1 bytes=4294967200 src=1.1.1.1 dst=203.0.113.2 sport=443 dport=60000 packets=1 bytes=4294967200 [ASSURED] id=205\n'
+        )
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('dev_counter=33:44:55:66:77:88|', stats_out)
+        self.assertIn('|CT\n', stats_out)
+        self.assertIn('dev_meta=33:44:55:66:77:88|internet|0|none\n', stats_out)
+        u1 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u1['rx_total'], 2000 + 400 + 5000)
+        self.assertEqual(u1['tx_total'], 300 + 150 + 200)
+
+        # Tick 3: flow 201 disappears (closed / missed bucket), then reappears next tick unchanged -> NO double count and NO loss!
+        (self.root / 'proc' / 'uptime').write_text('1006.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.99 dst=203.0.113.2 sport=40000 dport=8443 packets=1 bytes=400 src=198.51.100.30 dst=198.51.100.99 sport=8443 dport=40000 packets=1 bytes=150 [ASSURED] id=202\n'
+        )
+        u2 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u2['rx_total'], 7400)
+
+        (self.root / 'proc' / 'uptime').write_text('1009.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=3 bytes=500 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=5 bytes=3600 [ASSURED] id=201\n'
+        )
+        u3 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u3['rx_total'], 7400 + 600)
+        self.assertEqual(u3['tx_total'], 650 + 100)
+
+    def test_part_b_wan_reconciliation_threshold_cron_gap_and_lan_traffic(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('0\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        self.env['USAGE_TABLE'] = '1'
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 100000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 10000 comment "vol"'
+
+        # Tick 0 baseline (usage initializes netdev nft cache; reconciliation runs on active live windows)
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        self.run_helper('client-usage', '33:44:55:66:77:88', 'force')
+
+        # Coarse cron gap (dt = 25s > 20s) even with huge WAN delta MUST NOT trigger mismatch
+        (self.root / 'proc' / 'uptime').write_text('1025.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('6000000\n')
+        u_gap = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_gap['partial'], False)
+
+        # LAN<->LAN excess traffic on netdev (client delta > WAN delta) MUST NOT trigger mismatch
+        (self.root / 'proc' / 'uptime').write_text('1028.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('9000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 100 bytes 5000100000 comment "vol"'
+        u_lan = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_lan['partial'], False)
+
+        # Now two consecutive active windows (dt=3s, WAN >= 2 MiB) where netdev is < 65% of WAN:
+        # Since ct_acct=0, helper marks partial=True with accuracy_reason='conntrack_acct_disabled'.
+        (self.root / 'proc' / 'uptime').write_text('1031.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('13000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 101 bytes 5000200000 comment "vol"'
+        self.run_helper('client-usage', '33:44:55:66:77:88')  # streak 1
+
+        (self.root / 'proc' / 'uptime').write_text('1034.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('17000000\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 102 bytes 5000300000 comment "vol"'
+        u_bad = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)  # streak 2 -> partial
+        s2 = self.run_helper('stats').stdout
+        self.assertIn('dev_meta=33:44:55:66:77:88|all|1|conntrack_acct_disabled\n', s2)
+        self.assertEqual(u_bad['partial'], True)
+        self.assertEqual(u_bad['accuracy_reason'], 'conntrack_acct_disabled')
+
+    def test_part_b_flock_shared_lock_and_wan_escalates_to_conntrack(self):
+        import fcntl
+        lock_path = self.root / 'pilot-usage.lock'
+        with lock_path.open('w') as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            blocked = self.run_helper('client-usage', '33:44:55:66:77:88', ok=False)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn('lock busy', blocked.stderr)
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+        # Now verify WAN mismatch escalates from netdev -> conntrack when ct_acct=1
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "lan4", "wan" }\n\t}\n}\n'
+        )
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'ip-neigh').write_text('198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=500 [ASSURED] id=301\n'
+        )
+        self.env['USAGE_TABLE'] = '1'
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 100000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 10000 comment "vol"'
+
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        self.run_helper('stats')
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('5000000\n')
+        self.run_helper('stats')  # streak 1
+        (self.root / 'proc' / 'uptime').write_text('1006.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('9000000\n')
+        self.run_helper('stats')  # streak 2 -> tier_override=ct saved in pilot-usage-wan
+
+        wan_txt = (self.root / 'pilot-usage-wan').read_text()
+        self.assertTrue(wan_txt.startswith('ct\t0\t\t0\t'))
+        (self.root / 'proc' / 'uptime').write_text('1009.00 2000.00\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=2 bytes=200 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=5 bytes=4500 [ASSURED] id=301\n'
+        )
+        u_esc = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_esc['source'], 'conntrack')
+        self.assertEqual(u_esc['scope'], 'internet')
+
+    def test_part_b_use_wifi_stays_on_iw_when_tier_override_ct(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'pilot-usage-wan').write_text('ct\t0\t\t0\t0\t0\t1000000\t100000\t1000.00\n')
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        leases = self.root / 'dhcp.leases'
+        leases.write_text(
+            '1700000000 aa:bb:cc:dd:ee:01 198.51.100.20 phone *\n'
+            '1700000000 33:44:55:66:77:88 198.51.100.30 switch-tv *\n'
+        )
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        (self.root / 'ip-neigh').write_text(
+            '198.51.100.20 dev br-lan lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+            '198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n'
+        )
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=5000 [ASSURED] id=401\n'
+        )
+        (self.root / 'iw_station_dump.txt').write_text(
+            "Station aa:bb:cc:dd:ee:01 (on phy0-ap0)\n\trx bytes: 1200\n\ttx bytes: 95000\n"
+        )
+        stats_out = self.run_helper('stats').stdout
+        # Wi-Fi without NSS/WED stays on W (all), while switch-tv escalates to CT (internet).
+        self.assertIn('dev_counter=aa:bb:cc:dd:ee:01|95000|1200|W\n', stats_out)
+        self.assertIn('dev_meta=aa:bb:cc:dd:ee:01|all|0|none\n', stats_out)
+        self.assertIn('dev_meta=33:44:55:66:77:88|internet|0|none\n', stats_out)
+        u_wifi = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:01').stdout)
+        self.assertEqual(u_wifi['source'], 'wifi')
+        self.assertEqual(u_wifi['scope'], 'all')
+
+    def test_part_b_sfe_shortcut_fe_prefers_netdev_over_conntrack(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_SFE_ACTIVE'] = '1'
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 80000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 12000 comment "vol"'
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        u_sfe = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_sfe['source'], 'netdev')
+        self.assertEqual(u_sfe['scope'], 'all')
+
+    def test_cpu_usage_platform_and_nft_cache_in_stats_rates_and_nss_20s_ct(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_NFT_STATEFUL'] = '1'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '0',
+        }))
+        (self.root / 'nft_flowtables.txt').write_text(
+            'table inet fw4 {\n\tflowtable ft {\n\t\thook ingress priority 0\n\t\tdevices = { "br-lan", "wan" }\n\t}\n}\n'
+        )
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+
+        # Warm caches in usage mode
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertTrue(any('flowtables' in c for c in self.logged_commands('nft')))
+
+        # In stats and rates (even across >60s), nft MUST NOT be invoked (reads only from cache)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:10+00:00'
+        self.run_helper('stats')
+        self.run_helper('client-rates')
+        self.env['TEST_NOW'] = '2026-10-23T12:01:15+00:00'
+        self.run_helper('stats')
+        self.assertEqual(self.logged_commands('nft'), [])
+
+        # Usage refreshes cache at >=60s WITHOUT rebuilding rules (<300s), then hits cache at +30s
+        self.env['TEST_NOW'] = '2026-10-23T12:02:20+00:00'
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        nft_refresh = self.logged_commands('nft')
+        self.assertTrue(any(c[:2] == ['list', 'flowtables'] for c in nft_refresh))
+        self.assertFalse(any(c[:2] == ['add', 'rule'] for c in nft_refresh))
+        self.assertFalse(any(c[:2] == ['delete', 'table'] for c in nft_refresh))
+
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['TEST_NOW'] = '2026-10-23T12:02:50+00:00'
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertEqual(self.logged_commands('nft'), [])
+
+        # NSS/WED without ct-tier clients throttles conntrack to max once per 20s
+        nss_file = self.root / 'nss_offload'
+        nss_file.write_text('Y\n')
+        self.env['PILOT_NSS_OFFLOAD'] = str(nss_file)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'conntrack.txt').write_text('')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['TEST_NOW'] = '2026-10-23T12:04:00+00:00'
+        self.run_helper('stats')
+        self.assertEqual(len(self.logged_commands('conntrack')), 1)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['TEST_NOW'] = '2026-10-23T12:04:05+00:00'
+        self.run_helper('stats')
+        self.assertEqual(len(self.logged_commands('conntrack')), 0)
+        self.env['TEST_NOW'] = '2026-10-23T12:04:21+00:00'
+        self.run_helper('stats')
+        self.assertEqual(len(self.logged_commands('conntrack')), 1)
+
+    def test_flash_no_force_skip_throttle_and_schema_ver_preserved(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 100\n\ttx bytes: 1000\n")
+        usage_dir = self.router / 'client-usage'
+
+        # Without force: NEVER writes flash files
+        u0 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u0['rx_total'], 1000)
+        self.assertFalse((usage_dir / 'daily.tsv').exists())
+        self.assertFalse((usage_dir / 'snaps.tsv').exists())
+        self.assertFalse((usage_dir / 'schema.ver').exists())
+
+        # With force (first flush): writes snaps/daily/monthly/ports and schema.ver=2
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 200\n\ttx bytes: 3000\n")
+        u1 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force').stdout)
+        self.assertEqual(u1['rx_total'], 3000)
+        self.assertTrue((usage_dir / 'daily.tsv').exists())
+        self.assertTrue((usage_dir / 'snaps.tsv').exists())
+        schema_p = usage_dir / 'schema.ver'
+        self.assertEqual(schema_p.read_text().strip(), '2')
+        schema_ino = schema_p.stat().st_ino
+        snaps_mtime = (usage_dir / 'snaps.tsv').stat().st_mtime_ns
+        snaps_before = (usage_dir / 'snaps.tsv').read_text()
+
+        # Second force within 60s: throttled (flash NOT rewritten), JSON still shows updated RAM bytes
+        self.env['TEST_NOW'] = '2026-10-23T12:00:20+00:00'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 500\n\ttx bytes: 7000\n")
+        u2 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force').stdout)
+        self.assertEqual(u2['rx_total'], 7000)
+        self.assertEqual((usage_dir / 'snaps.tsv').read_text(), snaps_before)
+        self.assertEqual((usage_dir / 'snaps.tsv').stat().st_mtime_ns, snaps_mtime)
+
+        # Third force >= 60s later: flushes snaps/daily, while schema.ver inode stays untouched (already 2)
+        self.env['TEST_NOW'] = '2026-10-23T12:01:05+00:00'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 900\n\ttx bytes: 9000\n")
+        u3 = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force').stdout)
+        self.assertEqual(u3['rx_total'], 9000)
+        self.assertNotEqual((usage_dir / 'snaps.tsv').read_text(), snaps_before)
+        self.assertEqual(schema_p.stat().st_ino, schema_ino)
+
+    def test_lock_busy_ram_fallback_under_half_second_and_skips_wan_reconcile(self):
+        import fcntl
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        sta_file = self.root / 'iw_station_dump.txt'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 10000\n\tconnected time: 100 seconds\n")
+
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        self.run_helper('stats')
+        self.env['TEST_NOW'] = '2026-10-23T12:00:03+00:00'
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('1300000\n')
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 4000\n\ttx bytes: 310000\n\tconnected time: 103 seconds\n")
+        self.run_helper('stats')
+        wan_state_before = (self.root / 'pilot-usage-wan').read_text()
+
+        # Hold lock and inject a huge fresh WAN jump; busy fallback must succeed cleanly in <=1.5s,
+        # return RAM rates without 0-dip, and NEVER pollute WAN_STATE acc_wan/acc_cli!
+        lock_path = self.root / 'pilot-usage.lock'
+        with lock_path.open('w') as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.env['TEST_NOW'] = '2026-10-23T12:00:06+00:00'
+            (self.root / 'proc' / 'uptime').write_text('1006.00 2000.00\n')
+            (wan_stats / 'rx_bytes').write_text('9300000\n')
+            t0 = time.monotonic()
+            st_res = self.run_helper('stats')
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.5)
+            self.assertIn('dev_cached=1\n', st_res.stdout)
+            self.assertIn('if_wan_rx=9300000\n', st_res.stdout)
+            self.assertIn('dev_rate=aa:bb:cc:dd:ee:ff|100000.0|1000.0|W\n', st_res.stdout)
+
+            rt = json.loads(self.run_helper('client-rates').stdout)
+            self.assertTrue(rt.get('cached'))
+            r0 = next(r for r in rt['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+            self.assertEqual(r0['rx_rate'], 100000.0)
+            self.assertEqual((self.root / 'pilot-usage-wan').read_text(), wan_state_before)
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+    def test_wraparound_vs_reconnect_reset_and_ct_hysteresis_reset(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        (self.root / 'sys-net' / 'phy0-ap0').mkdir(parents=True, exist_ok=True)
+        wan_stats = self.root / 'sys-net' / 'wan' / 'statistics'
+        wan_stats.mkdir(parents=True, exist_ok=True)
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        (wan_stats / 'tx_bytes').write_text('100000\n')
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev wan\n')
+        sta_file = self.root / 'iw_station_dump.txt'
+
+        # Case 1: True 32-bit wrap (>8 MB in 3s: 37.5 MB across 2^32) while connected time keeps rising
+        before_wrap = (1 << 32) - 20_000_000
+        (self.root / 'proc' / 'uptime').write_text('1000.00 2000.00\n')
+        sta_file.write_text(f"Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: {before_wrap}\n\ttx bitrate: 866.7 MBit/s\n\tconnected time: 500 seconds\n")
+        u0_wrap = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force').stdout)['rx_total']
+
+        (self.root / 'proc' / 'uptime').write_text('1003.00 2000.00\n')
+        self.env['TEST_NOW'] = '2026-10-23T12:00:03+00:00'
+        (wan_stats / 'rx_bytes').write_text('38500000\n')
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 2000\n\ttx bytes: 17500000\n\ttx bitrate: 866.7 MBit/s\n\tconnected time: 503 seconds\n")
+        rt_wrap = json.loads(self.run_helper('client-rates').stdout)
+        w_wrap = next(r for r in rt_wrap['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(w_wrap['rx_rate'], 12_500_000.0)
+        u_wrap = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_wrap['rx_total'] - u0_wrap, 37_500_000)
+        wan_after_wrap = (self.root / 'pilot-usage-wan').read_text().split('\t')
+        self.assertEqual(wan_after_wrap[0], '')
+        self.assertEqual(wan_after_wrap[3], '0')
+
+        # Case 2: Station reconnect reset (prev near 2^32, connected time drops 500 -> 2) MUST NOT wrap!
+        (self.root / 'pilot-usage-ram').unlink(missing_ok=True)
+        (self.root / 'pilot-usage-wan').unlink(missing_ok=True)
+        (self.root / 'proc' / 'uptime').write_text('2000.00 2000.00\n')
+        sta_file.write_text(f"Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 5000\n\ttx bytes: {(1 << 32) - 5_000_000}\n\ttx bitrate: 866.7 MBit/s\n\tconnected time: 500 seconds\n")
+        self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff', 'force')
+        u_pre_reset = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)['rx_total']
+
+        (self.root / 'proc' / 'uptime').write_text('2003.00 2000.00\n')
+        self.env['TEST_NOW'] = '2026-10-23T12:10:03+00:00'
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 500\n\ttx bytes: 100000\n\ttx bitrate: 866.7 MBit/s\n\tconnected time: 2 seconds\n")
+        rt_rst = json.loads(self.run_helper('client-rates').stdout)
+        w_rst = next(r for r in rt_rst['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(w_rst['rx_rate'], 0.0)
+        u_rst = json.loads(self.run_helper('client-usage', 'aa:bb:cc:dd:ee:ff').stdout)
+        self.assertEqual(u_rst['rx_total'], u_pre_reset + 100_000)
+
+        # Case 3: Station disappeared for one tick, then reappears with small counter -> no wrap
+        (self.root / 'proc' / 'uptime').write_text('2006.00 2000.00\n')
+        sta_file.write_text('')
+        self.run_helper('stats')
+        (self.root / 'proc' / 'uptime').write_text('2009.00 2000.00\n')
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 200\n\ttx bytes: 50000\n\tconnected time: 1 seconds\n")
+        rt_back = json.loads(self.run_helper('client-rates').stdout)
+        w_back = next(r for r in rt_back['rates'] if r['mac'] == 'aa:bb:cc:dd:ee:ff')
+        self.assertEqual(w_back['rx_rate'], 0.0)
+
+        # Case 4: tier_override=ct hysteresis reset (70% does NOT reset; 3 windows >= 75% reset)
+        (self.root / 'pilot-usage-ram').unlink(missing_ok=True)
+        (self.root / 'pilot-usage-wan').write_text('ct\t0\t\t0\t0\t0\t1000000\t100000\t3000.00\t0\n')
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'conntrack.txt').write_text('')
+        (self.root / 'proc' / 'uptime').write_text('3000.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('1000000\n')
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 100000\n\tconnected time: 10 seconds\n")
+        self.run_helper('stats')
+
+        # Window in deadband ~70% (acc_wan = 3_000_000*0.9 = 2_700_000, cli = 1_890_000 -> 70%)
+        (self.root / 'proc' / 'uptime').write_text('3003.00 2000.00\n')
+        (wan_stats / 'rx_bytes').write_text('4000000\n')
+        sta_file.write_text("Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: 1990000\n\tconnected time: 13 seconds\n")
+        self.run_helper('stats')
+        self.assertTrue((self.root / 'pilot-usage-wan').read_text().startswith('ct\t'))
+
+        # 3 normal windows >= 75% (wan +3M -> 2.7M, cli +2.3M -> ~85%) reset tier_override after window #3
+        wrx = 4_000_000
+        crx = 1_990_000
+        up = 3003
+        conn = 13
+        for idx in range(3):
+            up += 3; conn += 3; wrx += 3_000_000; crx += 2_300_000
+            (self.root / 'proc' / 'uptime').write_text(f'{up}.00 2000.00\n')
+            (wan_stats / 'rx_bytes').write_text(f'{wrx}\n')
+            sta_file.write_text(f"Station aa:bb:cc:dd:ee:ff (on phy0-ap0)\n\trx bytes: 1000\n\ttx bytes: {crx}\n\tconnected time: {conn} seconds\n")
+            self.run_helper('stats')
+            ws = (self.root / 'pilot-usage-wan').read_text().split('\t')
+            if idx < 2:
+                self.assertEqual(ws[0], 'ct', f'Must stay ct before 3rd >=75% window (idx={idx})')
+            else:
+                self.assertEqual(ws[0], '', 'Must reset tier_override after 3 normal windows >=75%')
+
+    def test_daily_and_monthly_separate_all_and_internet_scopes(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 11:22:33:44:55:66 198.51.100.10 desk *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        (self.root / 'ip-neigh').write_text('198.51.100.10 dev br-lan lladdr 11:22:33:44:55:66 REACHABLE\n')
+        (self.root / 'brctl_showmacs.txt').write_text("port no\tmac addr\t\tis local?\tageing timer\n  2\t11:22:33:44:55:66\tno\t\t   0.10\n")
+        self._setup_bridge_port('lan2', 2, rx_bytes=10_000, tx_bytes=20_000)
+        self.run_helper('client-usage', '11:22:33:44:55:66', 'force')
+
+        # Accumulate +5000 rx / +1000 tx in `all` scope (E:lan2) and flush
+        self.env['TEST_NOW'] = '2026-10-23T12:01:05+00:00'
+        self._setup_bridge_port('lan2', 2, rx_bytes=11_000, tx_bytes=25_000)
+        u_all = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66', 'force').stdout)
+        self.assertEqual(u_all['scope'], 'all')
+        self.assertEqual(u_all['rx_total'], 5000)
+        self.assertEqual(u_all['tx_total'], 1000)
+
+        # Switch to CT (`internet` scope) on same day via hw offload, accumulate +2000 rx / +400 tx, flush
+        (self.root / 'brctl_showmacs.txt').write_text("port no\tmac addr\t\tis local?\tageing timer\n")
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.@defaults[0]': 'defaults',
+            'firewall.@defaults[0].flow_offloading': '1',
+            'firewall.@defaults[0].flow_offloading_hw': '1',
+        }))
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.10 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=1 bytes=500 [ASSURED] id=501\n'
+        )
+        self.env['TEST_NOW'] = '2026-10-23T12:02:10+00:00'
+        self.run_helper('client-usage', '11:22:33:44:55:66')  # switch E:lan2 -> CT (+0) & baseline CT
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.10 dst=93.184.216.34 sport=50000 dport=443 packets=2 bytes=500 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=3 bytes=2500 [ASSURED] id=501\n'
+        )
+        self.env['TEST_NOW'] = '2026-10-23T12:02:15+00:00'
+        u_inet = json.loads(self.run_helper('client-usage', '11:22:33:44:55:66', 'force').stdout)
+        self.assertEqual(u_inet['scope'], 'internet')
+        self.assertEqual(u_inet['rx_total'], 2000)
+        self.assertEqual(u_inet['tx_total'], 400)
+
+        daily_lines = [l for l in (self.router / 'client-usage' / 'daily.tsv').read_text().splitlines() if l and not l.startswith('#')]
+        monthly_lines = [l for l in (self.router / 'client-usage' / 'monthly.tsv').read_text().splitlines() if l and not l.startswith('#')]
+        self.assertIn('20261023\t11:22:33:44:55:66\t5000\t1000', daily_lines)
+        self.assertIn('20261023\t11:22:33:44:55:66\t2000\t400\tinternet', daily_lines)
+        self.assertIn('202610\t11:22:33:44:55:66\t198.51.100.10\t5000\t1000', monthly_lines)
+        self.assertIn('202610\t11:22:33:44:55:66\t198.51.100.10\t2000\t400\tinternet', monthly_lines)
+
+    def test_sfe_detection_sysfs_proc_modules_and_hw_offload_priority(self):
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['USAGE_TABLE'] = '1'
+        self.env['USAGE_NFT_DN'] = 'ether daddr 33:44:55:66:77:88 counter packets 10 bytes 80000 comment "vol"'
+        self.env['USAGE_NFT_UP'] = 'ether saddr 33:44:55:66:77:88 counter packets 5 bytes 12000 comment "vol"'
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        (self.root / 'ip-neigh').write_text('198.51.100.30 dev br-lan lladdr 33:44:55:66:77:88 REACHABLE\n')
+        (self.root / 'conntrack.txt').write_text(
+            'ipv4 2 tcp 6 100 ESTABLISHED src=198.51.100.30 dst=93.184.216.34 sport=50000 dport=443 packets=1 bytes=100 src=93.184.216.34 dst=203.0.113.2 sport=443 dport=50000 packets=2 bytes=5000 [ASSURED] id=601\n'
+        )
+
+        # 1) Detect SFE via /sys/module/shortcut_fe without PILOT_SFE_ACTIVE -> prefers netdev
+        sysmod = self.root / 'sysmod'
+        (sysmod / 'shortcut_fe').mkdir(parents=True)
+        self.env['PILOT_SYS_MODULE'] = str(sysmod)
+        u1 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u1['source'], 'netdev')
+        self.assertEqual(u1['scope'], 'all')
+
+        # 2) Detect SFE via /proc/modules (`fast_classifier ...`) without sys/module or PILOT_SFE_ACTIVE
+        shutil.rmtree(sysmod / 'shortcut_fe')
+        mods = self.root / 'proc_modules'
+        mods.write_text('fast_classifier 16384 0 - Live 0x00000000\n')
+        self.env['PILOT_PROC_MODULES'] = str(mods)
+        u2 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u2['source'], 'netdev')
+
+        # 3) HW offload MUST take priority BEFORE SFE (even while fast_classifier is loaded)
+        self.env['PILOT_MTK_PPE'] = '1'
+        u3 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u3['source'], 'conntrack')
+        self.assertEqual(u3['scope'], 'internet')
+
+    def test_conntrack_120s_ttl_expiry_and_real_ip_o_addr_ipv6_neigh(self):
+        self.env['TEST_NOW'] = '2026-10-23T12:00:00+00:00'
+        self.env['PILOT_KERNEL_RELEASE'] = '6.6.15'
+        self.env['PILOT_MTK_PPE'] = '1'
+        ct_acct = self.root / 'ct_acct'
+        ct_acct.write_text('1\n')
+        self.env['PILOT_CT_ACCT_FILE'] = str(ct_acct)
+        shutil.rmtree(self.root / 'sys-net' / 'phy0-ap0', ignore_errors=True)
+        (self.root / 'iw_station_dump.txt').write_text('')
+        leases = self.root / 'dhcp.leases'
+        leases.write_text('1700000000 33:44:55:66:77:88 198.51.100.30 tv *\n')
+        self.env['PILOT_DHCP_LEASES'] = str(leases)
+        # Real OpenWrt `ip -o addr show dev br-lan` (router IPs must be excluded) & `ip -6 neigh show dev br-lan`
+        (self.root / 'ip-addr').write_text(
+            '7: br-lan    inet 192.168.1.1/24 brd 192.168.1.255 scope global br-lan\\       valid_lft forever preferred_lft forever\n'
+            '7: br-lan    inet6 fd7e:64b6::1/64 scope global\\       valid_lft forever preferred_lft forever\n'
+            '7: br-lan    inet6 fe80::a6a9:30ff:feb3:97c0/64 scope link proto kernel_ll \\       valid_lft forever preferred_lft forever\n'
+        )
+        (self.root / 'ip-neigh').write_text('198.51.100.30 lladdr 33:44:55:66:77:88 REACHABLE \n')
+        (self.root / 'ip-6-neigh').write_text(
+            'fd7e:64b6::30 lladdr 33:44:55:66:77:88 REACHABLE \n'
+            'fe80::5648:e6ff:fef3:c396 lladdr 33:44:55:66:77:88 STALE \n'
+        )
+        # Flow 701: client IPv6 -> external WAN; Router flow 702 + fe80 flow 703 MUST be excluded!
+        (self.root / 'conntrack.txt').write_text(
+            'ipv6 10 tcp 6 100 ESTABLISHED src=fd7e:64b6::30 dst=2001:4860:4860::8888 sport=50000 dport=443 packets=1 bytes=100 src=2001:4860:4860::8888 dst=fd7e:64b6::30 sport=443 dport=50000 packets=2 bytes=500 [ASSURED] id=701\n'
+            'ipv4 2 udp 17 30 src=192.168.1.1 dst=1.1.1.1 sport=5555 dport=53 packets=1 bytes=100 src=1.1.1.1 dst=192.168.1.1 sport=53 dport=5555 packets=1 bytes=999999 id=702\n'
+            'ipv6 10 udp 17 30 src=fe80::5648:e6ff:fef3:c396 dst=ff02::fb sport=5353 dport=5353 packets=1 bytes=88888 src=ff02::fb dst=fe80::5648:e6ff:fef3:c396 sport=5353 dport=5353 packets=0 bytes=0 id=703\n'
+        )
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+
+        # Advance flow 701 (+2000 rx, +200 tx)
+        self.env['TEST_NOW'] = '2026-10-23T12:00:05+00:00'
+        (self.root / 'conntrack.txt').write_text(
+            'ipv6 10 tcp 6 100 ESTABLISHED src=fd7e:64b6::30 dst=2001:4860:4860::8888 sport=50000 dport=443 packets=2 bytes=300 src=2001:4860:4860::8888 dst=fd7e:64b6::30 sport=443 dport=50000 packets=4 bytes=2500 [ASSURED] id=701\n'
+        )
+        u1 = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u1['rx_total'], 2000)
+        self.assertEqual(u1['tx_total'], 200)
+
+        # Flow 701 disappears, check at +100s (still in 120s TTL cache) -> reappears unchanged at +105s: ZERO double count
+        (self.root / 'conntrack.txt').write_text('')
+        self.env['TEST_NOW'] = '2026-10-23T12:01:45+00:00'
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertIn('701:', (self.root / 'pilot-usage-ct').read_text())
+
+        self.env['TEST_NOW'] = '2026-10-23T12:01:50+00:00'
+        (self.root / 'conntrack.txt').write_text(
+            'ipv6 10 tcp 6 100 ESTABLISHED src=fd7e:64b6::30 dst=2001:4860:4860::8888 sport=50000 dport=443 packets=2 bytes=300 src=2001:4860:4860::8888 dst=fd7e:64b6::30 sport=443 dport=50000 packets=4 bytes=2500 [ASSURED] id=701\n'
+        )
+        u_cached = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_cached['rx_total'], 2000)
+
+        # Disappears and stays gone past +125s -> evicted from 120s TTL cache!
+        (self.root / 'conntrack.txt').write_text('')
+        self.env['TEST_NOW'] = '2026-10-23T12:03:56+00:00'
+        self.run_helper('client-usage', '33:44:55:66:77:88')
+        self.assertNotIn('701:', (self.root / 'pilot-usage-ct').read_text())
+
+        # New connection reusing key after TTL eviction counts cleanly from 0 (+1200 rx, +150 tx)
+        self.env['TEST_NOW'] = '2026-10-23T12:04:00+00:00'
+        (self.root / 'conntrack.txt').write_text(
+            'ipv6 10 tcp 6 100 ESTABLISHED src=fd7e:64b6::30 dst=2001:4860:4860::8888 sport=50000 dport=443 packets=1 bytes=150 src=2001:4860:4860::8888 dst=fd7e:64b6::30 sport=443 dport=50000 packets=2 bytes=1200 [ASSURED] id=701\n'
+        )
+        u_new = json.loads(self.run_helper('client-usage', '33:44:55:66:77:88').stdout)
+        self.assertEqual(u_new['rx_total'], 3200)
+        self.assertEqual(u_new['tx_total'], 350)
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

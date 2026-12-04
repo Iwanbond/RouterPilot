@@ -112,10 +112,19 @@ struct LocalAlertsCard: View {
     }
 }
 
-/// App version / CFBundleVersion at the bottom of System settings.
+/// App version / CFBundleVersion and display unit settings at the bottom of System settings.
 struct AppBuildCard: View {
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+
     var body: some View {
         Card(title: L("Приложение")) {
+            Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
+                ForEach(SpeedDisplayUnit.allCases) { unit in
+                    Text(unit.title).tag(unit.rawValue)
+                }
+            }
+            .accessibilityIdentifier("system.speedUnit")
+            Divider()
             InfoRow(L("Версия"), AppBuildInfo.version)
             InfoRow(L("Сборка"), AppBuildInfo.build)
         }

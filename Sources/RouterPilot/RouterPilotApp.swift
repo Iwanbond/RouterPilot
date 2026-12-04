@@ -31,6 +31,11 @@ struct RouterPilotApp: App {
                         Text(l.title).tag(l.rawValue)
                     }
                 }
+                Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
+                    ForEach(SpeedDisplayUnit.allCases) { unit in
+                        Text(unit.title).tag(unit.rawValue)
+                    }
+                }
             }
         }
 
@@ -42,6 +47,7 @@ struct RouterPilotApp: App {
     }
 
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
 }
 
 @MainActor

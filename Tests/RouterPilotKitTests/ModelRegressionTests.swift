@@ -62,6 +62,196 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsed.limits[rule.mac]?.usedMinutes, 5)
     }
 
+    func testDeviceLimitsSummaryReflectsActiveRules() {
+        let empty = DeviceLimits(mac: "aa")
+        XCTAssertTrue(DeviceLimitsEditor.summary(empty).contains("Ограничений нет"))
+        var full = DeviceLimits(mac: "aa", downKbit: 50_000, upKbit: 10_000, dailyMinutes: 90, cutoff: "22:00", schedule: [.init(days: [1], start: 0, end: 60)])
+        let summary = DeviceLimitsEditor.summary(full)
+        XCTAssertTrue(summary.contains("22:00"))
+        XCTAssertTrue(summary.contains("50"))
+        XCTAssertTrue(summary.contains("1"))
+        full.offReason = .quota
+        XCTAssertFalse(DeviceLimitsEditor.summary(full).isEmpty)
+    }
+
+    func testClockDifferenceNoteIsNeutralAndOnlyShownWhenClocksDiffer() throws {
+        let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+        let tzPlus3 = try XCTUnwrap(TimeZone(secondsFromGMT: 3 * 3600))
+        let tzUTC = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        XCTAssertNil(DeviceLimitsEditor.clockDifferenceNote(phone: tzPlus3, router: tzPlus3, now: fixed))
+
+        let note = DeviceLimitsEditor.clockDifferenceNote(phone: tzPlus3, router: tzUTC, now: fixed)
+        let unwrapped = try XCTUnwrap(note)
+        XCTAssertTrue(unwrapped.contains("+3 ч"))
+        XCTAssertFalse(unwrapped.contains("Europe"))
+        XCTAssertFalse(unwrapped.contains("Moscow"))
+        XCTAssertFalse(unwrapped.contains("GMT"))
+    }
+
+    func testClientUsageResponseParsesDevicePayload() {
+        let json = """
+        {"day":"20251201","mac":"aa:bb:cc:dd:ee:ff","rx_total":100,"tx_total":50,"wired":false,"partial":false,"history":[{"day":"20251130","rx_total":10,"tx_total":5}]}
+        """
+        let parsed = ClientUsageResponse.parse(json)
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.mac, "aa:bb:cc:dd:ee:ff")
+        XCTAssertEqual(parsed?.rx_total, 100)
+        XCTAssertEqual(parsed?.history.count, 1)
+
+        let daily = parsed.map { DeviceUsageSeries.dailyItems(from: $0) } ?? []
+        XCTAssertEqual(daily.count, 2)
+        XCTAssertEqual(daily.first?.rxBytes, 10)
+        XCTAssertEqual(daily.last?.rxBytes, 100)
+        XCTAssertEqual(daily.last?.txBytes, 50)
+
+        let monthly = parsed.map { DeviceUsageSeries.monthlyItems(from: $0) } ?? []
+        XCTAssertEqual(monthly.count, 2)
+        XCTAssertEqual(monthly.map(\.totalBytes), [15, 150])
+
+        let bothCols = DeviceUsageSeries.columns(from: daily, direction: .both)
+        XCTAssertEqual(bothCols.count, 4)
+        let dlCols = DeviceUsageSeries.columns(from: daily, direction: .download)
+        XCTAssertEqual(dlCols.map(\.bytes), [10, 100])
+        XCTAssertTrue(dlCols.allSatisfy(\.isDownload))
+        let ulCols = DeviceUsageSeries.columns(from: daily, direction: .upload)
+        XCTAssertEqual(ulCols.map(\.bytes), [5, 50])
+        XCTAssertTrue(ulCols.allSatisfy { !$0.isDownload })
+        XCTAssertEqual(parsed?.monthly.count, 0)
+    }
+
+    func testClientUsageResponseAndMonthlyItemsUsePersistentMonthlyLedgerBeyond31Days() throws {
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let json = """
+        {
+          "day": "20261201",
+          "mac": "aa:bb:cc:dd:ee:ff",
+          "updated_at": 1796159000,
+          "rx_total": 4000,
+          "tx_total": 1000,
+          "wired": true,
+          "partial": false,
+          "history": [{"day": "20261201", "rx_total": 4000, "tx_total": 1000}],
+          "monthly": [
+            {"month": "202607", "ip": "198.51.100.10", "rx_total": 70000, "tx_total": 7000},
+            {"month": "202612", "ip": "198.51.100.10", "rx_total": 4000, "tx_total": 1000}
+          ]
+        }
+        """
+        let parsed = try XCTUnwrap(ClientUsageResponse.parse(json))
+        XCTAssertEqual(parsed.updated_at, 1_796_159_000)
+        XCTAssertEqual(parsed.monthly.count, 2)
+        XCTAssertEqual(parsed.monthly.first?.ip, "198.51.100.10")
+
+        let today = utcCal.date(from: DateComponents(year: 2026, month: 12, day: 1))!
+        let items = DeviceUsageSeries.monthlyItems(from: parsed, limit: 12, today: today, calendar: utcCal)
+        XCTAssertEqual(items.count, 12)
+        let july = try XCTUnwrap(items.first { utcCal.dateComponents([.year, .month], from: $0.date).month == 7 })
+        let dec = try XCTUnwrap(items.last)
+        XCTAssertEqual(july.rxBytes, 70000)
+        XCTAssertEqual(july.txBytes, 7000)
+        // Current month comes from persistent monthly ledger without double-counting history day
+        XCTAssertEqual(dec.rxBytes, 4000)
+        XCTAssertEqual(dec.txBytes, 1000)
+    }
+
+    func testClientUsageAndStatsSampleParseScopeAndAccuracyMetadata() throws {
+        let usageJSON = """
+        {
+          "day": "20261201",
+          "mac": "aa:bb:cc:dd:ee:01",
+          "updated_at": 1796159100,
+          "rx_total": 120000,
+          "tx_total": 15000,
+          "wired": false,
+          "partial": true,
+          "source": "conntrack",
+          "scope": "internet",
+          "accuracy_reason": "wan_mismatch",
+          "history": [{"day": "20261201", "rx_total": 120000, "tx_total": 15000}],
+          "monthly": []
+        }
+        """
+        let usage = try XCTUnwrap(ClientUsageResponse.parse(usageJSON))
+        XCTAssertEqual(usage.source, "conntrack")
+        XCTAssertEqual(usage.scope, "internet")
+        XCTAssertEqual(usage.accuracy_reason, "wan_mismatch")
+        XCTAssertEqual(usage.scopeLabel, "Только интернет")
+        XCTAssertEqual(usage.accuracyNote, "Сумма по клиентам заметно ниже трафика WAN (менее 65%).")
+
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(usage.scopeLabel, "Internet only")
+            XCTAssertEqual(usage.accuracyNote, "Client traffic sum is significantly below WAN traffic (under 65%).")
+            XCTAssertEqual(ClientTrafficAccuracy.scopeLabel(scope: "all", source: "wifi"), "All traffic")
+        }
+
+        let statsText = """
+        ts=1796159200
+        uptime_s=1010.00
+        dev_counter=aa:bb:cc:dd:ee:01|5000|1000|CT
+        dev_meta=aa:bb:cc:dd:ee:01|internet|1|conntrack_acct_disabled
+        dev_counter=aa:bb:cc:dd:ee:02|9000|2000|W
+        dev_meta=aa:bb:cc:dd:ee:02|all|0|none
+        """
+        let sample = try XCTUnwrap(StatsSample.parse(statsText))
+        XCTAssertEqual(sample.devCounterSources["aa:bb:cc:dd:ee:01"], "CT")
+        XCTAssertEqual(sample.devCounterScopes["aa:bb:cc:dd:ee:01"], "internet")
+        XCTAssertEqual(sample.devCounterPartial["aa:bb:cc:dd:ee:01"], true)
+        XCTAssertEqual(sample.devCounterReasons["aa:bb:cc:dd:ee:01"], "conntrack_acct_disabled")
+        XCTAssertEqual(sample.devCounterScopes["aa:bb:cc:dd:ee:02"], "all")
+        XCTAssertEqual(sample.devCounterPartial["aa:bb:cc:dd:ee:02"], false)
+        XCTAssertNil(sample.devCounterReasons["aa:bb:cc:dd:ee:02"])
+
+        let ratesJSON = """
+        {"timestamp":1796159200,"rates":[{"mac":"aa:bb:cc:dd:ee:01","ip":"198.51.100.30","rx_bytes":5000,"tx_bytes":1000,"rx_rate":2500.0,"tx_rate":500.0,"source":"conntrack","scope":"internet","partial":true,"accuracy_reason":"wan_mismatch"}]}
+        """
+        let rates = try XCTUnwrap(ClientRatesResponse.parse(ratesJSON))
+        let first = try XCTUnwrap(rates.rates.first)
+        XCTAssertEqual(first.source, "conntrack")
+        XCTAssertEqual(first.scope, "internet")
+        XCTAssertEqual(first.partial, true)
+        XCTAssertEqual(first.accuracy_reason, "wan_mismatch")
+
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "W"),
+            "Скорость — по счётчикам Wi‑Fi (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "E:lan2"),
+            "Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "all", source: "N"),
+            "Скорость — по счётчикам сетевого интерфейса (весь трафик, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: "internet", source: "CT"),
+            "Скорость — по conntrack (только интернет, обновление ~3 с)."
+        )
+        XCTAssertEqual(
+            ClientTrafficAccuracy.speedFooter(scope: nil, source: nil),
+            "Скорость — по данным роутера (обновление ~3 с)."
+        )
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "wifi"),
+                "Live speed from Wi‑Fi counters (All traffic, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "internet", source: "conntrack"),
+                "Live speed from conntrack (Internet only, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "port"),
+                "Live speed from LAN port counters (All traffic, ~3 s refresh)."
+            )
+            XCTAssertEqual(
+                ClientTrafficAccuracy.speedFooter(scope: "all", source: "netdev"),
+                "Live speed from network interface counters (All traffic, ~3 s refresh)."
+            )
+        }
+    }
+
     func testEmptyWatchdogPathIsUnknown() {
         let status = RouterStatus.parse("state=\ndefault_dev=\n")
         XCTAssertEqual(status.activePath, "")
@@ -202,6 +392,13 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertEqual(parsedInfo.devices["ae:a5:4b:84:54:94"]?.model, "iPhone17,1")
         XCTAssertEqual(parsedInfo.devices["ip:192.168.1.219"]?.upnpVendor, "Samsung")
         XCTAssertNotNil(DeviceArt.image(named: "iPhone17,1"))
+    }
+
+    func testSavedKeyRequiresDetachBeforeDeleteWhenAssigned() {
+        let free = SavedKey(file: "free.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
+        XCTAssertFalse(free.requiresDetachBeforeDelete)
+        let inUse = SavedKey(file: "in-use.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: ["awg0"], modified: nil)
+        XCTAssertTrue(inUse.requiresDetachBeforeDelete)
     }
 
     func testSavedKeyTitleHidesOnlyUniqueStorageSuffix() {
@@ -568,6 +765,32 @@ final class ModelRegressionTests: XCTestCase {
         XCTAssertTrue(parsedSpaced.isComplete)
         XCTAssertEqual(parsed.paramsSummary, "Jc 4 · Jmin 40-50 · Jmax 70-100 · S1 15-30 · S2 20-40 · H1 1-10")
         XCTAssertEqual(parsed.keysSummary, "приватный и публичный есть")
+    }
+
+    func testAWGConfigExtendedFormatsUTF16BOMAndIPv6Endpoint() {
+        let raw = "\u{feff}[Interface]\r\nPrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\r\nAddress = 10.0.0.2/32\r\nAddress = fd00::2/128\r\nJc = 4\r\nI1 =\r\nI2 = <c> <t>\r\n[Peer]\r\nPublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\r\nEndpoint = [2001:db8::1]:51820\r\n"
+
+        // String parse with UTF-8 BOM, empty I1, <c> tag, multi-Address, global [IPv6]:port
+        let parsed = AWGConfig.parse(raw)
+        XCTAssertTrue(parsed.isComplete, parsed.problems.joined(separator: "; "))
+        XCTAssertEqual(parsed.address, "10.0.0.2/32, fd00::2/128")
+        XCTAssertEqual(parsed.endpoint, "[2001:db8::1]:51820")
+
+        // UTF-8 with BOM bytes, UTF-16LE with BOM, UTF-16BE with BOM
+        let utf8BOM = Data([0xEF, 0xBB, 0xBF]) + Data(raw.dropFirst().utf8)
+        let utf16LE = Data([0xFF, 0xFE]) + String(raw.dropFirst()).data(using: .utf16LittleEndian)!
+        let utf16BE = Data([0xFE, 0xFF]) + String(raw.dropFirst()).data(using: .utf16BigEndian)!
+        for data in [utf8BOM, utf16LE, utf16BE] {
+            let cfg = AWGConfig.parse(data: data)
+            XCTAssertTrue(cfg.isComplete, cfg.problems.joined(separator: "; "))
+            XCTAssertEqual(cfg.endpoint, "[2001:db8::1]:51820")
+            XCTAssertEqual(cfg.address, "10.0.0.2/32, fd00::2/128")
+        }
+
+        // Loopback [::1]:443, PostUp, $(...), backticks stay rejected
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [::1]:443\n").isComplete)
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [2001:db8::1]:51820\nPostUp = echo hi\n").isComplete)
+        XCTAssertFalse(AWGConfig.parse(base + "Endpoint = [2001:db8::1]:51820\nI2 = $(reboot)\n").isComplete)
     }
 
     func testAWGConfigParamsSummary() {
@@ -1697,5 +1920,12 @@ final class ModelRegressionTests: XCTestCase {
 
         // Default (omitted): preserves [.auto, .full, .direct]
         XCTAssertEqual(PathMode.availableModes(), [.auto, .full, .direct])
+    }
+
+    func testSavedKeyIsUnassignedReflectsActiveTunnels() {
+        let unassigned = SavedKey(file: "a.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.2/32", activeOn: [], modified: nil)
+        let assigned = SavedKey(file: "b.conf", endpoint: "1.2.3.4:51820", address: "10.0.0.3/32", activeOn: ["awg0"], modified: nil)
+        XCTAssertTrue(unassigned.isUnassigned)
+        XCTAssertFalse(assigned.isUnassigned)
     }
 }

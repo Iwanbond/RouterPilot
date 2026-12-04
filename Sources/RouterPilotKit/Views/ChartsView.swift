@@ -501,6 +501,11 @@ private struct SpeedFilterCardContent: View {
     let revision: SpeedCardRevision
 
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     private var plotHeight: CGFloat { revision.compact ? 70 : 80 }
 
@@ -585,11 +590,11 @@ private struct SpeedFilterCardContent: View {
             if filter == .all && mode == .tunnelOnly { return filter.allReception(point, mode: mode) }
             return point.vpnDown
         }
-        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let vpn = legend(L("Туннель"), .green, placeholder ? nil : reception.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let directRate = lastKnown.map { $0.displayedDirectDown(for: mode) }
-        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let direct = legend(SpeedFilter.direct.title(for: mode), .orange, placeholder ? nil : directRate.map { "↓ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let uploadRate = lastKnown.map { $0.displayedUpload(for: mode) }
-        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.mbit($0))" } ?? "—", immediate: immediate)
+        let upload = legend(L("Отдача"), .blue, placeholder ? nil : uploadRate.map { "↑ \(Format.speedFromMbit($0, unit: speedUnit))" } ?? "—", immediate: immediate)
         let note = Text(L("Приём и отдача — вверх. «Напрямую» = весь трафик провайдера минус трафик туннелей (оценка)."))
             .font(.caption).foregroundStyle(.secondary)
         return ViewThatFits(in: .horizontal) {
@@ -732,7 +737,7 @@ private struct SpeedFilterCardContent: View {
                 horizontalSpacing: 4
             ) {
                 if let d = v.as(Double.self) {
-                    Text(Format.mbit(d)).font(.caption2).lineLimit(1)
+                    Text(Format.speedFromMbit(d, unit: speedUnit)).font(.caption2).lineLimit(1)
                 }
             }
         }
@@ -879,7 +884,7 @@ struct ChartSkeletonWave: Shape {
 }
 
 /// A short rounded bar that stands in for a number.
-private struct SkeletonLine: View {
+struct SkeletonLine: View {
     var width: CGFloat
     var immediate: Bool = false
 
@@ -892,7 +897,7 @@ private struct SkeletonLine: View {
 }
 
 /// Smooth delayed fade-in + opacity pulse so fast transitions never flash a skeleton.
-private struct SkeletonPulse: ViewModifier {
+struct SkeletonPulse: ViewModifier {
     var immediate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revealed: Bool
@@ -1107,328 +1112,14 @@ struct UsageChart: View {
     var isRefreshing: Bool = false
 
     @Environment(RouterService.self) private var service
-    @Environment(\.isCompactWidth) private var compact
     @State private var isReloading = false
-    /// Page position in pages. Whole while resting, fractional if a swipe was interrupted.
-    @State private var page: CGFloat = 0
-    /// Finger offset while a swipe is in progress, in points.
-    @State private var drag: CGFloat = 0
-    /// Page shown in the filter. Updates when a swipe commits, not halfway through.
-    @State private var pickerPage = 0
-    /// Page whose height sizes the window. Changes after the slide, not during it.
-    @State private var heightIndex = 0
-    @State private var pageWidth: CGFloat = 0
-    @State private var scrollEdges: [Int: UsageScrollEdge] = [:]
-    @State private var chartTops: [Int: CGFloat] = [:]
-    @State private var dragDecided = false
-    @State private var dragPages = false
-    @State private var dragScrubbing = false
-    @State private var dragOrigin = 0
-    @State private var settleID = 0
-    @State private var barHold = UsageBarHold()
-
-    private var cardRevision: UsageCardRevision {
-        UsageCardRevision(
-            hasUsage: service.usage != nil,
-            loadedAt: service.usageLoadedAt,
-            provider: service.providerInterface,
-            tunnels: service.status?.tunnels.map(\.id).sorted() ?? [],
-            seriesMode: ChartSeriesMode.current(status: service.status),
-            isRefreshing: isRefreshing || isReloading
-        )
-    }
-
-    private var rangeBinding: Binding<Int> {
-        Binding {
-            pickerPage
-        } set: { newValue in
-            guard newValue != pickerPage || drag != 0 else { return }
-            settle(to: newValue, velocity: 0)
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Picker("", selection: rangeBinding) {
-                    Text(L("7 дней")).tag(0)
-                    Text(L("30 дней")).tag(1)
-                    Text(L("По месяцам")).tag(2)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 280)
-                Spacer(minLength: 8)
-                Button {
-                    Task {
-                        isReloading = true
-                        defer { isReloading = false }
-                        await service.loadUsage()
-                    }
-                } label: {
-                    Label(L("Обновить"), systemImage: "arrow.clockwise")
-                }
-                .labelStyle(AdaptiveLabelStyle())
-                .disabled(service.connection != .connected || isReloading)
-            }
-            cardPager
-        }
-        .task {
-            if service.usage == nil, service.connection == .connected { await service.loadUsage() }
-        }
-        .onChange(of: service.connection) { _, new in
-            if new == .connected, service.usage == nil { Task { await service.loadUsage() } }
-        }
-    }
-
-    /// The card rides to the screen edge. The page shows through the gap.
-    private var cardPager: some View {
-        UsagePeriodCard(index: heightIndex, scrolls: false, revision: cardRevision, hold: barHold)
-            .equatable()
-            .opacity(0)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-            .overlay(alignment: .topLeading) {
-                if pageWidth > 1 {
-                    let travel = pageWidth + UsageCardSlide.gap
-                    HStack(alignment: .top, spacing: UsageCardSlide.gap) {
-                        ForEach(0..<3, id: \.self) { index in
-                            UsagePeriodCard(index: index, scrolls: true, revision: cardRevision, hold: barHold)
-                                .equatable()
-                                .frame(width: pageWidth, alignment: .topLeading)
-                                .geometryGroup()
-                        }
-                    }
-                    .modifier(ScreenEdgeSlide(
-                        pageWidth: pageWidth,
-                        bleed: PageMetrics.inset(compact: compact),
-                        offset: -page * travel + drag
-                    ))
-                }
-            }
-            .contentShape(Rectangle())
-            .coordinateSpace(name: UsageCardSlide.space)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
-            .onPreferenceChange(UsageScrollEdgeKey.self) { scrollEdges = $0 }
-            .onPreferenceChange(UsageChartTopKey.self) { chartTops = $0 }
-            .simultaneousGesture(cardSwipe)
-    }
-
-    private var cardSwipe: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .local)
-            .onChanged { value in
-                let dx = value.translation.width
-                let dy = value.translation.height
-                if !dragDecided {
-                    guard hypot(dx, dy) > 8 else { return }
-                    dragDecided = true
-                    settleID += 1
-                    rebaseToRest()
-                    dragOrigin = min(2, max(0, Int(page.rounded())))
-                    let horizontal = abs(dx) > abs(dy)
-                    let onChart = value.startLocation.y >= (chartTops[dragOrigin] ?? .greatestFiniteMagnitude) - 4
-                    let chartTakesIt = onChart && chartScrolls(along: dx)
-                    dragPages = horizontal && !chartTakesIt
-                }
-                // A held bar shows the figures above it. While that hold lasts,
-                // the finger may move to the next bar, but the card stays put.
-                if barHold.contains(dragOrigin) {
-                    dragScrubbing = true
-                }
-                if dragScrubbing {
-                    dragPages = false
-                    guard drag != 0 else { return }
-                    var quiet = Transaction()
-                    quiet.disablesAnimations = true
-                    withTransaction(quiet) { drag = 0 }
-                    return
-                }
-                guard dragPages else { return }
-                var quiet = Transaction()
-                quiet.disablesAnimations = true
-                withTransaction(quiet) {
-                    drag = resisted(dx)
-                }
-            }
-            .onEnded { value in
-                let paging = dragPages && !dragScrubbing
-                let origin = dragOrigin
-                dragDecided = false
-                dragPages = false
-                dragScrubbing = false
-                // Charts may set the selection again while this gesture ends.
-                // Drop the hold after that, so the next swipe can move the card.
-                DispatchQueue.main.async {
-                    barHold.set(origin, held: false)
-                }
-                guard paging else {
-                    if drag != 0 { settle(to: origin, velocity: value.velocity.width) }
-                    return
-                }
-                let width = max(pageWidth, 1)
-                var next = origin
-                let dx = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                if dx < -width * 0.22 || predicted < -width * 0.5 {
-                    next = min(2, origin + 1)
-                } else if dx > width * 0.22 || predicted > width * 0.5 {
-                    next = max(0, origin - 1)
-                }
-                settle(to: next, velocity: value.velocity.width)
-            }
-    }
-
-    /// Folds an in-flight slide into `page` so the next finger movement starts
-    /// from the card's current position.
-    private func rebaseToRest() {
-        let travel = max(pageWidth + UsageCardSlide.gap, 1)
-        let visual = page - drag / travel
-        guard drag != 0 || visual != page else { return }
-        var quiet = Transaction()
-        quiet.disablesAnimations = true
-        withTransaction(quiet) {
-            page = visual
-            drag = 0
-        }
-    }
-
-    /// Animates one offset, carrying the finger's speed, then snaps the page
-    /// counter to the card that is now on screen.
-    private func settle(to next: Int, velocity: CGFloat) {
-        let next = min(2, max(0, next))
-        let travel = max(pageWidth + UsageCardSlide.gap, 1)
-        let target = (page - CGFloat(next)) * travel
-        pickerPage = next
-        settleID += 1
-        let token = settleID
-        let delta = target - drag
-        let initial: Double
-        if abs(delta) > 1 {
-            initial = min(6, max(0, Double(velocity / delta)))
-        } else {
-            initial = 0
-        }
-        withAnimation(.interpolatingSpring(duration: 0.38, bounce: 0, initialVelocity: initial)) {
-            drag = target
-        } completion: {
-            guard token == settleID else { return }
-            var quiet = Transaction()
-            quiet.disablesAnimations = true
-            withTransaction(quiet) {
-                page = CGFloat(next)
-                drag = 0
-                heightIndex = next
-            }
-        }
-    }
-
-    /// The day chart still owns a horizontal drag when older or newer days
-    /// remain in that direction. At the end of the series, the same drag
-    /// turns the page.
-    private func chartScrolls(along dx: CGFloat) -> Bool {
-        let edge = scrollEdges[dragOrigin] ?? UsageScrollEdge()
-        if dx < 0 { return edge.canNewer }
-        if dx > 0 { return edge.canOlder }
-        return false
-    }
-
-    private func resisted(_ dx: CGFloat) -> CGFloat {
-        let origin = dragOrigin
-        let travel = pageWidth + UsageCardSlide.gap
-        if origin == 0 && dx > 0 { return rubber(dx) }
-        if origin == 2 && dx < 0 { return rubber(dx) }
-        guard travel > 0 else { return dx }
-        return min(max(dx, -travel), travel)
-    }
-
-    private func rubber(_ dx: CGFloat) -> CGFloat {
-        let limit: CGFloat = 72
-        let sign: CGFloat = dx < 0 ? -1 : 1
-        let mag = abs(dx)
-        return sign * (1 - 1 / (mag / limit + 1)) * limit
-    }
-
-}
-
-/// One usage period. Kept out of the pager's body so a slide does not redraw the chart.
-private struct UsagePeriodCard: View, Equatable {
-    let index: Int
-    let scrolls: Bool
-    let revision: UsageCardRevision
-    let hold: UsageBarHold
-
-    static func == (lhs: UsagePeriodCard, rhs: UsagePeriodCard) -> Bool {
-        lhs.index == rhs.index && lhs.scrolls == rhs.scrolls && lhs.revision == rhs.revision
-    }
-
-    @Environment(RouterService.self) private var service
-    @State private var selectedDate: Date?
-    @State private var scrollDate: Date = .now
-
-    private var period: UsageRangeSelection { UsageRangeSelection(range: index) }
-
-    private var selectionBinding: Binding<Date?> {
-        Binding {
-            selectedDate
-        } set: { newValue in
-            selectedDate = newValue
-            hold.set(index, held: newValue != nil)
-        }
-    }
-
-    private var scrollBinding: Binding<Date> {
-        Binding {
-            scrollDate
-        } set: { scrollDate = $0 }
-    }
-
-    var body: some View {
-        let selection = period
-        Card(title: L("Потребление"), trailing: service.usageLoadedAt.map { L("данные vnstat, обновлено \($0.formatted(date: .omitted, time: .shortened))") }) {
-            if !revision.isRefreshing, let u = service.usage {
-                let items = u.series(
-                    provider: accountedProvider(u),
-                    byMonth: selection.byMonth,
-                    limit: selection.seriesLimit,
-                    knownTunnels: tunnelIDs
-                )
-                let rows = buildRows(items)
-                let pick = rows.isEmpty ? nil : selectedPick(from: items, monthly: selection.byMonth)
-                totals(u, pick: pick)
-                    .background {
-                        if scrolls {
-                            Color.clear.preference(
-                                key: UsageScrollEdgeKey.self,
-                                value: [index: scrollEdge(items: items)]
-                            )
-                        }
-                    }
-                    .onAppear {
-                        guard scrolls else { return }
-                        syncScrollPosition(items)
-                    }
-                    .onChange(of: items.last?.date) { _, _ in
-                        guard scrolls else { return }
-                        syncScrollPosition(items)
-                    }
-                if rows.isEmpty {
-                    Text(L("Учёт только начался — данные появятся в течение часа.")).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 180)
-                } else {
-                    usageBars(rows, items: items, pick: pick, index: index, scrolls: scrolls)
-                }
-            } else {
-                placeholderTotals(immediate: revision.isRefreshing)
-                UsageBarChartSkeleton(height: 180, immediate: revision.isRefreshing)
-                    .accessibilityLabel(L("Загружаю статистику…"))
-            }
-        }
-    }
-
-    private struct Row { let id: String; let date: Date; let kind: String; let bytes: Int }
 
     private var tunnelIDs: Set<String> {
         Set(service.status?.tunnels.map(\.id) ?? [])
+    }
+
+    private var seriesMode: ChartSeriesMode {
+        ChartSeriesMode.current(status: service.status)
     }
 
     /// vnstat name of the ISP interface. The live default route is a tunnel
@@ -1442,304 +1133,162 @@ private struct UsagePeriodCard: View, Equatable {
         return "wan"
     }
 
-    private func syncScrollPosition(_ items: [UsageReport.SeriesItem]) {
-        guard let visibleDays = period.visibleDays, let first = items.first?.date, let last = items.last?.date else { return }
-        let target = Calendar.current.date(byAdding: .day, value: 1 - visibleDays, to: last) ?? last
-        scrollDate = max(first, target)
-    }
-
-    /// Whether the day window can still move toward older or newer days.
-    private func scrollEdge(items: [UsageReport.SeriesItem]) -> UsageScrollEdge {
-        guard let days = period.visibleDays,
-              let first = items.first?.date,
-              let last = items.last?.date else {
-            return UsageScrollEdge()
-        }
-        let newest = max(first, Calendar.current.date(byAdding: .day, value: 1 - days, to: last) ?? last)
-        let current = scrollDate
-        let slack: TimeInterval = 12 * 60 * 60
-        return UsageScrollEdge(
-            canOlder: current.timeIntervalSince(first) > slack,
-            canNewer: newest.timeIntervalSince(current) > slack
+    var body: some View {
+        UsagePagerChart(
+            pages: (0..<3).map { buildPageData(index: $0) },
+            refreshDisabled: service.connection != .connected || isReloading,
+            onRefresh: {
+                Task {
+                    isReloading = true
+                    defer { isReloading = false }
+                    await service.loadUsage()
+                }
+            }
         )
+        .task {
+            if service.usage == nil, service.connection == .connected { await service.loadUsage() }
+        }
+        .onChange(of: service.connection) { _, new in
+            if new == .connected, service.usage == nil { Task { await service.loadUsage() } }
+        }
     }
 
-    @ViewBuilder
-    private func usageBars(_ rows: [Row], items: [UsageReport.SeriesItem], pick: DayPick?, index: Int, scrolls: Bool) -> some View {
-        let selection = period
-        let monthly = selection.byMonth
-        let unit: Calendar.Component = monthly ? .month : .day
-        let peak = rows.map(\.bytes).max() ?? 1
-        let chart = Chart(rows, id: \.id) { r in
-            let isSelected = pick.map { Calendar.current.isDate(r.date, equalTo: $0.date, toGranularity: unit) } ?? false
-            BarMark(
-                x: .value(L("Период"), r.date, unit: unit),
-                y: .value(L("Байт"), r.bytes)
+    private func buildPageData(index: Int) -> UsagePagerPageData {
+        let selection = UsageRangeSelection(range: index)
+        let title = L("Потребление")
+        let trailing = service.usageLoadedAt.map { L("данные vnstat, обновлено \($0.formatted(date: .omitted, time: .shortened))") }
+        let mode = seriesMode
+        let refreshing = isRefreshing || isReloading
+
+        guard !refreshing, let u = service.usage else {
+            return UsagePagerPageData(
+                index: index,
+                cardTitle: title,
+                trailingSubtitle: trailing,
+                content: .loading(immediate: refreshing, skeletonColumns: skeletonColumns(for: mode))
             )
-            .position(by: .value(L("Путь"), r.kind))
-            .foregroundStyle(by: .value(L("Путь"), r.kind))
-            .opacity(pick == nil || isSelected ? 1 : 0.35)
         }
-        .chartYScale(domain: 0 ... max(1, Int(Double(peak) * 1.25)))
-        .chartForegroundStyleScale([L("Туннель"): Color.green.opacity(0.8), L("Напрямую"): Color.orange.opacity(0.75), L("Трафик"): Color.orange.opacity(0.75)])
-        .chartXAxis {
-            AxisMarks(values: .stride(by: unit, count: 1)) { _ in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                if monthly {
-                    AxisValueLabel(format: .dateTime.month(.abbreviated).year(.twoDigits), centered: true)
-                } else {
-                    AxisValueLabel(format: .dateTime.day().month(.twoDigits), centered: true)
-                }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading) { v in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                AxisValueLabel {
-                    if let d = v.as(Int.self) { Text(Format.bytes(d)).font(.caption2) }
-                }
-            }
-        }
-        .chartLegend(.hidden)
-        .chartPlotStyle { $0.background(.clear) }
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                if let pick {
-                    selectionBadge(pick, proxy: proxy, geometry: geometry)
-                }
-            }
-        }
-        .frame(height: 180)
-        // Selecting a bar must not animate the scrollable plot.
-        .animation(nil, value: pick?.date)
-        if scrolls {
-            chart
-                .chartXSelection(value: selectionBinding)
-                .background {
-                    GeometryReader { geo in
-                        Color.clear.preference(
-                            key: UsageChartTopKey.self,
-                            value: [index: geo.frame(in: .named(UsageCardSlide.space)).minY.rounded()]
-                        )
-                    }
-                }
-                .modifier(UsageChartScroll(days: selection.visibleDays, position: scrollBinding))
-        } else {
-            chart
-        }
-    }
 
-    @ViewBuilder
-    private func columnBadge(_ p: DayPick) -> some View {
-        VStack(spacing: 2) {
-            Text(Format.bytes(p.sum))
-                .font(.caption.weight(.bold))
-                .foregroundStyle(Color.primary)
-            if p.tunnelCounted && (p.vpn > 0 || p.direct > 0) {
-                HStack(spacing: 4) {
-                    if p.vpn > 0 {
-                        Text(Format.bytes(p.vpn))
-                            .foregroundStyle(Color.green)
-                    }
-                    if p.vpn > 0 && p.direct > 0 {
-                        Text("+")
-                            .foregroundStyle(Color.secondary)
-                    }
-                    if p.direct > 0 {
-                        Text(Format.bytes(p.direct))
-                            .foregroundStyle(Color.orange)
-                    }
-                }
-                .font(.system(size: 9, weight: .semibold))
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                #if os(iOS)
-                .fill(Color(UIColor.secondarySystemBackground))
-                #else
-                .fill(Color(NSColor.controlBackgroundColor))
-                #endif
-                .shadow(color: Color.black.opacity(0.18), radius: 3, x: 0, y: 1)
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
-                }
-        }
-        .fixedSize()
-    }
-
-    private func buildRows(_ items: [UsageReport.SeriesItem]) -> [Row] {
-        var out: [Row] = []
-        let mode = revision.seriesMode
-        out.reserveCapacity(items.count * (mode == .split ? 2 : 1))
-        for item in items {
-            let stamp = Int(item.date.timeIntervalSince1970)
-            for column in item.barColumns(for: mode) {
-                let suffix = column.kind == .tunnel ? "v" : "d"
-                out.append(Row(id: "\(stamp)-\(suffix)", date: item.date, kind: column.kind.label(for: mode), bytes: column.bytes))
-            }
-        }
-        return out
-    }
-
-    private struct DayPick {
-        let date: Date
-        let tunnelCounted: Bool
-        let vpn: Int
-        let direct: Int
-        let sum: Int
-    }
-
-    private func selectedPick(from items: [UsageReport.SeriesItem], monthly: Bool) -> DayPick? {
-        guard let sel = selectedDate else { return nil }
-        let unit: Calendar.Component = monthly ? .month : .day
-        guard let item = items.first(where: { Calendar.current.isDate($0.date, equalTo: sel, toGranularity: unit) }) else { return nil }
-        let mode = revision.seriesMode
-        let shown = item.displayed(for: mode)
-        let vpn = mode.showsTunnelSeries ? shown.vpnBytes : 0
-        let direct = mode.showsDirectSeries ? shown.directBytes : 0
-        return DayPick(
-            date: shown.date,
-            tunnelCounted: vpn > 0 || direct > 0,
-            vpn: vpn,
-            direct: direct,
-            sum: shown.totalBytes
+        let provider = accountedProvider(u)
+        let items = u.series(
+            provider: provider,
+            byMonth: selection.byMonth,
+            limit: selection.seriesLimit,
+            knownTunnels: tunnelIDs
         )
-    }
-
-    private func placeholderTotals(immediate: Bool = false) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            if revision.seriesMode.showsTunnelSeries {
-                skeletonColumn(L("Через туннель"), .green, immediate: immediate)
-            }
-            if revision.seriesMode.showsDirectSeries {
-                skeletonColumn(UsageReport.UsageBarColumn.Kind.direct.label(for: revision.seriesMode), .orange, immediate: immediate)
-            }
-            skeletonColumn(L("Всего"), .secondary, immediate: immediate)
-            Spacer(minLength: 0)
-        }
-    }
-
-    /// Title stays, because it is not data. The two number lines match the loaded column.
-    private func skeletonColumn(_ title: String, _ color: Color, immediate: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            Text("—")
-                .font(.callout)
-                .hidden()
-                .overlay(alignment: .leading) { SkeletonLine(width: 72, immediate: immediate) }
-            Text("—")
-                .font(.callout)
-                .hidden()
-                .overlay(alignment: .leading) { SkeletonLine(width: 56, immediate: immediate) }
-        }
-    }
-
-    private func totals(_ u: UsageReport, pick: DayPick? = nil) -> some View {
-        let selection = period
         let slice = u.window(
-            provider: accountedProvider(u),
+            provider: provider,
             byMonth: selection.byMonth,
             limit: selection.totalLimit,
             knownTunnels: tunnelIDs
-        ).displayed(for: revision.seriesMode)
-        let period = UsageSummaryFigures.period(slice)
-        let shown = pick.map {
-            UsageSummaryFigures.selection(vpnBytes: $0.vpn, directBytes: $0.direct, totalBytes: $0.sum)
-        } ?? period
-        let mode = revision.seriesMode
-        return HStack(alignment: .top, spacing: 12) {
-            if mode.showsTunnelSeries {
-                total(L("Через туннель"), shown: shown.tunnel, held: period.tunnel, .green)
+        ).displayed(for: mode)
+        let periodFigures = UsageSummaryFigures.period(slice)
+        let periodSummary = summaryColumns(shown: periodFigures, held: periodFigures, mode: mode)
+
+        var rows: [UsagePagerBarRow] = []
+        rows.reserveCapacity(items.count * (mode == .split ? 2 : 1))
+        for item in items {
+            for column in item.barColumns(for: mode) {
+                let suffix = column.kind == .tunnel ? "v" : "d"
+                rows.append(UsagePagerBarRow(
+                    id: DeviceUsageSeries.stableRowID(for: item.date, suffix: suffix, byMonth: selection.byMonth),
+                    date: item.date,
+                    kind: column.kind.label(for: mode),
+                    bytes: column.bytes
+                ))
             }
-            if mode.showsDirectSeries {
-                total(UsageReport.UsageBarColumn.Kind.direct.label(for: mode), shown: shown.direct, held: period.direct, .orange)
-            }
-            total(L("Всего"), shown: shown.total, held: period.total, .secondary)
-            Spacer(minLength: 0)
         }
+
+        if rows.isEmpty {
+            return UsagePagerPageData(
+                index: index,
+                cardTitle: title,
+                trailingSubtitle: trailing,
+                content: .empty(
+                    message: L("Учёт только начался — данные появятся в течение часа."),
+                    summaryColumns: periodSummary
+                )
+            )
+        }
+
+        let buckets = items.map { item -> UsagePagerBucket in
+            let shown = item.displayed(for: mode)
+            let vpn = mode.showsTunnelSeries ? shown.vpnBytes : 0
+            let direct = mode.showsDirectSeries ? shown.directBytes : 0
+            let selFigures = UsageSummaryFigures.selection(vpnBytes: vpn, directBytes: direct, totalBytes: shown.totalBytes)
+            let badge = UsagePagerBadge(
+                date: shown.date,
+                sum: shown.totalBytes,
+                peakY: max(vpn, direct),
+                primaryBytes: vpn,
+                primaryColor: .green,
+                secondaryBytes: direct,
+                secondaryColor: .orange,
+                showBreakdown: vpn > 0 || direct > 0
+            )
+            return UsagePagerBucket(
+                date: shown.date,
+                badge: badge,
+                selectionSummary: summaryColumns(shown: selFigures, held: periodFigures, mode: mode)
+            )
+        }
+
+        let xDomain = UsageChartDomain.xDomain(
+            first: items.first?.date,
+            last: items.last?.date,
+            byMonth: selection.byMonth
+        )
+        let styles = [
+            UsagePagerSeriesStyle(label: L("Туннель"), color: Color.green.opacity(0.8)),
+            UsagePagerSeriesStyle(label: L("Напрямую"), color: Color.orange.opacity(0.75)),
+            UsagePagerSeriesStyle(label: L("Трафик"), color: Color.orange.opacity(0.75))
+        ]
+
+        return UsagePagerPageData(
+            index: index,
+            cardTitle: title,
+            trailingSubtitle: trailing,
+            content: .loaded(
+                rows: rows,
+                buckets: buckets,
+                xDomain: xDomain,
+                seriesStyles: styles,
+                periodSummary: periodSummary
+            )
+        )
     }
 
-    /// Draws the selected-bar caption in the overlay, so it does not change
-    /// the scrollable plot's size.
-    @ViewBuilder
-    private func selectionBadge(_ pick: DayPick, proxy: ChartProxy, geometry: GeometryProxy) -> some View {
-        if let plotAnchor = proxy.plotFrame {
-            let plot = geometry[plotAnchor]
-            if let xInPlot = proxy.position(forX: pick.date) {
-                let top = max(pick.vpn, pick.direct)
-                let yInPlot = proxy.position(forY: top) ?? plot.height
-                let x = plot.origin.x + xInPlot
-                let y = max(18, plot.origin.y + yInPlot - 22)
-                if x >= plot.minX, x <= plot.maxX {
-                    columnBadge(pick)
-                        .position(x: x, y: y)
-                        .allowsHitTesting(false)
-                }
-            }
+    private func skeletonColumns(for mode: ChartSeriesMode) -> [UsagePagerSkeletonColumn] {
+        var cols: [UsagePagerSkeletonColumn] = []
+        if mode.showsTunnelSeries {
+            cols.append(UsagePagerSkeletonColumn(id: "tunnel", title: L("Через туннель"), color: .green))
         }
+        if mode.showsDirectSeries {
+            cols.append(UsagePagerSkeletonColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange))
+        }
+        cols.append(UsagePagerSkeletonColumn(id: "total", title: L("Всего"), color: .secondary))
+        return cols
     }
 
-    /// One column of the usage summary. The arrow slot keeps a fixed width so
-    /// the unit does not jump when a bar is pressed or released, matching the
-    /// processor and memory figures on the router screen.
-    private func total(_ title: String, shown: UsageSummaryFigures.Column, held: UsageSummaryFigures.Column, _ color: Color) -> some View {
-        let split = shown.showsDirection
-        let primary: String = {
-            if split, let rx = shown.rx { return Format.bytes(rx) }
-            if let sum = shown.sum { return Format.bytes(sum) }
-            return "—"
-        }()
-        let secondary = Format.bytes(held.tx ?? 0)
-        return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Circle().fill(color).frame(width: 8, height: 8)
-                Text(title)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            amountLine(arrow: split ? "↓" : nil, text: primary, dimmed: false)
-            amountLine(arrow: split ? "↑" : nil, text: secondary, dimmed: true)
-                .opacity(split ? 1 : 0)
-                .accessibilityHidden(!split)
-                .animation(.easeInOut(duration: 0.25), value: split)
+    private func summaryColumns(
+        shown: UsageSummaryFigures,
+        held: UsageSummaryFigures,
+        mode: ChartSeriesMode
+    ) -> [UsagePagerSummaryColumn] {
+        var cols: [UsagePagerSummaryColumn] = []
+        if mode.showsTunnelSeries {
+            cols.append(UsagePagerSummaryColumn(id: "tunnel", title: L("Через туннель"), color: .green, shown: shown.tunnel, held: held.tunnel))
         }
-    }
-
-    private func amountLine(arrow: String?, text: String, dimmed: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            ZStack(alignment: .leading) {
-                Text("↓").opacity(0)
-                Text(arrow ?? "↓").opacity(arrow == nil ? 0 : 1)
-            }
-            .accessibilityHidden(true)
-            Text(text)
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .foregroundStyle(dimmed ? Color.secondary : Color.primary)
-                .contentTransition(.numericText())
+        if mode.showsDirectSeries {
+            cols.append(UsagePagerSummaryColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange, shown: shown.direct, held: held.direct))
         }
-        .font(.callout)
-        .animation(.easeInOut(duration: 0.25), value: text)
-        .animation(.easeInOut(duration: 0.25), value: arrow)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
+        cols.append(UsagePagerSummaryColumn(id: "total", title: L("Всего"), color: .secondary, shown: shown.total, held: held.total))
+        return cols
     }
 }
 
 /// Slide used when a chart card changes, by the filter or by a swipe.
-private enum UsageCardSlide {
+enum UsageCardSlide {
     /// Gap between the two cards, as in the Photos pager.
     static let gap: CGFloat = 20
     static let space = "usagePages"
@@ -1777,7 +1326,7 @@ struct SpeedChartHeightInterpolator {
 
 /// The clip rectangle reaches both screen edges horizontally.
 /// Vertical clipping is omitted so individual card frames and rounded backgrounds control vertical bounds.
-private struct ScreenEdgeSlide: ViewModifier {
+struct ScreenEdgeSlide: ViewModifier {
     var pageWidth: CGFloat
     var bleed: CGFloat
     var offset: CGFloat
@@ -1792,7 +1341,7 @@ private struct ScreenEdgeSlide: ViewModifier {
     }
 }
 
-private struct HorizontalClipShape: Shape {
+struct HorizontalClipShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
         let verticalBleed: CGFloat = 2000
@@ -1806,21 +1355,9 @@ private struct HorizontalClipShape: Shape {
     }
 }
 
-/// Data the period card must redraw for. A swipe does not change it, so the
-/// chart is not rebuilt on every frame.
-private struct UsageCardRevision: Equatable {
-    var hasUsage: Bool
-    var loadedAt: Date?
-    var provider: String
-    var tunnels: [String]
-    /// `.hidden` must redraw the card even when the tunnel names stay the same.
-    var seriesMode: ChartSeriesMode
-    var isRefreshing: Bool = false
-}
-
 /// Set while a bar is held and the figures above it are visible.
 @MainActor
-private final class UsageBarHold {
+final class UsageBarHold {
     private var pages: Set<Int> = []
 
     func set(_ index: Int, held: Bool) {
@@ -1831,19 +1368,19 @@ private final class UsageBarHold {
 }
 
 /// Whether the visible day window can still move toward older or newer days.
-private struct UsageScrollEdge: Equatable {
+struct UsageScrollEdge: Equatable {
     var canOlder = false
     var canNewer = false
 }
 
-private struct UsageScrollEdgeKey: PreferenceKey {
+struct UsageScrollEdgeKey: PreferenceKey {
     static var defaultValue: [Int: UsageScrollEdge] = [:]
     static func reduce(value: inout [Int: UsageScrollEdge], nextValue: () -> [Int: UsageScrollEdge]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
 }
 
-private struct UsageChartTopKey: PreferenceKey {
+struct UsageChartTopKey: PreferenceKey {
     static var defaultValue: [Int: CGFloat] = [:]
     static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
@@ -1851,7 +1388,7 @@ private struct UsageChartTopKey: PreferenceKey {
 }
 
 /// Horizontal scrolling for a day window. Months have no `days` and stay put.
-private struct UsageChartScroll: ViewModifier {
+struct UsageChartScroll: ViewModifier {
     let days: Int?
     let position: Binding<Date>
 

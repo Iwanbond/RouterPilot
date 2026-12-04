@@ -46,6 +46,21 @@ struct CommandDialog: Equatable {
         kind == .confirm || kind == .routerWillRevert
     }
 
+    /// `.progress` uses the orb sheet instead of a system alert (#49).
+    var usesProgressOrbSheet: Bool {
+        kind == .progress
+    }
+
+    /// `.progress`, `.confirm`, and `.routerWillRevert` share one `.sheet` (#50).
+    var usesCommandOverlaySheet: Bool {
+        switch kind {
+        case .progress, .confirm, .routerWillRevert:
+            return true
+        case .ask, .success, .error:
+            return false
+        }
+    }
+
     static func current(
         pending: PendingChange?,
         connected: Bool,
@@ -150,6 +165,22 @@ enum PresentedAlertKind: Equatable {
         }
     }
 
+    /// «Выполняю…» orb sheet (#49).
+    var isProgressOrbSheet: Bool {
+        if case .command(.progress) = self { return true }
+        return false
+    }
+
+    /// One overlay sheet hosts progress and Safe Apply without dismissing (#50).
+    var isCommandOverlaySheet: Bool {
+        switch self {
+        case .command(.progress), .command(.confirm), .command(.routerWillRevert):
+            return true
+        case .command(.ask), .command(.success), .command(.error), .failureReport:
+            return false
+        }
+    }
+
     /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
     var retriesIfDropped: Bool {
         switch self {
@@ -199,6 +230,10 @@ struct CommandAlertCoordinator: Equatable {
         if shown == kind {
             return .noop
         }
+        if Self.isInSheetContentTransition(from: shown, to: kind) {
+            shown = kind
+            return .noop
+        }
         let closingNow = shown != nil
         if closingNow {
             closedAt = now
@@ -242,6 +277,18 @@ struct CommandAlertCoordinator: Equatable {
         closedAt = now
         return (kind, stillDesired == kind && kind.retriesIfDropped)
     }
+
+    /// Progress morphs into Safe Apply inside one `.sheet` — no UIKit swap or switch gap (#50).
+    static func isInSheetContentTransition(from: PresentedAlertKind?, to: PresentedAlertKind?) -> Bool {
+        guard let from, let to else { return false }
+        switch (from, to) {
+        case (.command(.progress), .command(.confirm)),
+             (.command(.progress), .command(.routerWillRevert)):
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 private enum PresentedAlert {
@@ -263,14 +310,111 @@ private enum PresentedAlert {
     }
 }
 
-private struct SafeApplySheetPresentation: Identifiable {
+private struct CommandOverlaySheet: Identifiable {
+    static let stableID = "command-overlay"
     let dialog: CommandDialog
-    var id: String { dialog.kind == .confirm ? "confirm" : "routerWillRevert" }
+
+    var id: String { Self.stableID }
 }
 
-/// Compact non-fullscreen Safe Apply confirmation sheet (#9).
-/// Uses a real `.sheet` instead of `.alert` so `TimelineView` ticks every second.
-struct SafeApplyConfirmSheet: View {
+/// «Выполняю…» orb content (#49).
+private struct CommandProgressContent: View {
+    let dialog: CommandDialog
+    let isExiting: Bool
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Spacer(minLength: 8)
+
+            AnimatedOrbView(state: .working, label: dialog.title, isExiting: isExiting)
+
+            VStack(spacing: 8) {
+                Text(dialog.title)
+                    .font(.headline)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("command.progress.title")
+
+                if !dialog.message.isEmpty {
+                    Text(dialog.message)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("command.progress.message")
+                }
+            }
+            .padding(.horizontal, 8)
+
+            Spacer(minLength: 8)
+        }
+    }
+}
+
+/// Progress and Safe Apply in one sheet; content slides right to left (#50).
+private struct CommandOverlaySheetHost: View {
+    @Environment(RouterService.self) private var service
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let seedDialog: CommandDialog
+    let isExiting: Bool
+    let onRevert: (UUID?) -> Void
+    let onConfirm: (UUID?) -> Void
+    let onAcknowledgeOffline: () -> Void
+    @State private var lastOverlayDialog: CommandDialog?
+
+    private var phaseTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: .trailing).combined(with: .opacity),
+            removal: .move(edge: .leading).combined(with: .opacity)
+        )
+    }
+
+    var body: some View {
+        let current = service.commandDialog()
+        let live: CommandDialog = {
+            if let current, current.usesCommandOverlaySheet {
+                return current
+            }
+            return lastOverlayDialog ?? seedDialog
+        }()
+        Group {
+            switch live.kind {
+            case .progress:
+                CommandProgressContent(dialog: live, isExiting: isExiting)
+                    .transition(phaseTransition)
+            case .confirm, .routerWillRevert:
+                SafeApplyConfirmContent(
+                    dialog: live,
+                    onRevert: onRevert,
+                    onConfirm: onConfirm,
+                    onAcknowledgeOffline: onAcknowledgeOffline
+                )
+                .transition(phaseTransition)
+            default:
+                CommandProgressContent(dialog: lastOverlayDialog ?? seedDialog, isExiting: isExiting)
+            }
+        }
+        .onChange(of: current, initial: true) { _, next in
+            if let next, next.usesCommandOverlaySheet {
+                lastOverlayDialog = next
+            }
+        }
+        .animation(reduceMotion ? .default : .easeInOut(duration: 0.35), value: live.kind)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .frame(maxWidth: .infinity)
+        .hdrDynamicRange()
+        .interactiveDismissDisabled(true)
+        #if os(iOS)
+        .presentationDetents([.height(460), .medium])
+        .presentationDragIndicator(.hidden)
+        #else
+        .frame(width: 400)
+        .frame(minHeight: 460)
+        #endif
+    }
+}
+
+/// Safe Apply body hosted inside `CommandOverlaySheetHost` (#9, #50).
+struct SafeApplyConfirmContent: View {
     @Environment(RouterService.self) private var service
     let dialog: CommandDialog
     let onRevert: (UUID?) -> Void
@@ -283,8 +427,7 @@ struct SafeApplyConfirmSheet: View {
             let countdown = countdownDetails(at: ctx.date, fallback: live)
 
             VStack(spacing: 16) {
-                ThinkingOrb(state: .working, size: .px64, displaySize: 72, hdr: true)
-                    .padding(.top, 4)
+                AnimatedOrbView(state: .working, label: live.title, isExiting: false, animateAppear: false)
 
                 VStack(spacing: 8) {
                     Text(live.title)
@@ -309,24 +452,17 @@ struct SafeApplyConfirmSheet: View {
 
                 actionButtons(live: live)
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
-            .frame(maxWidth: .infinity)
         }
-        .hdrDynamicRange()
-        .interactiveDismissDisabled(true)
-        #if os(iOS)
-        .presentationDetents([.height(360), .medium])
-        .presentationDragIndicator(.hidden)
-        #else
-        .frame(width: 400)
-        #endif
     }
 
     private func countdownDetails(at now: Date, fallback: CommandDialog) -> (titles: [String], statusText: String) {
-        Self.countdownDetails(pending: service.pendingConfirm, dialog: fallback, at: now)
+        SafeApplyConfirmSheet.countdownDetails(pending: service.pendingConfirm, dialog: fallback, at: now)
     }
 
+}
+
+/// Namespace for Safe Apply countdown helpers used in tests and `SafeApplyConfirmContent`.
+enum SafeApplyConfirmSheet {
     static func countdownDetails(
         pending: PendingChange?,
         dialog: CommandDialog,
@@ -347,9 +483,11 @@ struct SafeApplyConfirmSheet: View {
         }
         return (pending.titles, statusText)
     }
+}
 
+extension SafeApplyConfirmContent {
     @ViewBuilder
-    private func actionButtons(live: CommandDialog) -> some View {
+    fileprivate func actionButtons(live: CommandDialog) -> some View {
         if live.kind == .confirm {
             HStack(spacing: 12) {
                 Button {
@@ -358,8 +496,8 @@ struct SafeApplyConfirmSheet: View {
                     Text(L("Отменить"))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+                .cancelActionButtonStyle(controlSize: .large)
+                .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("safeApply.revert")
 
                 Button {
@@ -368,8 +506,7 @@ struct SafeApplyConfirmSheet: View {
                     Text(L("Продолжить"))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .primaryActionButtonStyle(controlSize: .large)
                 .disabled(!live.allowsConfirm)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("safeApply.confirm")
@@ -381,8 +518,7 @@ struct SafeApplyConfirmSheet: View {
                 Text(L("Понятно"))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .primaryActionButtonStyle(controlSize: .large)
             .keyboardShortcut(.defaultAction)
             .accessibilityIdentifier("safeApply.offline")
         }
@@ -390,19 +526,25 @@ struct SafeApplyConfirmSheet: View {
 }
 
 /// Presents `RouterService.commandDialog` and `pendingActionFailure` through
-/// one native `.alert` (for ask, progress, success, error, failureReport) and
-/// the compact `SafeApplyConfirmSheet` (for `.confirm` and `.routerWillRevert`),
+/// one native `.alert` (for ask, success, error, failureReport),
+/// `CommandOverlaySheetHost` (for `.progress`, `.confirm`, and `.routerWillRevert`),
 /// coordinated through `CommandAlertCoordinator` with `CommandDialog.switchGap`
 /// so UIKit never drops colliding alert/sheet transitions.
 private struct CommandStatusAlerts: ViewModifier {
     @Environment(RouterService.self) private var service
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let inSheet: Bool
     let deferConfirm: Bool
     @State private var scopeID = UUID()
     @State private var coordinator = CommandAlertCoordinator()
     @State private var switchTask: Task<Void, Never>?
+    @State private var exitTask: Task<Void, Never>?
+    @State private var lastProgressDialog: CommandDialog?
+    @State private var exitingProgressDialog: CommandDialog?
     @State private var failureReport: DiagnosticReport?
     @State private var showFailureReportSheet = false
+    @State private var pendingReportEvent: ErrorJournalEvent?
+    @State private var reportTask: Task<Void, Never>?
 
     private var activeScopeID: UUID? {
         inSheet ? scopeID : nil
@@ -425,11 +567,21 @@ private struct CommandStatusAlerts: ViewModifier {
     func body(content: Content) -> some View {
         let desired = desiredAlert
         let visible = desired.flatMap { $0.kind == coordinator.shown ? $0 : nil }
-        let visibleAlert = visible.flatMap { $0.kind.isSafeApplySheet ? nil : $0 }
-        let visibleSafeApplySheet: SafeApplySheetPresentation? = visible.flatMap { alert in
-            guard alert.kind.isSafeApplySheet, case .command(let dialog) = alert else { return nil }
-            return SafeApplySheetPresentation(dialog: dialog)
+        let visibleAlert: PresentedAlert? = visible.flatMap { alert -> PresentedAlert? in
+            switch alert.kind {
+            case .command(.progress), .command(.confirm), .command(.routerWillRevert):
+                return nil
+            default:
+                return alert
+            }
         }
+        let activeOverlaySheet: CommandOverlaySheet? = visible.flatMap { alert -> CommandOverlaySheet? in
+            guard case .command(let dialog) = alert, alert.kind.isCommandOverlaySheet else { return nil }
+            return CommandOverlaySheet(dialog: dialog)
+        }
+        let visibleOverlaySheet: CommandOverlaySheet? = activeOverlaySheet
+            ?? exitingProgressDialog.map { CommandOverlaySheet(dialog: $0) }
+        let isOverlayExiting = activeOverlaySheet == nil && exitingProgressDialog != nil
 
         content
             .alert(
@@ -449,7 +601,7 @@ private struct CommandStatusAlerts: ViewModifier {
             }
             .sheet(
                 item: Binding(
-                    get: { visibleSafeApplySheet },
+                    get: { visibleOverlaySheet },
                     set: { next in
                         if next == nil {
                             handlePresentationDismissed()
@@ -457,8 +609,9 @@ private struct CommandStatusAlerts: ViewModifier {
                     }
                 )
             ) { presentation in
-                SafeApplyConfirmSheet(
-                    dialog: presentation.dialog,
+                CommandOverlaySheetHost(
+                    seedDialog: presentation.dialog,
+                    isExiting: isOverlayExiting,
                     onRevert: { id in
                         Task { await service.revertPending(id: id) }
                     },
@@ -473,14 +626,22 @@ private struct CommandStatusAlerts: ViewModifier {
             .background {
                 Color.clear
                     .allowsHitTesting(false)
-                    .sheet(isPresented: $showFailureReportSheet) {
+                    .sheet(isPresented: $showFailureReportSheet, onDismiss: {
+                        failureReport = nil
+                    }) {
                         if let report = failureReport {
                             DiagnosticReportSheet(report: report)
                         }
                     }
             }
             .onChange(of: desired?.kind, initial: true) { _, kind in
+                if case .command(let d) = desired, d.kind == .progress {
+                    lastProgressDialog = d
+                }
                 show(kind)
+            }
+            .onChange(of: visibleAlert != nil) { _, isAlertVisible in
+                schedulePendingFailureReportIfReady(alertVisible: isAlertVisible)
             }
             .onAppear {
                 if inSheet {
@@ -490,6 +651,12 @@ private struct CommandStatusAlerts: ViewModifier {
             .onDisappear {
                 switchTask?.cancel()
                 switchTask = nil
+                exitTask?.cancel()
+                exitTask = nil
+                reportTask?.cancel()
+                reportTask = nil
+                pendingReportEvent = nil
+                exitingProgressDialog = nil
                 coordinator.reset()
                 if inSheet {
                     service.popAlertScope(scopeID)
@@ -513,9 +680,9 @@ private struct CommandStatusAlerts: ViewModifier {
         switch alert {
         case .failureReport(let failure):
             Button(L("Создать отчёт")) {
-                failureReport = service.generateDiagnosticReport(for: failure.event)
+                pendingReportEvent = failure.event
                 service.pendingActionFailure = nil
-                showFailureReportSheet = true
+                schedulePendingFailureReportIfReady(alertVisible: false)
             }
             Button(L("Отмена"), role: .cancel) {
                 service.dismissPendingFailure()
@@ -536,11 +703,8 @@ private struct CommandStatusAlerts: ViewModifier {
                 // Presented by `SafeApplyConfirmSheet`, never inside `.alert`.
                 EmptyView()
             case .progress:
-                // An alert always has an action; this one cannot be tapped.
-                // The alert closes by itself when the command finishes.
-                Button(L("Подождите…")) {}
-                    .disabled(true)
-                    .accessibilityIdentifier("command.progress")
+                // Shown in `CommandProgressSheet`, not in `.alert`.
+                EmptyView()
             case .success:
                 Button("OK") { clearSuccess() }
                     .accessibilityIdentifier("command.success")
@@ -564,6 +728,20 @@ private struct CommandStatusAlerts: ViewModifier {
     private func show(_ kind: PresentedAlertKind?) {
         switchTask?.cancel()
         switchTask = nil
+        exitTask?.cancel()
+        exitTask = nil
+        let wasProgress = coordinator.shown == .command(.progress)
+        let leavingProgressToNonOverlay = wasProgress && !(kind?.isCommandOverlaySheet ?? false)
+        if leavingProgressToNonOverlay && !reduceMotion, let prev = lastProgressDialog {
+            exitingProgressDialog = prev
+            exitTask = Task { @MainActor in
+                try? await Task.sleep(for: OrbSheetMotion.dismissSettle)
+                guard !Task.isCancelled else { return }
+                exitingProgressDialog = nil
+            }
+        } else {
+            exitingProgressDialog = nil
+        }
         let now = Date()
         let previousClosedAt = coordinator.closedAt
         let decision = coordinator.sync(to: kind, now: now, externalClosedAt: service.lastAlertTransitionAt)
@@ -615,6 +793,20 @@ private struct CommandStatusAlerts: ViewModifier {
         }
         if service.pendingActionFailure != nil {
             service.pendingActionFailure = nil
+        }
+    }
+
+    private func schedulePendingFailureReportIfReady(alertVisible: Bool) {
+        guard !alertVisible, pendingReportEvent != nil, reportTask == nil else { return }
+        reportTask = Task { @MainActor in
+            let delayMs = Int((CommandDialog.switchGapInterval * 1000).rounded(.up))
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            reportTask = nil
+            guard let event = pendingReportEvent, desiredAlert == nil else { return }
+            pendingReportEvent = nil
+            failureReport = service.generateDiagnosticReport(for: event)
+            showFailureReportSheet = true
         }
     }
 }

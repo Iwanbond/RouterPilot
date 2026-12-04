@@ -879,6 +879,62 @@ struct LANDevice: Identifiable, Hashable {
     }
 }
 
+/// User-facing interpretation for per-device traffic scope and partial-accounting reasons.
+public enum ClientTrafficAccuracy {
+    public static func scopeLabel(scope: String?, source: String?) -> String {
+        if scope == "internet" || source == "conntrack" || source == "CT" {
+            return L("Только интернет")
+        }
+        return L("Весь трафик")
+    }
+
+    public static func speedFooter(scope: String?, source: String?) -> String {
+        if scope == "internet" || source == "conntrack" || source == "CT" {
+            return L("Скорость — по conntrack (только интернет, обновление ~3 с).")
+        }
+        switch source {
+        case "wifi", "W":
+            return L("Скорость — по счётчикам Wi‑Fi (весь трафик, обновление ~3 с).")
+        case "port":
+            return L("Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с).")
+        case "netdev", "N":
+            return L("Скорость — по счётчикам сетевого интерфейса (весь трафик, обновление ~3 с).")
+        default:
+            if let source, source.hasPrefix("E:") {
+                return L("Скорость — по счётчику LAN‑порта (весь трафик, обновление ~3 с).")
+            }
+            return L("Скорость — по данным роутера (обновление ~3 с).")
+        }
+    }
+
+    public static func accuracyNote(reason: String?, wired: Bool?) -> String {
+        switch reason {
+        case "wifi_nss_offload":
+            return L("Часть трафика идёт через аппаратный NSS Wi‑Fi мимо драйвера.")
+        case "wifi_wed_offload":
+            return L("Часть трафика идёт через WED мимо драйвера Wi‑Fi.")
+        case "idle_port_offload":
+            return L("Устройство в простое; при активном offload трафик может не учитываться.")
+        case "conntrack_acct_disabled":
+            return L("Поток идёт мимо счётчиков (offload), а nf_conntrack_acct отключён.")
+        case "no_netdev_egress_no_acct":
+            return L("Ядро без поддержки netdev egress, а nf_conntrack_acct отключён.")
+        case "no_netdev_egress":
+            return L("Ядро роутера не поддерживает перехват egress для таблицы устройств.")
+        case "offload_br_lan_fallback":
+            return L("На общем порту или бридже с flow_offloading часть трафика не видна драйверу.")
+        case "wan_mismatch":
+            return L("Сумма по клиентам заметно ниже трафика WAN (менее 65%).")
+        case "no_counters":
+            return L("Нет активных счётчиков драйвера или conntrack для этого устройства.")
+        default:
+            return wired == true
+                ? L("На общем порту свитча (br-lan) ускоренный трафик (flow_offloading) не учитывается.")
+                : L("Часть трафика не видна драйверу или данные за базовый день ещё собираются.")
+        }
+    }
+}
+
 /// Real-time traffic rate for a LAN device, computed from byte counter deltas.
 public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
     public var id: String { mac.isEmpty ? (ip.isEmpty ? UUID().uuidString : ip) : mac.lowercased() }
@@ -890,6 +946,10 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
     public let txRate: Double?
     public let timestamp: Date
     public let isStale: Bool
+    public let source: String?
+    public let scope: String?
+    public let isPartial: Bool
+    public let accuracyReason: String?
 
     public var hasActiveTraffic: Bool {
         (rxRate ?? 0) > 0 || (txRate ?? 0) > 0
@@ -903,23 +963,59 @@ public struct DeviceRate: Identifiable, Sendable, Codable, Equatable {
         rxRate == nil && txRate == nil
     }
 
+    public var scopeLabel: String {
+        ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var speedFooter: String {
+        ClientTrafficAccuracy.speedFooter(scope: scope, source: source)
+    }
+
+    public var accuracyNote: String? {
+        guard isPartial else { return nil }
+        return ClientTrafficAccuracy.accuracyNote(reason: accuracyReason, wired: nil)
+    }
+
     public var formattedRxRate: String {
-        guard let rxRate else { return "—" }
-        return Format.rate(rxRate)
+        formattedRxRate(unit: SpeedDisplayUnit.current)
     }
 
     public var formattedTxRate: String {
-        guard let txRate else { return "—" }
-        return Format.rate(txRate)
+        formattedTxRate(unit: SpeedDisplayUnit.current)
     }
 
-    public init(mac: String, ip: String, rxRate: Double?, txRate: Double?, timestamp: Date, isStale: Bool = false) {
+    public func formattedRxRate(unit: SpeedDisplayUnit) -> String {
+        guard let rxRate else { return "—" }
+        return Format.speed(bytesPerSecond: rxRate, unit: unit)
+    }
+
+    public func formattedTxRate(unit: SpeedDisplayUnit) -> String {
+        guard let txRate else { return "—" }
+        return Format.speed(bytesPerSecond: txRate, unit: unit)
+    }
+
+    public init(
+        mac: String,
+        ip: String,
+        rxRate: Double?,
+        txRate: Double?,
+        timestamp: Date,
+        isStale: Bool = false,
+        source: String? = nil,
+        scope: String? = nil,
+        isPartial: Bool = false,
+        accuracyReason: String? = nil
+    ) {
         self.mac = mac
         self.ip = ip
         self.rxRate = rxRate
         self.txRate = txRate
         self.timestamp = timestamp
         self.isStale = isStale
+        self.source = source
+        self.scope = scope
+        self.isPartial = isPartial
+        self.accuracyReason = accuracyReason
     }
 }
 
@@ -941,6 +1037,757 @@ public struct DeviceRatePoint: Identifiable, Sendable, Codable, Equatable {
     }
 }
 
+/// Per-device daily and monthly usage from helper `client-usage` (Wi‑Fi station + LAN port / `pilot_usage` netdev).
+public struct ClientUsageResponse: Codable, Sendable, Equatable {
+    public struct DayPoint: Codable, Sendable, Equatable {
+        public let day: String
+        public let rx_total: UInt64
+        public let tx_total: UInt64
+    }
+
+    public struct MonthPoint: Codable, Sendable, Equatable {
+        public let month: String
+        public let ip: String?
+        public let rx_total: UInt64
+        public let tx_total: UInt64
+    }
+
+    public let day: String
+    public let mac: String?
+    public let updated_at: Int?
+    public let rx_total: UInt64?
+    public let tx_total: UInt64?
+    public let wired: Bool?
+    public let partial: Bool?
+    public let source: String?
+    public let scope: String?
+    public let accuracy_reason: String?
+    public let history: [DayPoint]
+    public let monthly: [MonthPoint]
+
+    enum CodingKeys: String, CodingKey {
+        case day, mac, updated_at, rx_total, tx_total, wired, partial, source, scope, accuracy_reason, history, monthly
+    }
+
+    public var scopeLabel: String {
+        ClientTrafficAccuracy.scopeLabel(scope: scope, source: source)
+    }
+
+    public var speedFooter: String {
+        ClientTrafficAccuracy.speedFooter(scope: scope, source: source)
+    }
+
+    public var accuracyNote: String? {
+        guard partial == true else { return nil }
+        return ClientTrafficAccuracy.accuracyNote(reason: accuracy_reason, wired: wired)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        day = try c.decode(String.self, forKey: .day)
+        mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        updated_at = try c.decodeIfPresent(Int.self, forKey: .updated_at)
+        if let n = try? c.decode(UInt64.self, forKey: .rx_total) { rx_total = n }
+        else if (try? c.decodeNil(forKey: .rx_total)) == true { rx_total = nil }
+        else { rx_total = nil }
+        if let n = try? c.decode(UInt64.self, forKey: .tx_total) { tx_total = n }
+        else if (try? c.decodeNil(forKey: .tx_total)) == true { tx_total = nil }
+        else { tx_total = nil }
+        wired = try c.decodeIfPresent(Bool.self, forKey: .wired)
+        partial = try c.decodeIfPresent(Bool.self, forKey: .partial)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        scope = try c.decodeIfPresent(String.self, forKey: .scope)
+        accuracy_reason = try c.decodeIfPresent(String.self, forKey: .accuracy_reason)
+        history = (try? c.decode([DayPoint].self, forKey: .history)) ?? []
+        monthly = (try? c.decode([MonthPoint].self, forKey: .monthly)) ?? []
+    }
+
+    public static func parse(_ text: String) -> ClientUsageResponse? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(ClientUsageResponse.self, from: data)
+    }
+}
+
+/// Time-series builder for per-device daily and monthly usage charts (#53).
+public enum DeviceUsageDirection: String, CaseIterable, Identifiable, Sendable {
+    case both
+    case download
+    case upload
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .both: return L("Приём и отдача")
+        case .download: return L("Только приём")
+        case .upload: return L("Только отдача")
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .both: return L("Приём и отдача")
+        case .download: return L("Приём")
+        case .upload: return L("Отдача")
+        }
+    }
+
+    public var showsDownload: Bool { self != .upload }
+    public var showsUpload: Bool { self != .download }
+}
+
+public struct DeviceUsageSeries: Sendable, Equatable {
+    public struct PeriodItem: Identifiable, Sendable, Equatable {
+        public let date: Date
+        public let rxBytes: Int
+        public let txBytes: Int
+        public var totalBytes: Int { rxBytes + txBytes }
+        public var id: Date { date }
+
+        public init(date: Date, rxBytes: Int, txBytes: Int) {
+            self.date = date
+            self.rxBytes = rxBytes
+            self.txBytes = txBytes
+        }
+
+        public func total(for direction: DeviceUsageDirection) -> Int {
+            switch direction {
+            case .both: return totalBytes
+            case .download: return rxBytes
+            case .upload: return txBytes
+            }
+        }
+    }
+
+    public struct BarColumn: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let date: Date
+        public let kind: String
+        public let isDownload: Bool
+        public let bytes: Int
+    }
+
+    public static func stableRowID(
+        for date: Date,
+        suffix: String,
+        byMonth: Bool = false,
+        calendar: Calendar = .current
+    ) -> String {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        let y = comps.year ?? 0
+        let m = comps.month ?? 0
+        if byMonth {
+            return String(format: "%04d%02d-%@", y, m, suffix)
+        }
+        let d = comps.day ?? 0
+        return String(format: "%04d%02d%02d-%@", y, m, d, suffix)
+    }
+
+    public static func columns(
+        from items: [PeriodItem],
+        direction: DeviceUsageDirection,
+        byMonth: Bool = false,
+        calendar: Calendar = .current
+    ) -> [BarColumn] {
+        var out: [BarColumn] = []
+        out.reserveCapacity(items.count * (direction == .both ? 2 : 1))
+        for item in items {
+            if direction.showsDownload {
+                out.append(BarColumn(
+                    id: stableRowID(for: item.date, suffix: "rx", byMonth: byMonth, calendar: calendar),
+                    date: item.date,
+                    kind: L("Приём"),
+                    isDownload: true,
+                    bytes: item.rxBytes
+                ))
+            }
+            if direction.showsUpload {
+                out.append(BarColumn(
+                    id: stableRowID(for: item.date, suffix: "tx", byMonth: byMonth, calendar: calendar),
+                    date: item.date,
+                    kind: L("Отдача"),
+                    isDownload: false,
+                    bytes: item.txBytes
+                ))
+            }
+        }
+        return out
+    }
+
+    /// Parses raw day totals from `usage` without gap filling or truncation.
+    private static func rawDailyMap(
+        from usage: ClientUsageResponse,
+        calendar cal: Calendar
+    ) -> (days: [Date: (rx: UInt64, tx: UInt64)], usageDay: Date?) {
+        let compactFmt = DateFormatter()
+        compactFmt.calendar = cal
+        compactFmt.locale = Locale(identifier: "en_US_POSIX")
+        compactFmt.timeZone = cal.timeZone
+        compactFmt.dateFormat = "yyyyMMdd"
+
+        let dashedFmt = DateFormatter()
+        dashedFmt.calendar = cal
+        dashedFmt.locale = Locale(identifier: "en_US_POSIX")
+        dashedFmt.timeZone = cal.timeZone
+        dashedFmt.dateFormat = "yyyy-MM-dd"
+
+        func parseDay(_ raw: String) -> Date? {
+            compactFmt.date(from: raw) ?? dashedFmt.date(from: raw)
+        }
+
+        var byDay: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for pt in usage.history {
+            guard let date = parseDay(pt.day) else { continue }
+            let start = cal.startOfDay(for: date)
+            byDay[start] = (pt.rx_total, pt.tx_total)
+        }
+        var parsedUsageDay: Date?
+        if !usage.day.isEmpty, let todayDate = parseDay(usage.day) {
+            let start = cal.startOfDay(for: todayDate)
+            parsedUsageDay = start
+            if (usage.rx_total != nil || usage.tx_total != nil), byDay[start] == nil {
+                byDay[start] = (usage.rx_total ?? 0, usage.tx_total ?? 0)
+            }
+        }
+        return (byDay, parsedUsageDay)
+    }
+
+    /// Contiguous daily series for a device.
+    /// - Returns `[]` when `usage` has no day entries at all.
+    /// - When `limit` is provided, fills every missing calendar day with zero from `(endDay - limit + 1)`
+    ///   through `endDay`, where `endDay` is `today` (if passed) or the latest day in `usage`.
+    /// - When `limit` is `nil`, fills every missing calendar day from the earliest day through `endDay`.
+    public static func dailyItems(
+        from usage: ClientUsageResponse,
+        limit: Int? = nil,
+        today: Date? = nil,
+        calendar cal: Calendar = .current
+    ) -> [PeriodItem] {
+        let parsed = rawDailyMap(from: usage, calendar: cal)
+        guard !parsed.days.isEmpty else { return [] }
+        let sortedKeys = parsed.days.keys.sorted()
+        guard let earliest = sortedKeys.first, let latest = sortedKeys.last else { return [] }
+
+        let endDay: Date
+        if let today {
+            endDay = cal.startOfDay(for: today)
+        } else if let usageDay = parsed.usageDay {
+            endDay = max(usageDay, latest)
+        } else {
+            endDay = latest
+        }
+
+        if let limit, limit > 0 {
+            var out: [PeriodItem] = []
+            out.reserveCapacity(limit)
+            for offset in stride(from: -(limit - 1), through: 0, by: 1) {
+                guard let day = cal.date(byAdding: .day, value: offset, to: endDay) else { continue }
+                let start = cal.startOfDay(for: day)
+                let v = parsed.days[start] ?? (0, 0)
+                out.append(PeriodItem(
+                    date: start,
+                    rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                    txBytes: Int(min(v.tx, UInt64(Int.max)))
+                ))
+            }
+            return out
+        }
+
+        var out: [PeriodItem] = []
+        var cursor = earliest
+        var guardSteps = 0
+        while cursor <= endDay && guardSteps < 4000 {
+            let start = cal.startOfDay(for: cursor)
+            let v = parsed.days[start] ?? (0, 0)
+            out.append(PeriodItem(
+                date: start,
+                rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                txBytes: Int(min(v.tx, UInt64(Int.max)))
+            ))
+            guard let next = cal.date(byAdding: .day, value: 1, to: start) else { break }
+            cursor = cal.startOfDay(for: next)
+            guardSteps += 1
+        }
+        return out
+    }
+
+    /// Contiguous monthly series for a device.
+    /// - Prefers persistent `usage.monthly` ledger rows (up to 12 months) when present, falling back to
+    ///   aggregating `usage.history` / `usage.day` for any month missing from `usage.monthly`.
+    /// - Returns `[]` when neither `usage.monthly` nor daily entries contain any month.
+    public static func monthlyItems(
+        from usage: ClientUsageResponse,
+        limit: Int? = nil,
+        today: Date? = nil,
+        calendar cal: Calendar = .current
+    ) -> [PeriodItem] {
+        let parsed = rawDailyMap(from: usage, calendar: cal)
+
+        func monthStart(for date: Date) -> Date? {
+            let comps = cal.dateComponents([.year, .month], from: date)
+            return cal.date(from: DateComponents(year: comps.year, month: comps.month, day: 1))
+        }
+
+        let compactMonthFmt = DateFormatter()
+        compactMonthFmt.calendar = cal
+        compactMonthFmt.locale = Locale(identifier: "en_US_POSIX")
+        compactMonthFmt.timeZone = cal.timeZone
+        compactMonthFmt.dateFormat = "yyyyMM"
+
+        let dashedMonthFmt = DateFormatter()
+        dashedMonthFmt.calendar = cal
+        dashedMonthFmt.locale = Locale(identifier: "en_US_POSIX")
+        dashedMonthFmt.timeZone = cal.timeZone
+        dashedMonthFmt.dateFormat = "yyyy-MM"
+
+        var byMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for pt in usage.monthly {
+            guard let date = compactMonthFmt.date(from: pt.month) ?? dashedMonthFmt.date(from: pt.month),
+                  let mStart = monthStart(for: date) else { continue }
+            let prev = byMonth[mStart] ?? (0, 0)
+            byMonth[mStart] = (prev.rx &+ pt.rx_total, prev.tx &+ pt.tx_total)
+        }
+
+        var dailyByMonth: [Date: (rx: UInt64, tx: UInt64)] = [:]
+        for (day, totals) in parsed.days {
+            guard let mStart = monthStart(for: day) else { continue }
+            let prev = dailyByMonth[mStart] ?? (0, 0)
+            dailyByMonth[mStart] = (
+                prev.rx &+ totals.rx,
+                prev.tx &+ totals.tx
+            )
+        }
+        for (mStart, totals) in dailyByMonth where byMonth[mStart] == nil {
+            byMonth[mStart] = totals
+        }
+
+        let sortedMonths = byMonth.keys.sorted()
+        guard let firstMonth = sortedMonths.first, let latestMonth = sortedMonths.last else { return [] }
+
+        let endMonth: Date
+        if let today, let m = monthStart(for: today) {
+            endMonth = m
+        } else if let usageDay = parsed.usageDay, let m = monthStart(for: usageDay) {
+            endMonth = max(m, latestMonth)
+        } else {
+            endMonth = latestMonth
+        }
+
+        if let limit, limit > 0 {
+            var out: [PeriodItem] = []
+            out.reserveCapacity(limit)
+            for offset in stride(from: -(limit - 1), through: 0, by: 1) {
+                guard let m = cal.date(byAdding: .month, value: offset, to: endMonth),
+                      let mStart = monthStart(for: m) else { continue }
+                let v = byMonth[mStart] ?? (0, 0)
+                out.append(PeriodItem(
+                    date: mStart,
+                    rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                    txBytes: Int(min(v.tx, UInt64(Int.max)))
+                ))
+            }
+            return out
+        }
+
+        var out: [PeriodItem] = []
+        var cursor = firstMonth
+        var guardSteps = 0
+        while cursor <= endMonth && guardSteps < 240 {
+            let v = byMonth[cursor] ?? (0, 0)
+            out.append(PeriodItem(
+                date: cursor,
+                rxBytes: Int(min(v.rx, UInt64(Int.max))),
+                txBytes: Int(min(v.tx, UInt64(Int.max)))
+            ))
+            guard let next = cal.date(byAdding: .month, value: 1, to: cursor),
+                  let nextStart = monthStart(for: next) else { break }
+            cursor = nextStart
+            guardSteps += 1
+        }
+        return out
+    }
+}
+
+/// Shared X-axis domain helper for bar charts so buckets keep a stable width even on short histories.
+enum UsageChartDomain {
+    static func xDomain(
+        first: Date?,
+        last: Date?,
+        byMonth: Bool,
+        calendar: Calendar = .current
+    ) -> ClosedRange<Date>? {
+        guard let first, let last else { return nil }
+        let unit: Calendar.Component = byMonth ? .month : .day
+        let end = calendar.date(byAdding: unit, value: 1, to: last) ?? last.addingTimeInterval(byMonth ? 30 * 86_400 : 86_400)
+        guard end > first else { return nil }
+        return first...end
+    }
+}
+
+/// Discovered OpenWrt LuCI interface creation options from `iface-create-options` (#55).
+public struct InterfaceCreateOptions: Codable, Sendable, Equatable {
+    public struct DeviceOption: Codable, Sendable, Equatable, Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let kind: String
+        public let usedBy: [String]
+
+        public init(name: String, kind: String, usedBy: [String] = []) {
+            self.name = name
+            self.kind = kind
+            self.usedBy = usedBy
+        }
+
+        public var kindTitle: String {
+            switch kind {
+            case "ethernet": return L("Ethernet")
+            case "bridge": return L("Мост")
+            case "wireless": return L("Wi‑Fi")
+            case "tunnel": return L("Туннель")
+            case "vlan": return L("VLAN")
+            case "alias": return L("Псевдоним")
+            default: return L("Устройство")
+            }
+        }
+    }
+
+    public let protocols: [String]
+    public let devices: [DeviceOption]
+    public let zones: [String]
+
+    public init(protocols: [String], devices: [DeviceOption], zones: [String]) {
+        self.protocols = protocols
+        self.devices = devices
+        self.zones = zones
+    }
+
+    public static func parse(_ text: String) -> InterfaceCreateOptions? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(InterfaceCreateOptions.self, from: data)
+    }
+
+    public static func fallback(interfaces: [NetworkInterfaceInfo], zones: [String] = []) -> InterfaceCreateOptions {
+        var usedMap: [String: [String]] = [:]
+        var seenDevs: Set<String> = []
+        var devOptions: [DeviceOption] = []
+        var zoneSet = Set(zones.filter { !$0.isEmpty })
+
+        for iface in interfaces {
+            if let z = iface.zone, !z.isEmpty { zoneSet.insert(z) }
+            if let d = iface.device, !d.isEmpty, d != "lo" {
+                usedMap[d, default: []].append(iface.name)
+            }
+        }
+
+        for iface in interfaces {
+            if let d = iface.device, !d.isEmpty, d != "lo", seenDevs.insert(d).inserted {
+                let kind: String
+                if d.hasPrefix("br-") { kind = "bridge" }
+                else if d.hasPrefix("phy") || d.hasPrefix("wlan") { kind = "wireless" }
+                else if d.hasPrefix("awg") || d.hasPrefix("wg") || d.hasPrefix("tun") || d.hasPrefix("tap") { kind = "tunnel" }
+                else if d.contains(".") { kind = "vlan" }
+                else if d.hasPrefix("eth") || d.hasPrefix("lan") || d.hasPrefix("wan") { kind = "ethernet" }
+                else { kind = "other" }
+                devOptions.append(DeviceOption(name: d, kind: kind, usedBy: usedMap[d] ?? []))
+            }
+        }
+
+        for iface in interfaces where iface.name != "loopback" && iface.name != "globals" {
+            let alias = "@\(iface.name)"
+            if seenDevs.insert(alias).inserted {
+                devOptions.append(DeviceOption(name: alias, kind: "alias", usedBy: [iface.name]))
+            }
+        }
+
+        return InterfaceCreateOptions(
+            protocols: InterfaceCreateRule.supportedProtocols,
+            devices: devOptions,
+            zones: zoneSet.sorted()
+        )
+    }
+}
+
+/// LuCI compatibility rules for interface creation (`iface-set create=1`) (#55).
+public enum InterfaceCreateRule {
+    public static let supportedProtocols: [String] = [
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg", "wireguard",
+    ]
+
+    /// Fallback protocols before router `iface-create-options` arrive (omits `wireguard`
+    /// so it only appears when explicitly reported as installed by the router).
+    public static let defaultFallbackProtocols: [String] = [
+        "dhcp", "dhcpv6", "static", "pppoe", "none", "amneziawg",
+    ]
+
+    public static let reservedNames: Set<String> = ["loopback", "globals"]
+
+    public static func availableProtocols(from options: InterfaceCreateOptions?) -> [String] {
+        guard let options, !options.protocols.isEmpty else { return defaultFallbackProtocols }
+        let installed = Set(options.protocols.map { $0.lowercased() })
+        let matched = supportedProtocols.filter { installed.contains($0) }
+        return matched.isEmpty ? defaultFallbackProtocols : matched
+    }
+
+    public static func isTunnelProtocol(_ proto: String) -> Bool {
+        proto == "amneziawg" || proto == "wireguard"
+    }
+
+    public static func protocolTitle(_ proto: String) -> String {
+        switch proto {
+        case "dhcp": return L("DHCP-клиент")
+        case "dhcpv6": return L("DHCPv6-клиент")
+        case "static": return L("Статический адрес")
+        case "pppoe": return L("PPPoE")
+        case "none": return L("Неуправляемый (Unmanaged)")
+        case "amneziawg": return L("AmneziaWG (туннель)")
+        case "wireguard": return L("WireGuard (туннель)")
+        default: return proto.uppercased()
+        }
+    }
+
+    public static func protocolSubtitle(_ proto: String) -> String {
+        switch proto {
+        case "dhcp":
+            return L("Автоматическое получение IPv4-адреса и DNS от вышестоящей сети или провайдера.")
+        case "dhcpv6":
+            return L("Получение IPv6-адреса и префикса по протоколу DHCPv6.")
+        case "static":
+            return L("Ручное указание IPv4-адреса, маски подсети и, при необходимости, шлюза.")
+        case "pppoe":
+            return L("Подключение к провайдеру с логином и паролем поверх физического порта или VLAN.")
+        case "none":
+            return L("Интерфейс без назначения IP-адреса на уровне OpenWrt (например, порт моста или мониторинга).")
+        case "amneziawg":
+            return L("Туннель AmneziaWG: выберите файл .conf, сохранённый конфиг или создайте интерфейс для последующей настройки.")
+        case "wireguard":
+            return L("Туннель WireGuard: создаёт собственное виртуальное устройство ядра без привязки к физическому порту.")
+        default:
+            return ""
+        }
+    }
+
+    public static func usesDevice(proto: String) -> Bool {
+        supportedProtocols.contains(proto) && !isTunnelProtocol(proto)
+    }
+
+    public static func requiresDevice(proto: String) -> Bool {
+        proto == "pppoe"
+    }
+
+    public static func isTunnelDeviceName(_ name: String) -> Bool {
+        name.hasPrefix("awg") || name.hasPrefix("wg") || name.hasPrefix("tun") || name.hasPrefix("tap")
+    }
+
+    public static func isDeviceCompatible(_ dev: InterfaceCreateOptions.DeviceOption, proto: String) -> Bool {
+        guard usesDevice(proto: proto) else { return false }
+        if dev.name == "lo" { return false }
+        switch proto {
+        case "pppoe":
+            return !dev.name.hasPrefix("@") && dev.kind != "alias" && dev.kind != "tunnel" && !isTunnelDeviceName(dev.name)
+        case "none":
+            return !dev.name.hasPrefix("@") && dev.kind != "alias"
+        default:
+            return dev.kind != "tunnel" && !isTunnelDeviceName(dev.name)
+        }
+    }
+
+    public static func isCustomDeviceCompatible(_ raw: String, proto: String) -> Bool {
+        let dev = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !dev.isEmpty, usesDevice(proto: proto) else { return !usesDevice(proto: proto) && dev.isEmpty }
+        guard !dev.hasPrefix("-"),
+              dev.range(of: "^[A-Za-z0-9_.@-]{1,32}$", options: .regularExpression) != nil,
+              dev != "lo" else { return false }
+        switch proto {
+        case "pppoe":
+            return !dev.hasPrefix("@") && !isTunnelDeviceName(dev)
+        case "none":
+            return !dev.hasPrefix("@")
+        default:
+            return !isTunnelDeviceName(dev)
+        }
+    }
+
+    public static func compatibleDevices(
+        from devices: [InterfaceCreateOptions.DeviceOption],
+        proto: String
+    ) -> [InterfaceCreateOptions.DeviceOption] {
+        devices.filter { isDeviceCompatible($0, proto: proto) }
+    }
+
+    public static func isValidZone(_ zone: String) -> Bool {
+        let z = zone.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !z.isEmpty else { return true }
+        return z.range(of: "^[A-Za-z0-9_]{1,16}$", options: .regularExpression) != nil
+    }
+
+    public static func validate(
+        name rawName: String,
+        proto: String,
+        device rawDevice: String,
+        existingNames: Set<String>,
+        zone: String = "",
+        ipaddr: String = "",
+        netmask: String = "",
+        username: String = ""
+    ) -> String? {
+        guard supportedProtocols.contains(proto) else {
+            return L("Неподдерживаемый протокол интерфейса.")
+        }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.hasPrefix("-"), InterfaceStateRow.isOnePort(name) else {
+            return L("Имя: 1–15 символов (латиница, цифры, ., _, -), не начинается с «-».")
+        }
+        if reservedNames.contains(name.lowercased()) {
+            return L("Имя «\(name)» зарезервировано системой OpenWrt.")
+        }
+        if existingNames.contains(name) {
+            return L("Интерфейс с именем «\(name)» уже существует.")
+        }
+        if !isValidZone(zone) {
+            return L("Имя зоны firewall: только латиница, цифры и «_» (до 16 символов).")
+        }
+
+        let dev = rawDevice.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !usesDevice(proto: proto) {
+            if !dev.isEmpty {
+                return L("Туннельный протокол не использует отдельное физическое устройство.")
+            }
+        } else {
+            if requiresDevice(proto: proto) && dev.isEmpty {
+                return L("Для PPPoE выберите физическое устройство или VLAN.")
+            }
+            if !dev.isEmpty && !isCustomDeviceCompatible(dev, proto: proto) {
+                return L("Устройство «\(dev)» несовместимо с выбранным протоколом.")
+            }
+        }
+
+        if proto == "static" {
+            let ipTrim = ipaddr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ipOnly = ipTrim.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            if !isValidIPv4(ipOnly) {
+                return L("Укажите корректный IPv4-адрес (например, 192.168.2.1).")
+            }
+            if !ipTrim.contains("/") {
+                let maskTrim = netmask.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !maskTrim.isEmpty && !isValidIPv4(maskTrim) {
+                    return L("Укажите корректную маску подсети (например, 255.255.255.0).")
+                }
+            }
+        }
+
+        if proto == "pppoe" {
+            if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return L("Укажите имя пользователя (логин) PPPoE.")
+            }
+        }
+
+        return nil
+    }
+
+    private static func isValidIPv4(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { p in
+            !p.isEmpty && p.allSatisfy(\.isNumber) && (0...255).contains(Int(p) ?? -1)
+        }
+    }
+}
+
+/// Metadata + entries for a file, URL, or pasted list imported into Rules (#56, #57).
+public struct ImportedRuleSource: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var target: String    // "direct" | "vpn"
+    public var kind: String      // "file" | "url" | "text"
+    public var name: String
+    public var importedAt: Date
+    public var entries: [String]
+
+    public init(
+        id: String,
+        target: String,
+        kind: String,
+        name: String,
+        importedAt: Date = Date(),
+        entries: [String]
+    ) {
+        self.id = id
+        self.target = target
+        self.kind = kind
+        self.name = name
+        self.importedAt = importedAt
+        self.entries = entries
+    }
+
+    public static func makeID(name: String, target: String) -> String {
+        let short = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+        return "\(target)_\(short)"
+    }
+
+    public var kindTitle: String {
+        switch kind {
+        case "file": return L("файл")
+        case "url": return L("ссылка")
+        default: return L("список")
+        }
+    }
+
+    public var icon: String {
+        switch kind {
+        case "file": return "doc.text"
+        case "url": return "link"
+        default: return "doc.on.clipboard"
+        }
+    }
+
+    /// Removes one imported source and removes its entries from `list`, keeping entries still present in another source for the same `target`.
+    public static func removeSource(
+        _ id: String,
+        from sources: [ImportedRuleSource],
+        list: [String],
+        target: String
+    ) -> (sources: [ImportedRuleSource], list: [String]) {
+        guard let removed = sources.first(where: { $0.id == id && $0.target == target }) else {
+            return (sources, list)
+        }
+        let nextSources = sources.filter { !($0.id == id && $0.target == target) }
+        let removedSet = Set(removed.entries)
+        let keptByOthers = Set(
+            nextSources
+                .filter { $0.target == target }
+                .flatMap(\.entries)
+        )
+        let nextList = list.filter { entry in
+            !removedSet.contains(entry) || keptByOthers.contains(entry)
+        }
+        return (nextSources, nextList)
+    }
+
+    /// Merges or replaces an imported source record while preserving existing entries on same-name merge.
+    public static func applyImport(
+        _ source: ImportedRuleSource,
+        into sources: [ImportedRuleSource],
+        replaceTarget: Bool
+    ) -> [ImportedRuleSource] {
+        var next = replaceTarget ? sources.filter { $0.target != source.target } : sources
+        let otherTarget = source.target == "direct" ? "vpn" : "direct"
+        let movedSet = Set(source.entries)
+        for i in next.indices where next[i].target == otherTarget {
+            next[i].entries.removeAll { movedSet.contains($0) }
+        }
+        if !replaceTarget,
+           let existingIdx = next.firstIndex(where: { $0.target == source.target && $0.name == source.name }) {
+            var seen = Set(next[existingIdx].entries)
+            for entry in source.entries where seen.insert(entry).inserted {
+                next[existingIdx].entries.append(entry)
+            }
+            next[existingIdx].importedAt = source.importedAt
+        } else if !source.entries.isEmpty {
+            next.append(source)
+        }
+        return next.filter { !$0.entries.isEmpty }
+    }
+}
+
 /// Response payload from helper subcommand `client-rates`.
 public struct ClientRatesResponse: Codable, Sendable {
     public struct Entry: Codable, Sendable {
@@ -950,6 +1797,10 @@ public struct ClientRatesResponse: Codable, Sendable {
         public let tx_bytes: Int?
         public let rx_rate: Double?
         public let tx_rate: Double?
+        public let source: String?
+        public let scope: String?
+        public let partial: Bool?
+        public let accuracy_reason: String?
     }
     public let timestamp: TimeInterval
     public let rates: [Entry]
@@ -1378,6 +2229,11 @@ struct SavedKey: Identifiable, Hashable {
     }
 
     var id: String { file }
+
+    /// Router `delete-key` rejects configs whose private key is still on a tunnel iface.
+    var requiresDetachBeforeDelete: Bool { !activeOn.isEmpty }
+    var isUnassigned: Bool { activeOn.isEmpty }
+
     var title: String {
         let name = file.hasSuffix(".conf") ? String(file.dropLast(5)) : file
         // The unique storage suffix is not part of the user's configuration name.
@@ -1423,6 +2279,13 @@ struct StatsSample {
     let wifiBusyRX: Int
     let wifiBusyTX: Int
     let devCounters: [String: (rx: Int, tx: Int)]
+    let devCounterSources: [String: String]
+    let devCounterScopes: [String: String]
+    let devCounterPartial: [String: Bool]
+    let devCounterReasons: [String: String]
+    let devCountersCached: Bool
+    let devCachedRates: [String: (rxRate: Double, txRate: Double)]
+    let devWifiConnectedSeconds: [String: Int]
     /// Monotonic kernel uptime in seconds from `/proc/uptime`, used for clock-jump-free `dt`.
     let uptimeSeconds: Double?
 
@@ -1443,6 +2306,13 @@ struct StatsSample {
         wifiBusyRX: Int,
         wifiBusyTX: Int,
         devCounters: [String: (rx: Int, tx: Int)],
+        devCounterSources: [String: String] = [:],
+        devCounterScopes: [String: String] = [:],
+        devCounterPartial: [String: Bool] = [:],
+        devCounterReasons: [String: String] = [:],
+        devCountersCached: Bool = false,
+        devCachedRates: [String: (rxRate: Double, txRate: Double)] = [:],
+        devWifiConnectedSeconds: [String: Int] = [:],
         uptimeSeconds: Double? = nil
     ) {
         self.time = time
@@ -1461,12 +2331,25 @@ struct StatsSample {
         self.wifiBusyRX = wifiBusyRX
         self.wifiBusyTX = wifiBusyTX
         self.devCounters = devCounters
+        self.devCounterSources = devCounterSources
+        self.devCounterScopes = devCounterScopes
+        self.devCounterPartial = devCounterPartial
+        self.devCounterReasons = devCounterReasons
+        self.devCountersCached = devCountersCached
+        self.devCachedRates = devCachedRates
+        self.devWifiConnectedSeconds = devWifiConnectedSeconds
         self.uptimeSeconds = uptimeSeconds
     }
 
     static func parse(_ text: String) -> StatsSample? {
         var kv: [String: String] = [:]
         var devCounters: [String: (rx: Int, tx: Int)] = [:]
+        var devCounterSources: [String: String] = [:]
+        var devCounterScopes: [String: String] = [:]
+        var devCounterPartial: [String: Bool] = [:]
+        var devCounterReasons: [String: String] = [:]
+        var devCachedRates: [String: (rxRate: Double, txRate: Double)] = [:]
+        var devWifiConnectedSeconds: [String: Int] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             let k = String(line[..<eq])
@@ -1474,7 +2357,45 @@ struct StatsSample {
             if k == "dev_counter" {
                 let parts = v.split(separator: "|")
                 if parts.count >= 3, let rx = Int(parts[1]), let tx = Int(parts[2]) {
-                    devCounters[String(parts[0]).lowercased()] = (rx: rx, tx: tx)
+                    let mac = String(parts[0]).lowercased()
+                    devCounters[mac] = (rx: rx, tx: tx)
+                    if parts.count >= 4 {
+                        devCounterSources[mac] = String(parts[3])
+                    }
+                }
+                continue
+            }
+            if k == "dev_rate" {
+                let parts = v.split(separator: "|")
+                if parts.count >= 3, let rxRate = Double(parts[1]), let txRate = Double(parts[2]) {
+                    let mac = String(parts[0]).lowercased()
+                    devCachedRates[mac] = (rxRate: rxRate, txRate: txRate)
+                }
+                continue
+            }
+            if k == "dev_wconn" {
+                let parts = v.split(separator: "|")
+                if parts.count >= 2, let conn = Int(parts[1]), conn > 0 {
+                    devWifiConnectedSeconds[String(parts[0]).lowercased()] = conn
+                }
+                continue
+            }
+            if k == "dev_meta" {
+                let parts = v.split(separator: "|", omittingEmptySubsequences: false)
+                if parts.count >= 3 {
+                    let mac = String(parts[0]).lowercased()
+                    let scp = String(parts[1])
+                    if !scp.isEmpty { devCounterScopes[mac] = scp }
+                    devCounterPartial[mac] = (parts[2] == "1" || parts[2] == "true")
+                    if parts.count >= 4 {
+                        let rsn = String(parts[3])
+                        if !rsn.isEmpty && rsn != "none" {
+                            devCounterReasons[mac] = rsn
+                        }
+                    }
+                    if parts.count >= 5, let conn = Int(parts[4]), conn > 0 {
+                        devWifiConnectedSeconds[mac] = conn
+                    }
                 }
                 continue
             }
@@ -1503,6 +2424,13 @@ struct StatsSample {
             wifiBusyRX: Int(kv["wifi_busy_rx"] ?? "") ?? 0,
             wifiBusyTX: Int(kv["wifi_busy_tx"] ?? "") ?? 0,
             devCounters: devCounters,
+            devCounterSources: devCounterSources,
+            devCounterScopes: devCounterScopes,
+            devCounterPartial: devCounterPartial,
+            devCounterReasons: devCounterReasons,
+            devCountersCached: kv["dev_cached"] == "1",
+            devCachedRates: devCachedRates,
+            devWifiConnectedSeconds: devWifiConnectedSeconds,
             uptimeSeconds: Double(kv["uptime_s"] ?? "")
         )
     }
@@ -2340,6 +3268,7 @@ struct RouterSettings: Equatable {
     var overlayTotalKB = 0
     var overlayUsedKB = 0
     var memTotalKB = 0
+    var ruleSourcesSupported: Bool? = nil
 
     static func parse(_ text: String) -> RouterSettings {
         var kv: [String: String] = [:]
@@ -2397,6 +3326,12 @@ struct RouterSettings: Equatable {
         let ov = (kv["overlay_kb"] ?? "").split(separator: " ").compactMap { Int($0) }
         if ov.count == 2 { s.overlayTotalKB = ov[0]; s.overlayUsedKB = ov[1] }
         s.memTotalKB = Int(kv["mem_total_kb"] ?? "") ?? 0
+        if let rs = kv["rule_sources_supported"], !rs.isEmpty {
+            s.ruleSourcesSupported = rs == "1"
+        } else if kv["caps_key"] != nil || !s.firmware.isEmpty {
+            // `caps` ran cleanly without advertising `rule_sources_supported=1`.
+            s.ruleSourcesSupported = false
+        }
         return s
     }
 }
@@ -2410,6 +3345,34 @@ struct ActivityEntry: Identifiable {
     let kind: Kind
     let title: String
     let detail: String
+}
+
+/// Preferred display unit for live network speeds across Overview, Status, and Device cards.
+public enum SpeedDisplayUnit: String, CaseIterable, Identifiable, Sendable {
+    case mbps
+    case mbytes
+    case gbytes
+
+    public static let storageKey = "speedDisplayUnit"
+
+    public static var current: SpeedDisplayUnit {
+        resolve(rawValue: UserDefaults.standard.string(forKey: storageKey))
+    }
+
+    public static func resolve(rawValue: String?) -> SpeedDisplayUnit {
+        guard let rawValue, let parsed = SpeedDisplayUnit(rawValue: rawValue) else { return .mbps }
+        return parsed
+    }
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .mbps: return L("Мбит/с")
+        case .mbytes: return L("МБ/с")
+        case .gbytes: return L("ГБ/с")
+        }
+    }
 }
 
 public enum Format {
@@ -2444,7 +3407,9 @@ public enum Format {
 
     public static func rate(_ bytesPerSecond: Double) -> String {
         let b = max(0, bytesPerSecond)
-        if b >= 1_048_576 {
+        if b >= 1_073_741_824 {
+            return String(format: L("%.2f ГБ/с"), b / 1_073_741_824)
+        } else if b >= 1_048_576 {
             return String(format: L("%.1f МБ/с"), b / 1_048_576)
         } else if b >= 1024 {
             return String(format: L("%.0f КБ/с"), b / 1024)
@@ -2452,6 +3417,33 @@ public enum Format {
             return L("\(Int(b)) Б/с")
         } else {
             return L("0 Б/с")
+        }
+    }
+
+    public static func speed(bytesPerSecond: Double, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
+        let b = max(0, bytesPerSecond)
+        switch unit {
+        case .mbps:
+            return mbit(b * 8 / 1_000_000)
+        case .mbytes:
+            return rate(b)
+        case .gbytes:
+            if b <= 0 { return L("0 ГБ/с") }
+            let gb = b / 1_073_741_824
+            if gb >= 1 {
+                return String(format: L("%.2f ГБ/с"), gb)
+            }
+            return String(format: L("%.3f ГБ/с"), gb)
+        }
+    }
+
+    public static func speedFromMbit(_ value: Double, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
+        let v = max(0, value)
+        switch unit {
+        case .mbps:
+            return mbit(v)
+        case .mbytes, .gbytes:
+            return speed(bytesPerSecond: v * 125_000, unit: unit)
         }
     }
 
