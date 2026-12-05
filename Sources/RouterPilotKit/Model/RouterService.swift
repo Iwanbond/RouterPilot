@@ -5674,6 +5674,9 @@ public final class RouterService {
         if e.contains("Connection refused") {
             return L("На \(host) закрыт SSH (порт 22).")
         }
+        if e.contains("dnsmasq does not support nftset") {
+            return L("Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере.")
+        }
         return e.isEmpty ? L("Неизвестная ошибка") : e
     }
 

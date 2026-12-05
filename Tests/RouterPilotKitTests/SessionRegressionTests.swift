@@ -2022,6 +2022,10 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertEqual(service.friendly("Permission denied (publickey,password)."), "Неверный пароль администратора.")
         XCTAssertEqual(service.friendly("Connection refused"), "На 192.168.1.1 закрыт SSH (порт 22).")
+        XCTAssertEqual(
+            service.friendly("dnsmasq does not support nftset; install dnsmasq-full"),
+            "Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере."
+        )
     }
 
     @MainActor

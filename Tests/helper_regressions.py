@@ -3793,6 +3793,48 @@ echo "wan=$w"
         uci_state = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state)
 
+    def test_set_domains_creates_confdir_on_demand_and_preserves_custom_confdir(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        uci_path = self.root / 'uci.json'
+
+        ok = self.run_helper('set-domains', stdin='direct=example.com\nvpn=blocked.example\n')
+        self.assertIn('ok', ok.stdout)
+        self.assertTrue((dnsmasq_dir / 'user-direct.conf').is_file())
+        self.assertTrue((dnsmasq_dir / 'user-vpn.conf').is_file())
+        self.assertEqual(json.loads(uci_path.read_text()).get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+
+        shutil.rmtree(dnsmasq_dir)
+        custom_dir = self.root / 'custom-dnsmasq.d'
+        uci_path.write_text(json.dumps({'dhcp.@dnsmasq[0].confdir': str(custom_dir)}))
+
+        ok_custom = self.run_helper('set-domains', stdin='direct=custom.example\n')
+        self.assertIn('ok', ok_custom.stdout)
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertTrue((custom_dir / 'user-direct.conf').is_file())
+        self.assertEqual(json.loads(uci_path.read_text()).get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+        listed = self.run_helper('domains').stdout
+        self.assertIn('direct:custom.example\n', listed)
+
+    def test_set_domains_rejects_dnsmasq_without_nftset_and_rolls_back_confdir_on_failure(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        rejected = self.run_helper('set-domains', stdin='direct=example.org\n', ok=False)
+        self.assertIn('nftset', rejected.stderr.lower())
+        self.assertIn('dnsmasq-full', rejected.stderr.lower())
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', json.loads((self.root / 'uci.json').read_text()))
+
+        del self.env['DNSMASQ_NO_NFTSET']
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+        failed = self.run_helper('set-domains', stdin='vpn=example.org\n', ok=False)
+        self.assertIn('dnsmasq config check failed', failed.stderr)
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', json.loads((self.root / 'uci.json').read_text()))
+
     def test_pkg_status_and_add_stay_on_the_allowlist(self):
         opkg = self.bin / 'opkg'
         opkg.write_text(
