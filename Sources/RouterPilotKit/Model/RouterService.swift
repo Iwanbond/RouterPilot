@@ -3462,7 +3462,7 @@ public final class RouterService {
         }
         rememberSecret(url)
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let out = try await ssh.helper(["xray-fetch"], stdin: Data((url + "\n").utf8), timeout: 35)
+        let out = try await ssh.helper(XraySubscriptionFetch.helperArguments(), stdin: Data((url + "\n").utf8), timeout: 35)
         let sub = try Self.parseXrayFetchOutput(out)
         if !h.isEmpty {
             _ = Keychain.saveXraySubscriptionURL(url, host: h, interface: interface)

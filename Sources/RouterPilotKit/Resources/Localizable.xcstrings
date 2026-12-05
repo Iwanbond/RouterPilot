@@ -17567,6 +17567,16 @@
         }
       }
     },
+    "Формат подписки не поддерживается." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This subscription format is not supported."
+          }
+        }
+      }
+    },
     "Формат не распознан. Нужен текстовый список или JSON-массив строк и объектов с полями hostname, domain или ip." : {
       "localizations" : {
         "en" : {

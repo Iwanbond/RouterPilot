@@ -5610,16 +5610,39 @@ echo "wan=$w"
             'exit 0\n'
         )
         curl.chmod(0o755)
-        res = self.run_helper('xray-fetch', stdin='https://sub.example.invalid/secret-token\n')
+        res = self.run_helper(
+            'xray-fetch', 'RouterPilot/9.9.9',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
         self.assertIn('header_profile_title=base64:VGVzdA==\n', res.stdout)
         self.assertIn('header_profile_update_interval=2\n', res.stdout)
         self.assertIn('---BODY---\n[{"remarks":"Test","outbounds":[]}]', res.stdout)
         curl_args = (self.root / 'curl-args').read_text()
+        self.assertIn('-A RouterPilot/9.9.9', curl_args)
+        beta = self.run_helper(
+            'xray-fetch', 'RouterPilot/1.2.3-beta',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('---BODY---', beta.stdout)
+        self.assertIn('-A RouterPilot/1.2.3-beta', (self.root / 'curl-args').read_text())
+        self.assertNotIn('Happ', curl_args)
+        self.assertNotIn('happ', curl_args.lower())
+        self.assertNotIn('Happ', self.helper.read_text())
         self.assertIn('x-hwid: 0123456789abcdef0123456789abcdef', curl_args)
         self.assertIn('x-device-os: OpenWrt', curl_args)
         cmdlog = (self.root / 'pilot-cmdlog').read_text()
         self.assertIn('cmd=xray-fetch | args=(hidden)', cmdlog)
         self.assertNotIn('secret-token', cmdlog)
+
+        (self.root / 'curl-args').unlink()
+        denied = self.run_helper(
+            'xray-fetch', 'Happ/2.0',
+            stdin='https://sub.example.invalid/secret-token\n',
+            ok=False,
+        )
+        self.assertIn('invalid user agent', denied.stderr)
+        self.assertFalse((self.root / 'curl-args').exists())
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
 
     def test_xray_apply_validates_config_creates_uci_reloads_and_stops(self):
         (self.root / 'uci.json').write_text(json.dumps({
