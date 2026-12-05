@@ -379,6 +379,16 @@
         }
       }
     },
+    "%@ идёт напрямую" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ goes direct"
+          }
+        }
+      }
+    },
     "%@ идёт напрямую через провайдера" : {
       "localizations" : {
         "en" : {
@@ -846,6 +856,26 @@
         }
       }
     },
+    "%lld имён · не применено" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld names · not applied"
+          }
+        }
+      }
+    },
+    "%lld имён · работает" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld names · active"
+          }
+        }
+      }
+    },
     "%lld имён · через VPN · не применено" : {
       "localizations" : {
         "en" : {
@@ -1104,6 +1134,26 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld подсетей · не применено" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld subnets · not applied"
+          }
+        }
+      }
+    },
+    "%lld подсетей · работает" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld subnets · active"
           }
         }
       }
@@ -2249,6 +2299,16 @@
         }
       }
     },
+    "DNS не ответил при проверке «%@». Проверьте работу DNS или VPN." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DNS did not respond when checking \"%@\". Check DNS or VPN."
+          }
+        }
+      }
+    },
     "DNS через пробел (необязательно)" : {
       "localizations" : {
         "en" : {
@@ -2890,6 +2950,16 @@
         }
       }
     },
+    "VPN Xray по подписке: вставьте ссылку, выберите сервер и включите маршрутизацию через xray0." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray VPN by subscription: paste a link, select a server, and enable routing via xray0."
+          }
+        }
+      }
+    },
     "VPN выбран, зонд ещё не обновлён" : {
       "localizations" : {
         "en" : {
@@ -2920,12 +2990,42 @@
         }
       }
     },
+    "VPN настроен, но сейчас не поднят" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN is configured, but not up right now"
+          }
+        }
+      }
+    },
+    "VPN настроен, но сейчас не поднят. Группа «Через VPN» появится, когда VPN-интерфейс будет поднят." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN is configured, but not up right now. The \"Via VPN\" group will appear when the VPN interface is up."
+          }
+        }
+      }
+    },
     "VPN не найдены" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "no VPNs found"
+          }
+        }
+      }
+    },
+    "VPN не настроен. Группа «Через VPN» появится после настройки и запуска VPN-интерфейса." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN is not configured. The \"Via VPN\" group will appear after setting up and starting a VPN interface."
           }
         }
       }
@@ -3020,6 +3120,26 @@
         }
       }
     },
+    "VPN-интерфейс «%@» будет убран из зоны vpn (новая зона: %@) — пропадёт пересылка трафика lan → vpn." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN interface \"%@\" will be removed from the vpn zone (new zone: %@) — lan → vpn traffic forwarding will break."
+          }
+        }
+      }
+    },
+    "VPN-интерфейс «%@» окажется в зоне wan — маршрутизация VPN и пересылка lan → vpn сломаются." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN interface \"%@\" will be placed in the wan zone — VPN routing and lan → vpn forwarding will break."
+          }
+        }
+      }
+    },
     "VPN-подключение по логину и паролю. Можно использовать и как подключение к провайдеру." : {
       "localizations" : {
         "en" : {
@@ -3036,6 +3156,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VPNs: AmneziaWG, WireGuard, PPTP, L2TP, or PPPoE."
+          }
+        }
+      }
+    },
+    "VPN: AmneziaWG, Xray (подписка), WireGuard, PPTP, L2TP или PPPoE." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN: AmneziaWG, Xray (subscription), WireGuard, PPTP, L2TP, or PPPoE."
           }
         }
       }
@@ -3168,6 +3298,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wi‑Fi %@: \"%@\", %@"
+          }
+        }
+      }
+    },
+    "Wi‑Fi %@: канал %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wi‑Fi %@: channel %@"
           }
         }
       }
@@ -3655,6 +3795,16 @@
         }
       }
     },
+    "Xray (подписка)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray (subscription)"
+          }
+        }
+      }
+    },
     "dropbearkey -y -f /etc/dropbear/dropbear_ed25519_host_key" : {
       "localizations" : {
         "en" : {
@@ -3943,6 +4093,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wi‑Fi Router Address"
+          }
+        }
+      }
+    },
+    "Адрес «%@» не из подсети /30." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address \"%@\" is not a /30 subnet."
           }
         }
       }
@@ -4351,6 +4511,16 @@
         }
       }
     },
+    "Будут применены корректные параметры" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Valid parameters will be applied"
+          }
+        }
+      }
+    },
     "В архиве лежат ключи VPN и пароли. Храните его там же, где пароли, и никому не пересылайте." : {
       "localizations" : {
         "en" : {
@@ -4378,6 +4548,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ per day"
+          }
+        }
+      }
+    },
+    "В зоне vpn должны быть включены masq и mtu_fix." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "masq and mtu_fix must be enabled in the vpn zone."
           }
         }
       }
@@ -4509,6 +4689,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter a domain, IPv4 address, or subnet."
+          }
+        }
+      }
+    },
+    "Введите корректную ссылку подписки (http:// или https://)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a valid subscription URL (http:// or https://)."
           }
         }
       }
@@ -5171,6 +5361,16 @@
         }
       }
     },
+    "Всё равно применить" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply anyway"
+          }
+        }
+      }
+    },
     "Всё через VPN" : {
       "localizations" : {
         "en" : {
@@ -5257,6 +5457,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Select a firewall zone (without it traffic and NAT will not work for this interface) or explicitly allow creating without a zone."
+          }
+        }
+      }
+    },
+    "Выберите сервер из списка подписки." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select a server from the subscription list."
           }
         }
       }
@@ -6177,12 +6387,32 @@
         }
       }
     },
+    "Есть ли связь и какая задержка." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Whether connectivity works and what the latency is."
+          }
+        }
+      }
+    },
     "Есть ли связь и какая задержка. «Через основной VPN» быстро покажет, отвечает ли VPN, независимо от текущего режима." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Checks reachability and latency. \"Via Primary VPN\" quickly verifies whether the VPN responds regardless of the active routing mode."
+          }
+        }
+      }
+    },
+    "Есть ли связь и какая задержка. Выбор «%@ VPN (%@)» быстро покажет, отвечает ли VPN, независимо от текущего режима." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Whether connectivity works and what the latency is. Selecting \"%@ VPN (%@)\" quickly shows if the VPN responds, regardless of the current mode."
           }
         }
       }
@@ -6484,6 +6714,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Fetch"
+          }
+        }
+      }
+    },
+    "Загрузить список серверов" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Load server list"
           }
         }
       }
@@ -6938,6 +7178,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Firewall zone"
+          }
+        }
+      }
+    },
+    "Зона файрвола «%@» не подходит — требуется зона vpn." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firewall zone \"%@\" is invalid — zone vpn is required."
           }
         }
       }
@@ -7622,6 +7872,16 @@
         }
       }
     },
+    "Интерфейс Xray «%@»" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray interface \"%@\""
+          }
+        }
+      }
+    },
     "Интерфейс без назначения IP-адреса на уровне OpenWrt (например, порт моста или мониторинга)." : {
       "localizations" : {
         "en" : {
@@ -7658,6 +7918,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Interfaces"
+          }
+        }
+      }
+    },
+    "Интерфейсы «%@» (%@) и «%@» (%@) пересекаются. Будет предложен свободный адрес %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interfaces \"%@\" (%@) and \"%@\" (%@) overlap. A free address %@ will be suggested."
           }
         }
       }
@@ -7729,6 +7999,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Used instead of or alongside ISP DNS servers."
+          }
+        }
+      }
+    },
+    "Исправление параметров Xray «%@»" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fix Xray parameters \"%@\""
           }
         }
       }
@@ -8711,6 +8991,16 @@
         }
       }
     },
+    "Маршрутизация" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Routing"
+          }
+        }
+      }
+    },
     "Маршруты" : {
       "localizations" : {
         "en" : {
@@ -8859,6 +9149,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Model, VPN & country, online devices."
+          }
+        }
+      }
+    },
+    "Можно оставить пустым и добавить подписку позже на вкладке «VPN»." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can leave this empty and add a subscription later in the \"VPN\" tab."
           }
         }
       }
@@ -9039,6 +9339,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Load & Usage"
+          }
+        }
+      }
+    },
+    "Нажмите «Загрузить список» и выберите сервер, либо очистите ссылку." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap \"Load list\" and choose a server, or clear the link."
           }
         }
       }
@@ -9434,6 +9744,16 @@
         }
       }
     },
+    "Не задан адрес из подсети /30." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No /30 subnet address specified."
+          }
+        }
+      }
+    },
     "Не заменять (снять со слота)" : {
       "localizations" : {
         "en" : {
@@ -9745,12 +10065,32 @@
         }
       }
     },
+    "Не удалось установить скрипты маршрутизации VPN на роутере." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to install VPN routing scripts on the router."
+          }
+        }
+      }
+    },
     "Не указан" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Not set"
+          }
+        }
+      }
+    },
+    "Не указано tun-устройство (например, xray0)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No tun device specified (e.g., xray0)."
           }
         }
       }
@@ -10045,6 +10385,16 @@
         }
       }
     },
+    "Неподходящие параметры Xray" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invalid Xray parameters"
+          }
+        }
+      }
+    },
     "Непрозрачный" : {
       "localizations" : {
         "en" : {
@@ -10163,6 +10513,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No matches in this file."
+          }
+        }
+      }
+    },
+    "Нет устройства TUN" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No TUN device"
           }
         }
       }
@@ -11121,6 +11481,26 @@
         }
       }
     },
+    "Отсутствует маршрут или правило маршрутизации для таблицы 100." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing route or routing rule for table 100."
+          }
+        }
+      }
+    },
+    "Отсутствует пересылка трафика lan → vpn." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing lan → vpn traffic forwarding."
+          }
+        }
+      }
+    },
     "Очистить" : {
       "localizations" : {
         "en" : {
@@ -11243,6 +11623,26 @@
         }
       }
     },
+    "Параметр defaultroute должен быть отключён (0)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "defaultroute must be disabled (0)."
+          }
+        }
+      }
+    },
+    "Параметр peerdns должен быть отключён (0)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "peerdns must be disabled (0)."
+          }
+        }
+      }
+    },
     "Параметры" : {
       "localizations" : {
         "en" : {
@@ -11331,6 +11731,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VPN settings"
+          }
+        }
+      }
+    },
+    "Параметры Xray" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray parameters"
           }
         }
       }
@@ -11861,6 +12271,16 @@
         }
       }
     },
+    "Пересечение подсети /30" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/30 subnet overlap"
+          }
+        }
+      }
+    },
     "Перехват DNS-запросов (Port 53 redirect)" : {
       "localizations" : {
         "en" : {
@@ -12302,12 +12722,52 @@
         }
       }
     },
+    "Подписка" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription"
+          }
+        }
+      }
+    },
+    "Подписка Xray" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray subscription"
+          }
+        }
+      }
+    },
     "Подсети. Это списки адресов, не служба." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Subnets. These are address lists, not a service."
+          }
+        }
+      }
+    },
+    "Подсеть /30 (%@) интерфейса «%@» пересекается с интерфейсом «%@» (%@)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "/30 subnet (%@) of interface \"%@\" overlaps with interface \"%@\" (%@)."
+          }
+        }
+      }
+    },
+    "Подсеть интерфейса «%@» (%@) пересекается с «%@» (%@) — возможна потеря связи и конфликт маршрутов." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subnet of interface \"%@\" (%@) overlaps with \"%@\" (%@) — possible connection loss and route conflict."
           }
         }
       }
@@ -12911,6 +13371,16 @@
         }
       }
     },
+    "Предупреждение перед применением" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warning before applying"
+          }
+        }
+      }
+    },
     "При первом подключении зарегистрируйте ключ хоста Wi‑Fi роутера. Приложение сохранит его в защищённом хранилище Keychain для защиты от подмены." : {
       "localizations" : {
         "en" : {
@@ -13011,6 +13481,16 @@
         }
       }
     },
+    "Применяю корректные параметры Xray…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applying valid Xray parameters…"
+          }
+        }
+      }
+    },
     "Применяю настройки Wi‑Fi…" : {
       "localizations" : {
         "en" : {
@@ -13027,6 +13507,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Applying settings to interface %@…"
+          }
+        }
+      }
+    },
+    "Применяю профиль Xray и перезапускаю сервис…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applying Xray profile and restarting service…"
           }
         }
       }
@@ -13351,6 +13841,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Protocol \"%@\" is not editable. Its parameters are read-only."
+          }
+        }
+      }
+    },
+    "Протокол «%@» не подходит для VPN-интерфейса «%@» — туннель перестанет работать." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocol \"%@\" is invalid for VPN interface \"%@\" — the VPN will stop working."
+          }
+        }
+      }
+    },
+    "Протокол «%@» не подходит — требуется static." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocol \"%@\" is invalid — static is required."
+          }
+        }
+      }
+    },
+    "Профиль Xray «%@» на %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray profile \"%@\" on %@"
           }
         }
       }
@@ -14165,6 +14685,16 @@
         }
       }
     },
+    "С текущими параметрами интерфейс «%@» не будет работать. Его можно применить только с корректными настройками Xray через Safe Apply." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With the current parameters, interface \"%@\" will not work. It can only be applied with valid Xray settings via Safe Apply."
+          }
+        }
+      }
+    },
     "Сайты и адреса известных программ. Это списки адресов, не служба." : {
       "localizations" : {
         "en" : {
@@ -14682,6 +15212,16 @@
         }
       }
     },
+    "Сервер не отвечает" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server not responding"
+          }
+        }
+      }
+    },
     "Серверы имён и блокировка рекламы" : {
       "localizations" : {
         "en" : {
@@ -14699,6 +15239,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Configure DNS servers in DNS & Ad Blocking."
+          }
+        }
+      }
+    },
+    "Сервис" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service"
+          }
+        }
+      }
+    },
+    "Сервис не найден" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service not found"
+          }
+        }
+      }
+    },
+    "Сервис остановлен" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service stopped"
+          }
+        }
+      }
+    },
+    "Сервис работает" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service running"
           }
         }
       }
@@ -15379,6 +15959,16 @@
         }
       }
     },
+    "Создаю интерфейс Xray и применяю настройки…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Creating Xray interface and applying settings…"
+          }
+        }
+      }
+    },
     "Сообщать о подключении и отключении" : {
       "localizations" : {
         "en" : {
@@ -15445,6 +16035,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VPN status unknown"
+          }
+        }
+      }
+    },
+    "Состояние VPN неизвестно. Группа «Через VPN» появится, когда статус роутера подтвердит поднятый VPN." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN state is unknown. The \"Via VPN\" group will appear once the router confirms a raised VPN."
           }
         }
       }
@@ -16056,6 +16656,16 @@
         }
       }
     },
+    "Ссылка подписки (https://…)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription URL (https://…)"
+          }
+        }
+      }
+    },
     "Ставит программу VPN AmneziaWG на роутер. Сам VPN этим не включается." : {
       "localizations" : {
         "en" : {
@@ -16214,6 +16824,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connection Status"
+          }
+        }
+      }
+    },
+    "Статус сервиса неизвестен" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Service status unknown"
           }
         }
       }
@@ -16615,6 +17235,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Wi‑Fi router has no internet"
+          }
+        }
+      }
+    },
+    "У «%@» есть только IPv6-запись (AAAA), без IPv4-адреса." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "\"%@\" only has an IPv6 record (AAAA), with no IPv4 address."
           }
         }
       }
@@ -17164,6 +17794,16 @@
         }
       }
     },
+    "Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed dnsmasq does not support nftset. Install the dnsmasq-full package on the router."
+          }
+        }
+      }
+    },
     "Устройств в сети" : {
       "localizations" : {
         "en" : {
@@ -17557,6 +18197,16 @@
         }
       }
     },
+    "Файрвол" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Firewall"
+          }
+        }
+      }
+    },
     "Фактический путь: %@" : {
       "localizations" : {
         "en" : {
@@ -17567,22 +18217,22 @@
         }
       }
     },
-    "Формат подписки не поддерживается." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This subscription format is not supported."
-          }
-        }
-      }
-    },
     "Формат не распознан. Нужен текстовый список или JSON-массив строк и объектов с полями hostname, domain или ip." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Format not recognized. Expected a line list or a JSON array of strings and objects with hostname, domain, or ip."
+          }
+        }
+      }
+    },
+    "Формат подписки не поддерживается." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This subscription format is not supported."
           }
         }
       }
@@ -17840,6 +18490,16 @@
         }
       }
     },
+    "Что не подходит" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What is invalid"
+          }
+        }
+      }
+    },
     "Что приложение отправляло на Wi‑Fi роутер и чем это закончилось. Если кнопка «не сработала» — здесь видно, дошла ли команда и что ответил Wi‑Fi роутер." : {
       "localizations" : {
         "en" : {
@@ -17916,6 +18576,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Gateway (optional)"
+          }
+        }
+      }
+    },
+    "Шлюз «%@» не должен указываться в UCI для Xray." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gateway \"%@\" must not be set in UCI for Xray."
           }
         }
       }
@@ -18194,6 +18864,16 @@
         }
       }
     },
+    "без шлюза" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no gateway"
+          }
+        }
+      }
+    },
     "блокируется доменов: %@" : {
       "localizations" : {
         "en" : {
@@ -18271,6 +18951,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld of %lld online, filtered"
+          }
+        }
+      }
+    },
+    "в списке «%@», но в режиме «Всё через VPN» идёт через VPN" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "in the \"%@\" list, but goes via VPN in \"All via VPN\" mode"
           }
         }
       }
@@ -18572,6 +19262,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "disallowed command execution directive: %@"
+          }
+        }
+      }
+    },
+    "зона" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "zone"
           }
         }
       }
@@ -18932,12 +19632,32 @@
         }
       }
     },
+    "напрямую — по списку подсетей" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "direct — by subnet list"
+          }
+        }
+      }
+    },
     "напрямую — прямой доступ через провайдера" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "direct — direct access via ISP"
+          }
+        }
+      }
+    },
+    "напрямую — сайт в списке «%@»" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "direct — site in \"%@\" list"
           }
         }
       }
@@ -18998,6 +19718,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "offline"
+          }
+        }
+      }
+    },
+    "не выбран" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "not selected"
+          }
+        }
+      }
+    },
+    "не задан" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "not set"
+          }
+        }
+      }
+    },
+    "не задана" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "not set"
           }
         }
       }
@@ -19995,6 +20745,16 @@
         }
       }
     },
+    "таблица" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "table"
+          }
+        }
+      }
+    },
     "только приватный" : {
       "localizations" : {
         "en" : {
@@ -20081,6 +20841,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "via VPN — domain is in your Force via VPN list"
+          }
+        }
+      }
+    },
+    "через VPN — сайт в списке «%@»" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "via VPN — site in \"%@\" list"
           }
         }
       }
