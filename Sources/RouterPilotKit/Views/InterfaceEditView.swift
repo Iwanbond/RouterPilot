@@ -72,6 +72,7 @@ public struct InterfaceEditView: View {
     @State private var showProviderRequirements = false
     @State private var showOpenWrtAdvanced = false
     @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var dangerousEditWarning: InterfaceEditWarningReport?
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
     /// Shown when this port carries the current SSH session. Apply does not send.
@@ -463,6 +464,24 @@ public struct InterfaceEditView: View {
                     }
                 }
             )
+        }
+        .alert(
+            L("Предупреждение перед применением"),
+            isPresented: Binding(
+                get: { dangerousEditWarning != nil },
+                set: { if !$0 { dangerousEditWarning = nil } }
+            ),
+            presenting: dangerousEditWarning
+        ) { _ in
+            Button(L("Отменить"), role: .cancel) {
+                dangerousEditWarning = nil
+            }
+            Button(L("Всё равно применить"), role: .destructive) {
+                dangerousEditWarning = nil
+                Task { await commitSave() }
+            }
+        } message: { report in
+            Text(report.message)
         }
         .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
     }
@@ -1155,6 +1174,25 @@ public struct InterfaceEditView: View {
             }
         }
 
+        let warningReport = InterfaceEditWarningGuard.evaluate(
+            interface: interface,
+            originalProto: baseline.proto,
+            newProto: proto,
+            originalZone: baseline.zone,
+            newZone: zone,
+            ipAddress: ipaddr,
+            netmask: netmask,
+            existingInterfaces: service.status?.interfaces ?? []
+        )
+        if warningReport.hasWarnings {
+            dangerousEditWarning = warningReport
+            return
+        }
+
+        await commitSave()
+    }
+
+    private func commitSave() async {
         isSaving = true
 
         let changedParams = buildChangedParams()

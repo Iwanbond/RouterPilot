@@ -197,6 +197,7 @@ flowchart TD
 - `RouterCache.swift`: Versioned per-host raw helper cache (excludes Wi-Fi keys), async write offloading via `CachePersistence`.
 - `InterfaceCache.swift`: Fingerprint-keyed interface snapshot cache.
 - `InterfaceStateFile.swift`: `/tmp/pilot-ifaces` & `iface-live` parser, canonicalizer, `InterfaceLiveCorrection`, `InterfaceEditorSeed`, `InterfaceApplyWatch`.
+- `InterfaceEditWarningGuard.swift`: Pure validator for dangerous manual interface edits (VPN/tun proto changes, VPN in `wan` or removed from `vpn` zone, IPv4 subnet overlaps across LAN/WAN/tun) with zero false alarms on dual NAT, bridge mode, or private-subnet DHCP WAN.
 - `DeviceIdentity.swift`: Local device fingerprinting (`DeviceInfo`/`DeviceKind`) from mDNS, UPnP, DHCP vendor/options, and bundled `oui.txt` (warmed up asynchronously via `OUI.warmUp()`).
 - `ClientsJSON.swift`: Parser for `clients-json` (DHCP option 55 fingerprint and same-device UPnP icon URL), parsed asynchronously in detached background tasks.
 - `IconURLPolicy.swift`: Same-device literal-IP HTTP URL validator and bounded PNG/JPEG byte checker.
