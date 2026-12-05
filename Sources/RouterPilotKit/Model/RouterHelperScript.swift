@@ -2354,9 +2354,13 @@ check_dev() {
 		_probes=$(vpn_probes "$_dev")
 		if [ -n "$_probes" ] && command -v curl >/dev/null 2>&1; then
 			for _p in $_probes; do
-				curl --interface "$_dev" --connect-timeout 3 -m 4 -s -o /dev/null "https://${_p}/" >/dev/null 2>&1
+				curl --interface "$_dev" --connect-timeout 2 -m 3 -s -o /dev/null "http://${_p}:53/" >/dev/null 2>&1
 				case "$?" in
-					0|51|52|60) return 0 ;;
+					0|7|51|52|56|60) return 0 ;;
+				esac
+				curl --interface "$_dev" --connect-timeout 2 -m 3 -s -o /dev/null "https://${_p}/" >/dev/null 2>&1
+				case "$?" in
+					0|7|51|52|56|60) return 0 ;;
 				esac
 			done
 			return 1
@@ -5307,9 +5311,17 @@ xray_probe() {
 		_xp_targets=$(vpn_dns_candidates "$_xp" 2>/dev/null || true)
 		if [ -n "$_xp_targets" ] && command -v curl >/dev/null 2>&1; then
 			for _xp_t in $_xp_targets; do
-				curl --interface "$_xp" --connect-timeout 3 -m 4 -s -o /dev/null "https://${_xp_t}/" >/dev/null 2>&1
+				curl --interface "$_xp" --connect-timeout 2 -m 3 -s -o /dev/null "http://${_xp_t}:53/" >/dev/null 2>&1
 				case "$?" in
-					0|51|52|60)
+					0|7|51|52|56|60)
+						: > "$_xp_ok_file" 2>/dev/null || true
+						echo 1
+						return 0
+						;;
+				esac
+				curl --interface "$_xp" --connect-timeout 2 -m 3 -s -o /dev/null "https://${_xp_t}/" >/dev/null 2>&1
+				case "$?" in
+					0|7|51|52|56|60)
 						: > "$_xp_ok_file" 2>/dev/null || true
 						echo 1
 						return 0
@@ -9527,11 +9539,14 @@ diag)
 		# which marking set each address falls into.
 		ns_out=$(nslookup "$host" 127.0.0.1 2>&1)
 		ips=$(printf '%s\n' "$ns_out" | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
+		ip6s=$(printf '%s\n' "$ns_out" | awk '/^Name:/{n=1} n && /^Address( [0-9]+)?: .*:/{print $2}' | head -4)
 		echo "active=$(read_ifname_file /tmp/vpnsplit.active)"
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1"
 		if [ -z "$ips" ]; then
 			echo "noresolve=1"
-			if printf '%s\n' "$ns_out" | grep -qiE 'NXDOMAIN|Non-existent domain'; then
+			if [ -n "$ip6s" ]; then
+				echo "noresolve_reason=ipv6_only"
+			elif printf '%s\n' "$ns_out" | grep -qiE 'NXDOMAIN|Non-existent domain'; then
 				echo "noresolve_reason=nxdomain"
 			else
 				echo "noresolve_reason=dns_error"

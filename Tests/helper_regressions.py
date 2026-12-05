@@ -6057,6 +6057,15 @@ echo "wan=$w"
         self.assertIn('probe_xray0=1\n', out_ok)
         self.assertIn('probe_xray0_ok=1\n', out_ok)
 
+        # TCP RST / Connection refused (exit 7, e.g. DNS server not listening on 443/TCP) -> alive
+        curl_log = self.root / 'curl-calls'
+        curl_bin.write_text(f'#!/bin/sh\necho "$*" >> "{curl_log}"\nexit 7\n')
+        out_refused = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', out_refused)
+        self.assertIn('probe_xray0=1\n', out_refused)
+        self.assertIn('probe_xray0_ok=1\n', out_refused)
+        self.assertIn('http://198.51.100.53:53/', curl_log.read_text())
+
     def test_xray_failover_script_does_not_use_icmp_as_liveliness(self):
         self.xray_fixture(rx='1000')
         (self.root / 'vpnsplit' / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.53"\n')
@@ -6084,6 +6093,10 @@ echo "wan=$w"
         (self.bin / 'curl').write_text('#!/bin/sh\nexit 0\n')
         r_ok = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(r_ok.returncode, 0)
+        # curl connection refused (exit 7) -> check_dev xray0 must not treat refused as dead
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 7\n')
+        r_refused = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_refused.returncode, 0)
 
     def test_diag_path_distinguishes_nxdomain_from_dns_timeout(self):
         nslookup = self.bin / 'nslookup'
@@ -6100,6 +6113,13 @@ echo "wan=$w"
         out_nx = self.run_helper('diag', 'path', 'nope.invalid').stdout
         self.assertIn('noresolve=1\n', out_nx)
         self.assertIn('noresolve_reason=nxdomain\n', out_nx)
+
+        # AAAA-only host -> ipv6_only, NOT dns_error
+        nslookup.write_text('#!/bin/sh\nprintf "Name:\\tv6only.example\\nAddress: 2001:db8::1\\n"\nexit 0\n')
+        out_v6 = self.run_helper('diag', 'path', 'v6only.example').stdout
+        self.assertIn('noresolve=1\n', out_v6)
+        self.assertIn('noresolve_reason=ipv6_only\n', out_v6)
+        self.assertNotIn('noresolve_reason=dns_error', out_v6)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

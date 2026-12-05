@@ -309,6 +309,12 @@ final class XrayModelTests: XCTestCase {
         XCTAssertFalse(legacy.resolved)
         XCTAssertEqual(legacy.resolveFailure, .unknown)
         XCTAssertFalse(legacy.noResolveMessage.contains("написание"))
+
+        let v6Only = PathCheck.parse("active=xray0\nnoresolve=1\nnoresolve_reason=ipv6_only\n", host: "v6only.example")
+        XCTAssertFalse(v6Only.resolved)
+        XCTAssertEqual(v6Only.resolveFailure, .ipv6Only)
+        XCTAssertTrue(v6Only.noResolveMessage.contains("AAAA"))
+        XCTAssertFalse(v6Only.noResolveMessage.contains("DNS не ответил"))
     }
 
     @MainActor

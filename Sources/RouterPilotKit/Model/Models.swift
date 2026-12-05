@@ -3677,6 +3677,7 @@ struct PathCheck {
 
     enum ResolveFailure: Equatable {
         case nxdomain
+        case ipv6Only
         case dnsError
         case unknown
     }
@@ -3692,6 +3693,8 @@ struct PathCheck {
         switch resolveFailure {
         case .nxdomain:
             return L("Имя «\(host)» не нашлось в DNS. Проверьте написание.")
+        case .ipv6Only:
+            return L("У «\(host)» есть только IPv6-запись (AAAA), без IPv4-адреса.")
         case .dnsError, .unknown, nil:
             return L("DNS не ответил при проверке «\(host)». Проверьте работу DNS или VPN.")
         }
@@ -3709,6 +3712,7 @@ struct PathCheck {
             case "noresolve_reason":
                 switch v.lowercased() {
                 case "nxdomain": c.resolveFailure = .nxdomain
+                case "ipv6_only": c.resolveFailure = .ipv6Only
                 case "dns_error", "timeout", "refused", "servfail": c.resolveFailure = .dnsError
                 default: c.resolveFailure = .unknown
                 }
