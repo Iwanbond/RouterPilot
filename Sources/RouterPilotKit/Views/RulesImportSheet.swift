@@ -471,6 +471,7 @@ public struct RulesImportSheet: View {
     public let directCurrent: [String]
     public let vpnCurrent: [String]
     public let initialTarget: TargetList
+    public let allowVPNTarget: Bool
     public let onApply: ([String], TargetList) -> Void
     public let onApplySource: ((ImportedRuleSource, ImportMode) -> Void)?
 
@@ -510,15 +511,18 @@ public struct RulesImportSheet: View {
         directCurrent: [String],
         vpnCurrent: [String],
         initialTarget: TargetList = .direct,
+        allowVPNTarget: Bool = true,
         onApply: @escaping ([String], TargetList) -> Void,
         onApplySource: ((ImportedRuleSource, ImportMode) -> Void)? = nil
     ) {
         self.directCurrent = directCurrent
         self.vpnCurrent = vpnCurrent
-        self.initialTarget = initialTarget
+        let resolvedTarget: TargetList = allowVPNTarget ? initialTarget : .direct
+        self.initialTarget = resolvedTarget
+        self.allowVPNTarget = allowVPNTarget
         self.onApply = onApply
         self.onApplySource = onApplySource
-        _target = State(initialValue: initialTarget)
+        _target = State(initialValue: resolvedTarget)
     }
 
     private var currentList: [String] {
@@ -569,7 +573,9 @@ public struct RulesImportSheet: View {
                         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
 
-                    targetSection
+                    if allowVPNTarget {
+                        targetSection
+                    }
                     inputMethodSection
                     diffSection
                     modeSection

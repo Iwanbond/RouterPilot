@@ -609,19 +609,19 @@ public struct InterfaceEditView: View {
                 if proto == "static" {
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("IPv4-адрес"))
-                        TextField("192.168.1.100", text: $ipaddrValue)
+                        TextField("", text: $ipaddrValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Маска подсети"))
-                        TextField("255.255.255.0", text: $netmaskValue)
+                        TextField("", text: $netmaskValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Шлюз"))
-                        TextField("192.168.1.1", text: $gatewayValue)
+                        TextField("", text: $gatewayValue)
                             .inputField(.address)
                     }
                 } else if proto == "pppoe" {
@@ -710,7 +710,7 @@ public struct InterfaceEditView: View {
     }
 
     private func dnsDraftField(ipv6: Bool) -> some View {
-        TextField(ipv6 ? L("адрес, например 2001:4860:4860::8888") : L("адрес, например 1.1.1.1"), text: $dnsDraft)
+        TextField("", text: $dnsDraft)
             .inputField(.address)
             .onSubmit { commitDNSDraft() }
     }

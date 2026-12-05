@@ -369,7 +369,7 @@ public struct InterfaceCreateView: View {
                 }
 
                 if useCustomDevice {
-                    TextField(L("Например: eth0.10 или br-lan"), text: $customDevice)
+                    TextField("", text: $customDevice)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -410,9 +410,9 @@ public struct InterfaceCreateView: View {
             }
         case "static":
             Section(L("Параметры статического IPv4")) {
-                TextField(L("IPv4-адрес (192.168.2.1)"), text: $ipaddr)
+                TextField(L("IPv4-адрес"), text: $ipaddr)
                     .autocorrectionDisabled()
-                TextField(L("Маска (255.255.255.0)"), text: $netmask)
+                TextField(L("Маска подсети"), text: $netmask)
                     .autocorrectionDisabled()
                 TextField(L("Шлюз (необязательно)"), text: $gateway)
                     .autocorrectionDisabled()
