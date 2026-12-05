@@ -41,8 +41,11 @@ private struct PathCheckCard: View {
             if let r = result {
                 Divider()
                 if !r.resolved {
-                    Label(L("Имя «\(r.host)» не нашлось в DNS. Проверьте написание."), systemImage: "questionmark.circle")
-                        .foregroundStyle(.orange)
+                    Label(
+                        r.noResolveMessage,
+                        systemImage: r.resolveFailure == .nxdomain ? "questionmark.circle" : "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
                 } else {
                     let direct = r.hits.allSatisfy(\.direct)
                     let mixed = !direct && r.hits.contains(where: \.direct)

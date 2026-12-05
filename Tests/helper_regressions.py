@@ -5870,6 +5870,78 @@ echo "wan=$w"
         opkg.chmod(0o755)
         out = self.run_helper('pkg-status').stdout
         self.assertIn('pkg:kmod-tun|', out)
+
+    def test_xray_probe_ignores_icmp_echo_and_requires_real_tcp_response(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'vpnsplit' / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.53"\n')
+        ping_log = self.root / 'ping-calls'
+        ping_bin = self.bin / 'ping'
+        ping_bin.write_text(f'#!/bin/sh\necho "$*" >> "{ping_log}"\nexit 0\n')
+        ping_bin.chmod(0o755)
+        curl_bin = self.bin / 'curl'
+        # Remote server does not respond (curl timeout 28), while ping through tun succeeds locally
+        curl_bin.write_text('#!/bin/sh\nexit 28\n')
+        curl_bin.chmod(0o755)
+
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=running\n', out)
+        self.assertIn('xray0_present=1\n', out)
+        self.assertIn('xray0_probe=0\n', out)
+        self.assertIn('probe_xray0=0\n', out)
+        self.assertIn('probe_xray0_ok=0\n', out)
+        if ping_log.exists():
+            self.assertNotIn('xray0', ping_log.read_text())
+
+        # Real remote response (e.g. TLS cert mismatch 60 from remote IP) -> alive
+        curl_bin.write_text('#!/bin/sh\nexit 60\n')
+        out_ok = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', out_ok)
+        self.assertIn('probe_xray0=1\n', out_ok)
+        self.assertIn('probe_xray0_ok=1\n', out_ok)
+
+    def test_xray_failover_script_does_not_use_icmp_as_liveliness(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'vpnsplit' / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.53"\n')
+        # Deploy failover.sh via restart-vpn
+        self.run_helper('restart-vpn', 'xray')
+        failover = self.root / 'vpnsplit' / 'failover.sh'
+        self.assertTrue(failover.exists())
+        body = failover.read_text()
+        self.assertIn('is_xray_dev', body)
+        self.assertIn('curl --interface', body)
+        # Extract functions from failover.sh (before set_active / main loop) and test check_dev xray0
+        funcs = body.split('\nset_active()')[0]
+        env = dict(os.environ)
+        env['PATH'] = f"{self.bin}:{env['PATH']}"
+        env['FIXTURE_ROOT'] = str(self.root)
+        env['UCI_DB'] = str(self.root / 'uci.db')
+        # ping succeeds, curl times out -> check_dev xray0 must fail
+        (self.bin / 'ping').write_text('#!/bin/sh\nexit 0\n')
+        (self.bin / 'ping').chmod(0o755)
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 28\n')
+        (self.bin / 'curl').chmod(0o755)
+        r_fail = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r_fail.returncode, 0)
+        # curl succeeds -> check_dev xray0 must succeed
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 0\n')
+        r_ok = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_ok.returncode, 0)
+
+    def test_diag_path_distinguishes_nxdomain_from_dns_timeout(self):
+        nslookup = self.bin / 'nslookup'
+        # Timeout / unreachable DNS -> dns_error, NOT nxdomain
+        nslookup.write_text('#!/bin/sh\necho ";; connection timed out; no servers could be reached" >&2\nexit 1\n')
+        nslookup.chmod(0o755)
+        out_timeout = self.run_helper('diag', 'path', 'example.com').stdout
+        self.assertIn('noresolve=1\n', out_timeout)
+        self.assertIn('noresolve_reason=dns_error\n', out_timeout)
+        self.assertNotIn('noresolve_reason=nxdomain', out_timeout)
+
+        # NXDOMAIN -> nxdomain
+        nslookup.write_text('#!/bin/sh\necho "** server can\x27t find nope.invalid: NXDOMAIN" >&2\nexit 1\n')
+        out_nx = self.run_helper('diag', 'path', 'nope.invalid').stdout
+        self.assertIn('noresolve=1\n', out_nx)
+        self.assertIn('noresolve_reason=nxdomain\n', out_nx)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

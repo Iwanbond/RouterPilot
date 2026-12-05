@@ -3595,11 +3595,27 @@ struct PathCheck {
         var direct: Bool { !fullVPN && (verdict == "direct-list" || verdict == "ru" || verdict == "prefix") }
     }
 
+    enum ResolveFailure: Equatable {
+        case nxdomain
+        case dnsError
+        case unknown
+    }
+
     var host = ""
     var active = ""
     var fullVPN = false
     var resolved = true
+    var resolveFailure: ResolveFailure? = nil
     var hits: [Hit] = []
+
+    var noResolveMessage: String {
+        switch resolveFailure {
+        case .nxdomain:
+            return L("Имя «\(host)» не нашлось в DNS. Проверьте написание.")
+        case .dnsError, .unknown, nil:
+            return L("DNS не ответил при проверке «\(host)». Проверьте работу DNS или VPN.")
+        }
+    }
 
     static func parse(_ text: String, host: String) -> PathCheck {
         var c = PathCheck(host: host)
@@ -3610,11 +3626,20 @@ struct PathCheck {
             case "active": c.active = v
             case "full": c.fullVPN = v == "1"
             case "noresolve": c.resolved = false
+            case "noresolve_reason":
+                switch v.lowercased() {
+                case "nxdomain": c.resolveFailure = .nxdomain
+                case "dns_error", "timeout", "refused", "servfail": c.resolveFailure = .dnsError
+                default: c.resolveFailure = .unknown
+                }
             case "ip":
                 let f = v.split(separator: "|").map(String.init)
                 if f.count == 2 { c.hits.append(Hit(ip: f[0], verdict: f[1])) }
             default: break
             }
+        }
+        if !c.resolved && c.resolveFailure == nil {
+            c.resolveFailure = .unknown
         }
         for i in c.hits.indices { c.hits[i].fullVPN = c.fullVPN }
         return c

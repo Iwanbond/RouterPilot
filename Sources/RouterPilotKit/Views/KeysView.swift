@@ -172,7 +172,7 @@ struct KeysView: View {
             if alive { return L("Живой") }
             if pending { return L("Проверяется") }
             if unknown { return L("Состояние неизвестно") }
-            return L("Не отвечает")
+            return L("Сервер не отвечает")
         }()
         return Card(title: L("\(t.role) VPN"), trailing: ifaceName) {
             HStack(spacing: 8) {

@@ -2335,8 +2335,32 @@ vpn_probes() {
 	done
 	echo "$_cands"
 }
+is_xray_dev() {
+	_dev=$1
+	[ "$(uci -q get "network.${_dev}.proto" 2>/dev/null)" = "xray" ] && return 0
+	[ -f /etc/xray/config.json ] && grep -q "\"$_dev\"" /etc/xray/config.json 2>/dev/null && return 0
+	return 1
+}
 check_dev() {
 	_dev=$1
+	if is_xray_dev "$_dev"; then
+		[ -d "/sys/class/net/$_dev" ] || return 1
+		if [ -x /etc/init.d/xray ]; then
+			[ "$(/etc/init.d/xray status 2>/dev/null)" = "running" ] || return 1
+		fi
+		_probes=$(vpn_probes "$_dev")
+		if [ -n "$_probes" ] && command -v curl >/dev/null 2>&1; then
+			for _p in $_probes; do
+				curl --interface "$_dev" --connect-timeout 3 -m 4 -s -o /dev/null "https://${_p}/" >/dev/null 2>&1
+				case "$?" in
+					0|51|52|60) return 0 ;;
+				esac
+			done
+			return 1
+		fi
+		[ -f "/tmp/pilot-xray-ok.$_dev" ] && return 0
+		return 1
+	fi
 	has_fresh_handshake "$_dev" || return 1
 	_probes=$(vpn_probes "$_dev")
 	[ -n "$_probes" ] || return 0
@@ -5262,9 +5286,12 @@ vpn_type() {
 	echo other
 }
 
-# Xray reachability without handshakes: 0 when the service is stopped or the
-# device is gone, 1 when a ping through it answers or its rx counter grew since
-# the last check, otherwise unknown (no traffic is not a failure).
+# Xray reachability without handshakes or ICMP echo (Xray's tun stack answers
+# ICMP Echo locally even when the remote server is unreachable).
+# Returns 0 when the service is stopped, device is gone, or real TCP/HTTPS
+# probes through the tun device all fail; 1 when a real TCP/HTTPS probe answers
+# (or rx_bytes grows meaningfully when no probe targets are configured);
+# otherwise unknown.
 xray_probe() {
 	_xp=$1
 	_xp_svc=$(xray_service_state)
@@ -5274,13 +5301,22 @@ xray_probe() {
 	esac
 	[ -d "/sys/class/net/$_xp" ] || { rm -f "$_xp_ok_file" 2>/dev/null || true; echo 0; return 0; }
 	if [ "$_xp_svc" = running ]; then
-		for _xp_t in $(vpn_dns_candidates "$_xp" 2>/dev/null || true); do
-			if ping -c 1 -W 2 -I "$_xp" "$_xp_t" >/dev/null 2>&1; then
-				: > "$_xp_ok_file" 2>/dev/null || true
-				echo 1
-				return 0
-			fi
-		done
+		_xp_targets=$(vpn_dns_candidates "$_xp" 2>/dev/null || true)
+		if [ -n "$_xp_targets" ] && command -v curl >/dev/null 2>&1; then
+			for _xp_t in $_xp_targets; do
+				curl --interface "$_xp" --connect-timeout 3 -m 4 -s -o /dev/null "https://${_xp_t}/" >/dev/null 2>&1
+				case "$?" in
+					0|51|52|60)
+						: > "$_xp_ok_file" 2>/dev/null || true
+						echo 1
+						return 0
+						;;
+				esac
+			done
+			rm -f "$_xp_ok_file" 2>/dev/null || true
+			echo 0
+			return 0
+		fi
 	fi
 	_xp_rx=$(cat "/sys/class/net/$_xp/statistics/rx_bytes" 2>/dev/null)
 	case "$_xp_rx" in ""|*[!0-9]*) echo unknown; return 0 ;; esac
@@ -9187,10 +9223,19 @@ diag)
 	path)
 		# Resolve through dnsmasq (this also fills the nft sets), then check
 		# which marking set each address falls into.
-		ips=$(nslookup "$host" 127.0.0.1 2>/dev/null | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
+		ns_out=$(nslookup "$host" 127.0.0.1 2>&1)
+		ips=$(printf '%s\n' "$ns_out" | awk '/^Name:/{n=1} n && /^Address: [0-9.]+$/{print $2}' | head -4)
 		echo "active=$(read_ifname_file /tmp/vpnsplit.active)"
 		nft list chain inet fw4 pilot_fullvpn >/dev/null 2>&1 && echo "full=1"
-		[ -n "$ips" ] || { echo "noresolve=1"; exit 0; }
+		if [ -z "$ips" ]; then
+			echo "noresolve=1"
+			if printf '%s\n' "$ns_out" | grep -qiE 'NXDOMAIN|Non-existent domain'; then
+				echo "noresolve_reason=nxdomain"
+			else
+				echo "noresolve_reason=dns_error"
+			fi
+			exit 0
+		fi
 		_path_sets=$(prefix_mark_sets 2>/dev/null)
 		for ip in $ips; do
 			if nft get element inet fw4 vpn4 "{ $ip }" >/dev/null 2>&1; then v=vpn-list

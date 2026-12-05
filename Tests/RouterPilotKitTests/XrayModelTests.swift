@@ -270,4 +270,97 @@ final class XrayModelTests: XCTestCase {
         XCTAssertEqual(empty.vpnTabDisplayMode, .none)
         XCTAssertTrue(empty.vpnTabCards.isEmpty)
     }
+
+    func testXrayRunningWithFailedProbeIsNotAlive() {
+        let status = RouterStatus.parse("""
+        vpns=xray0
+        xray0_type=xray
+        xray0_iface=xray
+        xray0_svc=running
+        xray0_present=1
+        xray0_probe=0
+        probe_xray0=0
+        probe_xray0_ok=0
+        """)
+        let vpn = try? XCTUnwrap(status.vpns.first)
+        XCTAssertEqual(vpn?.type, .xray)
+        XCTAssertEqual(vpn?.serviceState, .running)
+        XCTAssertEqual(vpn?.present, true)
+        XCTAssertEqual(vpn?.probeAnswered, true)
+        XCTAssertEqual(vpn?.probeOK, false)
+        XCTAssertEqual(vpn?.alive, false)
+        XCTAssertFalse(status.vpnAlive("xray0"))
+        XCTAssertFalse(status.vpnProbePending("xray0"))
+    }
+
+    func testPathCheckParseDistinguishesNXDOMAINFromDNSError() {
+        let nx = PathCheck.parse("active=xray0\nnoresolve=1\nnoresolve_reason=nxdomain\n", host: "nope.invalid")
+        XCTAssertFalse(nx.resolved)
+        XCTAssertEqual(nx.resolveFailure, .nxdomain)
+        XCTAssertTrue(nx.noResolveMessage.contains("написание"))
+
+        let timeout = PathCheck.parse("active=xray0\nnoresolve=1\nnoresolve_reason=dns_error\n", host: "youtube.com")
+        XCTAssertFalse(timeout.resolved)
+        XCTAssertEqual(timeout.resolveFailure, .dnsError)
+        XCTAssertFalse(timeout.noResolveMessage.contains("написание"))
+        XCTAssertTrue(timeout.noResolveMessage.contains("DNS не ответил"))
+
+        let legacy = PathCheck.parse("active=xray0\nnoresolve=1\n", host: "youtube.com")
+        XCTAssertFalse(legacy.resolved)
+        XCTAssertEqual(legacy.resolveFailure, .unknown)
+        XCTAssertFalse(legacy.noResolveMessage.contains("написание"))
+    }
+
+    @MainActor
+    func testIfaceDeleteClearsXrayActiveProfileAndReapplyUpdatesIt() async throws {
+        let suiteName = "XrayModelTests.ifaceDelete.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.commandRunner = { _, _, _ in
+            SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let sampleRawConfig: [String: JSONValue] = [
+            "outbounds": .array([
+                .object([
+                    "tag": .string("proxy"),
+                    "protocol": .string("vless"),
+                    "settings": .object([:])
+                ])
+            ])
+        ]
+        let oldProfile = XrayProfile(
+            id: "1",
+            remarks: "Germany",
+            flag: "🇩🇪",
+            displayName: "Germany",
+            protocolSummary: "VLESS",
+            rawConfig: sampleRawConfig
+        )
+        let appliedOld = await service.applyXrayProfile(oldProfile, to: "xray")
+        XCTAssertTrue(appliedOld)
+        XCTAssertEqual(service.activeXrayProfileName(for: "xray"), "Germany")
+
+        let deleted = await service.ifaceDelete("xray")
+        XCTAssertTrue(deleted)
+        XCTAssertNil(service.activeXrayProfileName(for: "xray"))
+        XCTAssertNil(defaults.string(forKey: "xrayActiveProfile.192.168.1.1.xray"))
+
+        let newProfile = XrayProfile(
+            id: "2",
+            remarks: "Netherlands",
+            flag: "🇳🇱",
+            displayName: "Netherlands",
+            protocolSummary: "VLESS",
+            rawConfig: sampleRawConfig
+        )
+        let appliedNew = await service.applyXrayProfile(newProfile, to: "xray")
+        XCTAssertTrue(appliedNew)
+        XCTAssertEqual(service.activeXrayProfileName(for: "xray"), "Netherlands")
+        XCTAssertEqual(defaults.string(forKey: "xrayActiveProfile.192.168.1.1.xray"), "Netherlands")
+    }
 }

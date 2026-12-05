@@ -3445,6 +3445,14 @@ public final class RouterService {
         return defaults.string(forKey: "xrayActiveProfile.\(h).\(interface)")
     }
 
+    func clearXrayActiveProfile(for interface: String) {
+        xraySelectedProfileName.removeValue(forKey: interface)
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !h.isEmpty {
+            defaults.removeObject(forKey: "xrayActiveProfile.\(h).\(interface)")
+        }
+    }
+
     func lastXrayUpdateDate(for interface: String) -> Date? {
         if let d = xrayLastUpdated[interface] { return d }
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3506,6 +3514,7 @@ public final class RouterService {
         if let zone, !zone.isEmpty {
             params["zone"] = zone
         }
+        clearXrayActiveProfile(for: name)
         return await createInterface(name: name, params: params)
     }
 
@@ -4677,6 +4686,9 @@ public final class RouterService {
             _ = try await ssh.helper(["iface-delete", name])
         }
         removeInterfacePassword(interface: name)
+        if ok {
+            clearXrayActiveProfile(for: name)
+        }
         await refreshAfterInterfaceChange()
         return ok
     }
