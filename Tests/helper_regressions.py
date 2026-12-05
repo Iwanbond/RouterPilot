@@ -138,6 +138,14 @@ elif name=='pidof':
         sys.exit(0)
     sys.exit(0 if proc in alive else 1)
 elif name=='dnsmasq':
+    if '--version' in args:
+        if os.environ.get('DNSMASQ_NO_NFTSET'):
+            print('Dnsmasq version 2.90')
+            print('Compile time options: IPv6 GNU-getopt no-DBus UBus no-ipset no-nftset')
+        else:
+            print('Dnsmasq version 2.90')
+            print('Compile time options: IPv6 GNU-getopt no-DBus UBus no-ipset nftset')
+        sys.exit(0)
     if '--test' in args:
         if os.environ.get('DNSMASQ_TEST_FAIL'):
             sys.stderr.write('dnsmasq: mock syntax check failed\n')
@@ -3683,6 +3691,107 @@ echo "wan=$w"
         self.assertFalse((self.root / 'dnsmasq.d' / 'pilot-name-svc-telegram.conf').exists())
         rejected = self.run_helper('name-put', '../etc/passwd', 'direct', stdin='example.org\n', ok=False)
         self.assertIn('bad name', rejected.stderr)
+
+    def test_name_put_creates_confdir_on_demand_and_other_commands_do_not(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.assertFalse(dnsmasq_dir.exists())
+
+        for cmd in (('status',), ('domains',), ('caps',), ('pkg-status',)):
+            self.run_helper(*cmd)
+            self.assertFalse(dnsmasq_dir.exists(), f'{cmd} must not create dnsmasq.d')
+            uci_state = json.loads((self.root / 'uci.json').read_text())
+            self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state, f'{cmd} must not set confdir')
+
+        first = self.run_helper(
+            'name-put', 'svc-first', 'vpn',
+            stdin='example.org\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', first.stdout)
+        self.assertTrue(dnsmasq_dir.is_dir())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc-first.conf').is_file())
+
+        # Second name-put is idempotent and keeps the same confdir.
+        second = self.run_helper(
+            'name-put', 'svc-second', 'direct',
+            stdin='direct.example\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', second.stdout)
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc-second.conf').is_file())
+
+        # Deleting all lists removes the conf files but keeps dnsmasq.d and confdir.
+        self.run_helper('name-del', 'svc-first')
+        self.run_helper('name-del', 'svc-second')
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc-first.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc-second.conf').exists())
+        self.assertTrue(dnsmasq_dir.is_dir())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+
+    def test_name_put_preserves_custom_confdir(self):
+        import shutil
+        default_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(default_dir)
+        custom_dir = self.root / 'custom-dnsmasq.d'
+        uci_path = self.root / 'uci.json'
+        uci_path.write_text(json.dumps({'dhcp.@dnsmasq[0].confdir': str(custom_dir)}))
+
+        created = self.run_helper(
+            'name-put', 'svc-custom', 'vpn',
+            stdin='custom.example\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        self.assertFalse(default_dir.exists())
+        self.assertTrue((custom_dir / 'pilot-name-svc-custom.conf').is_file())
+        uci_state = json.loads(uci_path.read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+
+        listed = self.run_helper('domains').stdout
+        self.assertIn('name_file:svc-custom|vpn|1|1', listed)
+
+        self.run_helper('name-del', 'svc-custom')
+        self.assertFalse((custom_dir / 'pilot-name-svc-custom.conf').exists())
+        self.assertTrue(custom_dir.is_dir())
+        uci_state = json.loads(uci_path.read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+
+    def test_name_put_rejects_dnsmasq_without_nftset_and_leaves_confdir_untouched(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+
+        rejected = self.run_helper(
+            'name-put', 'svc-nonft', 'vpn',
+            stdin='example.org\n#pilot-end 1\n',
+            ok=False
+        )
+        self.assertIn('nftset', rejected.stderr.lower())
+        self.assertIn('dnsmasq-full', rejected.stderr.lower())
+        self.assertFalse(dnsmasq_dir.exists())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state)
+
+    def test_name_put_rolls_back_newly_set_confdir_on_dnsmasq_test_failure(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+
+        failed = self.run_helper(
+            'name-put', 'svc-fail', 'vpn',
+            stdin='example.org\n#pilot-end 1\n',
+            ok=False
+        )
+        self.assertIn('dnsmasq rejected', failed.stderr)
+        self.assertFalse(dnsmasq_dir.exists())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state)
 
     def test_pkg_status_and_add_stay_on_the_allowlist(self):
         opkg = self.bin / 'opkg'

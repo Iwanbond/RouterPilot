@@ -398,6 +398,28 @@ name_line_ok() {
 	return 0
 }
 
+# Return the configured dnsmasq confdir without creating it or mutating UCI.
+dnsmasq_confdir() {
+	_dc_dir=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)
+	_dc_dir=${_dc_dir%/}
+	if [ -n "$_dc_dir" ]; then
+		printf '%s\n' "$_dc_dir"
+	else
+		printf '%s\n' /etc/dnsmasq.d
+	fi
+}
+
+# Check whether installed dnsmasq was built with nftset support (dnsmasq-full).
+dnsmasq_supports_nftset() {
+	command -v dnsmasq >/dev/null 2>&1 || return 1
+	_dn_opts=$(dnsmasq --version 2>/dev/null | grep -i 'compile time options:' | head -n 1)
+	[ -n "$_dn_opts" ] || return 0
+	case " $_dn_opts " in
+		*" nftset "*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
 # Write one dnsmasq conf for a name file. Direct rules are commented out
 # while full-vpn mode is on, the same way user-direct.conf is.
 name_write_conf() {
@@ -462,6 +484,7 @@ report_name_files() {
 	_nf_noglob=0
 	case "$-" in *f*) _nf_noglob=1 ;; esac
 	set +f
+	_nf_cdir=$(dnsmasq_confdir)
 	for _nf in /etc/vpnsplit/name-files/*; do
 		[ -f "$_nf" ] || continue
 		_bn=${_nf##*/}
@@ -475,7 +498,7 @@ report_name_files() {
 			case "$_mt" in direct|vpn) _target=$_mt ;; esac
 		fi
 		_active=0
-		[ -f "/etc/dnsmasq.d/pilot-name-${_bn}.conf" ] && _active=1
+		[ -f "${_nf_cdir}/pilot-name-${_bn}.conf" ] && _active=1
 		printf 'name_file:%s|%s|%s|%s\n' "$_bn" "$_target" "$_cnt" "$_active"
 	done
 	[ "$_nf_noglob" = 1 ] && set -f || set +f
@@ -2896,11 +2919,12 @@ full_on() {
 	_fo_noglob=0
 	case "$-" in *f*) _fo_noglob=1 ;; esac
 	set +f
+	_fo_cdir=$(dnsmasq_confdir)
 	for _nmf in /etc/vpnsplit/name-files/*.meta; do
 		[ -f "$_nmf" ] || continue
 		[ "$(sed -n 's/^target=//p' "$_nmf" | head -n 1)" = direct ] || continue
 		_nmb=${_nmf##*/}; _nmb=${_nmb%.meta}
-		_ndf="/etc/dnsmasq.d/pilot-name-${_nmb}.conf"
+		_ndf="${_fo_cdir}/pilot-name-${_nmb}.conf"
 		[ -f "$_ndf" ] || continue
 		sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$_ndf" > "$_ndf.tmp" && mv "$_ndf.tmp" "$_ndf"
 	done
@@ -2920,7 +2944,8 @@ full_off() {
 	_ff_noglob=0
 	case "$-" in *f*) _ff_noglob=1 ;; esac
 	set +f
-	for _ndf in /etc/dnsmasq.d/pilot-name-*.conf; do
+	_ff_cdir=$(dnsmasq_confdir)
+	for _ndf in "${_ff_cdir}"/pilot-name-*.conf; do
 		[ -f "$_ndf" ] || continue
 		sed 's/^#fullvpn#//' "$_ndf" > "$_ndf.tmp" && mv "$_ndf.tmp" "$_ndf"
 	done
@@ -6279,7 +6304,8 @@ _rules_snap_name_confs() {
 	rm -rf "$_sn_dst"
 	mkdir -p "$_sn_dst"
 	chmod 700 "$_sn_dst" 2>/dev/null || true
-	for _sn_one in /etc/dnsmasq.d/pilot-name-*.conf; do
+	_sn_cdir=$(dnsmasq_confdir)
+	for _sn_one in "${_sn_cdir}"/pilot-name-*.conf; do
 		[ -f "$_sn_one" ] || continue
 		cp -R "$_sn_one" "$_sn_dst"/
 	done
@@ -6366,14 +6392,16 @@ _rules_restore_lists() {
 			fi
 		done
 	fi
-	for _rl_conf in /etc/dnsmasq.d/pilot-name-*.conf; do
+	_rl_cdir=$(dnsmasq_confdir)
+	for _rl_conf in "${_rl_cdir}"/pilot-name-*.conf; do
 		[ -f "$_rl_conf" ] || continue
 		rm -f "$_rl_conf"
 	done
 	for _rl_conf in "$_rl_safe/side.pilot-names"/*; do
 		[ -f "$_rl_conf" ] || continue
-		cp -R "$_rl_conf" /etc/dnsmasq.d/
-		chmod 600 "/etc/dnsmasq.d/${_rl_conf##*/}" 2>/dev/null || true
+		mkdir -p "$_rl_cdir" 2>/dev/null || true
+		cp -R "$_rl_conf" "$_rl_cdir"/
+		chmod 600 "${_rl_cdir}/${_rl_conf##*/}" 2>/dev/null || true
 	done
 	[ "$_rl_noglob" = 1 ] && set -f || set +f
 }
@@ -7641,6 +7669,10 @@ name-put)
 		direct|vpn) ;;
 		*) echo "bad target" >&2; exit 1 ;;
 	esac
+	if ! dnsmasq_supports_nftset; then
+		echo "dnsmasq does not support nftset; install dnsmasq-full" >&2
+		exit 1
+	fi
 	_np_old_umask=$(umask)
 	umask 077
 	mkdir -p /etc/vpnsplit/name-files || { umask "$_np_old_umask"; echo "cannot create name directory" >&2; exit 1; }
@@ -7690,17 +7722,76 @@ name-put)
 		echo "empty name file" >&2
 		exit 1
 	fi
-	_np_conf="/etc/dnsmasq.d/pilot-name-${_np_name}.conf"
-	_np_bak=$(mktemp /tmp/pilot-nf.XXXXXX) || { rm -f "$_np_tmp"; umask "$_np_old_umask"; echo "cannot write name file" >&2; exit 1; }
-	if [ -f "$_np_conf" ]; then
-		cp "$_np_conf" "$_np_bak" || { rm -f "$_np_tmp" "$_np_bak"; umask "$_np_old_umask"; echo "cannot keep the previous name file" >&2; exit 1; }
+	_np_prev_confdir=$(uci -q get dhcp.@dnsmasq[0].confdir 2>/dev/null || true)
+	_np_confdir_set=0
+	_np_confdir_created=0
+	if [ -n "$_np_prev_confdir" ]; then
+		_np_confdir=${_np_prev_confdir%/}
+	else
+		_np_confdir=/etc/dnsmasq.d
 	fi
-	mv -f "$_np_tmp" "/etc/vpnsplit/name-files/$_np_name" || { rm -f "$_np_bak"; umask "$_np_old_umask"; echo "cannot store name file" >&2; exit 1; }
+	if [ ! -d "$_np_confdir" ]; then
+		mkdir -p "$_np_confdir" || { rm -f "$_np_tmp"; umask "$_np_old_umask"; echo "cannot create dnsmasq confdir" >&2; exit 1; }
+		chmod 755 "$_np_confdir" 2>/dev/null || true
+		_np_confdir_created=1
+	fi
+	if [ -z "$_np_prev_confdir" ]; then
+		if ! uci set dhcp.@dnsmasq[0].confdir="$_np_confdir" >/dev/null 2>&1 || ! uci commit dhcp >/dev/null 2>&1; then
+			uci -q revert dhcp 2>/dev/null || true
+			[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
+			rm -f "$_np_tmp"
+			umask "$_np_old_umask"
+			echo "cannot set dnsmasq confdir" >&2
+			exit 1
+		fi
+		_np_confdir_set=1
+	fi
+	_np_conf="${_np_confdir}/pilot-name-${_np_name}.conf"
+	_np_bak=$(mktemp /tmp/pilot-nf.XXXXXX) || {
+		if [ "$_np_confdir_set" = 1 ]; then
+			uci -q delete dhcp.@dnsmasq[0].confdir 2>/dev/null || true
+			uci commit dhcp >/dev/null 2>&1 || true
+		fi
+		[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
+		rm -f "$_np_tmp"
+		umask "$_np_old_umask"
+		echo "cannot write name file" >&2
+		exit 1
+	}
+	if [ -f "$_np_conf" ]; then
+		cp "$_np_conf" "$_np_bak" || {
+			if [ "$_np_confdir_set" = 1 ]; then
+				uci -q delete dhcp.@dnsmasq[0].confdir 2>/dev/null || true
+				uci commit dhcp >/dev/null 2>&1 || true
+			fi
+			[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
+			rm -f "$_np_tmp" "$_np_bak"
+			umask "$_np_old_umask"
+			echo "cannot keep the previous name file" >&2
+			exit 1
+		}
+	fi
+	mv -f "$_np_tmp" "/etc/vpnsplit/name-files/$_np_name" || {
+		if [ "$_np_confdir_set" = 1 ]; then
+			uci -q delete dhcp.@dnsmasq[0].confdir 2>/dev/null || true
+			uci commit dhcp >/dev/null 2>&1 || true
+		fi
+		[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
+		rm -f "$_np_bak"
+		umask "$_np_old_umask"
+		echo "cannot store name file" >&2
+		exit 1
+	}
 	chmod 600 "/etc/vpnsplit/name-files/$_np_name"
 	printf 'target=%s\n' "$_np_target" > "/etc/vpnsplit/name-files/${_np_name}.meta"
 	chmod 600 "/etc/vpnsplit/name-files/${_np_name}.meta"
 	if ! name_write_conf "/etc/vpnsplit/name-files/$_np_name" "$_np_target" "$_np_conf"; then
 		rm -f "$_np_conf" "$_np_bak" "/etc/vpnsplit/name-files/$_np_name" "/etc/vpnsplit/name-files/${_np_name}.meta"
+		if [ "$_np_confdir_set" = 1 ]; then
+			uci -q delete dhcp.@dnsmasq[0].confdir 2>/dev/null || true
+			uci commit dhcp >/dev/null 2>&1 || true
+		fi
+		[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
 		umask "$_np_old_umask"
 		echo "cannot write dnsmasq name file" >&2
 		exit 1
@@ -7713,6 +7804,11 @@ name-put)
 		else
 			rm -f "$_np_conf" "$_np_bak"
 		fi
+		if [ "$_np_confdir_set" = 1 ]; then
+			uci -q delete dhcp.@dnsmasq[0].confdir 2>/dev/null || true
+			uci commit dhcp >/dev/null 2>&1 || true
+		fi
+		[ "$_np_confdir_created" = 1 ] && rmdir "$_np_confdir" 2>/dev/null || true
 		/etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
 		echo "dnsmasq rejected the name file" >&2
 		exit 1
@@ -7730,7 +7826,8 @@ name-del)
 	prefix_name_ok "$_nd_name" || { echo "bad name" >&2; exit 1; }
 	_nd_file="/etc/vpnsplit/name-files/$_nd_name"
 	[ -f "$_nd_file" ] || { echo "missing file" >&2; exit 1; }
-	rm -f "$_nd_file" "/etc/vpnsplit/name-files/${_nd_name}.meta" "/etc/dnsmasq.d/pilot-name-${_nd_name}.conf"
+	_nd_cdir=$(dnsmasq_confdir)
+	rm -f "$_nd_file" "/etc/vpnsplit/name-files/${_nd_name}.meta" "${_nd_cdir}/pilot-name-${_nd_name}.conf"
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || { echo "dnsmasq restart failed" >&2; exit 1; }
 	if [ -x /etc/vpnsplit/tunnel-routes.sh ]; then
 		/etc/vpnsplit/tunnel-routes.sh >/dev/null || { echo "tunnel-routes.sh failed" >&2; exit 1; }
@@ -8202,11 +8299,12 @@ set-dns)
 	_sdns_noglob=0
 	case "$-" in *f*) _sdns_noglob=1 ;; esac
 	set +f
+	_nm_cdir=$(dnsmasq_confdir)
 	for _nm_meta in /etc/vpnsplit/name-files/*.meta; do
 		[ -f "$_nm_meta" ] || continue
 		_nm_b=${_nm_meta##*/}; _nm_b=${_nm_b%.meta}
 		_nm_f="/etc/vpnsplit/name-files/$_nm_b"
-		_nm_conf="/etc/dnsmasq.d/pilot-name-${_nm_b}.conf"
+		_nm_conf="${_nm_cdir}/pilot-name-${_nm_b}.conf"
 		[ -f "$_nm_f" ] || continue
 		_nm_t=$(sed -n 's/^target=//p' "$_nm_meta" | head -n 1)
 		case "$_nm_t" in
