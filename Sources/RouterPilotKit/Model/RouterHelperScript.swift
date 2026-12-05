@@ -8566,7 +8566,18 @@ xray-hwid)
 	;;
 
 xray-fetch)
+	# argv: User-Agent RouterPilot/<version> from the app (AppBuildInfo). No other agent is accepted.
 	# stdin: subscription URL (never passed in argv, never persisted on router).
+	_xf_ua="${1:-}"
+	case "$_xf_ua" in
+		RouterPilot/*) ;;
+		*) echo "invalid user agent" >&2; exit 1 ;;
+	esac
+	_xf_ver="${_xf_ua#RouterPilot/}"
+	[ -n "$_xf_ver" ] || { echo "invalid user agent" >&2; exit 1; }
+	case "$_xf_ver" in
+		*[!0-9A-Za-z._+-]*) echo "invalid user agent" >&2; exit 1 ;;
+	esac
 	_xf_url=$(head -n 1 | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 	case "$_xf_url" in
 		http://*|https://*) ;;
@@ -8597,7 +8608,7 @@ xray-fetch)
 	_xf_body="/tmp/pilot-xfetch.body.$$"
 	: > "$_xf_hdr"; chmod 600 "$_xf_hdr"
 	: > "$_xf_body"; chmod 600 "$_xf_body"
-	if ! curl -sS -f -m 30 -L -A 'Happ/2.0' -H "x-hwid: $_xf_hwid" -H 'x-device-os: OpenWrt' -D "$_xf_hdr" -o "$_xf_body" "$_xf_url"; then
+	if ! curl -sS -f -m 30 -L -A "$_xf_ua" -H "x-hwid: $_xf_hwid" -H 'x-device-os: OpenWrt' -D "$_xf_hdr" -o "$_xf_body" "$_xf_url"; then
 		rm -f "$_xf_hdr" "$_xf_body"
 		echo "subscription download failed" >&2
 		exit 1

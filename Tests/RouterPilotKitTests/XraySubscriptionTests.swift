@@ -2,7 +2,7 @@ import XCTest
 @testable import RouterPilotKit
 
 final class XraySubscriptionTests: XCTestCase {
-    func testParseHappJSONArrayAndBuildRouterConfig() throws {
+    func testParseJSONArrayAndBuildRouterConfig() throws {
         let titleB64 = Data("Test Sub".utf8).base64EncodedString()
         let json = """
         [
@@ -159,10 +159,78 @@ final class XraySubscriptionTests: XCTestCase {
         }
     }
 
+    func testParsePlainURIList() throws {
+        let raw = """
+        vless://00000000-0000-4000-8000-000000000006@plain.example.invalid:443?type=tcp&security=tls#Plain
+        hy2://pw-example@hy.example.invalid:443#Hy
+        """
+        let sub = try XraySubscription.parse(data: Data(raw.utf8))
+        XCTAssertEqual(sub.profiles.count, 2)
+        XCTAssertEqual(sub.profiles[0].protocolSummary, "VLESS | TCP | TLS")
+        XCTAssertEqual(sub.profiles[1].protocolSummary, "Hysteria2")
+    }
+
     func testHTMLResponseRejected() {
         let html = "<!DOCTYPE html><html><body>Login</body></html>"
         XCTAssertThrowsError(try XraySubscription.parse(data: Data(html.utf8))) { error in
             XCTAssertEqual(error as? XraySubscriptionError, .unsupportedFormat)
+            XCTAssertEqual(
+                (error as? LocalizedError)?.errorDescription,
+                "Формат подписки не поддерживается."
+            )
         }
+    }
+
+    func testVMessAndShadowsocksListsAreUnsupported() {
+        for body in [
+            "vmess://eyJ2IjoiMiIsImFkZCI6Im5vZGUuZXhhbXBsZS5pbnZhbGlkIn0=",
+            "ss://YWVzLTI1Ni1nY206cGFzcw==@node.example.invalid:8388#ss",
+            "not a subscription",
+        ] {
+            XCTAssertThrowsError(try XraySubscription.parse(data: Data(body.utf8))) { error in
+                XCTAssertEqual(error as? XraySubscriptionError, .unsupportedFormat, body)
+            }
+        }
+    }
+
+    func testFetchCommandUserAgentIsThisApp() {
+        XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "0.1"), "0.1")
+        XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "1.2.3-beta"), "1.2.3-beta")
+        XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "—"), "unknown")
+        XCTAssertEqual(AppBuildInfo.userAgent, "RouterPilot/\(AppBuildInfo.userAgentVersionToken)")
+        let command = XraySubscriptionFetch.commandLine()
+        XCTAssertTrue(command.contains("xray-fetch \(AppBuildInfo.userAgent)"))
+        XCTAssertFalse(command.localizedCaseInsensitiveContains("happ"))
+        XCTAssertFalse(RouterHelperScript.text.localizedCaseInsensitiveContains("happ"))
+    }
+
+    @MainActor
+    func testUnsupportedSubscriptionIsNotWritten() async {
+        let suite = "xray-ua-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let service = RouterService(defaults: defaults)
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            return SSHResult(
+                code: 0,
+                out: "header_profile_title=\nheader_profile_update_interval=\n---BODY---\nnot a subscription\n",
+                err: ""
+            )
+        }
+        do {
+            _ = try await service.fetchXraySubscription(url: "https://sub.example.invalid/token", for: "xray")
+            XCTFail("expected an unsupported subscription")
+        } catch let error as XraySubscriptionError {
+            XCTAssertEqual(error, .unsupportedFormat)
+            XCTAssertEqual(error.errorDescription, "Формат подписки не поддерживается.")
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+        XCTAssertTrue(commands.contains { $0.contains("xray-fetch") && $0.contains(AppBuildInfo.userAgent) })
+        XCTAssertFalse(commands.contains { $0.localizedCaseInsensitiveContains("happ") })
+        XCTAssertFalse(commands.contains { $0.contains("xray-apply") })
+        defaults.removePersistentDomain(forName: suite)
     }
 }

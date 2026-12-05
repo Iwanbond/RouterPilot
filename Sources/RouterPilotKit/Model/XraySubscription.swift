@@ -18,7 +18,7 @@ public enum XraySubscriptionError: LocalizedError, Equatable, Sendable {
             }
             return L("Сервер подписки требует HWID. Повторите загрузку — роутер передаёт HWID автоматически.")
         case .unsupportedFormat:
-            return L("Не удалось распознать формат подписки Xray.")
+            return L("Формат подписки не поддерживается.")
         case .noProfiles:
             return L("В подписке нет доступных серверов.")
         case .invalidProfileConfig(let reason):
@@ -125,6 +125,11 @@ public struct XraySubscription: Sendable, Equatable {
 
     /// Parses a subscription response body + optional HTTP headers (`profile-title`, `profile-update-interval`).
     /// Ignores `announce` and `subscription-userinfo` in v1.
+    ///
+    /// Supported bodies: a JSON array of Xray configs, one Xray object, sing-box JSON,
+    /// Clash YAML (`proxies:`), and a plain or base64 list of `vless://`, `hysteria2://`,
+    /// `hy2://`, and `trojan://` links. `vmess://` and `ss://` are not parsed. Any other
+    /// body throws `unsupportedFormat` and must not be written to the router.
     public static func parse(
         data: Data,
         headers: [String: String] = [:]
@@ -836,5 +841,17 @@ public enum XrayRouterConfig {
             }
         }
         return false
+    }
+}
+
+/// Arguments for `xray-fetch`. The User-Agent is always `AppBuildInfo.userAgent`.
+enum XraySubscriptionFetch {
+    static func helperArguments() -> [String] {
+        ["xray-fetch", AppBuildInfo.userAgent]
+    }
+
+    /// SSH command that runs `xray-fetch` with this app's User-Agent.
+    static func commandLine() -> String {
+        SSHClient.helperCommand + " " + helperArguments().map(SSHClient.quote).joined(separator: " ")
     }
 }
