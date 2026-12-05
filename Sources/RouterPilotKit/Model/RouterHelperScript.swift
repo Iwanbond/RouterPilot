@@ -9119,7 +9119,7 @@ xray-setup)
 	valid_ifname "$_xs_if" || { echo "bad interface" >&2; exit 1; }
 	valid_ifname "$_xs_dev" || { echo "bad tun device name" >&2; exit 1; }
 	xray_apply_uci "$_xs_if" "$_xs_dev" "$_xs_ip"
-	ensure_vpn_scripts >/dev/null 2>&1 || true
+	ensure_vpn_scripts || { echo "could not install vpn scripts" >&2; exit 1; }
 	echo "ok"
 	echo "mode=setup"
 	echo "iface=$_xs_if"
@@ -9181,7 +9181,7 @@ xray-apply)
 
 	xray_apply_uci "$_xa_if" "$_xa_dev" "$_xa_ip"
 	/etc/init.d/xray restart >/dev/null 2>&1 || /etc/init.d/xray start >/dev/null 2>&1 || { echo "xray start failed" >&2; exit 1; }
-	ensure_vpn_scripts >/dev/null 2>&1 || true
+	ensure_vpn_scripts || { echo "could not install vpn scripts" >&2; exit 1; }
 	echo "ok"
 	if [ "$_xa_mode" = "repair" ]; then
 		echo "mode=repair"

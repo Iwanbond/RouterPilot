@@ -2026,6 +2026,10 @@ final class SessionRegressionTests: XCTestCase {
             service.friendly("dnsmasq does not support nftset; install dnsmasq-full"),
             "Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере."
         )
+        XCTAssertEqual(
+            service.friendly("could not install vpn scripts"),
+            "Не удалось установить скрипты маршрутизации VPN на роутере."
+        )
     }
 
     @MainActor

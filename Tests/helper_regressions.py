@@ -6120,6 +6120,36 @@ echo "wan=$w"
         self.assertIn('noresolve=1\n', out_v6)
         self.assertIn('noresolve_reason=ipv6_only\n', out_v6)
         self.assertNotIn('noresolve_reason=dns_error', out_v6)
+
+    def test_xray_apply_fails_when_vpn_scripts_cannot_be_installed(self):
+        self.xray_fixture(rx='1000')
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+        # Remove existing tunnel-routes.sh and block creating files in vpnsplit/
+        vpnsplit = self.root / 'vpnsplit'
+        for name in ('tunnel-routes.sh', 'route.sh'):
+            p = vpnsplit / name
+            if p.exists():
+                p.unlink()
+        vpnsplit.chmod(0o555)
+        try:
+            res = self.run_helper(
+                'xray-apply', 'xray', 'repair',
+                stdin='{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0"}}],"outbounds":[{"protocol":"freedom"}]}',
+                ok=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('could not install vpn scripts', res.stderr)
+            self.assertNotIn('ok\n', res.stdout)
+        finally:
+            vpnsplit.chmod(0o755)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

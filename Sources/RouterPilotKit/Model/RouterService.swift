@@ -5677,6 +5677,9 @@ public final class RouterService {
         if e.contains("dnsmasq does not support nftset") {
             return L("Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере.")
         }
+        if e.contains("could not install vpn scripts") {
+            return L("Не удалось установить скрипты маршрутизации VPN на роутере.")
+        }
         return e.isEmpty ? L("Неизвестная ошибка") : e
     }
 
