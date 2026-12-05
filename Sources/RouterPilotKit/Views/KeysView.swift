@@ -36,18 +36,19 @@ struct KeysView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                let vpns = service.status?.vpns ?? []
-                let hasXray = vpns.contains { $0.type == .xray }
-                let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard } && (!hasXray || vpns.contains { $0.type.isAWGOrWireGuard && $0.present })
+                let mode = service.status?.vpnTabDisplayMode ?? .none
+                let visibleVPNs = service.status?.vpnTabCards ?? []
+                let showXray = mode == .xray || mode == .mixed
+                let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
 
                 AdaptiveStack {
-                    if vpns.isEmpty {
+                    if visibleVPNs.isEmpty {
                         Card(title: L("VPN")) {
                             Text(service.status?.vpnsMissingTitle ?? L("VPN не настроены"))
                                 .foregroundStyle(.secondary)
                         }
                     } else {
-                        ForEach(vpns) { t in
+                        ForEach(visibleVPNs) { t in
                             if t.type == .xray {
                                 xrayVPNCard(t)
                             } else {
@@ -57,8 +58,8 @@ struct KeysView: View {
                     }
                 }
 
-                if hasXray {
-                    ForEach(vpns.filter { $0.type == .xray }) { t in
+                if showXray {
+                    ForEach(visibleVPNs.filter { $0.type == .xray }) { t in
                         XraySubscriptionCard(
                             interfaceName: t.uciInterface ?? t.id,
                             vpnStatus: t
@@ -66,7 +67,7 @@ struct KeysView: View {
                     }
                 }
 
-                if hasAWG {
+                if showAWG {
                     savedCard
                 }
 

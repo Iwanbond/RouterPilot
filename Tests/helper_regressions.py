@@ -5492,6 +5492,7 @@ echo "wan=$w"
         (dev / 'statistics' / 'tx_bytes').write_text('500\n')
         (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
         (self.root / 'xray').mkdir()
+        (self.root / 'xray').mkdir(parents=True, exist_ok=True)
         (self.root / 'xray' / 'config.json').write_text(json.dumps({
             'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
             'outbounds': [{'tag': 'direct', 'protocol': 'freedom'}],
@@ -5720,6 +5721,39 @@ echo "wan=$w"
         self.run_helper('xray-stop')
         self.assertFalse((self.root / 'xray' / 'config.json').exists())
         self.assertEqual((self.root / 'xray' / 'hwid').read_text().strip(), 'keep-hwid-value')
+
+    def test_xray_restart_and_iface_toggle_manage_xray_service(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.xray': 'interface',
+            'network.xray.proto': 'static',
+            'network.xray.device': 'xray0',
+        }))
+        (self.root / 'xray').mkdir(parents=True, exist_ok=True)
+        (self.root / 'xray' / 'config.json').write_text(json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0'}}],
+        }))
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+        for tool in ('awg', 'wg'):
+            p = self.bin / tool
+            p.write_text(f'#!/bin/sh\necho "{tool} $*" >> "$FIXTURE_ROOT/wg-calls"\nexit 0\n')
+            p.chmod(0o755)
+
+        res_restart = self.run_helper('restart-vpn', 'xray')
+        self.assertIn('ok\n', res_restart.stdout)
+
+        res_down = self.run_helper('iface-down', 'xray')
+        self.assertIn('ok\n', res_down.stdout)
+
+        res_up = self.run_helper('iface-up', 'xray')
+        self.assertIn('ok\n', res_up.stdout)
+
+        calls = (self.root / 'xray-svc-calls').read_text().splitlines()
+        self.assertEqual(calls, ['restart', 'stop', 'start'])
+        self.assertFalse((self.root / 'wg-calls').exists())
 
     def test_kmod_tun_is_allowlisted(self):
         opkg = self.bin / 'opkg'

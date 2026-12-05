@@ -5213,6 +5213,15 @@ vpn_type() {
 		wireguard|wg) echo wg; return 0 ;;
 		xray) echo xray; return 0 ;;
 	esac
+	_vty_dev=$(uci -q get "network.${_vty}.device" 2>/dev/null || true)
+	if [ -n "$_vty_dev" ]; then
+		for _vty_n in $(xray_tun_names); do
+			[ "$_vty_n" = "$_vty_dev" ] && { echo xray; return 0; }
+		done
+		case "$_vty_dev" in
+			xray*) [ -x /etc/init.d/xray ] && { echo xray; return 0; } ;;
+		esac
+	fi
 	if [ -e "/sys/class/net/$_vty/tun_flags" ]; then
 		for _vty_n in $(xray_tun_names); do
 			[ "$_vty_n" = "$_vty" ] && { echo xray; return 0; }
@@ -10376,6 +10385,9 @@ iface-up)
 		echo "bad interface name" >&2
 		exit 1
 	fi
+	if [ "$(vpn_type "$_name")" = xray ]; then
+		/etc/init.d/xray start >/dev/null 2>&1 || { echo "xray start failed" >&2; exit 1; }
+	fi
 	ifup "$_name" || { echo "ifup failed" >&2; exit 1; }
 	echo "ok"
 	;;
@@ -10394,6 +10406,9 @@ iface-down)
 	if [ "$_name" = "loopback" ]; then
 		echo "error: cannot disable system interface ($_name)" >&2
 		exit 2
+	fi
+	if [ "$(vpn_type "$_name")" = xray ]; then
+		/etc/init.d/xray stop >/dev/null 2>&1 || { echo "xray stop failed" >&2; exit 1; }
 	fi
 	ifdown "$_name" || { echo "ifdown failed" >&2; exit 1; }
 	echo "ok"

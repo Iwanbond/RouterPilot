@@ -77,6 +77,13 @@ public enum XrayServiceState: String, Codable, Sendable, Equatable {
     }
 }
 
+public enum VPNTabDisplayMode: Equatable, Sendable {
+    case xray
+    case awg
+    case mixed
+    case none
+}
+
 struct VPNStatus: Identifiable, Equatable {
     static let maxHandshakeAge = 180
 
@@ -130,6 +137,15 @@ struct VPNStatus: Identifiable, Equatable {
         self.type = type
         self.serviceState = serviceState
         self.uciInterface = uciInterface
+    }
+
+    /// Whether this VPN is operationally active (not stopped or missing),
+    /// covering working, checking, and not-answering states.
+    var isOperationallyActive: Bool {
+        if type == .xray {
+            return present && serviceState != .stopped && serviceState != .missing
+        }
+        return present
     }
 
     /// Probe succeeded through this vpn.
@@ -492,6 +508,37 @@ struct RouterStatus: Equatable {
             return candidate.type != .xray
         }
         return Array(vpns.filter(sameFamily).prefix(2))
+    }
+
+    /// Which VPN UI family the VPN tab should display based on operational state.
+    public var vpnTabDisplayMode: VPNTabDisplayMode {
+        guard !vpns.isEmpty else { return .none }
+        let active = vpns.filter(\.isOperationallyActive)
+        let activeXray = active.contains { $0.type == .xray }
+        let activeAWG = active.contains { $0.type.isAWGOrWireGuard }
+        if activeXray && activeAWG { return .mixed }
+        if activeXray { return .xray }
+        if activeAWG { return .awg }
+        let hasXray = vpns.contains { $0.type == .xray }
+        let hasAWG = vpns.contains { $0.type.isAWGOrWireGuard }
+        if hasXray && hasAWG { return .mixed }
+        if hasXray { return .xray }
+        if hasAWG { return .awg }
+        return .mixed
+    }
+
+    /// VPN cards visible on the VPN tab for the current operational display mode.
+    public var vpnTabCards: [VPNStatus] {
+        switch vpnTabDisplayMode {
+        case .none:
+            return []
+        case .xray:
+            return vpns.filter { $0.type == .xray }
+        case .awg:
+            return vpns.filter { $0.type != .xray }
+        case .mixed:
+            return vpns
+        }
     }
 
     func vpnAlive(_ id: String) -> Bool {
