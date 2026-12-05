@@ -71,6 +71,7 @@ public struct InterfaceEditView: View {
     @State private var liveLoaded: Bool
     @State private var showProviderRequirements = false
     @State private var showOpenWrtAdvanced = false
+    @State private var xrayFixAudit: XrayParameterAudit?
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
     /// Shown when this port carries the current SSH session. Apply does not send.
@@ -433,6 +434,35 @@ public struct InterfaceEditView: View {
             guard isSaving else { return }
             if case .connected = newValue { return }
             closeEditor()
+        }
+        .sheet(item: $xrayFixAudit) { audit in
+            XrayParameterFixSheet(
+                audit: audit,
+                onCancel: {
+                    xrayFixAudit = nil
+                },
+                onApply: { proposed in
+                    xrayFixAudit = nil
+                    Task {
+                        isSaving = true
+                        let ok = await service.repairXrayInterface(
+                            name: interface.name,
+                            device: proposed.device,
+                            ipAddress: proposed.ipaddr
+                        )
+                        let sessionLost: Bool = {
+                            if case .connected = service.connection { return false }
+                            return true
+                        }()
+                        if Self.shouldCloseEditor(applySucceeded: ok, sessionConnected: !sessionLost) {
+                            closeEditor()
+                        } else {
+                            isSaving = false
+                            validationError = service.lastError ?? L("Не удалось применить настройки интерфейса")
+                        }
+                    }
+                }
+            )
         }
         .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
     }
@@ -1107,6 +1137,23 @@ public struct InterfaceEditView: View {
             return
         }
         validationError = nil
+
+        if interface.resolvedVPNType == .xray {
+            let audit = XrayParameterGuard.evaluate(
+                interfaceName: interface.name,
+                proto: proto,
+                device: interface.device ?? XrayCorrectParameters.defaultDevice,
+                ipAddress: ipaddr,
+                netmask: netmask,
+                gateway: gateway,
+                zone: zone.isEmpty ? nil : zone,
+                existingInterfaces: service.status?.interfaces ?? []
+            )
+            if audit.needsCorrection {
+                xrayFixAudit = audit
+                return
+            }
+        }
 
         isSaving = true
 

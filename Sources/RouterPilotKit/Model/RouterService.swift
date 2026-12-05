@@ -3496,30 +3496,78 @@ public final class RouterService {
     @discardableResult
     func createXrayInterface(
         name: String,
-        zone: String?,
-        profile: XrayProfile?
+        zone: String? = nil,
+        profile: XrayProfile?,
+        ipAddress: String = XrayCorrectParameters.defaultIP
     ) async -> Bool {
         if let profile {
-            return await applyXrayProfile(profile, to: name)
-        }
-        var params: [String: String] = [
-            "proto": "static",
-            "device": "xray0",
-            "ipaddr": "172.19.0.1",
-            "netmask": "255.255.255.252",
-            "defaultroute": "0",
-            "peerdns": "0",
-            "enabled": "1",
-        ]
-        if let zone, !zone.isEmpty {
-            params["zone"] = zone
+            return await applyXrayProfile(profile, to: name, repair: false, ipAddress: ipAddress)
         }
         clearXrayActiveProfile(for: name)
-        return await createInterface(name: name, params: params)
+        let title = L("Интерфейс Xray «\(name)»")
+        return await guarded(["network", "firewall"], title, L("Создаю интерфейс Xray и применяю настройки…"), celebrate: true) {
+            _ = try await ssh.helper(["xray-setup", name, XrayCorrectParameters.defaultDevice, ipAddress], timeout: 30)
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
     }
 
     @discardableResult
-    func applyXrayProfile(_ profile: XrayProfile, to interface: String) async -> Bool {
+    func repairXrayInterface(
+        name: String,
+        device: String = XrayCorrectParameters.defaultDevice,
+        ipAddress: String = XrayCorrectParameters.defaultIP
+    ) async -> Bool {
+        let title = L("Исправление параметров Xray «\(name)»")
+        return await guarded(["network", "firewall"], title, L("Применяю корректные параметры Xray…"), celebrate: true) {
+            _ = try await ssh.helper(["xray-setup", name, device, ipAddress], timeout: 30)
+            await loadInterfaces()
+            if connection != .disconnected { await pollHealth() }
+        }
+    }
+
+    func auditXrayForApply(
+        interface: String,
+        expectedDevice: String = XrayCorrectParameters.defaultDevice
+    ) async -> XrayParameterAudit {
+        var driftReasons: [String] = []
+        var routerOverlap: String?
+        if let out = try? await ssh.helper(["xray-check", interface, expectedDevice], timeout: 10) {
+            for line in out.split(whereSeparator: \.isNewline) {
+                if line.hasPrefix("drift=") {
+                    let raw = String(line.dropFirst("drift=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty {
+                        driftReasons = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
+                } else if line.hasPrefix("overlap=") {
+                    let raw = String(line.dropFirst("overlap=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !raw.isEmpty { routerOverlap = raw }
+                }
+            }
+        }
+        let existingInterfaces = status?.interfaces ?? []
+        let existing = existingInterfaces.first { $0.name == interface }
+        return XrayParameterGuard.evaluate(
+            interfaceName: interface,
+            proto: existing?.proto ?? "static",
+            device: existing?.device ?? expectedDevice,
+            ipAddress: existing?.ipAddress ?? XrayCorrectParameters.defaultIP,
+            netmask: existing?.netmask ?? XrayCorrectParameters.defaultNetmask,
+            gateway: existing?.gateway,
+            zone: existing?.zone ?? XrayCorrectParameters.defaultZone,
+            existingInterfaces: existingInterfaces,
+            routerDriftReasons: driftReasons,
+            routerOverlap: routerOverlap
+        )
+    }
+
+    @discardableResult
+    func applyXrayProfile(
+        _ profile: XrayProfile,
+        to interface: String,
+        repair: Bool = false,
+        ipAddress: String = XrayCorrectParameters.defaultIP
+    ) async -> Bool {
         let configData: Data
         do {
             configData = try XrayRouterConfig.build(profile: profile)
@@ -3528,8 +3576,16 @@ public final class RouterService {
             return false
         }
         let title = L("Профиль Xray «\(profile.displayName)» на \(interface)")
+        let args: [String]
+        if repair {
+            args = ["xray-apply", interface, "repair", ipAddress]
+        } else if ipAddress != XrayCorrectParameters.defaultIP {
+            args = ["xray-apply", interface, "create", ipAddress]
+        } else {
+            args = ["xray-apply", interface]
+        }
         let ok = await guarded(["network", "firewall", "xray"], title, L("Применяю профиль Xray и перезапускаю сервис…"), celebrate: true) {
-            _ = try await ssh.helper(["xray-apply", interface], stdin: configData, timeout: 30)
+            _ = try await ssh.helper(args, stdin: configData, timeout: 30)
             let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
             if !h.isEmpty {
                 defaults.set(profile.displayName, forKey: "xrayActiveProfile.\(h).\(interface)")

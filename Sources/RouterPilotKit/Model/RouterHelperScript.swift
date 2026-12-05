@@ -37,7 +37,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options|zone-lines|name-lines|pkg-status)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options|zone-lines|name-lines|pkg-status|xray-check)
 			: ;;
 		iface-state)
 			if [ $# -gt 0 ]; then
@@ -47,12 +47,12 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 			;;
 		*)
 			case "$CMD" in
-				apply-key|delete-key|detach-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode|xray-apply|xray-stop)
+				apply-key|delete-key|detach-key|iface-up|iface-down|iface-delete|iface-set|restart-vpn|set-mode|xray-apply|xray-setup|xray-stop)
 					rm -f /tmp/pilot-tuns.cache 2>/dev/null
 					;;
 			esac
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set|xray-hwid|xray-fetch|xray-apply|xray-stop) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set|xray-hwid|xray-fetch|xray-apply|xray-setup|xray-stop) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -6442,6 +6442,285 @@ _rules_restore_lists() {
 	[ "$_rl_noglob" = 1 ] && set -f || set +f
 }
 
+xray_check_overlap() {
+	# Args: target_if target_ip target_prefix
+	# Sets _xc_overlap="other_if|other_cidr" if any other network.* interface overlaps.
+	_xco_if="$1"
+	_xco_ip="$2"
+	_xco_pfx="${3:-30}"
+	_xc_overlap=""
+	[ -n "$_xco_ip" ] || return 0
+	_xco_glob=0
+	case "$-" in *f*) _xco_glob=1 ;; esac
+	set -f
+	_xco_lines=$(uci show network 2>/dev/null | awk -F'[.=]' '
+		$1 == "network" && ($3 == "ipaddr" || $3 == "netmask") {
+			val = substr($0, index($0, "=") + 1)
+			gsub(/^'\''|'\''$/, "", val)
+			if ($3 == "ipaddr") ip[$2] = val
+			else if ($3 == "netmask") mask[$2] = val
+		}
+		END {
+			for (k in ip) print k "|" ip[k] "|" mask[k]
+		}
+	')
+	[ "$_xco_glob" = 0 ] && set +f
+	_xc_overlap=$(printf '%s\n' "$_xco_lines" | awk -F'|' -v tif="$_xco_if" -v tip="$_xco_ip" -v tpfx="$_xco_pfx" '
+		function ip2num(s,    a, n) {
+			n = split(s, a, ".")
+			if (n != 4) return -1
+			for (i = 1; i <= 4; i++) {
+				if (a[i] !~ /^[0-9]+$/ || a[i] < 0 || a[i] > 255) return -1
+			}
+			return ((a[1] * 256 + a[2]) * 256 + a[3]) * 256 + a[4]
+		}
+		function mask2pfx(m,    num, p, bit) {
+			if (m == "") return 32
+			num = ip2num(m)
+			if (num < 0) return 32
+			p = 0
+			bit = 2147483648
+			while (bit >= 1) {
+				if (num >= bit) { p++; num -= bit } else break
+				bit = int(bit / 2)
+			}
+			return p
+		}
+		function net_of(num, pfx,    host) {
+			if (pfx <= 0) return 0
+			if (pfx >= 32) return num
+			host = 2 ^ (32 - pfx)
+			return int(num / host) * host
+		}
+		BEGIN {
+			tnum = ip2num(tip)
+			if (tnum < 0) exit 0
+		}
+		{
+			oif = $1; oip = $2; omask = $3
+			if (oif == "" || oif == tif || oif == "loopback") next
+			sub(/ .*/, "", oip)
+			opfx = 32
+			if (index(oip, "/") > 0) {
+				split(oip, parts, "/")
+				oip = parts[1]
+				opfx = parts[2] + 0
+			} else if (omask != "") {
+				opfx = mask2pfx(omask)
+			}
+			onum = ip2num(oip)
+			if (onum < 0) next
+			minp = (tpfx < opfx) ? tpfx : opfx
+			if (net_of(tnum, minp) == net_of(onum, minp)) {
+				print oif "|" oip "/" opfx
+				exit 0
+			}
+		}
+	')
+}
+
+xray_check_uci() {
+	# Args: iface [expected_dev]
+	# Sets _xc_exists (0|1), _xc_drift (comma-separated reasons), _xc_overlap (other_if|other_cidr)
+	_xc_if="$1"
+	_xc_exp_dev="$2"
+	_xc_exists=0
+	_xc_drift=""
+	_xc_overlap=""
+	if [ "$(uci -q get "network.${_xc_if}" 2>/dev/null)" != "interface" ]; then
+		return 0
+	fi
+	_xc_exists=1
+	_xc_add() {
+		if [ -z "$_xc_drift" ]; then _xc_drift="$1"; else _xc_drift="${_xc_drift},$1"; fi
+	}
+	_xc_proto=$(uci -q get "network.${_xc_if}.proto" 2>/dev/null)
+	[ "$_xc_proto" = "static" ] || _xc_add "proto"
+	_xc_dev=$(uci -q get "network.${_xc_if}.device" 2>/dev/null)
+	if [ -z "$_xc_dev" ] || { [ -n "$_xc_exp_dev" ] && [ "$_xc_dev" != "$_xc_exp_dev" ]; }; then
+		_xc_add "device"
+	fi
+	_xc_ip=$(uci -q get "network.${_xc_if}.ipaddr" 2>/dev/null)
+	_xc_mask=$(uci -q get "network.${_xc_if}.netmask" 2>/dev/null)
+	_xc_ip_bare="$_xc_ip"
+	_xc_is_30=0
+	case "$_xc_ip" in
+		*/30)
+			_xc_ip_bare="${_xc_ip%/30}"
+			_xc_is_30=1
+			;;
+		*/*)
+			_xc_is_30=0
+			;;
+		*)
+			if [ -n "$_xc_ip" ] && [ "$_xc_mask" = "255.255.255.252" ]; then
+				_xc_is_30=1
+			fi
+			;;
+	esac
+	if [ "$_xc_is_30" != 1 ]; then
+		_xc_add "subnet"
+	else
+		xray_check_overlap "$_xc_if" "$_xc_ip_bare" 30
+		[ -n "$_xc_overlap" ] && _xc_add "overlap"
+	fi
+	_xc_gw=$(uci -q get "network.${_xc_if}.gateway" 2>/dev/null)
+	[ -z "$_xc_gw" ] || _xc_add "gateway"
+	_xc_dr=$(uci -q get "network.${_xc_if}.defaultroute" 2>/dev/null)
+	[ "$_xc_dr" = "0" ] || _xc_add "defaultroute"
+	_xc_pd=$(uci -q get "network.${_xc_if}.peerdns" 2>/dev/null)
+	[ "$_xc_pd" = "0" ] || _xc_add "peerdns"
+
+	_xc_rt_if=$(uci -q get "network.${_xc_if}_rt.interface" 2>/dev/null)
+	_xc_rt_tgt=$(uci -q get "network.${_xc_if}_rt.target" 2>/dev/null)
+	_xc_rt_tbl=$(uci -q get "network.${_xc_if}_rt.table" 2>/dev/null)
+	_xc_rl_tbl=$(uci -q get "network.${_xc_if}_rule.lookup" 2>/dev/null)
+	if [ "$_xc_rt_if" != "$_xc_if" ] || [ "$_xc_rt_tgt" != "0.0.0.0/0" ] || [ "$_xc_rt_tbl" != "100" ] || [ "$_xc_rl_tbl" != "100" ]; then
+		_xc_add "table100"
+	fi
+
+	_xc_in_vpn=0
+	_xc_in_other=0
+	_xc_vpn_masq_ok=0
+	_xc_zi=0
+	while :; do
+		_xc_zn=$(uci -q get "firewall.@zone[$_xc_zi].name" 2>/dev/null)
+		[ -z "$_xc_zn" ] && break
+		_xc_nets=$(uci -q get "firewall.@zone[$_xc_zi].network" 2>/dev/null)
+		case " $_xc_nets " in
+			*" $_xc_if "*)
+				if [ "$_xc_zn" = "vpn" ]; then
+					_xc_in_vpn=1
+					_xc_zm=$(uci -q get "firewall.@zone[$_xc_zi].masq" 2>/dev/null)
+					_xc_zmf=$(uci -q get "firewall.@zone[$_xc_zi].mtu_fix" 2>/dev/null)
+					[ "$_xc_zm" = "1" ] && [ "$_xc_zmf" = "1" ] && _xc_vpn_masq_ok=1
+				else
+					_xc_in_other=1
+				fi
+				;;
+		esac
+		_xc_zi=$((_xc_zi + 1))
+	done
+	if [ "$_xc_in_vpn" != 1 ] || [ "$_xc_in_other" != 0 ]; then
+		_xc_add "zone"
+	elif [ "$_xc_vpn_masq_ok" != 1 ]; then
+		_xc_add "zone_masq"
+	fi
+
+	_xc_fwd_ok=0
+	_xc_fi=0
+	while :; do
+		_xc_fs=$(uci -q get "firewall.@forwarding[$_xc_fi].src" 2>/dev/null)
+		_xc_fd=$(uci -q get "firewall.@forwarding[$_xc_fi].dest" 2>/dev/null)
+		[ -z "$_xc_fs" ] && [ -z "$_xc_fd" ] && break
+		if [ "$_xc_fs" = "lan" ] && [ "$_xc_fd" = "vpn" ]; then
+			_xc_fwd_ok=1
+			break
+		fi
+		_xc_fi=$((_xc_fi + 1))
+	done
+	[ "$_xc_fwd_ok" = 1 ] || _xc_add "forwarding"
+}
+
+xray_apply_uci() {
+	# Args: iface dev [ipaddr]
+	_xau_if="$1"
+	_xau_dev="$2"
+	_xau_ip="${3:-172.19.0.1}"
+	_xau_ip="${_xau_ip%/30}"
+	[ -n "$_xau_ip" ] || _xau_ip="172.19.0.1"
+
+	uci -q set "network.${_xau_if}=interface"
+	uci -q set "network.${_xau_if}.proto=static"
+	uci -q set "network.${_xau_if}.device=$_xau_dev"
+	uci -q set "network.${_xau_if}.ipaddr=$_xau_ip"
+	uci -q set "network.${_xau_if}.netmask=255.255.255.252"
+	uci -q delete "network.${_xau_if}.gateway" 2>/dev/null || true
+	uci -q set "network.${_xau_if}.defaultroute=0"
+	uci -q set "network.${_xau_if}.peerdns=0"
+	uci -q set "network.${_xau_if}_rt=route"
+	uci -q set "network.${_xau_if}_rt.interface=$_xau_if"
+	uci -q set "network.${_xau_if}_rt.target=0.0.0.0/0"
+	uci -q set "network.${_xau_if}_rt.table=100"
+	uci -q set "network.${_xau_if}_rule=rule"
+	uci -q set "network.${_xau_if}_rule.src=${_xau_ip}/32"
+	uci -q set "network.${_xau_if}_rule.lookup=100"
+	uci commit network >/dev/null 2>&1 || true
+
+	# Remove interface from any non-vpn firewall zone and ensure zone 'vpn' + forwarding lan -> vpn.
+	_xau_zidx=""
+	_xau_zi=0
+	while :; do
+		_xau_zn=$(uci -q get "firewall.@zone[$_xau_zi].name" 2>/dev/null)
+		[ -z "$_xau_zn" ] && break
+		if [ "$_xau_zn" = "vpn" ]; then
+			_xau_zidx="$_xau_zi"
+		else
+			_xau_nets=$(uci -q get "firewall.@zone[$_xau_zi].network" 2>/dev/null)
+			case " $_xau_nets " in
+				*" $_xau_if "*)
+					uci -q del_list "firewall.@zone[$_xau_zi].network=$_xau_if" 2>/dev/null || true
+					_xau_after=$(uci -q get "firewall.@zone[$_xau_zi].network" 2>/dev/null)
+					case " $_xau_after " in
+						*" $_xau_if "*)
+							_xau_kept=""
+							for _xau_w in $_xau_after; do
+								[ "$_xau_w" = "$_xau_if" ] && continue
+								_xau_kept="${_xau_kept:+$_xau_kept }$_xau_w"
+							done
+							if [ -n "$_xau_kept" ]; then
+								uci -q set "firewall.@zone[$_xau_zi].network=$_xau_kept" 2>/dev/null || true
+							else
+								uci -q delete "firewall.@zone[$_xau_zi].network" 2>/dev/null || true
+							fi
+							;;
+					esac
+					;;
+			esac
+		fi
+		_xau_zi=$((_xau_zi + 1))
+	done
+	if [ -z "$_xau_zidx" ]; then
+		_xau_zsec=$(uci add firewall zone 2>/dev/null)
+		uci -q set "firewall.${_xau_zsec}.name=vpn"
+		uci -q set "firewall.${_xau_zsec}.input=REJECT"
+		uci -q set "firewall.${_xau_zsec}.output=ACCEPT"
+		uci -q set "firewall.${_xau_zsec}.forward=REJECT"
+		uci -q set "firewall.${_xau_zsec}.masq=1"
+		uci -q set "firewall.${_xau_zsec}.mtu_fix=1"
+		uci -q add_list "firewall.${_xau_zsec}.network=$_xau_if"
+	else
+		uci -q set "firewall.@zone[$_xau_zidx].masq=1"
+		uci -q set "firewall.@zone[$_xau_zidx].mtu_fix=1"
+		_xau_nets=$(uci -q get "firewall.@zone[$_xau_zidx].network" 2>/dev/null)
+		case " $_xau_nets " in
+			*" $_xau_if "*) ;;
+			*) uci -q add_list "firewall.@zone[$_xau_zidx].network=$_xau_if" ;;
+		esac
+	fi
+	_xau_fwd_ok=0
+	_xau_fi=0
+	while :; do
+		_xau_fs=$(uci -q get "firewall.@forwarding[$_xau_fi].src" 2>/dev/null)
+		_xau_fd=$(uci -q get "firewall.@forwarding[$_xau_fi].dest" 2>/dev/null)
+		[ -z "$_xau_fs" ] && [ -z "$_xau_fd" ] && break
+		if [ "$_xau_fs" = "lan" ] && [ "$_xau_fd" = "vpn" ]; then
+			_xau_fwd_ok=1
+			break
+		fi
+		_xau_fi=$((_xau_fi + 1))
+	done
+	if [ "$_xau_fwd_ok" = 0 ]; then
+		_xau_fsec=$(uci add firewall forwarding 2>/dev/null)
+		uci -q set "firewall.${_xau_fsec}.src=lan"
+		uci -q set "firewall.${_xau_fsec}.dest=vpn"
+	fi
+	uci commit firewall >/dev/null 2>&1 || true
+
+	trigger_config_change network || { echo "network reload failed" >&2; exit 1; }
+	trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
+}
+
 
 case "$CMD" in
 
@@ -8765,9 +9044,39 @@ xray-fetch)
 	rm -f "$_xf_hdr" "$_xf_body"
 	;;
 
+xray-check)
+	# xray-check [iface] [expected_dev]
+	_xck_if="${1:-xray}"
+	_xck_dev="${2:-}"
+	valid_ifname "$_xck_if" || { echo "bad interface" >&2; exit 1; }
+	xray_check_uci "$_xck_if" "$_xck_dev"
+	echo "exists=$_xc_exists"
+	echo "drift=$_xc_drift"
+	[ -n "$_xc_overlap" ] && echo "overlap=$_xc_overlap"
+	echo "ok"
+	;;
+
+xray-setup)
+	# xray-setup [iface] [dev] [ipaddr] — creates or repairs Xray UCI without profile.
+	_xs_if="${1:-xray}"
+	_xs_dev="${2:-xray0}"
+	_xs_ip="${3:-172.19.0.1}"
+	valid_ifname "$_xs_if" || { echo "bad interface" >&2; exit 1; }
+	valid_ifname "$_xs_dev" || { echo "bad tun device name" >&2; exit 1; }
+	xray_apply_uci "$_xs_if" "$_xs_dev" "$_xs_ip"
+	ensure_vpn_scripts >/dev/null 2>&1 || true
+	echo "ok"
+	echo "mode=setup"
+	echo "iface=$_xs_if"
+	echo "device=$_xs_dev"
+	echo "ipaddr=${_xs_ip%/30}"
+	;;
+
 xray-apply)
-	# xray-apply [iface]; stdin: router-ready Xray JSON config.
+	# xray-apply [iface] [repair] [ipaddr]; stdin: router-ready Xray JSON config.
 	_xa_if="${1:-xray}"
+	_xa_mode="${2:-}"
+	_xa_ip="${3:-172.19.0.1}"
 	valid_ifname "$_xa_if" || { echo "bad interface" >&2; exit 1; }
 	_xa_tun_dev="${PILOT_TUN_DEV:-/dev/net/tun}"
 	[ -e "$_xa_tun_dev" ] || { echo "tun device missing ($_xa_tun_dev); install kmod-tun" >&2; exit 1; }
@@ -8785,6 +9094,17 @@ xray-apply)
 	_xa_dev=$(tr -d ' \t\r\n' < "$_xa_tmp" | grep -o '"name":"[A-Za-z0-9_.-]*"' | head -n 1 | sed 's/^"name":"//; s/"$//')
 	[ -n "$_xa_dev" ] || _xa_dev="xray0"
 	valid_ifname "$_xa_dev" || { rm -f "$_xa_tmp"; echo "bad tun device name" >&2; exit 1; }
+
+	xray_check_uci "$_xa_if" "$_xa_dev"
+	if [ "$_xc_exists" = 1 ] && [ -n "$_xc_drift" ] && [ "$_xa_mode" != "repair" ]; then
+		rm -f "$_xa_tmp"
+		echo "xray_drift=1"
+		echo "drift=$_xc_drift"
+		[ -n "$_xc_overlap" ] && echo "overlap=$_xc_overlap"
+		echo "xray interface drift: $_xc_drift" >&2
+		exit 2
+	fi
+
 	mkdir -p /etc/xray 2>/dev/null || { rm -f "$_xa_tmp"; echo "cannot create /etc/xray" >&2; exit 1; }
 	chmod 700 /etc/xray 2>/dev/null || true
 	mv -f "$_xa_tmp" /etc/xray/config.json || { rm -f "$_xa_tmp"; echo "failed to save /etc/xray/config.json" >&2; exit 1; }
@@ -8795,8 +9115,7 @@ xray-apply)
 	uci commit xray >/dev/null 2>&1 || true
 	/etc/init.d/xray enable >/dev/null 2>&1 || true
 
-	_xa_existing_dev=$(uci -q get "network.${_xa_if}.device" 2>/dev/null)
-	if [ "$(uci -q get "network.${_xa_if}" 2>/dev/null)" = "interface" ] && [ "$_xa_existing_dev" = "$_xa_dev" ]; then
+	if [ "$_xc_exists" = 1 ] && [ -z "$_xc_drift" ] && [ "$_xa_mode" != "repair" ]; then
 		/etc/init.d/xray reload >/dev/null 2>&1 || /etc/init.d/xray restart >/dev/null 2>&1 || { echo "xray reload failed" >&2; exit 1; }
 		echo "ok"
 		echo "mode=reload"
@@ -8805,75 +9124,15 @@ xray-apply)
 		exit 0
 	fi
 
-	uci -q set "network.${_xa_if}=interface"
-	uci -q set "network.${_xa_if}.proto=static"
-	uci -q set "network.${_xa_if}.device=$_xa_dev"
-	uci -q set "network.${_xa_if}.ipaddr=172.19.0.1"
-	uci -q set "network.${_xa_if}.netmask=255.255.255.252"
-	uci -q set "network.${_xa_if}.defaultroute=0"
-	uci -q set "network.${_xa_if}.peerdns=0"
-	uci -q set "network.${_xa_if}_rt=route"
-	uci -q set "network.${_xa_if}_rt.interface=$_xa_if"
-	uci -q set "network.${_xa_if}_rt.target=0.0.0.0/0"
-	uci -q set "network.${_xa_if}_rt.table=100"
-	uci -q set "network.${_xa_if}_rule=rule"
-	uci -q set "network.${_xa_if}_rule.src=172.19.0.1/32"
-	uci -q set "network.${_xa_if}_rule.lookup=100"
-	uci commit network >/dev/null 2>&1 || true
-
-	# Ensure firewall zone 'vpn' includes this interface and forwarding lan -> vpn.
-	_xa_zidx=""
-	_xa_zi=0
-	while :; do
-		_xa_zn=$(uci -q get "firewall.@zone[$_xa_zi].name" 2>/dev/null)
-		[ -z "$_xa_zn" ] && break
-		if [ "$_xa_zn" = "vpn" ]; then
-			_xa_zidx="$_xa_zi"
-			break
-		fi
-		_xa_zi=$((_xa_zi + 1))
-	done
-	if [ -z "$_xa_zidx" ]; then
-		_xa_zsec=$(uci add firewall zone 2>/dev/null)
-		uci -q set "firewall.${_xa_zsec}.name=vpn"
-		uci -q set "firewall.${_xa_zsec}.input=REJECT"
-		uci -q set "firewall.${_xa_zsec}.output=ACCEPT"
-		uci -q set "firewall.${_xa_zsec}.forward=REJECT"
-		uci -q set "firewall.${_xa_zsec}.masq=1"
-		uci -q set "firewall.${_xa_zsec}.mtu_fix=1"
-		uci -q add_list "firewall.${_xa_zsec}.network=$_xa_if"
-	else
-		_xa_nets=$(uci -q get "firewall.@zone[$_xa_zidx].network" 2>/dev/null)
-		case " $_xa_nets " in
-			*" $_xa_if "*) ;;
-			*) uci -q add_list "firewall.@zone[$_xa_zidx].network=$_xa_if" ;;
-		esac
-	fi
-	_xa_fwd_ok=0
-	_xa_fi=0
-	while :; do
-		_xa_fs=$(uci -q get "firewall.@forwarding[$_xa_fi].src" 2>/dev/null)
-		_xa_fd=$(uci -q get "firewall.@forwarding[$_xa_fi].dest" 2>/dev/null)
-		[ -z "$_xa_fs" ] && [ -z "$_xa_fd" ] && break
-		if [ "$_xa_fs" = "lan" ] && [ "$_xa_fd" = "vpn" ]; then
-			_xa_fwd_ok=1
-			break
-		fi
-		_xa_fi=$((_xa_fi + 1))
-	done
-	if [ "$_xa_fwd_ok" = 0 ]; then
-		_xa_fsec=$(uci add firewall forwarding 2>/dev/null)
-		uci -q set "firewall.${_xa_fsec}.src=lan"
-		uci -q set "firewall.${_xa_fsec}.dest=vpn"
-	fi
-	uci commit firewall >/dev/null 2>&1 || true
-
-	trigger_config_change network || { echo "network reload failed" >&2; exit 1; }
-	trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
+	xray_apply_uci "$_xa_if" "$_xa_dev" "$_xa_ip"
 	/etc/init.d/xray restart >/dev/null 2>&1 || /etc/init.d/xray start >/dev/null 2>&1 || { echo "xray start failed" >&2; exit 1; }
 	ensure_vpn_scripts >/dev/null 2>&1 || true
 	echo "ok"
-	echo "mode=create"
+	if [ "$_xa_mode" = "repair" ]; then
+		echo "mode=repair"
+	else
+		echo "mode=create"
+	fi
 	echo "iface=$_xa_if"
 	echo "device=$_xa_dev"
 	;;

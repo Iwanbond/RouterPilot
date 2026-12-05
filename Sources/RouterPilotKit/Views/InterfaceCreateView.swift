@@ -65,6 +65,7 @@ public struct InterfaceCreateView: View {
     @State private var xraySelectedProfileID: String?
     @State private var xrayFetchError: String?
     @State private var isFetchingXray = false
+    @State private var xrayFixAudit: XrayParameterAudit?
 
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
@@ -283,6 +284,32 @@ public struct InterfaceCreateView: View {
                 case .failure(let err):
                     confReadError = err.localizedDescription
                 }
+            }
+            .sheet(item: $xrayFixAudit) { audit in
+                XrayParameterFixSheet(
+                    audit: audit,
+                    onCancel: {
+                        xrayFixAudit = nil
+                    },
+                    onApply: { proposed in
+                        xrayFixAudit = nil
+                        Task {
+                            isSaving = true
+                            defer { isSaving = false }
+                            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
+                            let ok = await service.createXrayInterface(
+                                name: trimmed,
+                                zone: proposed.zone,
+                                profile: selectedProfile,
+                                ipAddress: proposed.ipaddr
+                            )
+                            if ok {
+                                finishCreateAfterApply()
+                            }
+                        }
+                    }
+                )
             }
             .task {
                 applyPresetDefaults(forceName: true, forceZone: true)
@@ -862,11 +889,26 @@ public struct InterfaceCreateView: View {
         }
 
         if proto == "xray" {
+            let audit = XrayParameterGuard.evaluate(
+                interfaceName: trimmed,
+                proto: "static",
+                device: XrayCorrectParameters.defaultDevice,
+                ipAddress: XrayCorrectParameters.defaultIP,
+                netmask: XrayCorrectParameters.defaultNetmask,
+                gateway: nil,
+                zone: zone.isEmpty ? nil : zone,
+                existingInterfaces: service.status?.interfaces ?? []
+            )
+            if audit.needsCorrection {
+                xrayFixAudit = audit
+                return
+            }
             let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
             let ok = await service.createXrayInterface(
                 name: trimmed,
-                zone: zone,
-                profile: selectedProfile
+                zone: audit.proposed.zone,
+                profile: selectedProfile,
+                ipAddress: audit.proposed.ipaddr
             )
             if ok {
                 finishCreateAfterApply()

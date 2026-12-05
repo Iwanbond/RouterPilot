@@ -82,7 +82,7 @@ struct SSHClient {
         "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
         "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
         "export-key", "delete-key", "detach-key", "restart-vpn",
-        "xray-apply", "xray-stop",
+        "xray-apply", "xray-setup", "xray-stop",
         "delete-lease", "set-dhcp", "set-upnp",
         "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
         "set-hostname", "set-timezone", "restart-wifi", "reboot",

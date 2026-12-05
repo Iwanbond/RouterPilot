@@ -5831,6 +5831,122 @@ echo "wan=$w"
         self.assertFalse((self.root / 'xray' / 'config.json').exists())
         self.assertEqual((self.root / 'xray' / 'hwid').read_text().strip(), 'keep-hwid-value')
 
+    def test_xray_apply_detects_drift_and_repairs_on_consent(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'xray.enabled': 'xray',
+            'xray.enabled.enabled': '0',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+            'firewall.@zone[1]': 'zone',
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': 'wan',
+        }))
+        (self.root / 'config' / 'xray').write_text('config xray enabled\n')
+        (self.root / 'config' / 'network').write_text('config interface lan\n')
+        (self.root / 'config' / 'firewall').write_text('config zone\n')
+        tun = self.root / 'fake-tun'
+        tun.write_text('')
+        self.env['PILOT_TUN_DEV'] = str(tun)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+        cfg = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'proxy', 'protocol': 'vless'}],
+        })
+        self.run_helper('xray-apply', 'xray', stdin=cfg)
+
+        # Introduce drift: proto=dhcp, gateway set, moved to wan zone, missing table 100
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.xray.proto'] = 'dhcp'
+        db['network.xray.gateway'] = '172.19.0.2'
+        db.pop('network.xray_rt.table', None)
+        db['firewall.@zone[1].network'] = 'wan xray'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        # Repeated xray-apply without repair must fail with drift and not rewrite UCI
+        cfg2 = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1420}}],
+            'outbounds': [{'tag': 'proxy2', 'protocol': 'vless'}],
+        })
+        drift_res = self.run_helper('xray-apply', 'xray', stdin=cfg2, ok=False)
+        self.assertIn('xray_drift=1', drift_res.stdout)
+        self.assertIn('proto', drift_res.stdout)
+        self.assertIn('gateway', drift_res.stdout)
+        self.assertIn('table100', drift_res.stdout)
+        self.assertIn('zone', drift_res.stdout)
+        self.assertIn('1500', (self.root / 'xray' / 'config.json').read_text())
+
+        # With repair consent, UCI is fixed and config is updated
+        rep_res = self.run_helper('xray-apply', 'xray', 'repair', stdin=cfg2)
+        self.assertIn('mode=repair', rep_res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.ipaddr'), '172.19.0.1')
+        self.assertEqual(db.get('network.xray.netmask'), '255.255.255.252')
+        self.assertNotIn('network.xray.gateway', db)
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray.peerdns'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        self.assertNotIn('xray', db.get('firewall.@zone[1].network', '').split())
+        self.assertIn('1420', (self.root / 'xray' / 'config.json').read_text())
+
+        # Subsequent xray-apply without repair now succeeds with mode=reload
+        res_ok = self.run_helper('xray-apply', 'xray', stdin=cfg2)
+        self.assertIn('mode=reload', res_ok.stdout)
+
+    def test_xray_setup_without_profile_matches_xray_apply_uci(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+        }))
+        res = self.run_helper('xray-setup', 'xray', 'xray0', '172.19.0.1')
+        self.assertIn('mode=setup', res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.device'), 'xray0')
+        self.assertEqual(db.get('network.xray.ipaddr'), '172.19.0.1')
+        self.assertEqual(db.get('network.xray.netmask'), '255.255.255.252')
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray.peerdns'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        chk = self.run_helper('xray-check', 'xray', 'xray0')
+        self.assertIn('exists=1\n', chk.stdout)
+        self.assertIn('drift=\n', chk.stdout)
+
+    def test_xray_check_detects_slash30_overlap(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'network.other0': 'interface',
+            'network.other0.proto': 'static',
+            'network.other0.ipaddr': '172.19.0.2/30',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+        }))
+        self.run_helper('xray-setup', 'xray', 'xray0', '172.19.0.1')
+        chk = self.run_helper('xray-check', 'xray', 'xray0')
+        self.assertIn('drift=overlap\n', chk.stdout)
+        self.assertIn('overlap=other0|172.19.0.2/30\n', chk.stdout)
+
     def test_xray_restart_and_iface_toggle_manage_xray_service(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.lan': 'interface',

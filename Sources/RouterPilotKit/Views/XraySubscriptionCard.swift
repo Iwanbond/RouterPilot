@@ -14,6 +14,8 @@ struct XraySubscriptionCard: View {
     @State private var errorText: String?
     @State private var showingAddSheet = false
     @State private var newURLText = ""
+    @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var pendingProfileForFix: XrayProfile?
 
     private var subscription: XraySubscription? {
         service.xraySubscriptions[interfaceName]
@@ -41,6 +43,29 @@ struct XraySubscriptionCard: View {
         }
         .sheet(isPresented: $showingAddSheet) {
             addSubscriptionSheet
+        }
+        .sheet(item: $xrayFixAudit) { audit in
+            XrayParameterFixSheet(
+                audit: audit,
+                onCancel: {
+                    xrayFixAudit = nil
+                    pendingProfileForFix = nil
+                },
+                onApply: { proposed in
+                    let profile = pendingProfileForFix
+                    xrayFixAudit = nil
+                    pendingProfileForFix = nil
+                    guard let profile else { return }
+                    Task {
+                        await service.applyXrayProfile(
+                            profile,
+                            to: interfaceName,
+                            repair: true,
+                            ipAddress: proposed.ipaddr
+                        )
+                    }
+                }
+            )
         }
     }
 
@@ -154,7 +179,15 @@ struct XraySubscriptionCard: View {
                     Spacer()
                     Button(L("Сохранить")) {
                         pendingProfileID = nil
-                        Task { await service.applyXrayProfile(chosen, to: interfaceName) }
+                        Task {
+                            let audit = await service.auditXrayForApply(interface: interfaceName)
+                            if audit.needsCorrection {
+                                pendingProfileForFix = chosen
+                                xrayFixAudit = audit
+                            } else {
+                                await service.applyXrayProfile(chosen, to: interfaceName)
+                            }
+                        }
                     }
                     .primaryActionButtonStyle()
                     .disabled(service.connection != .connected || service.isBusy)
