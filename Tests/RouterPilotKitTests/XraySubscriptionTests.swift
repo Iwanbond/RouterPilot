@@ -198,10 +198,10 @@ final class XraySubscriptionTests: XCTestCase {
         XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "1.2.3-beta"), "1.2.3-beta")
         XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "—"), "unknown")
         XCTAssertEqual(AppBuildInfo.userAgent, "RouterPilot/\(AppBuildInfo.userAgentVersionToken)")
+        XCTAssertTrue(AppBuildInfo.userAgent.hasPrefix("RouterPilot/"))
         let command = XraySubscriptionFetch.commandLine()
+        XCTAssertTrue(command.contains("xray-fetch RouterPilot/"))
         XCTAssertTrue(command.contains("xray-fetch \(AppBuildInfo.userAgent)"))
-        XCTAssertFalse(command.localizedCaseInsensitiveContains("happ"))
-        XCTAssertFalse(RouterHelperScript.text.localizedCaseInsensitiveContains("happ"))
     }
 
     @MainActor

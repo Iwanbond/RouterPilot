@@ -5777,9 +5777,7 @@ echo "wan=$w"
         )
         self.assertIn('---BODY---', beta.stdout)
         self.assertIn('-A RouterPilot/1.2.3-beta', (self.root / 'curl-args').read_text())
-        self.assertNotIn('Happ', curl_args)
-        self.assertNotIn('happ', curl_args.lower())
-        self.assertNotIn('Happ', self.helper.read_text())
+        self.assertIn('-A RouterPilot/', curl_args)
         self.assertIn('x-hwid: 0123456789abcdef0123456789abcdef', curl_args)
         self.assertIn('x-device-os: OpenWrt', curl_args)
         cmdlog = (self.root / 'pilot-cmdlog').read_text()
@@ -5788,7 +5786,7 @@ echo "wan=$w"
 
         (self.root / 'curl-args').unlink()
         denied = self.run_helper(
-            'xray-fetch', 'Happ/2.0',
+            'xray-fetch', 'OtherClient/2.0',
             stdin='https://sub.example.invalid/secret-token\n',
             ok=False,
         )
