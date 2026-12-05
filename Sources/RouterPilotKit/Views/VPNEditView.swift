@@ -165,13 +165,13 @@ public struct VPNEditView: View {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Адрес в VPN"))
-                    TextField("10.0.0.2/32", text: $addressValue)
+                    TextField("", text: $addressValue)
                         .inputField(.address)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Сервер VPN (Endpoint)"))
-                    TextField("198.51.100.1:51820", text: $endpointValue)
+                    TextField("", text: $endpointValue)
                         .inputField(.address)
                 }
             }
@@ -199,7 +199,7 @@ public struct VPNEditView: View {
                 // Third: Публичный ключ сервера
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Публичный ключ сервера"))
-                    TextField(L("например: hSDwCYkw..."), text: $peerPublicKeyValue)
+                    TextField("", text: $peerPublicKeyValue)
                         .inputField(.address)
                         .autocorrectionDisabled()
                         #if os(iOS)

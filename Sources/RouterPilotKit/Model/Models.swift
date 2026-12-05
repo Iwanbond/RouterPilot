@@ -560,6 +560,22 @@ struct RouterStatus: Equatable {
 
     var anyVPNAlive: Bool { vpns.contains { vpnAlive($0.id) } }
 
+    /// Whether the router has a raised VPN, a configured-but-down VPN, no VPN, or unknown state.
+    public enum VPNPresenceState: Equatable, Sendable {
+        case unknown
+        case noneConfigured
+        case configuredDown
+        case raised
+    }
+
+    public static func vpnPresenceState(for status: RouterStatus?, fromCache: Bool = false) -> VPNPresenceState {
+        guard let status, !fromCache else { return .unknown }
+        if status.vpns.contains(where: \.present) { return .raised }
+        if !status.vpns.isEmpty { return .configuredDown }
+        if status.vpnsMissing { return .noneConfigured }
+        return .unknown
+    }
+
     /// Whether a vpn is confirmed up. Nil when this reading does not say.
     /// Stopped, missing, and not-yet-loaded are different: only the first two are `false`.
     var confirmedVPNUp: Bool? {
@@ -2145,16 +2161,9 @@ public struct RoutingZoneFile: Identifiable, Hashable, Sendable {
     }
 
     public var summary: String {
-        switch (target == "vpn", active) {
-        case (true, true):
-            return L("\(count) подсетей · через VPN · работает")
-        case (true, false):
-            return L("\(count) подсетей · через VPN · не применено")
-        case (false, false):
-            return L("\(count) подсетей · напрямую · не применено")
-        case (false, true):
-            return L("\(count) подсетей · напрямую · работает")
-        }
+        active
+            ? L("\(count) подсетей · работает")
+            : L("\(count) подсетей · не применено")
     }
 }
 
@@ -2189,16 +2198,9 @@ public struct RoutingNameFile: Identifiable, Hashable, Sendable {
     }
 
     public var summary: String {
-        switch (target == "vpn", active) {
-        case (true, true):
-            return L("\(count) имён · через VPN · работает")
-        case (true, false):
-            return L("\(count) имён · через VPN · не применено")
-        case (false, false):
-            return L("\(count) имён · напрямую · не применено")
-        case (false, true):
-            return L("\(count) имён · напрямую · работает")
-        }
+        active
+            ? L("\(count) имён · работает")
+            : L("\(count) имён · не применено")
     }
 }
 
@@ -2224,9 +2226,8 @@ public struct RouteListFile: Identifiable, Hashable, Sendable {
         if prefixCount == 0 {
             return RoutingNameFile(name: name, target: target, count: nameCount, active: nameActive).summary
         }
-        let side = target == "vpn" ? L("через VPN") : L("напрямую")
         let state = active ? L("работает") : L("не применено")
-        return L("\(nameCount) имён") + " · " + L("\(prefixCount) подсетей") + " · " + side + " · " + state
+        return L("\(nameCount) имён") + " · " + L("\(prefixCount) подсетей") + " · " + state
     }
 
     public static func merge(zones: [RoutingZoneFile], names: [RoutingNameFile], target: String) -> [RouteListFile] {
@@ -2841,6 +2842,46 @@ struct SavedKey: Identifiable, Hashable {
     var requiresDetachBeforeDelete: Bool { false }
     var isAssigned: Bool { !activeOn.isEmpty }
     var isUnassigned: Bool { activeOn.isEmpty }
+
+    /// Resolves which interfaces a saved key is uniquely active on, ensuring that
+    /// at most one saved configuration claims each VPN interface even when multiple
+    /// saved `.conf` files share the same private key.
+    static func resolvedActiveInterfaces(
+        for key: SavedKey,
+        in allKeys: [SavedKey],
+        status: RouterStatus?
+    ) -> [String] {
+        var result: [String] = []
+        for iface in key.activeOn {
+            let candidates = allKeys.filter { $0.activeOn.contains(iface) }
+            guard candidates.count > 1 else {
+                result.append(iface)
+                continue
+            }
+            let liveVPN = status?.vpns.first { $0.id == iface || $0.uciInterface == iface }
+            let winner = candidates.max { lhs, rhs in
+                let lhsScore = matchScore(lhs, liveVPN: liveVPN)
+                let rhsScore = matchScore(rhs, liveVPN: liveVPN)
+                if lhsScore != rhsScore { return lhsScore < rhsScore }
+                let lhsDate = lhs.modified ?? .distantPast
+                let rhsDate = rhs.modified ?? .distantPast
+                if lhsDate != rhsDate { return lhsDate < rhsDate }
+                return lhs.file > rhs.file
+            }
+            if winner?.file == key.file {
+                result.append(iface)
+            }
+        }
+        return result
+    }
+
+    private static func matchScore(_ key: SavedKey, liveVPN: VPNStatus?) -> Int {
+        guard let liveVPN else { return 0 }
+        var score = 0
+        if !liveVPN.endpoint.isEmpty && key.endpoint == liveVPN.endpoint { score += 4 }
+        if !liveVPN.address.isEmpty && key.address == liveVPN.address { score += 2 }
+        return score
+    }
 
     struct SlotAssignment: Equatable, Sendable {
         let assignedIfaces: [String]
@@ -3582,17 +3623,56 @@ struct PathCheck {
         var id: String { ip }
 
         var title: String {
+            reason(listName: nil)
+        }
+
+        func reason(listName: String?) -> String {
             switch verdict {
-            case "vpn-list": return L("через VPN — сайт в вашем списке «через VPN принудительно»")
-            case "direct-list" where fullVPN: return L("список сохранён, в режиме «Всё через VPN» не действует — через VPN")
-            case "direct-list": return L("напрямую — сайт в списке «напрямую» (ваш или встроенный)")
-            case "ru", "prefix" where fullVPN: return L("через VPN — прямой адрес, но включён режим «Всё через VPN»")
-            case "ru", "prefix": return L("напрямую — прямой доступ через провайдера")
-            default: return L("через VPN")
+            case "vpn-list":
+                let name = listName ?? L("Через VPN")
+                return L("через VPN — сайт в списке «\(name)»")
+            case "direct-list" where fullVPN:
+                let name = listName ?? L("Напрямую")
+                return L("в списке «\(name)», но в режиме «Всё через VPN» идёт через VPN")
+            case "direct-list":
+                let name = listName ?? L("Напрямую")
+                return L("напрямую — сайт в списке «\(name)»")
+            case "ru" where fullVPN, "prefix" where fullVPN:
+                return L("через VPN — прямой адрес, но включён режим «Всё через VPN»")
+            case "ru", "prefix":
+                return L("напрямую — по списку подсетей")
+            default:
+                return L("через VPN")
             }
         }
 
         var direct: Bool { !fullVPN && (verdict == "direct-list" || verdict == "ru" || verdict == "prefix") }
+    }
+
+    func matchedListName(
+        for verdict: String,
+        builtinDomains: [String],
+        directDomains: [String],
+        vpnDomains: [String]
+    ) -> String? {
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func matches(_ entries: [String]) -> Bool {
+            entries.contains { entry in
+                let e = entry.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !e.isEmpty && (normalizedHost == e || normalizedHost.hasSuffix("." + e))
+            }
+        }
+        switch verdict {
+        case "direct-list":
+            if matches(builtinDomains) { return L("Исключения на роутере") }
+            if matches(directDomains) { return L("Напрямую") }
+            return L("Напрямую")
+        case "vpn-list":
+            if matches(vpnDomains) { return L("Через VPN") }
+            return L("Через VPN")
+        default:
+            return nil
+        }
     }
 
     enum ResolveFailure: Equatable {
@@ -3811,7 +3891,7 @@ struct DNSSettings: Equatable {
 
     /// Plain badge for the DNS screen. `vpnUp` is nil when the router has not confirmed it.
     /// Split is claimed only while both lists are in use, the mode is the split mode, and a vpn is up.
-    func currentPathBadge(vpnUp: Bool?) -> String {
+    func currentPathBadge(vpnUp: Bool?, routingPolicy: PathMode? = nil) -> String {
         if mode == "direct" || global.isEmpty {
             return L("сейчас: всё через провайдера")
         }
@@ -3826,6 +3906,14 @@ struct DNSSettings: Equatable {
         }
         if mode == "tunnel" || mode == "vpn" {
             return L("сейчас: раздельно")
+        }
+        if let routingPolicy {
+            switch routingPolicy {
+            case .full: return L("сейчас: всё через VPN")
+            case .auto: return L("сейчас: раздельно")
+            case .direct, .wan: return L("сейчас: всё через провайдера")
+            default: return L("сейчас: раздельно")
+            }
         }
         return L("сейчас: неизвестно")
     }

@@ -66,7 +66,7 @@ public struct ConnectView: View {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                         GridRow {
                             Text(L("Адрес")).foregroundStyle(.secondary)
-                            TextField("192.168.1.1", text: $hostField)
+                            TextField("", text: $hostField)
                                 .inputField(.address)
                                 #if os(iOS)
                                 .textContentType(.username)

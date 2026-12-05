@@ -43,9 +43,19 @@ struct KeysView: View {
 
                 AdaptiveStack {
                     if visibleVPNs.isEmpty {
+                        let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
                         Card(title: L("VPN")) {
-                            Text(service.status?.vpnsMissingTitle ?? L("VPN не настроены"))
-                                .foregroundStyle(.secondary)
+                            switch vpnState {
+                            case .noneConfigured:
+                                Text(L("VPN не настроены"))
+                                    .foregroundStyle(.secondary)
+                            case .configuredDown:
+                                Text(L("VPN настроен, но сейчас не поднят"))
+                                    .foregroundStyle(.secondary)
+                            case .unknown, .raised:
+                                Text(L("Состояние VPN неизвестно"))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     } else {
                         ForEach(visibleVPNs) { t in
@@ -203,7 +213,9 @@ struct KeysView: View {
     }
 
     private func vpnCard(_ t: VPNStatus) -> some View {
-        let current = service.savedKeys.first { $0.activeOn.contains(t.id) }
+        let current = service.savedKeys.first {
+            SavedKey.resolvedActiveInterfaces(for: $0, in: service.savedKeys, status: service.status).contains(t.id)
+        }
         let alive = service.status?.vpnAlive(t.id) ?? t.alive
         let pending = service.status?.vpnProbePending(t.id) == true
         return Card(title: L("\(t.role) VPN"), trailing: t.id) {
@@ -287,24 +299,30 @@ struct KeysView: View {
         }
     }
 
+    private func resolvedActiveOn(_ k: SavedKey) -> [String] {
+        SavedKey.resolvedActiveInterfaces(for: k, in: service.savedKeys, status: service.status)
+    }
+
     private func keyIcon(_ k: SavedKey) -> some View {
-        Image(systemName: k.activeOn.isEmpty ? "doc.text" : "checkmark.seal.fill")
-            .foregroundStyle(k.activeOn.isEmpty ? Color.secondary : Color.green)
+        let active = resolvedActiveOn(k)
+        return Image(systemName: active.isEmpty ? "doc.text" : "checkmark.seal.fill")
+            .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
             .frame(width: 18)
     }
 
     private func keyInfo(_ k: SavedKey) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let active = resolvedActiveOn(k)
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(k.title).fontWeight(.medium)
-                if k.isUnassigned {
+                if active.isEmpty {
                     Text(L("Сохранена, не назначена"))
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Color.secondary.opacity(0.15), in: Capsule())
                 } else {
-                    ForEach(k.activeOn, id: \.self) { i in
+                    ForEach(active, id: \.self) { i in
                         Text(ifaceName(i))
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6).padding(.vertical, 2)
@@ -326,12 +344,13 @@ struct KeysView: View {
     @ViewBuilder
     private func keyActions(_ k: SavedKey) -> some View {
         let vpns = service.status?.vpns ?? []
+        let active = resolvedActiveOn(k)
         ForEach(vpns) { t in
             Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
-                .disabled(k.activeOn.contains(t.id))
+                .disabled(active.contains(t.id))
         }
         Button {
-            if k.isAssigned {
+            if !active.isEmpty {
                 confirmDeleteAssigned = k
             } else {
                 confirmDelete = k

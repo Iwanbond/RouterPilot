@@ -66,7 +66,7 @@ struct RulesView: View {
 
         var title: String {
             switch self {
-            case .direct: return L("Напрямую (через провайдера)")
+            case .direct: return L("Напрямую")
             case .vpn: return L("Через VPN")
             case .builtin: return L("Исключения на роутере")
             }
@@ -138,8 +138,13 @@ struct RulesView: View {
                     if totalRulesCount >= 6 || !filteredSearch.isEmpty {
                         searchFieldCard
                     }
+                    let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
                     ruleListCard(.direct, draft: $directDraft, field: $newDirect)
-                    ruleListCard(.vpn, draft: $vpnDraft, field: $newVPN)
+                    if vpnState == .raised {
+                        ruleListCard(.vpn, draft: $vpnDraft, field: $newVPN)
+                    } else {
+                        vpnUnavailableCard(for: vpnState)
+                    }
                     ruleListCard(.builtin, draft: $builtinDraft, field: $newBuiltin)
                     if !bypassDevices.isEmpty {
                         bypassDevicesCard
@@ -388,7 +393,7 @@ struct RulesView: View {
 
                     if kind == .builtin {
                         HStack(spacing: 8) {
-                            TextField(L("example.com или 192.0.2.0/24"), text: field)
+                            TextField("", text: field)
                                 .inputField(.domain)
                                 .onSubmit { add(from: field, to: draft, list: kind) }
                             Button(L("Добавить")) {
@@ -473,8 +478,33 @@ struct RulesView: View {
     }
 
     @ViewBuilder
+    private func vpnUnavailableCard(for state: RouterStatus.VPNPresenceState) -> some View {
+        let message: String = {
+            switch state {
+            case .noneConfigured:
+                return L("VPN не настроен. Группа «Через VPN» появится после настройки и запуска VPN-интерфейса.")
+            case .configuredDown:
+                return L("VPN настроен, но сейчас не поднят. Группа «Через VPN» появится, когда VPN-интерфейс будет поднят.")
+            case .unknown, .raised:
+                return L("Состояние VPN неизвестно. Группа «Через VPN» появится, когда статус роутера подтвердит поднятый VPN.")
+            }
+        }()
+        sectionCard {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: state == .unknown ? "questionmark.circle" : "lock.shield.slash")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var vpnPillsRow: some View {
-        let vpns = service.status?.vpns ?? []
+        let vpns = (service.status?.vpns ?? []).filter(\.present)
         if !vpns.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -756,7 +786,7 @@ struct RulesView: View {
                     TextField(L("Найти строку"), text: $zoneQuery)
                         .inputField(.domain)
                     HStack(spacing: 8) {
-                        TextField(L("example.com или 192.0.2.0/24"), text: $zoneDraft)
+                        TextField("", text: $zoneDraft)
                             .inputField(.domain)
                         Button(L("Добавить строку")) {
                             addZonePrefix()

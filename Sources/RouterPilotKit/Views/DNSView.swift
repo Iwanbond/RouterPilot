@@ -44,7 +44,7 @@ private struct DNSCard: View {
     @State private var hasAdopted = false
 
     var body: some View {
-        Card(title: L("DNS-серверы"), trailing: service.dns?.currentPathBadge(vpnUp: vpnUp)) {
+        Card(title: L("DNS-серверы"), trailing: service.dns?.currentPathBadge(vpnUp: vpnUp, routingPolicy: service.status?.routingPolicy)) {
             if service.dns == nil {
                 HStack { ProgressView().controlSize(.small); Text(L("Загружаю…")).foregroundStyle(.secondary) }
             } else {
@@ -52,6 +52,7 @@ private struct DNSCard: View {
                     list(title: L("Провайдерские / Локальные DNS"),
                          subtitle: L("Местные доменные зоны — прямые резолверы"),
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
+                    Divider()
                     list(title: L("Резолверы через VPN"),
                          subtitle: L("Глобальные резолверы"),
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
@@ -59,16 +60,20 @@ private struct DNSCard: View {
                 Text(L("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда VPN недоступны, все имена временно идут через серверы провайдера."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Divider().padding(.vertical, 4)
+                Divider().padding(.vertical, 6)
 
-                Toggle(isOn: $redirect53) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Перехват DNS-запросов (Port 53 redirect)"))
-                        Text(L("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер Wi‑Fi роутера, исключая утечки DNS мимо настроенных серверов."))
-                            .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: $redirect53) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Перехват DNS-запросов (Port 53 redirect)"))
+                            Text(L("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер Wi‑Fi роутера, исключая утечки DNS мимо настроенных серверов."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    .toggleStyle(.switch)
                 }
-                .toggleStyle(.switch)
+                .padding(12)
+                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 ApplyBar(note: applyNote) {
                     Button(L("Отменить")) { seed() }
@@ -196,7 +201,7 @@ private struct DNSCard: View {
     }
 
     private func addressField(_ field: Binding<String>, _ items: Binding<[String]>) -> some View {
-        TextField(L("адрес, например 1.1.1.1"), text: field)
+        TextField("", text: field)
             .inputField(.address)
             .onSubmit { add(field, items) }
     }

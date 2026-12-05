@@ -645,7 +645,7 @@ public struct RulesImportSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack {
-                            TextField("https://example.com/rules.txt", text: $urlString)
+                            TextField("", text: $urlString)
                                 .textFieldStyle(.roundedBorder)
                                 .autocorrectionDisabled()
                                 #if os(iOS)

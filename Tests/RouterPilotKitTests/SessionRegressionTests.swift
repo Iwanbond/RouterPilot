@@ -6142,7 +6142,8 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(service.routingZoneFiles[0].active)
         let summary = service.routingZoneFiles[0].summary
         XCTAssertEqual(summary.filter(\.isNumber), "8664", summary)
-        XCTAssertTrue(summary.hasSuffix(" подсети · напрямую · работает"), summary)
+        XCTAssertTrue(summary.hasSuffix(" подсетей · работает") || summary.hasSuffix(" подсети · работает"), summary)
+        XCTAssertFalse(summary.contains("напрямую"), summary)
     }
 
     @MainActor
