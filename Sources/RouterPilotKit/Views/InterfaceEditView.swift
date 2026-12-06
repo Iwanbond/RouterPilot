@@ -10,6 +10,7 @@ public struct InterfaceEditView: View {
 
     public let interface: NetworkInterfaceInfo
     private let onDismiss: () -> Void
+    private let onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)?
 
     @State private var protoValue: String
     @State private var ipaddrValue: String
@@ -72,6 +73,7 @@ public struct InterfaceEditView: View {
     @State private var showProviderRequirements = false
     @State private var showOpenWrtAdvanced = false
     @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var pendingXrayFixAction: (@MainActor () async -> Void)?
     @State private var dangerousEditWarning: InterfaceEditWarningReport?
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
@@ -137,7 +139,8 @@ public struct InterfaceEditView: View {
     internal init(
         interface: NetworkInterfaceInfo,
         liveSeed: InterfaceEditorSeed,
-        onDismiss: @escaping () -> Void = {}
+        onDismiss: @escaping () -> Void = {},
+        onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)? = nil
     ) {
         let seedProto = liveSeed.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let seedDNS = Self.splitDNSList(liveSeed.dns)
@@ -165,6 +168,7 @@ public struct InterfaceEditView: View {
 
         self.interface = interface
         self.onDismiss = onDismiss
+        self.onSaveAction = onSaveAction
         _liveLoaded = State(initialValue: true)
         _protoValue = State(initialValue: seedProto)
         _reqprefixValue = State(initialValue: resolvedReqprefix)
@@ -239,10 +243,12 @@ public struct InterfaceEditView: View {
         ip6addr: String? = nil,
         ip6gw: String? = nil,
         ip6prefix: String? = nil,
-        onDismiss: @escaping () -> Void = {}
+        onDismiss: @escaping () -> Void = {},
+        onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)? = nil
     ) {
         self.interface = interface
         self.onDismiss = onDismiss
+        self.onSaveAction = onSaveAction
         _liveLoaded = State(initialValue: false)
         let rawProto = (proto ?? interface.proto).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         _protoValue = State(initialValue: rawProto)
@@ -425,6 +431,9 @@ public struct InterfaceEditView: View {
         .onAppear {
             updateDisclosureDefaults()
         }
+        .onChange(of: protoValue) { oldProto, newProto in
+            applyProtocolSwitchCleanup(from: oldProto, to: newProto)
+        }
         #if os(iOS)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
@@ -437,15 +446,30 @@ public struct InterfaceEditView: View {
             if case .connected = newValue { return }
             closeEditor()
         }
-        .sheet(item: $xrayFixAudit) { audit in
+        .sheet(item: $xrayFixAudit, onDismiss: {
+            guard let action = pendingXrayFixAction else { return }
+            pendingXrayFixAction = nil
+            Task { await action() }
+        }) { audit in
             XrayParameterFixSheet(
                 audit: audit,
                 onCancel: {
                     xrayFixAudit = nil
                 },
                 onApply: { proposed in
-                    xrayFixAudit = nil
-                    Task {
+                    if let onSaveAction {
+                        xrayFixAudit = nil
+                        isClosing = true
+                        onSaveAction { [interfaceName = interface.name, dev = proposed.device, ip = proposed.ipaddr, service] in
+                            _ = await service.repairXrayInterface(
+                                name: interfaceName,
+                                device: dev,
+                                ipAddress: ip
+                            )
+                        }
+                        return
+                    }
+                    pendingXrayFixAction = {
                         isSaving = true
                         let ok = await service.repairXrayInterface(
                             name: interface.name,
@@ -463,6 +487,7 @@ public struct InterfaceEditView: View {
                             validationError = service.lastError ?? L("Не удалось применить настройки интерфейса")
                         }
                     }
+                    xrayFixAudit = nil
                 }
             )
         }
@@ -474,7 +499,7 @@ public struct InterfaceEditView: View {
             ),
             presenting: dangerousEditWarning
         ) { _ in
-            Button(L("Отменить"), role: .cancel) {
+            Button(L("Отмена"), role: .cancel) {
                 dangerousEditWarning = nil
             }
             Button(L("Всё равно применить"), role: .destructive) {
@@ -602,6 +627,31 @@ public struct InterfaceEditView: View {
                         Text("PPPoE").tag("pppoe")
                     }
                     .pickerStyle(.segmented)
+                    if NetworkInterfaceInfo.isIPv6NamedInterface(interface.name) && proto == "dhcp" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(L("Для интерфейса \(interface.name) рекомендуется протокол DHCPv6 вместо DHCP (IPv4)."), systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                            Button(L("Выбрать DHCPv6")) {
+                                protoValue = "dhcpv6"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if interface.hasMissingRuntimeAddress {
+                        Label(
+                            !(interface.uciIpAddress ?? "").isEmpty
+                                ? L("В конфигурации роутера остался адрес \(interface.uciIpAddress!), но фактически адрес не получен.")
+                                : L("Адрес не получен"),
+                            systemImage: "exclamationmark.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
                 } else {
                     HStack {
                         Text(L("Протокол"))
@@ -1014,6 +1064,9 @@ public struct InterfaceEditView: View {
 
         if protoValue != baseline.proto {
             params["proto"] = protoValue
+            for key in InterfaceProtocolFields.extraneousKeys(for: protoValue) {
+                params[key] = ""
+            }
         }
 
         if enabledValue != baseline.enabled {
@@ -1080,6 +1133,8 @@ public struct InterfaceEditView: View {
         let curDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
         if curDNS != baseline.dns {
             params["dns"] = curDNS
+        } else if protoValue != baseline.proto && !curDNS.isEmpty {
+            params["dns"] = ""
         }
 
         let curMac = macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1183,6 +1238,9 @@ public struct InterfaceEditView: View {
             }
         }
 
+        let changed = buildChangedParams()
+        let wanKeys: Set<String> = ["proto", "enabled", "ipaddr", "netmask", "gateway", "device", "zone", "dns", "macaddr", "mtu", "username", "password"]
+        let wanChanged = changed.keys.contains(where: { wanKeys.contains($0) })
         let warningReport = InterfaceEditWarningGuard.evaluate(
             interface: interface,
             originalProto: baseline.proto,
@@ -1191,7 +1249,12 @@ public struct InterfaceEditView: View {
             newZone: zone,
             ipAddress: ipaddr,
             netmask: netmask,
-            existingInterfaces: service.status?.interfaces ?? []
+            existingInterfaces: service.status?.interfaces ?? [],
+            device: interface.device,
+            isDisabling: !enabledValue && baseline.enabled,
+            wanParametersChanged: wanChanged,
+            warnOnWANDisruption: true,
+            ip6Address: ip6addr
         )
         if warningReport.hasWarnings {
             dangerousEditWarning = warningReport
@@ -1201,11 +1264,54 @@ public struct InterfaceEditView: View {
         await commitSave()
     }
 
-    private func commitSave() async {
-        isSaving = true
+    private func applyProtocolSwitchCleanup(from oldProto: String, to newProto: String) {
+        let oldNorm = oldProto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let newNorm = newProto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard oldNorm != newNorm else { return }
+        for key in InterfaceProtocolFields.keysToClearOnSwitch(from: oldNorm, to: newNorm) {
+            switch key {
+            case "ipaddr": ipaddrValue = ""
+            case "netmask": netmaskValue = ""
+            case "gateway": gatewayValue = ""
+            case "broadcast": broadcastValue = ""
+            case "username": usernameValue = ""
+            case "password": passwordValue = ""
+            case "reqprefix": reqprefixValue = "auto"
+            case "ip6addr": ip6addrValue = ""
+            case "ip6gw": ip6gwValue = ""
+            case "ip6prefix": ip6prefixValue = ""
+            case "dns": dnsAddresses = []
+            default: break
+            }
+        }
+        if newNorm == "static" && netmaskValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            netmaskValue = "255.255.255.0"
+        }
+    }
 
+    private func commitSave() async {
         let changedParams = buildChangedParams()
         let withDHCP = isLAN && dhcpEnabled && hasDHCPChanges
+        if let onSaveAction {
+            isClosing = true
+            onSaveAction { [interfaceName = interface.name, hasChanges, liveLoaded, carriesSession, dhcpStart, dhcpLimit, dhcpLease, service] in
+                _ = await Self.performSave(
+                    interfaceName: interfaceName,
+                    hasChanges: hasChanges,
+                    liveLoaded: liveLoaded,
+                    carriesSession: carriesSession,
+                    changedParams: changedParams,
+                    withDHCP: withDHCP,
+                    dhcpStart: dhcpStart,
+                    dhcpLimit: dhcpLimit,
+                    dhcpLease: dhcpLease,
+                    service: service
+                )
+            }
+            return
+        }
+        isSaving = true
+
         let outcome = await Self.performSave(
             interfaceName: interface.name,
             hasChanges: hasChanges,

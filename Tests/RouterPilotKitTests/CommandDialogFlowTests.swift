@@ -728,4 +728,311 @@ final class CommandDialogFlowTests: XCTestCase {
         rootCoordinator.completeWait(for: .command(.success), now: popNow.addingTimeInterval(0.60))
         XCTAssertEqual(rootCoordinator.shown, .command(.success))
     }
+
+    private func makeRouteListService() -> (RouterService, RouterLog) {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.routingZoneFiles = [RoutingZoneFile(name: "ru-aggregated.zone", target: "direct", count: 2, active: true)]
+        service.routingNameFiles = [RoutingNameFile(name: "svc-telegram", target: "vpn", count: 2, active: true)]
+        let log = RouterLog()
+        service.commandRunner = { _, command, _ in
+            await MainActor.run {
+                log.commands.append(command)
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Список\n", err: "")
+            }
+            if command.contains("zone-put") || command.contains("name-put") || command.contains("zone-del") || command.contains("name-del") {
+                return SSHResult(code: 0, out: "ok 2\n", err: "")
+            }
+            if command.contains("domains") {
+                return SSHResult(code: 0, out: "", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        return (service, log)
+    }
+
+    func testInstallCatalogListLeavesConfirmDialogAvailable() async {
+        let (service, log) = makeRouteListService()
+        let item = RouteCatalog.Item(
+            id: "prefixes:de-aggregated.zone",
+            title: "de-aggregated.zone",
+            fileName: "de-aggregated.zone",
+            group: .prefixes,
+            resources: [URL(string: "https://example.com/de-aggregated.zone")!]
+        )
+
+        let ok = await RouteCatalog.$fetchOverride.withValue({ _, onProgress in
+            onProgress?(0.5)
+            onProgress?(1.0)
+            return "1.0.0.0/24\n2.0.0.0/24\n"
+        }) {
+            await service.installCatalogList(item, target: "direct")
+        }
+
+        XCTAssertTrue(ok)
+        XCTAssertTrue(log.sent("safe-arm 90 rules"))
+        XCTAssertTrue(log.sent("zone-put"))
+        XCTAssertFalse(log.sent("safe-rollback"))
+        XCTAssertNotNil(service.pendingConfirm)
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+    }
+
+    func testSaveRouteListLeavesConfirmDialogAvailable() async {
+        let (service, log) = makeRouteListService()
+
+        let ok = await service.saveRouteList(
+            name: "ru-aggregated.zone",
+            target: "vpn",
+            lines: ["5.1.0.0/16", "9.0.0.0/8"]
+        )
+
+        XCTAssertTrue(ok)
+        XCTAssertTrue(log.sent("safe-arm 90 rules"))
+        XCTAssertTrue(log.sent("zone-put"))
+        XCTAssertFalse(log.sent("safe-rollback"))
+        XCTAssertNotNil(service.pendingConfirm)
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+    }
+
+    func testDeleteRouteListLeavesConfirmDialogAvailable() async {
+        let (service, log) = makeRouteListService()
+
+        let ok = await service.deleteRouteList(name: "ru-aggregated.zone")
+
+        XCTAssertTrue(ok)
+        XCTAssertTrue(log.sent("safe-arm 90 rules"))
+        XCTAssertTrue(log.sent("zone-del"))
+        XCTAssertFalse(log.sent("safe-rollback"))
+        XCTAssertNotNil(service.pendingConfirm)
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+    }
+
+    func testClosingSheetScopeDoesNotTriggerRollback() async {
+        let (service, log) = makeRouteListService()
+        let sheetScopeID = UUID()
+        service.pushAlertScope(sheetScopeID)
+        XCTAssertFalse(service.isAlertScopeActive(nil))
+
+        // Sheet dismisses without submitting or after handing off to root.
+        service.popAlertScope(sheetScopeID)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+
+        let ok = await service.saveRouteList(
+            name: "ru-aggregated.zone",
+            target: "direct",
+            lines: ["5.1.0.0/16"]
+        )
+        XCTAssertTrue(ok)
+        XCTAssertFalse(log.sent("safe-rollback"), "Sheet dismissal must never trigger safe-rollback")
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+    }
+
+    func testMissingNftsetShowsInstallPromptWithoutFailureReport() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        let log = RouterLog()
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("name-put") {
+                return SSHResult(code: 1, out: "", err: "dnsmasq does not support nftset; install dnsmasq-full\n")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let item = RouteCatalog.Item(
+            id: "services:svc-vk",
+            title: "VK",
+            fileName: "svc-vk",
+            group: .services,
+            resources: [URL(string: "https://example.com/vk.lst")!]
+        )
+        let ok = await RouteCatalog.$fetchOverride.withValue({ _, _ in "vk.com\n" }) {
+            await service.installCatalogList(item, target: "direct")
+        }
+
+        XCTAssertFalse(ok)
+        XCTAssertNil(service.pendingActionFailure, "Missing dnsmasq-full must never show «Создать отчёт»")
+        XCTAssertNil(service.lastError)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+        XCTAssertNotNil(service.dnsmasqInstallPrompt, "Must ask user whether to install dnsmasq-full")
+        XCTAssertFalse(log.sent("dnsmasq-install"), "Must never install automatically without tapping «Установить»")
+        XCTAssertTrue(log.sent("safe-rollback"), "Failed list apply rolls back armed snapshot")
+
+        // Tapping «Отмена» dismisses the prompt without installing anything.
+        service.answerDnsmasqFullInstall(false, id: service.dnsmasqInstallPrompt?.id)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(service.dnsmasqInstallPrompt)
+        XCTAssertFalse(log.sent("dnsmasq-install"))
+    }
+
+    func testDnsmasqInstallRunsOnlyOnTapAndRetriesPendingList() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        let log = RouterLog()
+        var nftsetInstalled = false
+        var safeArmed = false
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("safe-arm") {
+                safeArmed = true
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("safe-confirm") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: safeArmed ? "armed=1\nremaining=90\ntitle=Список\n" : "armed=0\n", err: "")
+            }
+            if command.contains("dnsmasq-install") {
+                if command.contains("verify") {
+                    nftsetInstalled = true
+                    return SSHResult(code: 0, out: "ok step=verify running=1 enabled=1 nftset=1\n", err: "")
+                }
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("name-put") {
+                if !nftsetInstalled {
+                    return SSHResult(code: 1, out: "", err: "dnsmasq does not support nftset; install dnsmasq-full\n")
+                }
+                return SSHResult(code: 0, out: "ok name=svc-vk count=1\n", err: "")
+            }
+            if command.contains("domains") {
+                return SSHResult(code: 0, out: nftsetInstalled ? "dnsmasq_nftset=1\n" : "dnsmasq_nftset=0\n", err: "")
+            }
+            if command.contains("pkg-status") {
+                return SSHResult(code: 0, out: "manager=opkg\npkg:dnsmasq-full|1|2.90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let item = RouteCatalog.Item(
+            id: "services:svc-vk",
+            title: "VK",
+            fileName: "svc-vk",
+            group: .services,
+            resources: [URL(string: "https://example.com/vk.lst")!]
+        )
+
+        // Wrap both initial attempt and retry with fetchOverride.
+        await RouteCatalog.$fetchOverride.withValue({ _, _ in "vk.com\n" }) {
+            let initialOK = await service.installCatalogList(item, target: "direct")
+            XCTAssertFalse(initialOK)
+            guard let prompt = service.dnsmasqInstallPrompt else {
+                return XCTFail("Expected dnsmasq-full prompt")
+            }
+
+            // Explicit user tap on «Установить» runs 4 steps and reaches Safe Apply confirmation.
+            service.answerDnsmasqFullInstall(true, id: prompt.id)
+            await waitUntil { service.pendingConfirm != nil && !service.isBusy }
+
+            XCTAssertTrue(log.sent("dnsmasq-install 'check'") || log.sent("dnsmasq-install check"))
+            XCTAssertTrue(log.sent("dnsmasq-install 'download'") || log.sent("dnsmasq-install download"))
+            XCTAssertTrue(log.sent("dnsmasq-install 'swap'") || log.sent("dnsmasq-install swap"))
+            XCTAssertTrue(log.sent("dnsmasq-install 'verify'") || log.sent("dnsmasq-install verify"))
+            XCTAssertEqual(service.dnsmasqSupportsNftset, true)
+            XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+
+            // Confirming Safe Apply automatically retries the pending list apply!
+            let namePutCountBefore = log.commands.filter { $0.contains("name-put") }.count
+            await service.confirmPending(id: service.pendingConfirm?.id)
+            let namePutCountAfter = log.commands.filter { $0.contains("name-put") }.count
+            XCTAssertEqual(namePutCountAfter, namePutCountBefore + 1, "Pending domain list must be retried automatically after confirming dnsmasq-full")
+            XCTAssertNotNil(service.pendingConfirm, "Retried list apply reaches Safe Apply confirm")
+        }
+    }
+
+    func testDnsmasqInstallVerifyFailureReportsStepAndKeepsNftsetFalse() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.dnsmasqSupportsNftset = false
+        let log = RouterLog()
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("dnsmasq-install") && command.contains("verify") {
+                return SSHResult(code: 1, out: "", err: "step=verify: installed dnsmasq does not support nftset\n")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.installDnsmasqFull()
+        XCTAssertFalse(ok)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+        XCTAssertTrue(log.sent("safe-rollback"))
+        XCTAssertNotNil(service.pendingActionFailure)
+        XCTAssertTrue(service.lastError?.contains("Шаг 4") == true, "Must report the failed step, got: \(service.lastError ?? "nil")")
+    }
+
+    func testDnsmasqInstallTransientDownloadErrorRollsBackAndDoesNotShowSuccess() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.dnsmasqSupportsNftset = false
+        let log = RouterLog()
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("dnsmasq-install") && command.contains("download") {
+                return SSHResult(code: 1, out: "", err: "Operation timed out\n")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.installDnsmasqFull()
+        XCTAssertFalse(ok)
+        XCTAssertNil(service.pendingConfirm, "Aborted download must not enter Safe Apply confirmation")
+        XCTAssertNil(service.lastSuccess, "Aborted download must never show Готово")
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+        XCTAssertTrue(log.sent("safe-rollback"))
+        XCTAssertFalse(log.sent("safe-confirm"))
+        XCTAssertTrue(service.lastError?.contains("Шаг 2") == true, "Expected step 2 error, got: \(service.lastError ?? "nil")")
+    }
+
+    func testDnsmasqInstallRequiresVerifyOutputWithRunningAndEnabled() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.dnsmasqSupportsNftset = false
+        let log = RouterLog()
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("dnsmasq-install") && command.contains("verify") {
+                return SSHResult(code: 0, out: "ok step=verify nftset=1\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.installDnsmasqFull()
+        XCTAssertFalse(ok)
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertNil(service.lastSuccess)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+        XCTAssertTrue(log.sent("safe-rollback"))
+        XCTAssertTrue(service.lastError?.contains("Шаг 4") == true, "Expected step 4 error, got: \(service.lastError ?? "nil")")
+    }
 }

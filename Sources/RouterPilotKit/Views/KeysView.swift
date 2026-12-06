@@ -14,6 +14,7 @@ struct KeysView: View {
     @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
     @State private var confirmDeleteAssigned: SavedKey?
+    @State private var pendingSheetAction: (@MainActor () async -> Void)?
     @State private var loaded = false
 
     struct PendingImport: Identifiable {
@@ -120,7 +121,7 @@ struct KeysView: View {
             case .failure(let e): readError = e.localizedDescription
             }
         }
-        .sheet(item: $pending) { p in
+        .sheet(item: $pending, onDismiss: { runPendingSheetAction() }) { p in
             switch importMode {
             case .apply(let iface):
                 let vpn = L("\(ifaceName(iface)) VPN")
@@ -132,8 +133,9 @@ struct KeysView: View {
                     action: L("Поставить")
                 ) {
                     let cfg = p.config, name = p.name
+                    let service = self.service
+                    pendingSheetAction = { await service.applyKey(cfg, to: iface, originalName: name) }
                     pending = nil
-                    Task { await service.applyKey(cfg, to: iface, originalName: name) }
                 } cancel: { pending = nil }
             case .store:
                 ConfirmKeySheet(
@@ -143,12 +145,13 @@ struct KeysView: View {
                     action: L("Сохранить")
                 ) {
                     let cfg = p.config, name = p.name
+                    let service = self.service
+                    pendingSheetAction = { await service.saveKeyOnly(cfg, originalName: name) }
                     pending = nil
-                    Task { await service.saveKeyOnly(cfg, originalName: name) }
                 } cancel: { pending = nil }
             }
         }
-        .sheet(item: $confirmUse) { c in
+        .sheet(item: $confirmUse, onDismiss: { runPendingSheetAction() }) { c in
             let vpn = L("\(ifaceName(c.iface)) VPN")
             ConfirmKeySheet(
                 title: L("Переключить \(vpn) на «\(c.key.title)»?"),
@@ -158,8 +161,9 @@ struct KeysView: View {
                 action: L("Переключить")
             ) {
                 let k = c.key, i = c.iface
+                let service = self.service
+                pendingSheetAction = { await service.useKey(k, on: i) }
                 confirmUse = nil
-                Task { await service.useKey(k, on: i) }
             } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
@@ -174,19 +178,26 @@ struct KeysView: View {
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
-        .sheet(item: $confirmDeleteAssigned) { key in
+        .sheet(item: $confirmDeleteAssigned, onDismiss: { runPendingSheetAction() }) { key in
             ConfirmDeleteAssignedKeySheet(
                 key: key,
                 assignment: key.slotAssignment(in: service.status),
                 replacements: key.replacementCandidates(in: service.savedKeys),
                 ifaceLabel: ifaceName
             ) { replacement in
+                let service = self.service
+                pendingSheetAction = { await service.deleteKey(key, replacement: replacement) }
                 confirmDeleteAssigned = nil
-                Task { await service.deleteKey(key, replacement: replacement) }
             } cancel: {
                 confirmDeleteAssigned = nil
             }
         }
+    }
+
+    private func runPendingSheetAction() {
+        guard let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
+        Task { await action() }
     }
 
     // MARK: Cards
@@ -548,12 +559,44 @@ private struct TunnelVPNCard: View {
         }
     }
 
+    private var operationalState: InterfaceOperationalState? {
+        service.status?.interfaceState(for: iface)
+    }
+
     private var statusText: String {
-        if iface.isUp { return L("Подключён") }
+        if iface.isUp {
+            if let op = operationalState, op != .unknown {
+                return op.title
+            }
+            return L("Подключён")
+        }
         if let err = iface.errorDisplayText { return err }
         if iface.upState == false { return L("Отключён") }
         if !iface.isUpKnown { return L("Состояние неизвестно") }
         return L("Подключение…")
+    }
+
+    private var dotOK: Bool {
+        if iface.isUp {
+            if let op = operationalState { return op.isOk }
+            return true
+        }
+        return false
+    }
+
+    private var dotNeutral: Bool {
+        if iface.isUp {
+            if let op = operationalState { return op.isNeutral }
+            return false
+        }
+        return !iface.isUpKnown || iface.errorDisplayText == nil
+    }
+
+    private var statusTextColor: Color {
+        if iface.isUp {
+            return operationalState == .notAnswering ? .red : .primary
+        }
+        return iface.errorDisplayText != nil ? .red : .primary
     }
 
     private var needsNetworkRestartForProto: Bool {
@@ -575,10 +618,10 @@ private struct TunnelVPNCard: View {
         let uplinks = VPNUplinkOption.available(from: service.status?.interfaces ?? [], excluding: iface.name)
         Card(title: protoTitle, trailing: iface.name) {
             HStack(spacing: 8) {
-                StatusDot(ok: iface.isUp, neutral: !iface.isUpKnown || (!iface.isUp && iface.errorDisplayText == nil))
+                StatusDot(ok: dotOK, neutral: dotNeutral)
                 Text(statusText)
                     .fontWeight(.medium)
-                    .foregroundStyle(!iface.isUp && iface.errorDisplayText != nil ? .red : .primary)
+                    .foregroundStyle(statusTextColor)
                 Spacer()
             }
 

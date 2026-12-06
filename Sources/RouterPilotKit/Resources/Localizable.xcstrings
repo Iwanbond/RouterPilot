@@ -2400,6 +2400,16 @@
         }
       }
     },
+    "GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GRE is blocked by the firewall — enable Auto-GRE or allow GRE in firewall rules (%@)"
+          }
+        }
+      }
+    },
     "HomePod (2-го поколения)" : {
       "localizations" : {
         "en" : {
@@ -2686,6 +2696,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "PPTP (VPN)"
+          }
+        }
+      }
+    },
+    "PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PPTP uses the GRE protocol. The app will open it in the firewall for the selected connection. Turn off only if you manage firewall rules yourself or GRE is already allowed."
           }
         }
       }
@@ -3096,6 +3116,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "VPN disabled"
+          }
+        }
+      }
+    },
+    "VPN поднят" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "VPN is up"
           }
         }
       }
@@ -3996,6 +4026,16 @@
         }
       }
     },
+    "Авто-GRE" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto-GRE"
+          }
+        }
+      }
+    },
     "Автовыбор" : {
       "localizations" : {
         "en" : {
@@ -4063,6 +4103,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Automatic (auto)"
+          }
+        }
+      }
+    },
+    "Автоматически (основной маршрут)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic (default route)"
           }
         }
       }
@@ -4173,6 +4223,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Address must be in the range %@.2 … %@.254."
+          }
+        }
+      }
+    },
+    "Адрес не получен" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Address not obtained"
           }
         }
       }
@@ -4354,6 +4415,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No spaces."
+          }
+        }
+      }
+    },
+    "Без шифрования" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No encryption"
           }
         }
       }
@@ -4608,6 +4679,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The config is missing fields: %@."
+          }
+        }
+      }
+    },
+    "В конфигурации роутера остался адрес %@, но фактически адрес не получен." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Router config still has address %@, but no live address was obtained."
           }
         }
       }
@@ -4938,6 +5020,16 @@
       }
     },
     "Включен" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enabled"
+          }
+        }
+      }
+    },
+    "Включено" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -5411,6 +5503,17 @@
         }
       }
     },
+    "Всё равно создать" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create Anyway"
+          }
+        }
+      }
+    },
     "Всё через VPN" : {
       "localizations" : {
         "en" : {
@@ -5602,6 +5705,17 @@
         }
       }
     },
+    "Выбрать DHCPv6" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Select DHCPv6"
+          }
+        }
+      }
+    },
     "Выбрать Wi‑Fi роутер" : {
       "localizations" : {
         "en" : {
@@ -5688,6 +5802,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Off"
+          }
+        }
+      }
+    },
+    "Выключено" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disabled"
+          }
+        }
+      }
+    },
+    "Выключить" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disable"
           }
         }
       }
@@ -6007,6 +6141,17 @@
         }
       }
     },
+    "Для IPv6-интерфейса «%@» выбран протокол DHCP (IPv4) вместо DHCPv6 — адрес IPv4 может перехватить другой интерфейс." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "IPv6 interface \"%@\" uses DHCP (IPv4) instead of DHCPv6 — another interface may steal the IPv4 address."
+          }
+        }
+      }
+    },
     "Для PPPoE выберите физическое устройство или VLAN." : {
       "localizations" : {
         "en" : {
@@ -6034,6 +6179,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "To load a list from a link or file, use Import Rules…."
+          }
+        }
+      }
+    },
+    "Для интерфейса %@ рекомендуется протокол DHCPv6 вместо DHCP (IPv4)." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DHCPv6 is recommended instead of DHCP (IPv4) for interface %@."
           }
         }
       }
@@ -6077,6 +6233,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "For services that dislike VPN exit addresses, such as banking, shopping, or region-locked streaming. Active in Automatic and pinned-VPN modes."
+          }
+        }
+      }
+    },
+    "Для списков доменов нужен пакет dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dnsmasq-full is required for domain lists"
+          }
+        }
+      }
+    },
+    "Для списков доменов нужен пакет dnsmasq-full. Установить его на роутер?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The dnsmasq-full package is required for domain lists. Install it on the router?"
           }
         }
       }
@@ -6413,6 +6591,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "When off, notifications for this device will not be sent."
+          }
+        }
+      }
+    },
+    "Если доступно" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If available"
           }
         }
       }
@@ -7010,6 +7198,17 @@
         }
       }
     },
+    "Заменяю dnsmasq на dnsmasq-full…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Replacing dnsmasq with dnsmasq-full…"
+          }
+        }
+      }
+    },
     "Замок" : {
       "localizations" : {
         "en" : {
@@ -7344,6 +7543,17 @@
         }
       }
     },
+    "Изменение WAN-интерфейса «%@» может временно или полностью прервать доступ в интернет или связь с роутером. Если соединение пропадёт, роутер автоматически вернёт прежние настройки через 90 с." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Changing WAN interface \"%@\" may temporarily or permanently interrupt internet access or router connectivity. If connection is lost, the router will automatically roll back after 90 s."
+          }
+        }
+      }
+    },
     "Изменений нет: список полностью совпадает с текущим." : {
       "localizations" : {
         "en" : {
@@ -7381,6 +7591,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Edit"
+          }
+        }
+      }
+    },
+    "Изменить VPN" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit VPN"
           }
         }
       }
@@ -7978,6 +8198,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Xray interface \"%@\" created (without subscription)"
+          }
+        }
+      }
+    },
+    "Интерфейс «%@» потеряет IPv4-адрес, и если провайдер не даёт IPv4 через IPv6, интернет по IPv4 пропадёт. IPv6 обычно настраивают отдельным интерфейсом вида wan6." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interface \"%@\" will lose its IPv4 address, and if your ISP does not provide IPv4 over IPv6, IPv4 internet will stop working. IPv6 is usually configured on a separate interface such as wan6."
           }
         }
       }
@@ -8868,6 +9098,16 @@
         }
       }
     },
+    "Конфигурация интерфейса, маршрут аплинка и правило GRE будут удалены." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interface configuration, uplink route, and GRE rule will be removed."
+          }
+        }
+      }
+    },
     "Конфигурация назначена на VPN %@. Сначала переключите VPN на другую сохранённую конфигурацию кнопкой →, затем удалите файл." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8966,6 +9206,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Daily time limit"
+          }
+        }
+      }
+    },
+    "Логин" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Username"
           }
         }
       }
@@ -9423,6 +9673,17 @@
         }
       }
     },
+    "На устройстве «%@» уже есть DHCPv4-клиент «%@». Два DHCPv4 на одном устройстве для «%@» могут привести к потере адреса и шлюза." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Device \"%@\" already has DHCPv4 client \"%@\". Two DHCPv4 clients on one device for \"%@\" may cause address and gateway loss."
+          }
+        }
+      }
+    },
     "Нагрузка" : {
       "localizations" : {
         "en" : {
@@ -9690,6 +9951,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Configure DNS & Ad Blocking…"
+          }
+        }
+      }
+    },
+    "Настроить маршруты" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configure Routes"
           }
         }
       }
@@ -10054,6 +10325,16 @@
         }
       }
     },
+    "Не удалось подключиться к серверу (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Failed to connect to server (%@)"
+          }
+        }
+      }
+    },
     "Не удалось применить конфигурацию VPN" : {
       "localizations" : {
         "en" : {
@@ -10205,6 +10486,26 @@
         }
       }
     },
+    "Не установлен пакет xl2tpd. Без него L2TP не поднимется." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The xl2tpd package is not installed. L2TP cannot connect without it."
+          }
+        }
+      }
+    },
+    "Не установлен пакет протокола: %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocol package not installed: %@."
+          }
+        }
+      }
+    },
     "Не установлен — вход свободный" : {
       "localizations" : {
         "en" : {
@@ -10221,6 +10522,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Not installed"
+          }
+        }
+      }
+    },
+    "Не установлены пакеты: %@. Без них туннель PPTP/GRE может не подняться." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Missing packages: %@. PPTP/GRE may fail to connect without them."
           }
         }
       }
@@ -10717,6 +11028,16 @@
         }
       }
     },
+    "Новый пароль (пусто — оставить прежний)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New password (leave empty to keep current)"
+          }
+        }
+      }
+    },
     "Новый пароль совпадает с текущим." : {
       "localizations" : {
         "en" : {
@@ -10763,6 +11084,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter a single IPv6 address."
+          }
+        }
+      }
+    },
+    "Нужен пакет dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dnsmasq-full Required"
           }
         }
       }
@@ -10988,6 +11320,27 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Usually 1500 for Ethernet and 1492 for PPPoE. Change only if required by your ISP."
+          }
+        }
+      }
+    },
+    "Обычный dnsmasq не поддерживает nftset. Списки подсетей работают и так, а для доменных списков нужно установить dnsmasq-full." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standard dnsmasq does not support nftset. Subnet lists already work, while domain lists require installing dnsmasq-full."
+          }
+        }
+      }
+    },
+    "Обязательно MPPE-128" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Require MPPE-128"
           }
         }
       }
@@ -11621,6 +11974,16 @@
         }
       }
     },
+    "Ошибка входа: неверный логин или пароль (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Authentication failed: invalid username or password (%@)"
+          }
+        }
+      }
+    },
     "Ошибка выбора файла: %@" : {
       "localizations" : {
         "en" : {
@@ -11647,6 +12010,48 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Download failed: %@"
+          }
+        }
+      }
+    },
+    "Ошибка конфигурации: второй DHCPv4 на устройстве %@ (конфликт с %@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuration error: second DHCPv4 on device %@ (conflicts with %@)"
+          }
+        }
+      }
+    },
+    "Ошибка конфигурации: используется DHCP (IPv4) вместо DHCPv6" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Configuration error: DHCP (IPv4) is used instead of DHCPv6"
+          }
+        }
+      }
+    },
+    "Ошибка подключения: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection error: %@"
+          }
+        }
+      }
+    },
+    "Ошибка шифрования MPPE: сервер не принял выбранный режим (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MPPE encryption error: server rejected the selected mode (%@)"
           }
         }
       }
@@ -11681,6 +12086,17 @@
         }
       }
     },
+    "Пакет dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dnsmasq-full Package"
+          }
+        }
+      }
+    },
     "Пакет xray-core. Установка не настраивает VPN и не подключает списки маршрутов." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -11688,6 +12104,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "The xray-core package. Installing it does not configure a VPN and does not attach route lists."
+          }
+        }
+      }
+    },
+    "Пакет протокола установлен, но netifd ещё не подхватил его. Перезапустите сеть роутера." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Protocol package is installed, but netifd has not picked it up yet. Restart the router network."
           }
         }
       }
@@ -12107,16 +12533,16 @@
     },
     "Перед удалением слот %@ будет переключён на выбранную конфигурацию, а затем файл «%@» будет удалён с Wi‑Fi роутера." : {
       "localizations" : {
-        "ru" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Перед удалением слот %1$@ будет переключён на выбранную конфигурацию, а затем файл «%2$@» будет удалён с Wi‑Fi роутера."
-          }
-        },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Before deleting, slot %@ will switch to the selected configuration, and then “%@” will be deleted from the Wi‑Fi router."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Перед удалением слот %1$@ будет переключён на выбранную конфигурацию, а затем файл «%2$@» будет удалён с Wi‑Fi роутера."
           }
         }
       }
@@ -12277,6 +12703,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Restart Interface"
+          }
+        }
+      }
+    },
+    "Перезапустить сеть" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart Network"
+          }
+        }
+      }
+    },
+    "Перезапустить сеть роутера?" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restart router network?"
           }
         }
       }
@@ -12661,6 +13107,16 @@
         }
       }
     },
+    "Подключение (аплинк)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection (uplink)"
+          }
+        }
+      }
+    },
     "Подключение к %@" : {
       "localizations" : {
         "en" : {
@@ -12807,6 +13263,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Connect by Address"
+          }
+        }
+      }
+    },
+    "Подключён" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connected"
           }
         }
       }
@@ -13551,6 +14017,17 @@
         }
       }
     },
+    "Предупреждение перед созданием" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warning Before Creating"
+          }
+        }
+      }
+    },
     "При первом подключении зарегистрируйте ключ хоста Wi‑Fi роутера. Приложение сохранит его в защищённом хранилище Keychain для защиты от подмены." : {
       "localizations" : {
         "en" : {
@@ -13893,6 +14370,27 @@
         }
       }
     },
+    "Проверяю автозапуск, запуск и nftset…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking autostart, service status, and nftset…"
+          }
+        }
+      }
+    },
+    "Проверяю место и репозиторий…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking space and repository…"
+          }
+        }
+      }
+    },
     "Проверяю настройки Wi‑Fi роутера…" : {
       "localizations" : {
         "en" : {
@@ -13903,12 +14401,34 @@
         }
       }
     },
+    "Проверяю поддержку nftset…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verifying nftset support…"
+          }
+        }
+      }
+    },
     "Проверяю результат…" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Verifying result…"
+          }
+        }
+      }
+    },
+    "Проверяю свободное место и репозиторий…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking free space and repository…"
           }
         }
       }
@@ -14377,6 +14897,16 @@
         }
       }
     },
+    "Разрешить GRE автоматически" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Allow GRE automatically"
+          }
+        }
+      }
+    },
     "Разрешён только протокол HTTPS" : {
       "localizations" : {
         "en" : {
@@ -14520,6 +15050,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Decrypt Archive"
+          }
+        }
+      }
+    },
+    "Редактировать" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edit"
           }
         }
       }
@@ -15402,6 +15942,26 @@
         }
       }
     },
+    "Сервер не отвечает или отклонил соединение (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server is not responding or refused the connection (%@)"
+          }
+        }
+      }
+    },
+    "Сервер не отвечает — проверьте адрес и GRE (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server is not responding — check address and GRE (%@)"
+          }
+        }
+      }
+    },
     "Сервер подписки (HTTP %lld): %@" : {
       "localizations" : {
         "en" : {
@@ -15418,6 +15978,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Subscription server returned HTTP %lld."
+          }
+        }
+      }
+    },
+    "Сервер разорвал соединение (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Server closed the connection (%@)"
           }
         }
       }
@@ -15660,6 +16230,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Downloaded %lld%%"
+          }
+        }
+      }
+    },
+    "Скачиваю dnsmasq-full…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading dnsmasq-full…"
           }
         }
       }
@@ -16075,6 +16656,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Collecting initial samples…"
+          }
+        }
+      }
+    },
+    "Соединение с роутером кратковременно прервётся на несколько секунд, пока netifd перезапускает интерфейсы." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Connection to the router will briefly drop for a few seconds while netifd restarts interfaces."
           }
         }
       }
@@ -16587,6 +17178,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Name lists"
+          }
+        }
+      }
+    },
+    "Списки маршрутов не настроены — весь трафик идёт через %@. Добавьте списки, чтобы часть сайтов шла напрямую через провайдера." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No route lists are configured — all traffic goes through %@. Add lists to route selected sites directly through your ISP."
           }
         }
       }
@@ -17813,6 +18414,16 @@
         }
       }
     },
+    "Укажите адрес или домен сервера." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the server address or domain."
+          }
+        }
+      }
+    },
     "Укажите имя пользователя (логин) PPPoE." : {
       "localizations" : {
         "en" : {
@@ -17829,6 +18440,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter the username."
+          }
+        }
+      }
+    },
+    "Укажите имя пользователя." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a username."
           }
         }
       }
@@ -17869,6 +18490,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Enter a speed cap in Mbps for one or both directions."
+          }
+        }
+      }
+    },
+    "Укажите пароль." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter a password."
           }
         }
       }
@@ -17924,11 +18555,53 @@
       }
     },
     "Установить" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Install"
+          }
+        }
+      }
+    },
+    "Установить %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install %@"
+          }
+        }
+      }
+    },
+    "Установить dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install dnsmasq-full"
+          }
+        }
+      }
+    },
+    "Установить xl2tpd" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install xl2tpd"
+          }
+        }
+      }
+    },
+    "Установить недостающие пакеты" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install missing packages"
           }
         }
       }
@@ -17990,6 +18663,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Installed"
+          }
+        }
+      }
+    },
+    "Установленный dnsmasq не поддерживает nftset. Списки доменов («Службы» и «Имена сайтов») заработают после установки dnsmasq-full." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed dnsmasq does not support nftset. Domain lists (Services and Site names) will work after installing dnsmasq-full."
           }
         }
       }
@@ -18151,6 +18835,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Device is offline — traffic metering paused"
+          }
+        }
+      }
+    },
+    "Устройство не найдено — возможно, пакет протокола ещё не подхвачен netifd (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Device not found — protocol package may not be loaded by netifd yet (%@)"
           }
         }
       }
@@ -18720,6 +19414,50 @@
         }
       }
     },
+    "Шаг 1 (проверка): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step 1 (check): %@"
+          }
+        }
+      }
+    },
+    "Шаг 2 (загрузка): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step 2 (download): %@"
+          }
+        }
+      }
+    },
+    "Шаг 3 (замена): %@. Вернули обычный dnsmasq." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step 3 (replace): %@. Restored standard dnsmasq."
+          }
+        }
+      }
+    },
+    "Шаг 4 (проверка): %@. Вернули обычный dnsmasq." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Step 4 (verify): %@. Restored standard dnsmasq."
+          }
+        }
+      }
+    },
     "Ширина канала" : {
       "localizations" : {
         "en" : {
@@ -18756,6 +19494,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Broadcast Address"
+          }
+        }
+      }
+    },
+    "Шифрование" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Encryption"
           }
         }
       }
@@ -19000,6 +19748,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "auto-start"
+          }
+        }
+      }
+    },
+    "автозапуск службы dnsmasq не включён" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dnsmasq autostart is not enabled"
           }
         }
       }
@@ -19689,6 +20447,17 @@
         }
       }
     },
+    "менеджер пакетов opkg/apk не найден" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "package manager opkg/apk was not found"
+          }
+        }
+      }
+    },
     "менять из приложения нельзя" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -20022,6 +20791,38 @@
         }
       }
     },
+    "не удалось включить службу dnsmasq в автозапуск" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to enable dnsmasq autostart"
+          }
+        }
+      }
+    },
+    "не удалось запустить службу dnsmasq" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to start dnsmasq service"
+          }
+        }
+      }
+    },
+    "не удалось обновить список пакетов репозитория" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to update repository package index"
+          }
+        }
+      }
+    },
     "не удалось определить время правила" : {
       "localizations" : {
         "en" : {
@@ -20038,6 +20839,39 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "could not read file"
+          }
+        }
+      }
+    },
+    "не удалось скачать пакет dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to download dnsmasq-full package"
+          }
+        }
+      }
+    },
+    "не удалось удалить обычный пакет dnsmasq" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to remove standard dnsmasq package"
+          }
+        }
+      }
+    },
+    "не удалось установить пакет dnsmasq-full" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "failed to install dnsmasq-full package"
           }
         }
       }
@@ -20078,6 +20912,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "invalid format for %@"
+          }
+        }
+      }
+    },
+    "недостаточно свободного места на роутере (%@)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "insufficient free space on the router (%@)"
           }
         }
       }
@@ -20198,6 +21043,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "missing AmneziaWG (Jc) parameters"
+          }
+        }
+      }
+    },
+    "нет связи" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "no connection"
           }
         }
       }
@@ -20363,6 +21218,37 @@
         }
       }
     },
+    "ошибка входа" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "auth error"
+          }
+        }
+      }
+    },
+    "ошибка шифрования" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "encryption error"
+          }
+        }
+      }
+    },
+    "пакет dnsmasq-full не найден в репозитории" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "package dnsmasq-full was not found in repository"
+          }
+        }
+      }
+    },
     "пароль администратора" : {
       "localizations" : {
         "en" : {
@@ -20500,6 +21386,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "checked by Wi‑Fi router %@ ago"
+          }
+        }
+      }
+    },
+    "проверка установки не завершилась" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "installation verification did not complete"
           }
         }
       }
@@ -20825,6 +21721,17 @@
         }
       }
     },
+    "служба dnsmasq не запустилась после установки" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "dnsmasq service did not start after installation"
+          }
+        }
+      }
+    },
     "соседей не слышно" : {
       "localizations" : {
         "en" : {
@@ -20991,6 +21898,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "another command is already running"
+          }
+        }
+      }
+    },
+    "установленный пакет по-прежнему не поддерживает nftset" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "installed package still does not support nftset"
           }
         }
       }

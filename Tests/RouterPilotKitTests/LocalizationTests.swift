@@ -124,6 +124,15 @@ final class LocalizationTests: XCTestCase {
             // App Intents LocalizedStringResource via Bundle.module
             let res = LR("Сколько устройств подключено")
             XCTAssertEqual(String(localized: res), "Connected Devices Count")
+
+            // Unconfigured split routes hint and VPN row actions (#62)
+            XCTAssertEqual(
+                L("Списки маршрутов не настроены — весь трафик идёт через \("pptp"). Добавьте списки, чтобы часть сайтов шла напрямую через провайдера."),
+                "No route lists are configured — all traffic goes through pptp. Add lists to route selected sites directly through your ISP."
+            )
+            XCTAssertEqual(L("Настроить маршруты"), "Configure Routes")
+            XCTAssertEqual(L("Изменить VPN"), "Edit VPN")
+            XCTAssertEqual(L("VPN поднят"), "VPN is up")
         }
     }
 

@@ -4,6 +4,7 @@ import SwiftUI
 struct ModeView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
+    var openRules: () -> Void = {}
     @State private var confirmMode: PathMode?
 
     var body: some View {
@@ -19,7 +20,11 @@ struct ModeView: View {
             }
         }
         .screenRefreshable()
-        .loadWhenConnected { await service.loadSettings() }
+        .loadWhenConnected {
+            async let settings: Void = service.loadSettings()
+            async let split: Void = service.domainsLoaded ? () : service.loadSplit()
+            _ = await (settings, split)
+        }
         .confirmationDialog(
             confirmMode.map { L("Включить режим «\($0.title)»?") } ?? "",
             item: $confirmMode,
@@ -72,6 +77,9 @@ struct ModeView: View {
 
             Text(L("Режим задаёт, куда идёт трафик: раздельно (прямой доступ через провайдера, остальное через VPN), всё через VPN или ручное закрепление пути."))
                 .font(.callout).foregroundStyle(.secondary)
+            if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: openRules)
+            }
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(modes) { m in
                     modeRow(m, selected: s.mode == m)
@@ -246,5 +254,30 @@ extension PathMode {
             }
             return ""
         }
+    }
+}
+
+/// Native secondary-text hint shown when split mode is active with a live VPN and no route lists.
+struct UnconfiguredSplitRoutesHint: View {
+    let vpnName: String
+    let openRules: () -> Void
+
+    static func message(for vpnName: String) -> String {
+        L("Списки маршрутов не настроены — весь трафик идёт через \(vpnName). Добавьте списки, чтобы часть сайтов шла напрямую через провайдера.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(Self.message(for: vpnName))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(L("Настроить маршруты")) {
+                openRules()
+            }
+            .buttonStyle(.link)
+            .font(.footnote)
+        }
+        .padding(.top, 2)
     }
 }

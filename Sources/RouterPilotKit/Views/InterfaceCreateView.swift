@@ -69,6 +69,7 @@ public struct InterfaceCreateView: View {
     @State private var xrayFetchError: String?
     @State private var isFetchingXray = false
     @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var pendingXrayFixAction: (@MainActor () async -> Void)?
     @State private var xrayAdvancedExpanded = false
     @State private var xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
 
@@ -77,6 +78,8 @@ public struct InterfaceCreateView: View {
     @State private var isSaving = false
     @State private var isClosing = false
     @State private var pendingCreateAction: (@MainActor () async -> Void)?
+    @State private var dangerousCreateWarning: InterfaceEditWarningReport?
+    @State private var pendingCreateConfirmation: (() -> Void)?
 
     private let onSubmitCreate: ((@escaping @MainActor () async -> Void) -> Void)?
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
@@ -238,6 +241,24 @@ public struct InterfaceCreateView: View {
                     Text(InterfaceCreateRule.protocolSubtitle(proto))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    if NetworkInterfaceInfo.isIPv6NamedInterface(name) && proto == "dhcp" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(L("Для интерфейса \(name.trimmingCharacters(in: .whitespacesAndNewlines)) рекомендуется протокол DHCPv6 вместо DHCP (IPv4)."), systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                            if presetProtocols.contains("dhcpv6") {
+                                Button(L("Выбрать DHCPv6")) {
+                                    userEditedProto = true
+                                    proto = "dhcpv6"
+                                    reconcileProtocolSelection(for: "dhcpv6")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 } header: {
                     Text(L("Основное"))
                 } footer: {
@@ -290,18 +311,21 @@ public struct InterfaceCreateView: View {
                     confReadError = err.localizedDescription
                 }
             }
-            .sheet(item: $xrayFixAudit) { audit in
+            .sheet(item: $xrayFixAudit, onDismiss: {
+                guard let action = pendingXrayFixAction else { return }
+                pendingXrayFixAction = nil
+                scheduleCreateAfterDismiss(action)
+            }) { audit in
                 XrayParameterFixSheet(
                     audit: audit,
                     onCancel: {
                         xrayFixAudit = nil
                     },
                     onApply: { proposed in
-                        xrayFixAudit = nil
                         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
                         let service = self.service
-                        scheduleCreateAfterDismiss {
+                        pendingXrayFixAction = {
                             _ = await service.createXrayInterface(
                                 name: trimmed,
                                 zone: proposed.zone,
@@ -309,6 +333,7 @@ public struct InterfaceCreateView: View {
                                 ipAddress: proposed.ipaddr
                             )
                         }
+                        xrayFixAudit = nil
                     }
                 )
             }
@@ -320,6 +345,31 @@ public struct InterfaceCreateView: View {
                 if newValue != lastSuggestedName {
                     userEditedName = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
+                if !userEditedProto && NetworkInterfaceInfo.isIPv6NamedInterface(newValue) && presetProtocols.contains("dhcpv6") && proto != "dhcpv6" {
+                    proto = "dhcpv6"
+                    reconcileProtocolSelection(for: "dhcpv6")
+                }
+            }
+            .alert(
+                L("Предупреждение перед созданием"),
+                isPresented: Binding(
+                    get: { dangerousCreateWarning != nil },
+                    set: { if !$0 { dangerousCreateWarning = nil; pendingCreateConfirmation = nil } }
+                ),
+                presenting: dangerousCreateWarning
+            ) { _ in
+                Button(L("Отменить"), role: .cancel) {
+                    dangerousCreateWarning = nil
+                    pendingCreateConfirmation = nil
+                }
+                Button(L("Всё равно создать"), role: .destructive) {
+                    let proceed = pendingCreateConfirmation
+                    dangerousCreateWarning = nil
+                    pendingCreateConfirmation = nil
+                    proceed?()
+                }
+            } message: { report in
+                Text(report.message)
             }
             .onChange(of: preset) { _, newPreset in
                 applyPresetChange(newPreset)
@@ -1093,6 +1143,33 @@ public struct InterfaceCreateView: View {
         }
 
         let finalParams = params
+        let candidate = NetworkInterfaceInfo(
+            name: trimmed,
+            device: effectiveDevice.isEmpty ? nil : effectiveDevice,
+            proto: proto,
+            zone: zone.isEmpty ? nil : zone
+        )
+        let warningReport = InterfaceEditWarningGuard.evaluate(
+            interface: candidate,
+            originalProto: proto,
+            newProto: proto,
+            originalZone: zone,
+            newZone: zone,
+            ipAddress: ipaddr,
+            netmask: netmask,
+            existingInterfaces: service.status?.interfaces ?? [],
+            device: effectiveDevice.isEmpty ? nil : effectiveDevice,
+            warnOnWANDisruption: false
+        )
+        if warningReport.hasWarnings {
+            dangerousCreateWarning = warningReport
+            pendingCreateConfirmation = {
+                scheduleCreateAfterDismiss {
+                    _ = await service.createInterface(name: trimmed, params: finalParams)
+                }
+            }
+            return
+        }
         scheduleCreateAfterDismiss {
             _ = await service.createInterface(name: trimmed, params: finalParams)
         }

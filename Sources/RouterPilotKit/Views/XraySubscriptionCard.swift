@@ -16,6 +16,7 @@ struct XraySubscriptionCard: View {
     @State private var newURLText = ""
     @State private var xrayFixAudit: XrayParameterAudit?
     @State private var pendingProfileForFix: XrayProfile?
+    @State private var pendingXrayFixAction: (@MainActor () async -> Void)?
     @State private var advancedExpanded = false
     @State private var customUserAgent = XraySubscriptionFetch.defaultUserAgent
 
@@ -48,7 +49,11 @@ struct XraySubscriptionCard: View {
         .sheet(isPresented: $showingAddSheet) {
             addSubscriptionSheet
         }
-        .sheet(item: $xrayFixAudit) { audit in
+        .sheet(item: $xrayFixAudit, onDismiss: {
+            guard let action = pendingXrayFixAction else { return }
+            pendingXrayFixAction = nil
+            Task { await action() }
+        }) { audit in
             XrayParameterFixSheet(
                 audit: audit,
                 onCancel: {
@@ -60,7 +65,9 @@ struct XraySubscriptionCard: View {
                     xrayFixAudit = nil
                     pendingProfileForFix = nil
                     guard let profile else { return }
-                    Task {
+                    let service = self.service
+                    let interfaceName = self.interfaceName
+                    pendingXrayFixAction = {
                         await service.applyXrayProfile(
                             profile,
                             to: interfaceName,

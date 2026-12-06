@@ -17,6 +17,13 @@ private enum InterfaceFileVerdict {
     case unconfirmed
 }
 
+public struct DnsmasqInstallPrompt: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public init(id: UUID = UUID()) {
+        self.id = id
+    }
+}
+
 public enum HostKeyGate: Equatable, Sendable {
     /// Presented key matches the approved pin for this address.
     case matchesApprovedPin
@@ -377,10 +384,20 @@ public final class RouterService {
     var routingZoneFiles: [RoutingZoneFile] = []
     /// Domain files for catalog lists. Shown together with the prefix file of the same name.
     var routingNameFiles: [RoutingNameFile] = []
+    var ruleSources: [ImportedRuleSource] = []
+    /// True once `applyDomains` has populated route lists (from live router or cache).
+    var domainsLoaded = false
+    /// Whether router `dnsmasq` was built with `nftset` support (`dnsmasq-full`).
+    /// `nil` means unknown (older helper or not loaded yet).
+    var dnsmasqSupportsNftset: Bool? = nil
+    /// Prompt asking user consent to install `dnsmasq-full`, optionally retrying a pending list action.
+    var dnsmasqInstallPrompt: DnsmasqInstallPrompt?
+    @ObservationIgnored private var pendingDnsmasqRetryAction: (@MainActor () async -> Void)?
+    @ObservationIgnored private var pendingDnsmasqInstallConfirm = false
+    @ObservationIgnored private var suppressingNftsetFailureReport = false
     /// `opkg`, `apk`, `none`, or empty when the router has not answered.
     var packageManager: String = ""
     var packageReports: [RouterPackageReport] = []
-    var ruleSources: [ImportedRuleSource] = []
     var journal: String = ""
     var discovered: [DiscoveredRouter] = []
     var isScanning = false
@@ -628,6 +645,9 @@ public final class RouterService {
         stopInterfaceApplyWatch()
         pendingConfirm = nil; lastSuccess = nil; lastError = nil; commandStage = .idle
         pendingActionFailure = nil
+        dnsmasqInstallPrompt = nil
+        pendingDnsmasqRetryAction = nil
+        pendingDnsmasqInstallConfirm = false
         answerApply(false)
         isBusy = false; busyText = ""
         isInitialStatusLoading = false
@@ -637,7 +657,7 @@ public final class RouterService {
     private func clearRouterData() {
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
-        domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []; savedKeys = []; journal = ""
+        domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []; domainsLoaded = false; dnsmasqSupportsNftset = nil; dnsmasqInstallPrompt = nil; pendingDnsmasqRetryAction = nil; pendingDnsmasqInstallConfirm = false; savedKeys = []; journal = ""
         rates = []; usage = nil; usageLoadedAt = nil; previousStats = nil
         deviceRates = [:]; deviceRateHistory = [:]
         deviceUsage = [:]; deviceUsageState = [:]
@@ -1470,7 +1490,7 @@ public final class RouterService {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
             deviceUsage = [:]; deviceUsageState = [:]
-            domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []
+            domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []; domainsLoaded = false; dnsmasqSupportsNftset = nil; dnsmasqInstallPrompt = nil; pendingDnsmasqRetryAction = nil; pendingDnsmasqInstallConfirm = false
             restoreCache()
         }
         connection = .connecting
@@ -1804,7 +1824,11 @@ public final class RouterService {
         // A vpn as the default route is not the ISP. vnstat accounts the
         // provider under "wan" (or another physical name from table main).
         var vpnIDs = Set(status?.vpns.map(\.id) ?? [])
-        for key in Set(s.rx.keys).union(s.tx.keys) where key.hasPrefix("awg") || key.hasPrefix("wg") || key.hasPrefix("tun") || key.hasPrefix("tap") {
+        for dev in status?.vpns.compactMap(\.device) ?? [] {
+            vpnIDs.insert(dev)
+        }
+        for key in Set(s.rx.keys).union(s.tx.keys)
+            where key.hasPrefix("awg") || key.hasPrefix("wg") || key.hasPrefix("tun") || key.hasPrefix("tap") || key.hasPrefix("pptp-") || key.hasPrefix("l2tp-") {
             vpnIDs.insert(key)
         }
         if !s.wanDevice.isEmpty, !vpnIDs.contains(s.wanDevice), providerInterface != s.wanDevice {
@@ -2514,7 +2538,8 @@ public final class RouterService {
                         pingMs: old.pingMs, rx: old.rx, tx: old.tx,
                         type: t.type,
                         serviceState: t.serviceState ?? old.serviceState,
-                        uciInterface: t.uciInterface ?? old.uciInterface
+                        uciInterface: t.uciInterface ?? old.uciInterface,
+                        device: t.device ?? old.device
                     )
                 } else {
                     vpns.append(t)
@@ -2523,20 +2548,23 @@ public final class RouterService {
             updated.vpns = vpns
             var ifaces = updated.interfaces
             for t in vpns {
-                if let idx = ifaces.firstIndex(where: { $0.name == t.id || $0.name == t.uciInterface }) {
+                if let idx = ifaces.firstIndex(where: { $0.name == t.id || $0.name == t.uciInterface || (t.device != nil && $0.device == t.device) }) {
                     let current = ifaces[idx]
                     let ifaceUp = t.type == .xray
                         ? (t.present && t.serviceState != .stopped && t.serviceState != .missing)
-                        : t.alive
+                        : t.present
+                    let resolvedType = current.vpnType ?? (t.type == .other ? nil : t.type.rawValue)
                     ifaces[idx] = NetworkInterfaceInfo(
                         name: current.name,
-                        device: current.device,
+                        device: t.device ?? current.device,
                         isUp: ifaceUp,
                         proto: current.proto,
-                        vpnType: current.vpnType ?? (t.type == .xray ? "xray" : nil),
+                        vpnType: resolvedType,
                         ipAddress: t.address.isEmpty ? current.ipAddress : t.address,
+                        uciIpAddress: current.uciIpAddress,
                         netmask: current.netmask,
                         gateway: current.gateway,
+                        broadcast: current.broadcast,
                         dnsServers: current.dnsServers,
                         zone: current.zone,
                         isVPN: current.isVPN,
@@ -2548,6 +2576,12 @@ public final class RouterService {
                         ip6Address: current.ip6Address,
                         ip6Gateway: current.ip6Gateway,
                         ip6Prefix: current.ip6Prefix,
+                        error: current.error,
+                        server: current.server,
+                        username: current.username,
+                        uplink: current.uplink,
+                        pppdOptions: current.pppdOptions,
+                        autoGre: current.autoGre,
                         isStale: current.isStale,
                         lastConfirmedAt: current.lastConfirmedAt
                     )
@@ -2828,8 +2862,18 @@ public final class RouterService {
         var nameFiles: [RoutingNameFile] = []
         var sourceOrder: [String] = []
         var sourceMap: [String: ImportedRuleSource] = [:]
+        var nftsetSupport: Bool? = nil
 
         for line in text.split(whereSeparator: \.isNewline) {
+            if let eq = line.firstIndex(of: "=") {
+                let key = line[..<eq]
+                let val = line[line.index(after: eq)...]
+                if key == "dnsmasq_nftset" {
+                    if val == "1" { nftsetSupport = true }
+                    else if val == "0" { nftsetSupport = false }
+                    continue
+                }
+            }
             guard let c = line.firstIndex(of: ":") else { continue }
             let kind = line[..<c], value = String(line[line.index(after: c)...])
             switch kind {
@@ -2885,6 +2929,52 @@ public final class RouterService {
         routingZoneFiles = zones
         routingNameFiles = nameFiles
         ruleSources = sourceOrder.compactMap { sourceMap[$0] }
+        if let nftsetSupport {
+            dnsmasqSupportsNftset = nftsetSupport
+        }
+        domainsLoaded = true
+    }
+
+    var hasAnyRouteList: Bool {
+        !domains.isEmpty
+            || !vpnDomains.isEmpty
+            || !builtinDomains.isEmpty
+            || !routingZoneFiles.isEmpty
+            || !routingNameFiles.isEmpty
+            || !ruleSources.isEmpty
+    }
+
+    /// Returns the active VPN name when split (`auto`) mode is active with a live VPN
+    /// and no route lists are configured anywhere (so all traffic goes through that VPN).
+    var unconfiguredSplitRoutesVPNName: String? {
+        Self.unconfiguredSplitRoutesVPNName(
+            status: status,
+            mode: settings?.mode,
+            hasAnyRouteList: hasAnyRouteList,
+            domainsLoaded: domainsLoaded
+        )
+    }
+
+    static func unconfiguredSplitRoutesVPNName(
+        status: RouterStatus?,
+        mode: PathMode?,
+        hasAnyRouteList: Bool,
+        domainsLoaded: Bool = true
+    ) -> String? {
+        guard domainsLoaded, !hasAnyRouteList, let status else { return nil }
+        guard status.vpnCardMode == .visible,
+              let activeVPN = status.shownVPN,
+              activeVPN.present else {
+            return nil
+        }
+        guard !status.fullVPN,
+              status.forcedMode.isEmpty || status.forcedMode == "auto" else {
+            return nil
+        }
+        if let mode, mode != .auto {
+            return nil
+        }
+        return activeVPN.id
     }
 
     /// Stores one prefix file and loads it into its own firewall set.
@@ -2965,7 +3055,7 @@ public final class RouterService {
             canCancelCommand = false
             downloadFraction = nil
         }
-        return await guarded(["rules"], L("Файл списка \(fileName)"), L("Сохраняю файл списка…")) {
+        let ok = await guarded(["rules"], L("Файл списка \(fileName)"), L("Сохраняю файл списка…")) {
             if split.prefixes.isEmpty {
                 if hadPrefixes {
                     let out = try await ssh.helper("zone-del", fileName)
@@ -2988,6 +3078,14 @@ public final class RouterService {
             noteListProgress(0.94)
             await loadSplit(force: true)
         }
+        if !ok && suppressingNftsetFailureReport {
+            suppressingNftsetFailureReport = false
+            requestDnsmasqFullInstall { [weak self] in
+                guard let self else { return }
+                _ = await self.saveRouteList(name: name, target: target, lines: lines)
+            }
+        }
+        return ok
     }
 
     /// Removes the prefix file and the name file of one list, whichever exist.
@@ -3088,7 +3186,7 @@ public final class RouterService {
             downloadPercent = -1
             if downloadEpoch == startedEpoch { downloadEpoch += 1 }
         }
-        return await guarded(["rules"], L("Список \(item.displayTitle)"), L("Скачиваю список…")) {
+        let ok = await guarded(["rules"], L("Список \(item.displayTitle)"), L("Скачиваю список…")) {
             let text: String
             do {
                 text = try await RouteCatalog.fetch(item) { fraction in
@@ -3139,6 +3237,105 @@ public final class RouterService {
             noteListProgress(0.96)
             await loadSplit(force: true)
         }
+        if !ok && suppressingNftsetFailureReport {
+            suppressingNftsetFailureReport = false
+            requestDnsmasqFullInstall { [weak self] in
+                guard let self else { return }
+                _ = await self.installCatalogList(item, target: target)
+            }
+        }
+        return ok
+    }
+
+    /// Presents the explicit confirmation dialog asking whether to install `dnsmasq-full`.
+    /// Never installs automatically without user tap on «Установить».
+    func requestDnsmasqFullInstall(retryAction: (@MainActor () async -> Void)? = nil) {
+        if let retryAction {
+            pendingDnsmasqRetryAction = retryAction
+        }
+        dnsmasqInstallPrompt = DnsmasqInstallPrompt()
+    }
+
+    /// Handles «Установить» (`install == true`) or «Отмена» (`install == false`) in `dnsmasqInstallPrompt`.
+    func answerDnsmasqFullInstall(_ install: Bool, id: UUID? = nil) {
+        if let id, dnsmasqInstallPrompt?.id != id { return }
+        dnsmasqInstallPrompt = nil
+        guard install else {
+            pendingDnsmasqRetryAction = nil
+            return
+        }
+        runCancellable { [weak self] in
+            guard let self else { return }
+            _ = await self.installDnsmasqFull()
+        }
+    }
+
+    /// Safely replaces `dnsmasq` with `dnsmasq-full` via 4 verified helper steps inside Safe Apply.
+    @discardableResult
+    func installDnsmasqFull() async -> Bool {
+        pendingDnsmasqInstallConfirm = true
+        canCancelCommand = false
+        downloadFraction = 0.08
+        defer {
+            downloadFraction = nil
+        }
+        var verified = false
+        let ok = await guarded(["dhcp"], L("Пакет dnsmasq-full"), L("Проверяю место и репозиторий…"), celebrate: false, showVerify: false, allowTransientDrop: false) {
+            func runStep(_ step: String, timeout: Int) async throws -> String {
+                do {
+                    return try await ssh.helper("dnsmasq-install", step, timeout: timeout)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let msg = error.localizedDescription
+                    if msg.contains("step=") {
+                        throw error
+                    }
+                    throw SSHError.failed("step=\(step): \(msg)")
+                }
+            }
+
+            setCommandStage(.executing(description: L("Проверяю свободное место и репозиторий…")))
+            canCancelCommand = true
+            downloadFraction = 0.15
+            let checkOut = try await runStep("check", timeout: 90)
+            if checkOut.contains("already_supported=1"),
+               checkOut.contains("running=1"),
+               checkOut.contains("enabled=1") {
+                dnsmasqSupportsNftset = true
+                verified = true
+                canCancelCommand = false
+                downloadFraction = 0.96
+                return
+            }
+
+            setCommandStage(.executing(description: L("Скачиваю dnsmasq-full…")))
+            downloadFraction = 0.45
+            _ = try await runStep("download", timeout: 120)
+
+            canCancelCommand = false
+            setCommandStage(.executing(description: L("Заменяю dnsmasq на dnsmasq-full…")))
+            downloadFraction = 0.75
+            _ = try await runStep("swap", timeout: 120)
+
+            setCommandStage(.verifying(description: L("Проверяю автозапуск, запуск и nftset…")))
+            downloadFraction = 0.92
+            let verifyOut = try await runStep("verify", timeout: 60)
+            guard verifyOut.contains("nftset=1"),
+                  verifyOut.contains("running=1"),
+                  verifyOut.contains("enabled=1") else {
+                throw SSHError.failed("step=verify: installed dnsmasq does not support nftset")
+            }
+            verified = true
+            dnsmasqSupportsNftset = true
+        }
+        if !ok || !verified {
+            dnsmasqSupportsNftset = false
+            pendingDnsmasqInstallConfirm = false
+            pendingDnsmasqRetryAction = nil
+            return false
+        }
+        return true
     }
 
     /// Reads which allowlisted packages the router already has. A failed read stays unknown.
@@ -3272,6 +3469,13 @@ public final class RouterService {
             }
             if let cleanedSources {
                 ruleSources = cleanedSources
+            }
+        }
+        if !ok && suppressingNftsetFailureReport {
+            suppressingNftsetFailureReport = false
+            requestDnsmasqFullInstall { [weak self] in
+                guard let self else { return }
+                _ = await self.saveDomainLists(direct: direct, vpn: vpn, builtin: builtin, sources: sources)
             }
         }
         return ok
@@ -4433,7 +4637,7 @@ public final class RouterService {
     /// `confirmSeconds` to keep it; silence or a lost connection restores the
     /// old settings.
     @discardableResult
-    private func guarded(_ configs: [String], _ title: String, _ text: String, celebrate: Bool = true, showVerify: Bool = true, _ work: () async throws -> Void) async -> Bool {
+    private func guarded(_ configs: [String], _ title: String, _ text: String, celebrate: Bool = true, showVerify: Bool = true, allowTransientDrop: Bool = true, _ work: () async throws -> Void) async -> Bool {
         let generation = sessionID
         let wasPending = pendingConfirm != nil
         var armed = false
@@ -4447,7 +4651,7 @@ public final class RouterService {
                 // The change may already be on the router. Fail the busy
                 // command so the armed snapshot is rolled back below.
                 throw CancellationError()
-            } catch where SSHClient.isTransient(error) {
+            } catch where allowTransientDrop && SSHClient.isTransient(error) {
                 // The change itself can drop the link (new Wi‑Fi settings).
                 dropped = true
             }
@@ -4569,7 +4773,9 @@ public final class RouterService {
         // change early must not show success ahead of that.
         let portStillWaiting = interfaceApplyWatch?.mark == .spinning
         let hadInterfaceChange = pendingIncludesInterfaceChange || interfaceApplyWatch != nil
-        let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: !portStillWaiting) {
+        let hadDnsmasqInstall = pendingDnsmasqInstallConfirm
+        let retryAction = hadDnsmasqInstall ? pendingDnsmasqRetryAction : nil
+        let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: !portStillWaiting && retryAction == nil) {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
                 throw SSHError.failed(L("Не успели: Wi‑Fi роутер уже вернул прежние настройки."))
@@ -4584,6 +4790,15 @@ public final class RouterService {
                 interfaceApplyWatch?.deadline = Date().addingTimeInterval(postConfirmWatchTimeout)
             }
             await loadDNS()
+            if hadDnsmasqInstall {
+                pendingDnsmasqInstallConfirm = false
+                pendingDnsmasqRetryAction = nil
+                await loadSplit(force: true)
+                await loadPackages()
+                if let retryAction, dnsmasqSupportsNftset != false {
+                    await retryAction()
+                }
+            }
             if hadInterfaceChange {
                 await loadInterfaces()
                 if let watch = interfaceApplyWatch, watch.mark == .spinning,
@@ -4681,6 +4896,8 @@ public final class RouterService {
 
     private func reloadAfterRollback() async {
         let generation = sessionID
+        pendingDnsmasqInstallConfirm = false
+        pendingDnsmasqRetryAction = nil
         try? await Task.sleep(for: .seconds(3))
         guard generation == sessionID else { return }
         async let s: Void = loadSettings(force: true)
@@ -5687,6 +5904,14 @@ public final class RouterService {
             return
         }
         let rawErr = error.localizedDescription
+        if !rawErr.contains("step="), rawErr.contains("dnsmasq does not support nftset") {
+            dnsmasqSupportsNftset = false
+            suppressingNftsetFailureReport = true
+            lastError = nil
+            pendingActionFailure = nil
+            commandStage = .idle
+            return
+        }
         let msg = redactSecrets(friendly(rawErr))
         lastError = msg
         commandStage = .error(description: msg)
@@ -5746,6 +5971,9 @@ public final class RouterService {
 
     func friendly(_ err: String) -> String {
         let e = err.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let stepMsg = Self.friendlyDnsmasqInstallError(e) {
+            return stepMsg
+        }
         if e.contains("No route to host") || e.contains("timed out") || e.contains("Connection timed out") || e.contains("Operation timed out") {
             #if os(iOS)
             if localNetworkAccessGranted {
@@ -5769,6 +5997,9 @@ public final class RouterService {
         if e.contains("Connection refused") {
             return L("На \(host) закрыт SSH (порт 22).")
         }
+        if let stepMsg = Self.friendlyDnsmasqInstallError(e) {
+            return stepMsg
+        }
         if e.contains("dnsmasq does not support nftset") {
             return L("Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере.")
         }
@@ -5776,6 +6007,72 @@ public final class RouterService {
             return L("Не удалось установить скрипты маршрутизации VPN на роутере.")
         }
         return e.isEmpty ? L("Неизвестная ошибка") : e
+    }
+
+    private static func friendlyDnsmasqInstallError(_ raw: String) -> String? {
+        for line in raw.split(whereSeparator: \.isNewline) {
+            let s = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard s.hasPrefix("step="), let colon = s.firstIndex(of: ":") else { continue }
+            let step = String(s[s.index(s.startIndex, offsetBy: 5)..<colon]).trimmingCharacters(in: .whitespaces)
+            let reasonRaw = String(s[s.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            let reason = translateDnsmasqStepReason(reasonRaw)
+            switch step {
+            case "check":
+                return L("Шаг 1 (проверка): \(reason)")
+            case "download":
+                return L("Шаг 2 (загрузка): \(reason)")
+            case "swap":
+                return L("Шаг 3 (замена): \(reason). Вернули обычный dnsmasq.")
+            case "verify":
+                return L("Шаг 4 (проверка): \(reason). Вернули обычный dnsmasq.")
+            default:
+                return reason
+            }
+        }
+        return nil
+    }
+
+    private static func translateDnsmasqStepReason(_ reason: String) -> String {
+        if reason.contains("insufficient space") {
+            return L("недостаточно свободного места на роутере (\(reason))")
+        }
+        if reason.contains("package manager not found") {
+            return L("менеджер пакетов opkg/apk не найден")
+        }
+        if reason.contains("opkg update failed") || reason.contains("apk update failed") {
+            return L("не удалось обновить список пакетов репозитория")
+        }
+        if reason.contains("not found in repository") {
+            return L("пакет dnsmasq-full не найден в репозитории")
+        }
+        if reason.contains("failed to download dnsmasq-full") {
+            return L("не удалось скачать пакет dnsmasq-full")
+        }
+        if reason.contains("failed to remove dnsmasq") {
+            return L("не удалось удалить обычный пакет dnsmasq")
+        }
+        if reason.contains("failed to install dnsmasq-full") {
+            return L("не удалось установить пакет dnsmasq-full")
+        }
+        if reason.contains("dnsmasq enable failed") {
+            return L("не удалось включить службу dnsmasq в автозапуск")
+        }
+        if reason.contains("dnsmasq restart failed") {
+            return L("не удалось запустить службу dnsmasq")
+        }
+        if reason.contains("dnsmasq is not running") {
+            return L("служба dnsmasq не запустилась после установки")
+        }
+        if reason.contains("dnsmasq autostart is not enabled") {
+            return L("автозапуск службы dnsmasq не включён")
+        }
+        if reason.contains("does not support nftset") {
+            return L("установленный пакет по-прежнему не поддерживает nftset")
+        }
+        if reason.contains("did not complete") {
+            return L("проверка установки не завершилась")
+        }
+        return reason
     }
 
     private static func stamp() -> String {

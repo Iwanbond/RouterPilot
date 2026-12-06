@@ -79,6 +79,7 @@ struct SSHClient {
         "safe-confirm", "safe-rollback", "safe-timer",
         "iface-up", "iface-down", "iface-delete", "iface-set",
         "set-domains", "set-dns", "set-self-model", "set-vendor-hook",
+        "zone-put", "zone-del", "name-put", "name-del", "pkg-add", "dnsmasq-install",
         "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
         "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
         "export-key", "delete-key", "detach-key", "restart-vpn",

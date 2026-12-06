@@ -790,4 +790,90 @@ final class InterfaceAndVPNEditTests: XCTestCase {
             )
         )
     }
+
+    func testProtocolSwitchToDHCPRemovesStaticAndPPPoEFields() {
+        let staticWan = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "static",
+            ipAddress: "10.0.0.2",
+            netmask: "255.255.255.0",
+            gateway: "10.0.0.1",
+            broadcast: "10.0.0.255",
+            dnsServers: ["1.1.1.1"],
+            zone: "wan"
+        )
+        let toDHCP = InterfaceEditView(interface: staticWan, proto: "dhcp")
+        let changed = toDHCP.buildChangedParams()
+        XCTAssertEqual(changed["proto"], "dhcp")
+        XCTAssertEqual(changed["ipaddr"], "")
+        XCTAssertEqual(changed["netmask"], "")
+        XCTAssertEqual(changed["gateway"], "")
+        XCTAssertEqual(changed["broadcast"], "")
+        XCTAssertEqual(changed["dns"], "")
+
+        // Explicit DNS supplied after switching to DHCP is preserved.
+        let toDHCPCustomDNS = InterfaceEditView(interface: staticWan, proto: "dhcp", dns: "8.8.8.8")
+        XCTAssertEqual(toDHCPCustomDNS.buildChangedParams()["dns"], "8.8.8.8")
+        XCTAssertEqual(toDHCPCustomDNS.buildChangedParams()["ipaddr"], "")
+
+        // Switching away from PPPoE clears username, password, and pppd_options.
+        let pppoeWan = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "pppoe",
+            dnsServers: ["9.9.9.9"],
+            zone: "wan",
+            username: "isp-user"
+        )
+        let fromPPPoE = InterfaceEditView(interface: pppoeWan, proto: "dhcp")
+        let pppoeCleared = fromPPPoE.buildChangedParams()
+        XCTAssertEqual(pppoeCleared["proto"], "dhcp")
+        XCTAssertEqual(pppoeCleared["username"], "")
+        XCTAssertEqual(pppoeCleared["password"], "")
+        XCTAssertEqual(pppoeCleared["pppd_options"], "")
+        XCTAssertEqual(pppoeCleared["dns"], "")
+    }
+
+    func testMissingRuntimeAddressWithStaleUCIIsFlagged() throws {
+        let json = """
+        [
+          {
+            "name": "wan",
+            "device": "eth1",
+            "isUp": true,
+            "proto": "dhcp",
+            "ipAddress": null,
+            "uciIpAddress": "10.0.0.2",
+            "netmask": null,
+            "gateway": null,
+            "dnsServers": [],
+            "zone": "wan",
+            "isVPN": false
+          },
+          {
+            "name": "lan",
+            "device": "br-lan",
+            "isUp": true,
+            "proto": "static",
+            "ipAddress": "192.168.1.1",
+            "uciIpAddress": "192.168.1.1",
+            "netmask": "255.255.255.0",
+            "gateway": null,
+            "dnsServers": [],
+            "zone": "lan",
+            "isVPN": false
+          }
+        ]
+        """
+        let decoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(json.utf8))
+        let wan = try XCTUnwrap(decoded.first { $0.name == "wan" })
+        let lan = try XCTUnwrap(decoded.first { $0.name == "lan" })
+        XCTAssertNil(wan.ipAddress)
+        XCTAssertEqual(wan.uciIpAddress, "10.0.0.2")
+        XCTAssertTrue(wan.hasMissingRuntimeAddress)
+        XCTAssertFalse(lan.hasMissingRuntimeAddress)
+    }
 }

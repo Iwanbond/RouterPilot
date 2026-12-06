@@ -416,7 +416,7 @@ private struct MobileDestination: View {
         case .status: StatusView(page: Binding(get: { .status }, set: { open($0) }))
         case .traffic: TrafficView()
         case .interfaces: InterfacesListView()
-        case .mode: ModeView()
+        case .mode: ModeView(openRules: { open(.rules) })
         case .vpns: KeysView()
         case .packages: PackagesView()
         case .rules: RulesView()

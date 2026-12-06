@@ -11,7 +11,7 @@ struct DesktopOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode })
+                    RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode }, openRules: { page = .rules })
                     OverviewSpeedCard(openTraffic: { page = .traffic })
                     LoadCard { page = .traffic }
                     AdaptiveStack {
@@ -46,7 +46,9 @@ struct DesktopOverview: View {
             }
         }
         .loadWhenConnected {
-            if service.settings == nil { await service.loadSettings() }
+            async let settings: Void = service.settings == nil ? service.loadSettings() : ()
+            async let split: Void = service.domainsLoaded ? () : service.loadSplit()
+            _ = await (settings, split)
         }
     }
 
@@ -142,6 +144,7 @@ private struct RouterVPNHeroCard: View {
     let status: RouterStatus
     let openRouter: () -> Void
     let openVPN: () -> Void
+    let openRules: () -> Void
     @State private var country: ExitCountry.Info?
 
     private var model: String { service.settings?.model ?? "" }
@@ -200,6 +203,10 @@ private struct RouterVPNHeroCard: View {
                 .buttonStyle(.plain)
                 .help(L("Режим работы"))
                 .accessibilityIdentifier("overview.vpnStatus")
+
+                if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                    UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: openRules)
+                }
             } else {
                 Button(action: openVPN) {
                     HStack {

@@ -39,6 +39,7 @@ struct RulesView: View {
     @State private var zoneLineEdit: String?
     @State private var zoneOpenGroups: Set<String> = []
     @State private var zoneGroupShown: [String: Int] = [:]
+    @State private var pendingSheetAction: (@MainActor () async -> Void)?
 
     private struct CatalogRequest: Identifiable {
         let kind: RuleListKind
@@ -135,6 +136,9 @@ struct RulesView: View {
                     PagePlaceholder(icon: "list.bullet.rectangle")
                 } else {
                     modeContextCard
+                    if service.dnsmasqSupportsNftset == false {
+                        dnsmasqFullHintCard
+                    }
                     if totalRulesCount >= 6 || !filteredSearch.isEmpty {
                         searchFieldCard
                     }
@@ -172,8 +176,13 @@ struct RulesView: View {
         .onChange(of: service.ruleSources) { _, _ in
             if !hasChanges { syncFromService() }
         }
-        .sheet(item: $catalogRequest) { request in
-            RouteCatalogSheet(target: request.kind == .vpn ? "vpn" : "direct")
+        .sheet(item: $catalogRequest, onDismiss: {
+            runPendingSheetAction()
+        }) { request in
+            RouteCatalogSheet(target: request.kind == .vpn ? "vpn" : "direct") { action in
+                pendingSheetAction = action
+                catalogRequest = nil
+            }
         }
         .confirmationDialog(
             pendingZoneDelete.map { L("Удалить файл списка «\($0.name)»?") } ?? "",
@@ -187,7 +196,9 @@ struct RulesView: View {
         } message: { _ in
             Text(L("Файл списка и его правила будут удалены с Wi‑Fi роутера."))
         }
-        .sheet(item: $zoneEditor) { editor in
+        .sheet(item: $zoneEditor, onDismiss: {
+            runPendingSheetAction()
+        }) { editor in
             zoneEditSheet(editor)
         }
         .confirmationDialog(
@@ -232,6 +243,32 @@ struct RulesView: View {
                     Text(modeExplanation(for: display))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private var dnsmasqFullHintCard: some View {
+        sectionCard {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "puzzlepiece.extension")
+                    .foregroundStyle(.orange)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Для списков доменов нужен пакет dnsmasq-full"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(L("Обычный dnsmasq не поддерживает nftset. Списки подсетей работают и так, а для доменных списков нужно установить dnsmasq-full."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        service.requestDnsmasqFullInstall()
+                    } label: {
+                        Label(L("Установить dnsmasq-full"), systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(service.connection != .connected || service.isBusy)
                 }
                 Spacer(minLength: 0)
             }
@@ -752,6 +789,12 @@ struct RulesView: View {
         }
     }
 
+    private func runPendingSheetAction() {
+        guard let action = pendingSheetAction else { return }
+        pendingSheetAction = nil
+        service.runCancellable(action)
+    }
+
     private func openZoneEditor(_ file: RouteListFile) async {
         let lines = await service.loadRouteLines(name: file.name)
         guard !lines.isEmpty else { return }
@@ -823,10 +866,11 @@ struct RulesView: View {
                         let savedName = editor.name
                         let savedTarget = editor.target
                         let savedLines = zoneLines
-                        service.runCancellable {
-                            let ok = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
-                            if ok { zoneEditor = nil }
+                        let service = self.service
+                        pendingSheetAction = {
+                            _ = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
                         }
+                        zoneEditor = nil
                     }
                     .disabled(zoneLines.isEmpty || service.isBusy)
                 }

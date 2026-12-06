@@ -10,6 +10,14 @@ public enum InterfaceEditWarning: Equatable, Sendable {
     case vpnRemovedFromVpnZone(interfaceName: String, newZone: String?)
     /// IPv4 subnet of the edited interface overlaps with another interface on the router.
     case subnetOverlap(interfaceName: String, subnet: String, otherInterface: String, otherSubnet: String)
+    /// Another interface on the same physical device already uses IPv4 `dhcp`.
+    case duplicateDHCPv4(interfaceName: String, device: String, otherInterface: String)
+    /// An IPv6-named interface (`wan6`, `lan6`, etc.) is configured with IPv4 `dhcp` instead of `dhcpv6`.
+    case ipv6InterfaceUsesDHCPv4(interfaceName: String)
+    /// A WAN / default-gateway change that may disconnect the router or interrupt internet access.
+    case wanDisruptiveChange(interfaceName: String)
+    /// Switching an interface with working IPv4 to an IPv6-only protocol (`dhcpv6`, etc.).
+    case ipv6OnlyProtoDropsWorkingIPv4(interfaceName: String)
 
     /// Short Russian warning text explaining what is wrong and what it threatens.
     /// Never includes secrets, passwords, or keys.
@@ -25,6 +33,14 @@ public enum InterfaceEditWarning: Equatable, Sendable {
             return L("VPN-интерфейс «\(name)» будет убран из зоны vpn (новая зона: \(shown)) — пропадёт пересылка трафика lan → vpn.")
         case .subnetOverlap(let name, let subnet, let other, let otherSubnet):
             return L("Подсеть интерфейса «\(name)» (\(subnet)) пересекается с «\(other)» (\(otherSubnet)) — возможна потеря связи и конфликт маршрутов.")
+        case .duplicateDHCPv4(let name, let device, let other):
+            return L("На устройстве «\(device)» уже есть DHCPv4-клиент «\(other)». Два DHCPv4 на одном устройстве для «\(name)» могут привести к потере адреса и шлюза.")
+        case .ipv6InterfaceUsesDHCPv4(let name):
+            return L("Для IPv6-интерфейса «\(name)» выбран протокол DHCP (IPv4) вместо DHCPv6 — адрес IPv4 может перехватить другой интерфейс.")
+        case .wanDisruptiveChange(let name):
+            return L("Изменение WAN-интерфейса «\(name)» может временно или полностью прервать доступ в интернет или связь с роутером. Если соединение пропадёт, роутер автоматически вернёт прежние настройки через 90 с.")
+        case .ipv6OnlyProtoDropsWorkingIPv4(let name):
+            return L("Интерфейс «\(name)» потеряет IPv4-адрес, и если провайдер не даёт IPv4 через IPv6, интернет по IPv4 пропадёт. IPv6 обычно настраивают отдельным интерфейсом вида wan6.")
         }
     }
 }
@@ -57,6 +73,9 @@ public enum InterfaceEditWarningGuard {
     private static let dynamicOrNonVPNProtocols: Set<String> = [
         "dhcp", "dhcpv6", "pppoe"
     ]
+    private static let ipv6OnlyProtocols: Set<String> = [
+        "dhcpv6", "6in4", "6to4", "6rd", "dslite", "map"
+    ]
 
     /// Returns true if the interface is a VPN or tun interface.
     public static func isVPNOrTun(_ interface: NetworkInterfaceInfo, originalProto: String) -> Bool {
@@ -80,7 +99,12 @@ public enum InterfaceEditWarningGuard {
         newZone: String?,
         ipAddress: String?,
         netmask: String?,
-        existingInterfaces: [NetworkInterfaceInfo]
+        existingInterfaces: [NetworkInterfaceInfo],
+        device: String? = nil,
+        isDisabling: Bool = false,
+        wanParametersChanged: Bool = false,
+        warnOnWANDisruption: Bool = false,
+        ip6Address: String? = nil
     ) -> InterfaceEditWarningReport {
         var warnings: [InterfaceEditWarning] = []
 
@@ -149,6 +173,59 @@ public enum InterfaceEditWarningGuard {
                         ))
                     }
                 }
+            }
+        }
+
+        // 4. Two IPv4 DHCP clients on the same device.
+        let effectiveDev = (device ?? interface.device ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if curP == "dhcp", !effectiveDev.isEmpty {
+            for other in existingInterfaces where other.name != interface.name && other.name != "loopback" {
+                let otherProto = other.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let otherDev = (other.device ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if otherProto == "dhcp", otherDev == effectiveDev {
+                    warnings.append(.duplicateDHCPv4(
+                        interfaceName: interface.name,
+                        device: effectiveDev,
+                        otherInterface: other.name
+                    ))
+                }
+            }
+        }
+
+        // 5. `*6` interface (`wan6`, `lan6`, etc.) configured with IPv4 `dhcp`.
+        if curP == "dhcp", NetworkInterfaceInfo.isIPv6NamedInterface(interface.name) {
+            warnings.append(.ipv6InterfaceUsesDHCPv4(interfaceName: interface.name))
+        }
+
+        // 5b. Switching a non-`*6` interface with working IPv4 to an IPv6-only protocol.
+        if !vpnOrTun,
+           !NetworkInterfaceInfo.isIPv6NamedInterface(interface.name),
+           curP != origP {
+            let trimmedIP4 = (ipAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedIP6 = (ip6Address ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let targetIsIPv6Only = ipv6OnlyProtocols.contains(curP)
+                || (curP == "static" && trimmedIP4.isEmpty && !trimmedIP6.isEmpty)
+            let hasRuntimeIPv4: Bool = {
+                guard let raw = interface.ipAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty else { return false }
+                let ipOnly = String(raw.split(separator: "/").first ?? Substring(raw))
+                guard XrayParameterGuard.parseIPv4(ipOnly) != nil else { return false }
+                return interface.isUp || !interface.isUpKnown
+            }()
+            let hasWorkingIPv4 = hasRuntimeIPv4 || interface.protection.isDefaultGateway
+            if targetIsIPv6Only && hasWorkingIPv4 {
+                warnings.append(.ipv6OnlyProtoDropsWorkingIPv4(interfaceName: interface.name))
+            }
+        }
+
+        // 6. Disruptive WAN / default-gateway change warning.
+        if warnOnWANDisruption && !vpnOrTun {
+            let isWAN = origZ == "wan" || curZ == "wan"
+                || interface.protection.isDefaultGateway
+                || interface.name.lowercased() == "wan"
+                || interface.name.lowercased() == "wan6"
+            if isWAN && (curP != origP || curZ != origZ || isDisabling || wanParametersChanged) {
+                warnings.append(.wanDisruptiveChange(interfaceName: interface.name))
             }
         }
 

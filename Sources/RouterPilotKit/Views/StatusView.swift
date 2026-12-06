@@ -51,6 +51,9 @@ struct StatusView: View {
                         Text(Self.pathDetail(s)).foregroundStyle(.secondary)
                             .font(compact ? .callout : .body)
                     }
+                    if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                        UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: { page = .rules })
+                    }
                     if service.statusFromCache {
                         Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил")).font(.caption).foregroundStyle(.orange)
                     }
@@ -141,7 +144,11 @@ struct StatusView: View {
                 }
                 row(L("Сервер"), t.endpoint)
                 row(L("Адрес в VPN"), t.address)
-                row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
+                if t.type.isAWGOrWireGuard {
+                    row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
+                } else if t.type == .xray {
+                    row(L("Сервис"), t.handshakeText)
+                }
                 row(L("Зонд"), probeText(t))
                 row(L("Трафик"), "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
             }

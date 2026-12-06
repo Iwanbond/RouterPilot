@@ -6,6 +6,7 @@ struct RouteCatalogSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let target: String
+    var onSelect: ((@escaping @MainActor () async -> Void) -> Void)? = nil
 
     @State private var items: [RouteCatalog.Item] = []
     @State private var query = ""
@@ -29,6 +30,9 @@ struct RouteCatalogSheet: View {
                          : L("Список будет идти напрямую. Тот же файл на другой стороне будет заменён."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if service.dnsmasqSupportsNftset == false {
+                    dnsmasqFullHintSection
                 }
                 if loading {
                     Text(L("Загружаю списки…"))
@@ -76,9 +80,44 @@ struct RouteCatalogSheet: View {
     }
 
     @ViewBuilder
+    private var dnsmasqFullHintSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(L("Для списков доменов нужен пакет dnsmasq-full"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(L("Установленный dnsmasq не поддерживает nftset. Списки доменов («Службы» и «Имена сайтов») заработают после установки dnsmasq-full."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button {
+                    let service = self.service
+                    let action: @MainActor () async -> Void = {
+                        service.requestDnsmasqFullInstall()
+                    }
+                    if let onSelect {
+                        onSelect(action)
+                    } else {
+                        dismiss()
+                        Task { @MainActor in await action() }
+                    }
+                } label: {
+                    Label(L("Установить dnsmasq-full"), systemImage: "arrow.down.circle")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(service.connection != .connected || service.isBusy)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    @ViewBuilder
     private func sourcePage(_ group: RouteCatalog.Group) -> some View {
         let found = filtered(rows(in: group))
         List {
+            if service.dnsmasqSupportsNftset == false && (group == .services || group == .names) {
+                dnsmasqFullHintSection
+            }
             Section {
                 Text(group.sourceNote)
                     .font(.caption)
@@ -126,9 +165,16 @@ struct RouteCatalogSheet: View {
     private func pickRow(_ item: RouteCatalog.Item) -> some View {
         Button {
             let picked = item
-            dismiss()
-            service.runCancellable {
+            let target = self.target
+            let service = self.service
+            let action: @MainActor () async -> Void = {
                 await service.installCatalogList(picked, target: target)
+            }
+            if let onSelect {
+                onSelect(action)
+            } else {
+                dismiss()
+                service.runCancellable(action)
             }
         } label: {
             HStack(spacing: 8) {

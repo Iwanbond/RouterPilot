@@ -4163,6 +4163,7 @@ echo "wan=$w"
         )
         uci = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(uci['network.pptp0.proto'], 'pptp')
+        self.assertEqual(uci['network.pptp0.defaultroute'], '0')
         self.assertEqual(uci['network.pptp0.server'], 'vpn.example.com')
         self.assertEqual(uci['network.pptp0.username'], 'alice')
         self.assertEqual(uci['network.pptp0.password'], 's3cr3t')
@@ -4174,6 +4175,7 @@ echo "wan=$w"
         self.assertEqual(uci['firewall.pilot_gre_pptp0.src'], 'wan')
         self.assertEqual(uci['firewall.pilot_gre_pptp0.target'], 'ACCEPT')
         self.assertEqual(uci['network.l2tp0.proto'], 'l2tp')
+        self.assertEqual(uci['network.l2tp0.defaultroute'], '0')
         self.assertEqual(uci['network.l2tp0.server'], '203.0.113.10')
         self.assertEqual(uci['network.l2tp0.username'], 'bob')
         self.assertEqual(uci['network.l2tp0.pilot_uplink'], 'wan')
@@ -4216,6 +4218,17 @@ echo "wan=$w"
         self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='uplink=wan_gw\n')
         uci_pptp_gw = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(uci_pptp_gw['network.pilot_uplink_pptp0.gateway'], '192.0.2.1')
+
+        # Existing pptp/l2tp without defaultroute gets defaultroute=0 on save
+        db_exist = json.loads((self.root / 'uci.json').read_text())
+        db_exist['network.legacy_pptp'] = 'interface'
+        db_exist['network.legacy_pptp.proto'] = 'pptp'
+        db_exist['network.legacy_pptp.server'] = '10.64.0.1'
+        db_exist['network.legacy_pptp.username'] = 'u'
+        (self.root / 'uci.json').write_text(json.dumps(db_exist))
+        self.run_helper('iface-set', 'legacy_pptp', 'skip-reload', stdin='server=10.64.0.2\n')
+        uci_legacy = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_legacy['network.legacy_pptp.defaultroute'], '0')
 
         self.run_helper('iface-set', 'l2tp0', 'skip-reload', stdin='uplink=wan\n')
         self.run_helper('iface-delete', 'pptp0')
@@ -4446,6 +4459,9 @@ echo "wan=$w"
             "    if fail_events:\n"
             "        sys.stderr.write('ubus event failed\\n')\n"
             "        sys.exit(1)\n"
+            "    sys.exit(0)\n"
+            "if args[:3] == ['call', 'network.interface', 'dump']:\n"
+            "    print(json.dumps({'interface': [{'interface': k, **v} for k, v in status_map.items()]}))\n"
             "    sys.exit(0)\n"
             "if len(args) >= 3 and args[0] == 'call' and args[1].startswith('network.interface.') and args[2] == 'status':\n"
             "    iface = args[1][len('network.interface.'):]\n"
@@ -6372,6 +6388,527 @@ echo "wan=$w"
             self.assertNotIn('ok\n', res.stdout)
         finally:
             vpnsplit.chmod(0o755)
+
+    def test_pptp_and_l2tp_live_status_health_probe_iface_list_and_stats(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'network.pptp.username': 'rptest',
+            'network.pptp.pilot_uplink': 'wan',
+            'network.pptp.pppd_options': 'require-mppe-128',
+            'network.work': 'interface',
+            'network.work.proto': 'l2tp',
+            'network.work.server': '10.64.0.1',
+            'network.work.username': 'rptest',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': ['pptp', 'work'],
+        }))
+        (self.router / 'dns.conf').write_text('GLOBAL_DNS="8.8.8.8"\n')
+        for dev, rx, tx in (('eth1', '100', '200'), ('pptp-pptp', '14320', '10784'), ('l2tp-work', '2048', '1024')):
+            sdir = self.root / 'sys-net' / dev / 'statistics'
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / 'rx_bytes').write_text(rx + '\n')
+            (sdir / 'tx_bytes').write_text(tx + '\n')
+        (self.root / 'sys-net' / 'pptp-pptp' / 'operstate').write_text('unknown\n')
+        (self.root / 'sys-net' / 'l2tp-work' / 'operstate').write_text('unknown\n')
+        (self.root / 'ip_route.txt').write_text('default via 10.65.0.1 dev pptp-pptp\n')
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp', 'uptime': 500,
+                'ipv4-address': [{'address': '10.0.2.15', 'mask': 24}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}],
+                'dns-server': ['10.0.2.3'],
+            },
+            'pptp': {
+                'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp', 'uptime': 2800,
+                'ipv4-address': [{'address': '10.65.0.10', 'mask': 32, 'ptpaddress': '10.65.0.1'}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.65.0.1'}],
+                'dns-server': ['1.1.1.1', '8.8.8.8'],
+                'data': {'zone': 'vpn'},
+            },
+            'work': {
+                'up': True, 'l3_device': 'l2tp-work', 'proto': 'l2tp', 'uptime': 120,
+                'ipv4-address': [{'address': '10.66.0.10', 'mask': 32, 'ptpaddress': '10.66.0.1'}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.66.0.1'}],
+                'dns-server': ['1.1.1.1', '8.8.8.8'],
+                'data': {'zone': 'vpn'},
+            },
+        })
+        self.env['PING_OK'] = '10.0.2.2 10.0.2.3 8.8.8.8'
+
+        health_out = self.run_helper('health').stdout
+        self.assertIn('pptp_type=pptp\n', health_out)
+        self.assertIn('pptp_dev=pptp-pptp\n', health_out)
+        self.assertIn('pptp_present=1\n', health_out)
+        self.assertNotIn('pptp_hs_age', health_out)
+        self.assertIn('work_type=l2tp\n', health_out)
+        self.assertIn('work_dev=l2tp-work\n', health_out)
+        self.assertIn('work_present=1\n', health_out)
+        self.assertNotIn('work_hs_age', health_out)
+
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        status_out = self.run_helper('status').stdout
+        self.assertIn('pptp_type=pptp\n', status_out)
+        self.assertIn('pptp_dev=pptp-pptp\n', status_out)
+        self.assertIn('pptp_present=1\n', status_out)
+        self.assertIn('pptp_endpoint=10.64.0.1\n', status_out)
+        self.assertIn('pptp_addr=10.65.0.10\n', status_out)
+        self.assertIn('pptp_rx=14320\n', status_out)
+        self.assertIn('pptp_tx=10784\n', status_out)
+        self.assertIn('pptp_probe=1\n', status_out)
+        self.assertIn('probe_pptp_ok=1\n', status_out)
+        self.assertIn('work_present=1\n', status_out)
+        self.assertIn('work_probe=1\n', status_out)
+        self.assertIn('probe_work_ok=1\n', status_out)
+        ping_ifaces = [a[a.index('-I') + 1] for a in self.logged_commands('ping') if '-I' in a]
+        self.assertIn('pptp-pptp', ping_ifaces)
+        self.assertIn('l2tp-work', ping_ifaces)
+        self.assertNotIn('pptp', ping_ifaces)
+        self.assertNotIn('work', ping_ifaces)
+
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('probe_pptp_ok=1\n', probe_text)
+        self.assertIn('probe_work_ok=1\n', probe_text)
+
+        ifaces = json.loads(self.run_helper('iface-list').stdout)
+        by_name = {row['name']: row for row in ifaces}
+        pptp_row = by_name['pptp']
+        self.assertTrue(pptp_row['isUp'])
+        self.assertEqual(pptp_row['device'], 'pptp-pptp')
+        self.assertEqual(pptp_row['vpnType'], 'pptp')
+        self.assertEqual(pptp_row['rxBytes'], 14320)
+        self.assertEqual(pptp_row['txBytes'], 10784)
+        work_row = by_name['work']
+        self.assertTrue(work_row['isUp'])
+        self.assertEqual(work_row['device'], 'l2tp-work')
+        self.assertEqual(work_row['vpnType'], 'l2tp')
+        self.assertEqual(work_row['rxBytes'], 2048)
+
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=eth1\n', stats_out)
+        self.assertIn('if_pptp-pptp_rx=14320\n', stats_out)
+        self.assertIn('if_l2tp-work_rx=2048\n', stats_out)
+
+        # Down state: interface is really down when kernel device and ubus up are absent.
+        shutil.rmtree(self.root / 'sys-net' / 'pptp-pptp')
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp'},
+            'pptp': {'up': False, 'proto': 'pptp'},
+            'work': {'up': True, 'l3_device': 'l2tp-work', 'proto': 'l2tp'},
+        })
+        down_health = self.run_helper('health').stdout
+        self.assertIn('pptp_present=0\n', down_health)
+        down_ifaces = {row['name']: row for row in json.loads(self.run_helper('iface-list').stdout)}
+        self.assertFalse(down_ifaces['pptp']['isUp'])
+        self.assertIsNone(down_ifaces['pptp']['device'])
+        self.assertIsNone(down_ifaces['pptp']['rxBytes'])
+        self.assertTrue(down_ifaces['work']['isUp'])
+
+    def test_pptp_l2tp_tunnel_routes_splits_by_user_lists_only(self):
+        # Remove pre-seeded stub tunnel-routes.sh so set-mode deploys the real generated script
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.defaultroute': '0',
+            'network.pptp.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp', 'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp': {'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp'},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.router / 'dns.conf').write_text('RU_DNS="10.0.2.3"\nGLOBAL_DNS="8.8.8.8"\n')
+        self.env['TEST_FULL'] = '0'
+
+        # (1) No user lists -> default route goes via pptp-pptp (metric 1) and table 100 via pptp-pptp
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        res = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp\n', res.stdout)
+        self.assertEqual((self.root / 'active').read_text().strip(), 'pptp')
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds)
+
+        # (2) Only VPN lists -> default stays via WAN (del default dev pptp-pptp), VPN lists use table 100
+        (self.root / 'dnsmasq.d' / 'user-vpn.conf').write_text('nftset=/example.com/4#inet#fw4#vpn4\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        tr_res = subprocess.run(['/bin/sh', str(self.router / 'tunnel-routes.sh')], env=self.env, capture_output=True, text=True)
+        self.assertEqual(tr_res.returncode, 0, tr_res.stderr)
+        ip_cmds_vpn = self.logged_commands('ip')
+        self.assertNotIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_vpn)
+        self.assertIn(['route', 'del', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_vpn)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds_vpn)
+
+        # (3) Only direct list -> direct list uses table 200 (WAN eth1), default goes via pptp-pptp
+        (self.root / 'dnsmasq.d' / 'user-vpn.conf').unlink()
+        (self.root / 'dnsmasq.d' / 'user-direct.conf').write_text('nftset=/example.ru/4#inet#fw4#direct4\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        tr_res2 = subprocess.run(['/bin/sh', str(self.router / 'tunnel-routes.sh')], env=self.env, capture_output=True, text=True)
+        self.assertEqual(tr_res2.returncode, 0, tr_res2.stderr)
+        ip_cmds_dir = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_dir)
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'via', '10.0.2.2', 'dev', 'eth1'], ip_cmds_dir)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds_dir)
+
+    def _install_fake_df(self, free_kb=4096):
+        df = self.bin / 'df'
+        df.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os\n'
+            f'kb = int(os.environ.get("TEST_DF_KB", "{free_kb}"))\n'
+            'print("Filesystem           1K-blocks      Used Available Use% Mounted on")\n'
+            'print(f"/dev/root                16384     {16384-kb}     {kb}  50% /overlay")\n'
+        )
+        df.chmod(0o755)
+
+    def _install_fake_dnsmasq_binary(self, nftset=False):
+        dm = self.bin / 'dnsmasq'
+        dm.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'root = os.environ["FIXTURE_ROOT"]\n'
+            'flag = os.path.join(root, "dnsmasq_nftset")\n'
+            'has_nft = open(flag).read().strip() == "1" if os.path.exists(flag) else False\n'
+            'if "--version" in sys.argv:\n'
+            '    opts = "IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP DHCPv6 no-Lua TFTP conntrack ipset nftset auth" if has_nft else "IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP DHCPv6 no-Lua TFTP conntrack ipset no-nftset auth"\n'
+            '    print("Dnsmasq version 2.90")\n'
+            '    print(f"Compile time options: {opts}")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(0)\n'
+        )
+        dm.chmod(0o755)
+        (self.root / 'dnsmasq_nftset').write_text('1' if nftset else '0')
+
+    def test_domains_reports_dnsmasq_nftset_flag(self):
+        self._install_fake_dnsmasq_binary(nftset=False)
+        res0 = self.run_helper('domains')
+        self.assertIn('dnsmasq_nftset=0', res0.stdout)
+
+        (self.root / 'dnsmasq_nftset').write_text('1')
+        res1 = self.run_helper('domains')
+        self.assertIn('dnsmasq_nftset=1', res1.stdout)
+
+    def test_dnsmasq_install_opkg_check_download_swap_verify_and_rollback(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_dl'
+        bak_dir = self.root / 'dm_bak'
+        etc_dhcp = self.root / 'etc_dhcp'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq'
+        init_dm.write_text(
+            '#!/bin/sh\n'
+            'echo "$1" >> "${FIXTURE_ROOT}/init_log.txt"\n'
+            'if [ "$1" = "enabled" ] && [ "${TEST_DM_DISABLED:-0}" = "1" ]; then exit 1; fi\n'
+            'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            '(root / "opkg_log.txt").open("a").write(" ".join(args) + "\\n")\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["status"]:\n'
+            '    pkg = args[1] if len(args) > 1 else ""\n'
+            '    if pkg == installed:\n'
+            '        print("Status: install ok installed")\n'
+            '        print("Version: 2.90")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"] and args[1:] == ["dnsmasq-full"]:\n'
+            '    if os.environ.get("TEST_MISSING_PKG") == "1": sys.exit(1)\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    if pkg == "dnsmasq-full" and os.environ.get("TEST_FAIL_DL") == "1": sys.exit(1)\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        if os.environ.get("TEST_FAIL_DL") == "1": sys.exit(1)\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        # Simulate package overwrite of /etc/config/dhcp unless helper restores it.\n'
+            '        pathlib.Path(os.environ["PILOT_DNSMASQ_ETC_DHCP"]).write_text("wiped")\n'
+            '        if os.environ.get("TEST_KEEP_NO_NFTSET") != "1":\n'
+            '            (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        # (1) Low space fails at check step.
+        self.env['TEST_DF_KB'] = '512'
+        low = self.run_helper('dnsmasq-install', 'check', ok=False)
+        self.env.pop('TEST_DF_KB', None)
+        self.assertIn('step=check: insufficient space', low.stderr)
+
+        # (2) Missing repo package fails at check step.
+        self.env['TEST_MISSING_PKG'] = '1'
+        miss = self.run_helper('dnsmasq-install', 'check', ok=False)
+        self.env.pop('TEST_MISSING_PKG', None)
+        self.assertIn('step=check: dnsmasq-full not found', miss.stderr)
+
+        # (3) Download failure fails at download step.
+        self.env['TEST_FAIL_DL'] = '1'
+        dl_fail = self.run_helper('dnsmasq-install', 'download', ok=False)
+        self.env.pop('TEST_FAIL_DL', None)
+        self.assertIn('step=download: failed to download dnsmasq-full', dl_fail.stderr)
+
+        # (4) Verify failure rolls back to dnsmasq and restores /etc/config/dhcp.
+        self.env['TEST_KEEP_NO_NFTSET'] = '1'
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver_fail = self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_KEEP_NO_NFTSET', None)
+        self.assertIn('step=verify: installed dnsmasq does not support nftset', ver_fail.stderr)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+        # (4b) Disabled autostart fails at verify and restores enabled+running dnsmasq.
+        self.env['TEST_DM_DISABLED'] = '1'
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        dis_fail = self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_DM_DISABLED', None)
+        self.assertIn('step=verify: dnsmasq autostart is not enabled', dis_fail.stderr)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertEqual(init_lines[-2:], ['enable', 'restart'])
+
+        # (5) Full success under Safe Apply + safe-rollback package revert.
+        (self.root / 'init_log.txt').unlink(missing_ok=True)
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver_ok = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver_ok.stdout)
+        self.assertIn('running=1', ver_ok.stdout)
+        self.assertIn('enabled=1', ver_ok.stdout)
+        init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertIn('enable', init_lines)
+        self.assertIn('restart', init_lines)
+        self.assertIn('enabled', init_lines)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+        # Rolling back Safe Apply restores standard dnsmasq enabled and running.
+        (self.root / 'init_log.txt').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        rb_init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertEqual(rb_init_lines[-2:], ['enable', 'restart'])
+
+    def test_dnsmasq_install_apk_success_and_rollback(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        # Hide opkg if present and install fake apk.
+        (self.bin / 'opkg').unlink(missing_ok=True)
+        dl_dir = self.root / 'dm_dl_apk'
+        bak_dir = self.root / 'dm_bak_apk'
+        etc_dhcp = self.root / 'etc_dhcp_apk'
+        etc_dhcp.write_text("config dnsmasq\n\toption local '/lan/'\n")
+        init_dm = self.root / 'init_dnsmasq_apk'
+        init_dm.write_text('#!/bin/sh\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 2222\n')
+        pidof.chmod(0o755)
+
+        apk = self.bin / 'apk'
+        apk.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_apk"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["update"]: sys.exit(0)\n'
+            'if args[:1] == ["search"]:\n'
+            '    print("dnsmasq-full-2.90-r1")\n'
+            '    sys.exit(0)\n'
+            'if args[:2] == ["info", "-e"]:\n'
+            '    sys.exit(0 if args[2] == installed else 1)\n'
+            'if args[:1] == ["fetch"]:\n'
+            '    out_dir = pathlib.Path(args[args.index("-o") + 1])\n'
+            '    pkg = args[-1]\n'
+            '    (out_dir / f"{pkg}-2.90.apk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["del"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["add"]:\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        apk.chmod(0o755)
+
+        self.env['PATH'] = f"{self.bin}:/usr/bin:/bin"
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        chk = self.run_helper('dnsmasq-install', 'check')
+        self.assertIn('manager=apk', chk.stdout)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver.stdout)
+        self.assertEqual((self.root / 'installed_apk').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option local '/lan/'", etc_dhcp.read_text())
+
+        rb = self.run_helper('dnsmasq-install', 'rollback')
+        self.assertIn('step=rollback', rb.stdout)
+        self.assertEqual((self.root / 'installed_apk').read_text().strip(), 'dnsmasq')
+
+    def test_iface_set_dhcp_static_dhcp_cleans_extraneous_fields(self):
+        uci_config = {
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth1",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        # Switch dhcp -> static
+        self.run_helper('iface-set', 'wan', stdin="proto=static\nipaddr=10.0.0.2\nnetmask=255.255.255.0\ngateway=10.0.0.1\nbroadcast=10.0.0.255\ndns=1.1.1.1\n")
+        db_static = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_static['network.wan.proto'], 'static')
+        self.assertEqual(db_static['network.wan.ipaddr'], '10.0.0.2')
+        self.assertEqual(db_static['network.wan.netmask'], '255.255.255.0')
+
+        # Switch static -> dhcp (including explicit empty deletes): static fields and dns are deleted!
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nipaddr=\nnetmask=\ngateway=\nbroadcast=\ndns=\nmtu=\nmetric=\n")
+        db_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_dhcp['network.wan.proto'], 'dhcp')
+        for stale in ('network.wan.ipaddr', 'network.wan.netmask', 'network.wan.gateway', 'network.wan.broadcast', 'network.wan.dns'):
+            self.assertNotIn(stale, db_dhcp, f"Expected {stale} to be deleted when switching to dhcp")
+
+        # Switch dhcp -> dhcpv6
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcpv6\nreqprefix=auto\nip6addr=\nip6gw=\nip6prefix=\n")
+        db_dhcpv6 = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_dhcpv6['network.wan.proto'], 'dhcpv6')
+        self.assertEqual(db_dhcpv6['network.wan.reqprefix'], 'auto')
+
+        # Switch dhcpv6 -> dhcp (empty reqprefix= must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nreqprefix=\n")
+        db_back_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_back_dhcp['network.wan.proto'], 'dhcp')
+        self.assertNotIn('network.wan.reqprefix', db_back_dhcp)
+
+        # Switch dhcp -> dhcpv6 -> static (empty reqprefix= must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcpv6\nreqprefix=60\n")
+        self.run_helper('iface-set', 'wan', stdin="proto=static\nipaddr=10.0.0.2\nnetmask=255.255.255.0\nreqprefix=\n")
+        db_back_static = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_back_static['network.wan.proto'], 'static')
+        self.assertEqual(db_back_static['network.wan.ipaddr'], '10.0.0.2')
+        self.assertNotIn('network.wan.reqprefix', db_back_static)
+
+        # Switch pppoe -> dhcp (empty username/password/pppd_options must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=pppoe\nusername=user1\npassword=secret123\nipaddr=\nnetmask=\ngateway=\nbroadcast=\n")
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nusername=\npassword=\npppd_options=\n")
+        db_pppoe_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_pppoe_dhcp['network.wan.proto'], 'dhcp')
+        for stale in ('network.wan.username', 'network.wan.password', 'network.wan.pppd_options'):
+            self.assertNotIn(stale, db_pppoe_dhcp)
+
+    def test_iface_list_uses_ubus_over_stale_uci_and_exposes_uci_ip(self):
+        uci_config = {
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth1",
+            "network.wan.ipaddr": "10.0.0.2",
+            "network.wan.netmask": "255.255.255.0",
+            "network.wan.gateway": "10.0.0.1",
+            "network.wan6": "interface",
+            "network.wan6.proto": "dhcp",
+            "network.wan6.device": "eth1",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan", "wan6"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        # ubus reports wan6 grabbed the IPv4 lease while wan has NO IPv4 address!
+        self._install_fake_ubus(status_map={
+            'wan': {'up': False, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp'},
+            'wan6': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                     'ipv4-address': [{'address': '172.16.0.10', 'mask': 24}],
+                     'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '172.16.0.1'}]},
+        })
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        by_name = {item['name']: item for item in data}
+        wan = by_name['wan']
+        self.assertIsNone(wan['ipAddress'], "Must never show stale UCI IP when ubus has no runtime address")
+        self.assertIsNone(wan['netmask'])
+        self.assertIsNone(wan['gateway'])
+        self.assertEqual(wan['uciIpAddress'], '10.0.0.2')
+
+        wan6 = by_name['wan6']
+        self.assertEqual(wan6['ipAddress'], '172.16.0.10')
+        self.assertEqual(wan6['gateway'], '172.16.0.1')
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

@@ -19,6 +19,19 @@ struct InternetRootView: View {
 
             Section(L("Сейчас")) {
                 currentPath
+                if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(UnconfiguredSplitRoutesHint.message(for: vpnName))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        NavigationLink(value: MobileRoute.page(.rules)) {
+                            Text(L("Настроить маршруты"))
+                                .font(.footnote)
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 if service.status?.vpnCardMode == .visible {
                     modeMenu
                 } else {
@@ -83,7 +96,9 @@ struct InternetRootView: View {
         .listStyle(.insetGrouped)
         .screenRefreshable()
         .loadWhenConnected {
-            await service.loadSettings()
+            async let settings: Void = service.loadSettings()
+            async let split: Void = service.domainsLoaded ? () : service.loadSplit()
+            _ = await (settings, split)
             if service.status == nil { await service.refresh() }
         }
         .task(id: service.status?.exitIP) {

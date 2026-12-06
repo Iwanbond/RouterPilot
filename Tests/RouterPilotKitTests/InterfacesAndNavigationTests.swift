@@ -829,4 +829,308 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(decoded.first?.autoGre, false)
         XCTAssertEqual(decoded.first?.error, "GRE_BLOCKED")
     }
+
+    @MainActor
+    func testPPTPAndL2TPOperationalStatesAndVPNCardMode() {
+        // 1. Up & answering -> .working, vpnCardMode == .visible, default_dev=pptp-pptp resolves cleanly
+        let upWorkingText = """
+        hostname=openwrt
+        state=pptp
+        force=
+        full=0
+        default_dev=pptp-pptp
+        wan_dev=eth1
+        wan_gw=10.0.2.2
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp work
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        pptp_endpoint=10.64.0.1
+        pptp_addr=10.65.0.10
+        pptp_probe=1
+        pptp_ping_ms=2.4
+        probe_pptp=1
+        probe_pptp_ok=1
+        work_type=l2tp
+        work_iface=work
+        work_dev=l2tp-work
+        work_present=1
+        work_endpoint=10.64.0.1
+        work_addr=10.66.0.10
+        """
+        let upStatus = RouterStatus.parse(upWorkingText)
+        let pptpVPN = upStatus.vpn(named: "pptp")
+        XCTAssertNotNil(pptpVPN)
+        XCTAssertEqual(pptpVPN?.type, .pptp)
+        XCTAssertEqual(pptpVPN?.device, "pptp-pptp")
+        XCTAssertTrue(pptpVPN?.alive == true)
+        XCTAssertEqual(upStatus.vpnCardMode, .visible)
+        XCTAssertEqual(upStatus.actualPathSummary, "Раздельно через VPN")
+        XCTAssertEqual(upStatus.reading.shown, .vpn("pptp"))
+        XCTAssertNil(upStatus.reading.mismatchNote)
+        XCTAssertEqual(upStatus.glanceHeadline, "VPN работает")
+
+        let pptpIface = NetworkInterfaceInfo(
+            name: "pptp",
+            device: "pptp-pptp",
+            isUp: true,
+            proto: "pptp",
+            vpnType: "pptp",
+            ipAddress: "10.65.0.10",
+            gateway: "10.65.0.1",
+            zone: "vpn",
+            isVPN: true,
+            server: "10.64.0.1",
+            username: "rptest",
+            uplink: "wan2",
+            pppdOptions: "require-mppe-128",
+            autoGre: true
+        )
+        XCTAssertEqual(upStatus.interfaceState(for: pptpIface), .working)
+
+        // 2. Up & bringing up (probe not answered yet) -> .checking, vpnCardMode == .visible
+        let workIface = NetworkInterfaceInfo(
+            name: "work",
+            device: "l2tp-work",
+            isUp: true,
+            proto: "l2tp",
+            vpnType: "l2tp",
+            ipAddress: "10.66.0.10",
+            zone: "vpn",
+            isVPN: true
+        )
+        XCTAssertTrue(upStatus.vpnProbePending("work"))
+        XCTAssertEqual(upStatus.interfaceState(for: workIface), .checking)
+
+        // 3. Up & probe failed -> .notAnswering (never collapsed to .stopped), vpnCardMode == .visible
+        let failStatus = RouterStatus.parse("""
+        hostname=openwrt
+        state=pptp
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        pptp_probe=0
+        probe_pptp=0
+        probe_pptp_ok=0
+        """)
+        XCTAssertEqual(failStatus.vpnCardMode, .visible)
+        XCTAssertEqual(failStatus.interfaceState(for: pptpIface), .notAnswering)
+        XCTAssertEqual(failStatus.glanceHeadline, "VPN не отвечает")
+
+        // 4. Down -> .stopped, vpnCardMode == .hidden
+        let downStatus = RouterStatus.parse("""
+        hostname=openwrt
+        state=direct
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_present=0
+        """)
+        let downPPTPIface = NetworkInterfaceInfo(
+            name: "pptp",
+            device: nil,
+            isUp: false,
+            proto: "pptp",
+            vpnType: "pptp",
+            zone: "vpn",
+            isVPN: true
+        )
+        XCTAssertEqual(downStatus.vpnCardMode, .hidden)
+        XCTAssertEqual(downStatus.interfaceState(for: downPPTPIface), .stopped)
+        XCTAssertEqual(downStatus.actualPathSummary, "Через провайдера (VPN остановлены)")
+
+        // 5. mergeHealth preserves isUp=true and PPTP metadata while checking or not answering
+        let service = RouterService(defaults: UserDefaults(suiteName: "pptp-l2tp-merge-test-\(UUID().uuidString)")!)
+        var initial = failStatus
+        initial.interfaces = [pptpIface]
+        service.status = initial
+        service.mergeHealth("""
+        state=pptp
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        probe_age=5
+        probe_pptp=0
+        probe_pptp_ok=0
+        """)
+        let mergedPPTP = service.status?.interfaces.first(where: { $0.name == "pptp" })
+        XCTAssertEqual(mergedPPTP?.isUp, true)
+        XCTAssertEqual(mergedPPTP?.server, "10.64.0.1")
+        XCTAssertEqual(mergedPPTP?.uplink, "wan2")
+        XCTAssertEqual(mergedPPTP?.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(service.status?.interfaceState(for: mergedPPTP!), .notAnswering)
+
+        // 6. UsageReport recognizes pptp-* and l2tp-* devices
+        let usage = UsageReport()
+        XCTAssertTrue(usage.isVPNInterface("pptp-pptp"))
+        XCTAssertTrue(usage.isVPNInterface("l2tp-work"))
+    }
+
+    @MainActor
+    func testUnconfiguredSplitRoutesHintVisibility() {
+        func makeStatus(vpnID: String = "pptp", type: String = "pptp", present: Bool = true, full: Bool = false, forced: String = "") -> RouterStatus {
+            RouterStatus.parse("""
+            hostname=openwrt
+            state=\(present ? vpnID : "direct")
+            wan_state=ok
+            full=\(full ? "1" : "0")
+            force=\(forced)
+            default_dev=\(full && present ? "\(type)-\(vpnID)" : "eth0")
+            probe_age=5
+            probe_ru=1
+            probe_gw=1
+            vpns=\(vpnID)
+            \(vpnID)_type=\(type)
+            \(vpnID)_iface=\(vpnID)
+            \(vpnID)_dev=\(type)-\(vpnID)
+            \(vpnID)_present=\(present ? "1" : "0")
+            \(vpnID)_probe=1
+            probe_\(vpnID)=1
+            probe_\(vpnID)_ok=1
+            """)
+        }
+
+        // 1. Split (auto) + active VPN + no lists -> shown with active VPN name (works for pptp, l2tp, awg, etc.)
+        for (vpnID, type) in [("pptp", "pptp"), ("l2tp", "l2tp"), ("awg0", "awg")] {
+            let status = makeStatus(vpnID: vpnID, type: type, present: true)
+            let name = RouterService.unconfiguredSplitRoutesVPNName(
+                status: status,
+                mode: .auto,
+                hasAnyRouteList: false,
+                domainsLoaded: true
+            )
+            XCTAssertEqual(name, vpnID)
+            XCTAssertTrue(UnconfiguredSplitRoutesHint.message(for: vpnID).contains("весь трафик идёт через \(vpnID)"))
+        }
+
+        // 2. Hidden when domains have not been loaded yet
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: false
+        ))
+
+        // 3. Hidden when any route list exists (direct, vpn, builtin, zone/name files, or imported sources)
+        let service = RouterService(defaults: UserDefaults(suiteName: "split-hint-test-\(UUID().uuidString)")!)
+        service.status = makeStatus(vpnID: "l2tp", type: "l2tp")
+        service.settings = RouterSettings(mode: .auto)
+        service.applyDomains("")
+        XCTAssertEqual(service.unconfiguredSplitRoutesVPNName, "l2tp")
+
+        service.applyDomains("direct:example.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("vpn:youtube.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("builtin:ru")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("zone_file:custom|direct|12|1")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("name_file:custom|vpn|8|1")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("source_meta:s1|vpn|geosite|Video|1700000000\nsource_entry:s1|youtube.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        // 4. Hidden when mode is not split (.full, .direct, .wan, pinned VPN, or status full/forced)
+        service.applyDomains("")
+        for nonSplitMode in [PathMode.full, .direct, .wan, .awg0] {
+            XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+                status: makeStatus(),
+                mode: nonSplitMode,
+                hasAnyRouteList: false,
+                domainsLoaded: true
+            ))
+        }
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(full: true),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(forced: "direct"),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+
+        // 5. Hidden when VPN is not active (down or unknown)
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(present: false),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: RouterStatus(),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+    }
+
+    @MainActor
+    func testVPNRowExpandsAndExposesActions() {
+        let protection = InterfaceProtection(
+            isActiveSession: false,
+            isDefaultGateway: false,
+            isSystemCore: false,
+            canDown: true,
+            canDelete: true
+        )
+
+        let runningPPTP = NetworkInterfaceInfo(
+            name: "pptp",
+            device: "pptp-pptp",
+            isUp: true,
+            proto: "pptp",
+            vpnType: "pptp",
+            zone: "vpn",
+            isVPN: true,
+            protection: protection
+        )
+        XCTAssertTrue(InterfacesListView.isExpandableRow(runningPPTP))
+        XCTAssertEqual(
+            InterfacesListView.expandedActions(for: runningPPTP),
+            [.restart, .stop, .editInterface, .editVPN]
+        )
+
+        let stoppedL2TP = NetworkInterfaceInfo(
+            name: "l2tp",
+            device: nil,
+            isUp: false,
+            proto: "l2tp",
+            vpnType: "l2tp",
+            zone: "vpn",
+            isVPN: true,
+            protection: protection
+        )
+        XCTAssertTrue(InterfacesListView.isExpandableRow(stoppedL2TP))
+        XCTAssertEqual(
+            InterfacesListView.expandedActions(for: stoppedL2TP),
+            [.start, .editInterface, .editVPN, .delete]
+        )
+    }
 }

@@ -396,7 +396,7 @@ private struct DesktopRoot: View {
                 case .status: DesktopOverview(page: pageBinding)
                 case .traffic: TrafficView()
                 case .interfaces: InterfacesListView()
-                case .mode: ModeView()
+                case .mode: ModeView(openRules: { page = .rules })
                 case .vpns: KeysView()
                 case .packages: PackagesView()
                 case .rules: RulesView()

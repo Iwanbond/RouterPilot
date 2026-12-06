@@ -155,13 +155,14 @@ struct CommandDialog: Equatable {
 enum PresentedAlertKind: Equatable {
     case command(CommandDialogKind)
     case failureReport(UUID)
+    case dnsmasqInstall(UUID)
 
     /// Whether this presentation uses the compact Safe Apply `.sheet` rather than `.alert`.
     var isSafeApplySheet: Bool {
         switch self {
         case .command(.confirm), .command(.routerWillRevert):
             return true
-        case .command(.ask), .command(.progress), .command(.success), .command(.error), .failureReport:
+        case .command(.ask), .command(.progress), .command(.success), .command(.error), .failureReport, .dnsmasqInstall:
             return false
         }
     }
@@ -177,7 +178,7 @@ enum PresentedAlertKind: Equatable {
         switch self {
         case .command(.progress), .command(.confirm), .command(.routerWillRevert):
             return true
-        case .command(.ask), .command(.success), .command(.error), .failureReport:
+        case .command(.ask), .command(.success), .command(.error), .failureReport, .dnsmasqInstall:
             return false
         }
     }
@@ -185,7 +186,7 @@ enum PresentedAlertKind: Equatable {
     /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
     var retriesIfDropped: Bool {
         switch self {
-        case .command(.ask), .command(.confirm), .command(.progress), .failureReport:
+        case .command(.ask), .command(.confirm), .command(.progress), .failureReport, .dnsmasqInstall:
             return true
         case .command(.routerWillRevert), .command(.success), .command(.error):
             return false
@@ -359,11 +360,13 @@ struct CommandAlertCoordinator: Equatable {
 private enum PresentedAlert {
     case command(CommandDialog)
     case failureReport(ActionFailure)
+    case dnsmasqInstall(DnsmasqInstallPrompt)
 
     var kind: PresentedAlertKind {
         switch self {
         case .command(let d): return .command(d.kind)
         case .failureReport(let f): return .failureReport(f.event.id)
+        case .dnsmasqInstall(let p): return .dnsmasqInstall(p.id)
         }
     }
 
@@ -371,6 +374,7 @@ private enum PresentedAlert {
         switch self {
         case .command(let d): return d.title
         case .failureReport(let f): return f.title.isEmpty ? L("Ошибка выполнения") : f.title
+        case .dnsmasqInstall: return L("Нужен пакет dnsmasq-full")
         }
     }
 }
@@ -435,8 +439,10 @@ private struct CommandProgressContent: View {
             }
             .padding(.horizontal, 8)
 
+            if let fraction = service.downloadFraction {
+                CommandFillBar(fraction: min(max(fraction, 0), 1))
+            }
             if service.canCancelCommand {
-                CommandFillBar(fraction: min(max(service.downloadFraction ?? 0, 0), 1))
                 Button {
                     service.cancelCommand()
                 } label: {
@@ -669,6 +675,9 @@ private struct CommandStatusAlerts: ViewModifier {
         if let failure = service.pendingActionFailure {
             return .failureReport(failure)
         }
+        if let prompt = service.dnsmasqInstallPrompt {
+            return .dnsmasqInstall(prompt)
+        }
         return nil
     }
 
@@ -830,6 +839,16 @@ private struct CommandStatusAlerts: ViewModifier {
             Button(L("Отмена"), role: .cancel) {
                 service.dismissPendingFailure()
             }
+        case .dnsmasqInstall(let prompt):
+            Button(L("Отмена"), role: .cancel) {
+                service.answerDnsmasqFullInstall(false, id: prompt.id)
+            }
+            .accessibilityIdentifier("dnsmasqInstall.cancel")
+            Button(L("Установить")) {
+                service.answerDnsmasqFullInstall(true, id: prompt.id)
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("dnsmasqInstall.install")
         case .command(let d):
             switch d.kind {
             case .ask:
@@ -863,6 +882,8 @@ private struct CommandStatusAlerts: ViewModifier {
         switch alert {
         case .failureReport(let failure):
             Text(failure.message)
+        case .dnsmasqInstall:
+            Text(L("Для списков доменов нужен пакет dnsmasq-full. Установить его на роутер?"))
         case .command(let d):
             Text(d.message)
         }
@@ -981,7 +1002,7 @@ private struct CommandStatusAlerts: ViewModifier {
             service.pendingActionFailure = nil
         // The ask buttons answer themselves; the binding may be written
         // before the tapped action runs, so closing must not answer «no».
-        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress):
+        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress), .dnsmasqInstall:
             break
         }
     }

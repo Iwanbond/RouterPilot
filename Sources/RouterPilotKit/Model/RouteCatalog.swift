@@ -160,7 +160,12 @@ enum RouteCatalog {
         return serviceItems + nameItems + prefixItems
     }
 
+    @TaskLocal static var fetchOverride: (@Sendable (Item, (@Sendable (Double) -> Void)?) async throws -> String)?
+
     static func fetch(_ item: Item, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+        if let fetchOverride {
+            return try await fetchOverride(item, onProgress)
+        }
         var parts: [String] = []
         let total = max(item.resources.count, 1)
         for (index, url) in item.resources.enumerated() {

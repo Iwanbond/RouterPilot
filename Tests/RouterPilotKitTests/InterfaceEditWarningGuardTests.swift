@@ -283,4 +283,169 @@ final class InterfaceEditWarningGuardTests: XCTestCase {
         )
         XCTAssertFalse(report.hasWarnings)
     }
+
+    func testDuplicateDHCPv4OnSameDeviceWarns() {
+        let wan6Wrong = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth0",
+            proto: "dhcp",
+            zone: "wan"
+        )
+        let report = InterfaceEditWarningGuard.evaluate(
+            interface: wanPrivateDHCP,
+            originalProto: "static",
+            newProto: "dhcp",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wanPrivateDHCP, wan6Wrong],
+            device: "eth0"
+        )
+        XCTAssertTrue(report.hasWarnings)
+        XCTAssertTrue(report.warnings.contains(.duplicateDHCPv4(interfaceName: "wan", device: "eth0", otherInterface: "wan6")))
+    }
+
+    func testWan6WithDHCPProtoWarnsAndMarksConfigurationError() {
+        let wan6Wrong = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth1",
+            proto: "dhcp",
+            zone: "wan"
+        )
+        XCTAssertTrue(wan6Wrong.hasIPv6NameWithIPv4DHCP)
+        XCTAssertNotNil(wan6Wrong.configurationError(among: [lanInterface, wan6Wrong]))
+
+        let wan6Fixed = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth1",
+            proto: "dhcpv6",
+            zone: "wan"
+        )
+        XCTAssertFalse(wan6Fixed.hasIPv6NameWithIPv4DHCP)
+        XCTAssertNil(wan6Fixed.configurationError(among: [lanInterface, wan6Fixed]))
+
+        let report = InterfaceEditWarningGuard.evaluate(
+            interface: wan6Wrong,
+            originalProto: "dhcpv6",
+            newProto: "dhcp",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wan6Wrong],
+            device: "eth1"
+        )
+        XCTAssertTrue(report.warnings.contains(.ipv6InterfaceUsesDHCPv4(interfaceName: "wan6")))
+    }
+
+    func testWANDisruptiveChangeWarnsWhenRequested() {
+        let report = InterfaceEditWarningGuard.evaluate(
+            interface: wanPrivateDHCP,
+            originalProto: "dhcp",
+            newProto: "static",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: "192.168.0.20",
+            netmask: "255.255.255.0",
+            existingInterfaces: [lanInterface, wanPrivateDHCP],
+            device: "eth0",
+            wanParametersChanged: true,
+            warnOnWANDisruption: true
+        )
+        XCTAssertTrue(report.warnings.contains(.wanDisruptiveChange(interfaceName: "wan")))
+    }
+
+    func testSwitchingInterfaceWithWorkingIPv4ToDHCPv6Warns() {
+        let wanWithLiveIPv4 = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcp",
+            ipAddress: "198.51.100.10",
+            zone: "wan"
+        )
+        let report = InterfaceEditWarningGuard.evaluate(
+            interface: wanWithLiveIPv4,
+            originalProto: "dhcp",
+            newProto: "dhcpv6",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wanWithLiveIPv4],
+            device: "eth1"
+        )
+        XCTAssertTrue(report.warnings.contains(.ipv6OnlyProtoDropsWorkingIPv4(interfaceName: "wan")))
+        XCTAssertTrue(report.message.contains("потеряет IPv4-адрес"))
+        XCTAssertTrue(report.message.contains("wan6"))
+
+        // Also warns when IPv4 default gateway routes via this interface even if ipAddress was omitted.
+        let wanDefaultRoute = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcp",
+            zone: "wan",
+            protection: InterfaceProtection(isDefaultGateway: true)
+        )
+        let gwReport = InterfaceEditWarningGuard.evaluate(
+            interface: wanDefaultRoute,
+            originalProto: "dhcp",
+            newProto: "dhcpv6",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wanDefaultRoute],
+            device: "eth1"
+        )
+        XCTAssertTrue(gwReport.warnings.contains(.ipv6OnlyProtoDropsWorkingIPv4(interfaceName: "wan")))
+    }
+
+    func testSwitchingWan6OrInterfaceWithoutIPv4ToDHCPv6DoesNotShowIPv4LossWarning() {
+        let wan6WithIPv4 = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcp",
+            ipAddress: "198.51.100.11",
+            zone: "wan"
+        )
+        let wan6Report = InterfaceEditWarningGuard.evaluate(
+            interface: wan6WithIPv4,
+            originalProto: "dhcp",
+            newProto: "dhcpv6",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wan6WithIPv4],
+            device: "eth1"
+        )
+        XCTAssertFalse(wan6Report.warnings.contains(.ipv6OnlyProtoDropsWorkingIPv4(interfaceName: "wan6")))
+
+        let wanIPv6Only = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcp",
+            ipAddress: nil,
+            zone: "wan",
+            protection: InterfaceProtection(isDefaultGateway: false),
+            ip6Address: "2001:db8::10/64"
+        )
+        let noIPv4Report = InterfaceEditWarningGuard.evaluate(
+            interface: wanIPv6Only,
+            originalProto: "dhcp",
+            newProto: "dhcpv6",
+            originalZone: "wan",
+            newZone: "wan",
+            ipAddress: nil,
+            netmask: nil,
+            existingInterfaces: [lanInterface, wanIPv6Only],
+            device: "eth1"
+        )
+        XCTAssertFalse(noIPv4Report.warnings.contains(.ipv6OnlyProtoDropsWorkingIPv4(interfaceName: "wan")))
+    }
 }
