@@ -390,6 +390,7 @@ public struct InterfaceEditView: View {
                         closeEditor()
                     }
                     .tint(.red)
+                    .disabled(isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Применить")) {
@@ -483,14 +484,22 @@ public struct InterfaceEditView: View {
         } message: { report in
             Text(report.message)
         }
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
+        .interactiveDismissDisabled(isSaving || isClosing)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: {
+                onDismiss()
+                dismiss()
+            }
+        )
     }
 
     private func closeEditor() {
-        isClosing = true
+        guard !isClosing else { return }
         isSaving = false
-        onDismiss()
-        dismiss()
+        isClosing = true
     }
 
     /// Shows this port's live config, so the protocol tab matches the router (dhcp, static, …).

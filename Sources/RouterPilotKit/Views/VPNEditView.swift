@@ -31,6 +31,7 @@ public struct VPNEditView: View {
     @State private var copiedKey = false
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @State private var isClosing = false
 
     public var address: String { addressValue }
     public var endpoint: String { endpointValue }
@@ -115,16 +116,17 @@ public struct VPNEditView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Отмена")) {
-                        dismiss()
+                        requestDismiss()
                     }
                     .tint(.red)
+                    .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Применить")) {
                         Task { await apply() }
                     }
                     .primaryActionButtonStyle()
-                    .disabled(isSaving)
+                    .disabled(isSaving || isClosing)
                 }
             }
         }
@@ -142,7 +144,24 @@ public struct VPNEditView: View {
             }
         }
         #endif
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
+        .onChange(of: service.connection) { _, newValue in
+            guard isSaving else { return }
+            if case .connected = newValue { return }
+            requestDismiss()
+        }
+        .interactiveDismissDisabled(isSaving || isClosing)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: { dismiss() }
+        )
+    }
+
+    private func requestDismiss() {
+        guard !isClosing else { return }
+        isSaving = false
+        isClosing = true
     }
 
     private func seedFromActiveVPN() {
@@ -431,7 +450,7 @@ public struct VPNEditView: View {
         }
         await service.applyKey(config, to: vpn, originalName: "\(vpn)-config")
         if service.lastError == nil || service.keyResult?.ok == true {
-            dismiss()
+            requestDismiss()
         } else {
             isSaving = false
             errorMessage = service.lastError ?? L("Не удалось применить конфигурацию VPN")

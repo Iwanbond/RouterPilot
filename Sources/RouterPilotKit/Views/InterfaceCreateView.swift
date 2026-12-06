@@ -75,6 +75,7 @@ public struct InterfaceCreateView: View {
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
     @State private var isSaving = false
+    @State private var isClosing = false
     @State private var waitingForPendingDecision = false
 
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
@@ -267,15 +268,15 @@ public struct InterfaceCreateView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Отменить")) { dismiss() }
-                        .disabled(isSaving)
+                    Button(L("Отменить")) { requestDismiss() }
+                        .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Создать")) {
                         Task { await create() }
                     }
                     .primaryActionButtonStyle()
-                    .disabled(validationError != nil || isSaving || service.isBusy)
+                    .disabled(validationError != nil || isSaving || isClosing || service.isBusy)
                 }
             }
             .fileImporter(isPresented: $pickingConfFile, allowedContentTypes: [.item]) { result in
@@ -330,17 +331,23 @@ public struct InterfaceCreateView: View {
             .onChange(of: service.pendingConfirm) { _, newPending in
                 if waitingForPendingDecision, newPending == nil {
                     waitingForPendingDecision = false
-                    dismiss()
+                    requestDismiss()
                 }
             }
             .onChange(of: service.connection) { _, newValue in
                 guard isSaving || waitingForPendingDecision else { return }
                 if case .connected = newValue { return }
                 waitingForPendingDecision = false
-                dismiss()
+                requestDismiss()
             }
         }
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
+        .interactiveDismissDisabled(isSaving || isClosing || waitingForPendingDecision)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: { dismiss() }
+        )
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 580)
         #endif
@@ -1100,7 +1107,12 @@ public struct InterfaceCreateView: View {
             // progress to Safe Apply confirm inside the create sheet with the full 90 s countdown.
             waitingForPendingDecision = true
         } else {
-            dismiss()
+            requestDismiss()
         }
+    }
+
+    private func requestDismiss() {
+        guard !isClosing else { return }
+        isClosing = true
     }
 }

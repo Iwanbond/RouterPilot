@@ -453,7 +453,7 @@ public final class RouterService {
     /// Active sheet scopes hosting `.commandStatusAlerts`; root owns alerts when empty.
     private(set) var alertScopes: [UUID] = []
     /// Last time an alert closed or an alert-hosting sheet disappeared.
-    var lastAlertTransitionAt: Date?
+    @ObservationIgnored var lastAlertTransitionAt: Date?
 
     func pushAlertScope(_ id: UUID) {
         if !alertScopes.contains(id) {
