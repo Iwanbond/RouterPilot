@@ -3580,9 +3580,9 @@ public final class RouterService {
         }
         let title: String
         if let sub = xraySubscriptions[interface] {
-            title = L("Интерфейс Xray «\(interface)» поднят: профиль «\(profile.displayName)» (подписка добавлена, серверов: \(sub.profiles.count))")
+            title = L("Интерфейс Xray «\(interface)»: профиль «\(profile.displayName)» (серверов: \(sub.profiles.count))")
         } else {
-            title = L("Интерфейс Xray «\(interface)» поднят: профиль «\(profile.displayName)»")
+            title = L("Интерфейс Xray «\(interface)»: профиль «\(profile.displayName)»")
         }
         let args: [String]
         if repair {

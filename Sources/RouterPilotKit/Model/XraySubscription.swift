@@ -845,6 +845,9 @@ public enum XrayRouterConfig {
         if let obs = profile.rawConfig["burstObservatory"] {
             result["burstObservatory"] = obs
         }
+        if let obs = profile.rawConfig["observatory"] {
+            result["observatory"] = obs
+        }
 
         if let routing = profile.rawConfig["routing"]?.objectValue {
             var cleanedRouting = routing
@@ -853,6 +856,33 @@ public enum XrayRouterConfig {
                 cleanedRouting["rules"] = .array(filtered)
             }
             result["routing"] = .object(cleanedRouting)
+
+            if result["burstObservatory"] == nil,
+               result["observatory"] == nil,
+               let balancers = routing["balancers"]?.arrayValue,
+               !balancers.isEmpty {
+                var selectors: [String] = []
+                for b in balancers {
+                    if let arr = b.objectValue?["selector"]?.arrayValue {
+                        for item in arr {
+                            if let s = item.stringValue, !s.isEmpty, !selectors.contains(s) {
+                                selectors.append(s)
+                            }
+                        }
+                    }
+                }
+                if !selectors.isEmpty {
+                    result["burstObservatory"] = .object([
+                        "subjectSelector": .array(selectors.map { .string($0) }),
+                        "pingConfig": .object([
+                            "destination": .string("http://www.gstatic.com/generate_204"),
+                            "interval": .string("5m"),
+                            "sampling": .int(2),
+                            "timeout": .string("5s"),
+                        ]),
+                    ])
+                }
+            }
         }
 
         let encoder = JSONEncoder()

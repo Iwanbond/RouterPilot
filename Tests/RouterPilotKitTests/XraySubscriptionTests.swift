@@ -263,4 +263,36 @@ final class XraySubscriptionTests: XCTestCase {
             )
         }
     }
+
+    func testLeastLoadBalancerInjectsBurstObservatoryWhenMissing() throws {
+        let json = """
+        [
+          {
+            "remarks": "VPN",
+            "outbounds": [
+              { "tag": "NODE-1", "protocol": "vless", "settings": {} },
+              { "tag": "direct", "protocol": "freedom" }
+            ],
+            "routing": {
+              "balancers": [
+                {
+                  "tag": "main",
+                  "selector": ["NODE-1"],
+                  "strategy": { "type": "leastLoad" }
+                }
+              ],
+              "rules": [
+                { "type": "field", "network": "tcp,udp", "balancerTag": "main" }
+              ]
+            }
+          }
+        ]
+        """
+        let sub = try XraySubscription.parse(data: Data(json.utf8))
+        let builtData = try XrayRouterConfig.build(profile: sub.profiles[0])
+        let built = try JSONDecoder().decode(JSONValue.self, from: builtData).objectValue
+        XCTAssertNotNil(built?["burstObservatory"]?.objectValue)
+        let selector = built?["burstObservatory"]?.objectValue?["subjectSelector"]?.arrayValue?.compactMap(\.stringValue)
+        XCTAssertEqual(selector, ["NODE-1"])
+    }
 }

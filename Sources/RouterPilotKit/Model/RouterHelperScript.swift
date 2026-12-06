@@ -9161,9 +9161,15 @@ xray-apply)
 	cat > "$_xa_tmp"
 	chmod 600 "$_xa_tmp"
 	[ -s "$_xa_tmp" ] || { rm -f "$_xa_tmp"; echo "empty xray config" >&2; exit 1; }
-	if ! xray run -test -format json -config "$_xa_tmp" >/dev/null 2>&1; then
+	if ! _xa_test_out=$(xray run -test -format json -config "$_xa_tmp" 2>&1); then
 		rm -f "$_xa_tmp"
-		echo "xray config test failed" >&2
+		_xa_err_line=$(printf '%s\n' "$_xa_test_out" | grep -iE 'error|failed|invalid|unknown|require|missing' | tail -n 1 | tr -d '\r')
+		[ -n "$_xa_err_line" ] || _xa_err_line=$(printf '%s\n' "$_xa_test_out" | tail -n 1 | tr -d '\r')
+		if [ -n "$_xa_err_line" ]; then
+			echo "xray config test failed: $_xa_err_line" >&2
+		else
+			echo "xray config test failed" >&2
+		fi
 		exit 1
 	fi
 	_xa_dev=$(tr -d ' \t\r\n' < "$_xa_tmp" | grep -o '"name":"[A-Za-z0-9_.-]*"' | head -n 1 | sed 's/^"name":"//; s/"$//')
