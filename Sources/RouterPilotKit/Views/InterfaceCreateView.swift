@@ -272,7 +272,7 @@ public struct InterfaceCreateView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Создать")) {
-                        Task { await create() }
+                        create()
                     }
                     .primaryActionButtonStyle()
                     .disabled(validationError != nil || isSaving || isClosing || service.isBusy)
@@ -299,14 +299,14 @@ public struct InterfaceCreateView: View {
                             defer { isSaving = false }
                             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
                             let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
-                            let ok = await service.createXrayInterface(
-                                name: trimmed,
-                                zone: proposed.zone,
-                                profile: selectedProfile,
-                                ipAddress: proposed.ipaddr
-                            )
-                            if ok {
-                                finishCreateAfterApply()
+                            dismiss()
+                            Task { @MainActor in
+                                _ = await service.createXrayInterface(
+                                    name: trimmed,
+                                    zone: proposed.zone,
+                                    profile: selectedProfile,
+                                    ipAddress: proposed.ipaddr
+                                )
                             }
                         }
                     }
@@ -957,39 +957,38 @@ public struct InterfaceCreateView: View {
         }
     }
 
-    private func create() async {
+    private func create() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard validationError == nil else { return }
-
-        isSaving = true
-        defer { isSaving = false }
 
         let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if proto == "amneziawg", vpnMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
-            let ok = await service.createAmneziaWGInterface(
-                name: trimmed,
-                config: parsedConf,
-                originalName: fileName,
-                zone: zone,
-                mtu: mtuClean
-            )
-            if ok {
-                finishCreateAfterApply()
+            let targetZone = zone
+            dismiss()
+            Task { @MainActor in
+                _ = await service.createAmneziaWGInterface(
+                    name: trimmed,
+                    config: parsedConf,
+                    originalName: fileName,
+                    zone: targetZone,
+                    mtu: mtuClean
+                )
             }
             return
         }
 
         if proto == "amneziawg", vpnMode == .saved, let selectedSavedKey {
-            let ok = await service.createAmneziaWGInterface(
-                name: trimmed,
-                savedKey: selectedSavedKey,
-                zone: zone,
-                mtu: mtuClean
-            )
-            if ok {
-                finishCreateAfterApply()
+            let targetZone = zone
+            dismiss()
+            Task { @MainActor in
+                _ = await service.createAmneziaWGInterface(
+                    name: trimmed,
+                    savedKey: selectedSavedKey,
+                    zone: targetZone,
+                    mtu: mtuClean
+                )
             }
             return
         }
@@ -1011,23 +1010,24 @@ public struct InterfaceCreateView: View {
                     xrayFixAudit = audit
                     return
                 }
-                let ok = await service.createXrayInterface(
-                    name: trimmed,
-                    zone: audit.proposed.zone,
-                    profile: selectedProfile,
-                    ipAddress: audit.proposed.ipaddr
-                )
-                if ok {
-                    finishCreateAfterApply()
+                dismiss()
+                Task { @MainActor in
+                    _ = await service.createXrayInterface(
+                        name: trimmed,
+                        zone: audit.proposed.zone,
+                        profile: selectedProfile,
+                        ipAddress: audit.proposed.ipaddr
+                    )
                 }
             } else {
-                let ok = await service.createXrayInterface(
-                    name: trimmed,
-                    zone: zone,
-                    profile: nil
-                )
-                if ok {
-                    finishCreateAfterApply()
+                let targetZone = zone
+                dismiss()
+                Task { @MainActor in
+                    _ = await service.createXrayInterface(
+                        name: trimmed,
+                        zone: targetZone,
+                        profile: nil
+                    )
                 }
             }
             return
@@ -1087,14 +1087,11 @@ public struct InterfaceCreateView: View {
             params["zone"] = zone
         }
 
-        let ok = await service.createInterface(name: trimmed, params: params)
-        if ok {
-            finishCreateAfterApply()
+        let finalParams = params
+        dismiss()
+        Task { @MainActor in
+            _ = await service.createInterface(name: trimmed, params: finalParams)
         }
-    }
-
-    private func finishCreateAfterApply() {
-        requestDismiss()
     }
 
     private func requestDismiss() {
