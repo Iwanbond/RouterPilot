@@ -2807,17 +2807,21 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         }
         switch code.uppercased() {
         case "AUTH_FAILED", "AUTHENTICATION_FAILED":
-            return L("Ошибка входа: неверный логин или пароль")
+            return L("Ошибка входа: неверный логин или пароль (\(code))")
         case "MPPE_FAILED":
-            return L("Ошибка шифрования MPPE: сервер не принял выбранный режим")
+            return L("Ошибка шифрования MPPE: сервер не принял выбранный режим (\(code))")
         case "GRE_BLOCKED":
-            return L("GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах")
+            return L("GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах (\(code))")
         case "CONNECT_REFUSED":
-            return L("Сервер не отвечает или отклонил соединение")
+            return L("Сервер не отвечает или отклонил соединение (\(code))")
+        case "CONNECT_FAILED":
+            return L("Не удалось подключиться к серверу (\(code))")
+        case "PEER_DEAD":
+            return L("Сервер разорвал соединение (\(code))")
         case "CONNECT_TIMEOUT":
-            return L("Сервер не отвечает (проверьте адрес и GRE)")
+            return L("Сервер не отвечает — проверьте адрес и GRE (\(code))")
         case "NO_DEVICE":
-            return L("Устройство не найдено — возможно, пакет протокола ещё не подхвачен netifd")
+            return L("Устройство не найдено — возможно, пакет протокола ещё не подхвачен netifd (\(code))")
         case "USER_REQUEST":
             return nil
         default:

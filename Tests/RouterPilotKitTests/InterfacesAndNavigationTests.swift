@@ -776,13 +776,19 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(PPTPEncryptionMode.requiredPackages, ["ppp-mod-pptp", "kmod-gre", "kmod-nf-nathelper-pptp"])
 
         let authFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "AUTH_FAILED")
-        XCTAssertEqual(authFail.errorDisplayText, "Ошибка входа: неверный логин или пароль")
+        XCTAssertEqual(authFail.errorDisplayText, "Ошибка входа: неверный логин или пароль (AUTH_FAILED)")
 
         let mppeFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "MPPE_FAILED")
-        XCTAssertEqual(mppeFail.errorDisplayText, "Ошибка шифрования MPPE: сервер не принял выбранный режим")
+        XCTAssertEqual(mppeFail.errorDisplayText, "Ошибка шифрования MPPE: сервер не принял выбранный режим (MPPE_FAILED)")
 
         let timeoutFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "CONNECT_TIMEOUT")
-        XCTAssertEqual(timeoutFail.errorDisplayText, "Сервер не отвечает (проверьте адрес и GRE)")
+        XCTAssertEqual(timeoutFail.errorDisplayText, "Сервер не отвечает — проверьте адрес и GRE (CONNECT_TIMEOUT)")
+
+        let connectFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "CONNECT_FAILED")
+        XCTAssertEqual(connectFail.errorDisplayText, "Не удалось подключиться к серверу (CONNECT_FAILED)")
+
+        let peerDead = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "PEER_DEAD")
+        XCTAssertEqual(peerDead.errorDisplayText, "Сервер разорвал соединение (PEER_DEAD)")
 
         var status = RouterStatus()
         status.internetState = .ok
@@ -808,9 +814,9 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: "nomppe"), .none)
 
         let greErr = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", isVPN: true, error: "GRE_BLOCKED")
-        XCTAssertEqual(greErr.errorDisplayText, "GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах")
+        XCTAssertEqual(greErr.errorDisplayText, "GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах (GRE_BLOCKED)")
         let refusedErr = NetworkInterfaceInfo(name: "l2tp0", isUp: false, proto: "l2tp", isVPN: true, error: "CONNECT_REFUSED")
-        XCTAssertEqual(refusedErr.errorDisplayText, "Сервер не отвечает или отклонил соединение")
+        XCTAssertEqual(refusedErr.errorDisplayText, "Сервер не отвечает или отклонил соединение (CONNECT_REFUSED)")
 
         let json = """
         [{"name":"pptp0","device":"pptp-pptp0","isUp":false,"proto":"pptp","vpnType":"pptp","dnsServers":[],"zone":"wan","isVPN":true,"server":"10.64.0.1","username":"alice","uplink":"wan2","pppdOptions":"require-mppe-128","autoGre":false,"error":"GRE_BLOCKED"}]

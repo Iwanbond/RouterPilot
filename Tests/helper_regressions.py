@@ -4196,14 +4196,29 @@ echo "wan=$w"
         self.assertNotIn('network.l2tp0.pilot_uplink', uci_after_opt)
         self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_opt)
 
-        # Re-enable auto_gre and uplink on l2tp0, then delete both interfaces and verify cleanup
-        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='auto_gre=1\n')
+        # Re-enable auto_gre and uplink on l2tp0; test PPTP route with gateway-less uplink and with gateway uplink
+        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='auto_gre=1\nserver=10.64.0.1\nuplink=wan_nogw\n')
+        uci_pptp_nogw = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0'], 'route')
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0.interface'], 'wan_nogw')
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0.target'], '10.64.0.1/32')
+        self.assertNotIn('network.pilot_uplink_pptp0.gateway', uci_pptp_nogw)
+
+        uci_pptp_nogw['network.wan_gw'] = 'interface'
+        uci_pptp_nogw['network.wan_gw.proto'] = 'static'
+        uci_pptp_nogw['network.wan_gw.gateway'] = '192.0.2.1'
+        (self.root / 'uci.json').write_text(json.dumps(uci_pptp_nogw))
+        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='uplink=wan_gw\n')
+        uci_pptp_gw = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_pptp_gw['network.pilot_uplink_pptp0.gateway'], '192.0.2.1')
+
         self.run_helper('iface-set', 'l2tp0', 'skip-reload', stdin='uplink=wan\n')
         self.run_helper('iface-delete', 'pptp0')
         self.run_helper('iface-delete', 'l2tp0')
         uci_after_del = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_del)
         self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_pptp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
 

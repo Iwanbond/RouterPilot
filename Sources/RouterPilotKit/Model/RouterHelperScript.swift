@@ -11918,17 +11918,9 @@ iface-set)
 			fi
 		fi
 
-		if [ "$_effective_proto" = "pptp" ]; then
+		if [ "$_effective_proto" = "pptp" ] || [ "$_effective_proto" = "l2tp" ]; then
 			if [ -n "$_eff_uplink" ]; then
-				uci -q set "network.$_name.interface=$_eff_uplink"
-				uci -q set "network.$_name.pilot_uplink=$_eff_uplink"
-			else
-				uci -q delete "network.$_name.interface"
-				uci -q delete "network.$_name.pilot_uplink"
-			fi
-			uci -q delete "network.pilot_uplink_${_name}"
-		elif [ "$_effective_proto" = "l2tp" ]; then
-			if [ -n "$_eff_uplink" ]; then
+				[ "$_effective_proto" = "pptp" ] && uci -q set "network.$_name.interface=$_eff_uplink"
 				uci -q set "network.$_name.pilot_uplink=$_eff_uplink"
 				_srv_ip=""
 				if valid_ipv4 "$_eff_server"; then
@@ -11954,6 +11946,7 @@ iface-set)
 					fi
 				fi
 			else
+				[ "$_effective_proto" = "pptp" ] && uci -q delete "network.$_name.interface"
 				uci -q delete "network.$_name.pilot_uplink"
 				uci -q delete "network.pilot_uplink_${_name}"
 			fi
