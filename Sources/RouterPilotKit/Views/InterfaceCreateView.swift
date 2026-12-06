@@ -677,12 +677,21 @@ public struct InterfaceCreateView: View {
             .disabled(xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isFetchingXray || isSaving)
 
             if let xrayFetchError {
-                Text(xrayFetchError)
+                Label(xrayFetchError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.red)
             }
 
             if let sub = xraySubscription {
+                if sub.profiles.isEmpty {
+                    Label(L("Подписка добавлена, но получено 0 серверов."), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else {
+                    Label(L("Подписка добавлена, получено серверов: \(sub.profiles.count)"), systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
                 if let title = sub.title, !title.isEmpty {
                     LabeledContent(L("Подписка"), value: title)
                         .font(.caption)

@@ -3507,7 +3507,7 @@ public final class RouterService {
             return await applyXrayProfile(profile, to: name, repair: false, ipAddress: ipAddress)
         }
         clearXrayActiveProfile(for: name)
-        let title = L("Интерфейс Xray «\(name)»")
+        let title = L("Интерфейс Xray «\(name)» создан (без подписки)")
         return await guarded(["network", "firewall"], title, L("Создаю интерфейс Xray и применяю настройки…"), celebrate: true) {
             _ = try await ssh.helper(["xray-setup", name, XrayCorrectParameters.defaultDevice, "none"], timeout: 30)
             await loadInterfaces()
@@ -3578,7 +3578,12 @@ public final class RouterService {
             lastError = error.localizedDescription
             return false
         }
-        let title = L("Профиль Xray «\(profile.displayName)» на \(interface)")
+        let title: String
+        if let sub = xraySubscriptions[interface] {
+            title = L("Интерфейс Xray «\(interface)» поднят: профиль «\(profile.displayName)» (подписка добавлена, серверов: \(sub.profiles.count))")
+        } else {
+            title = L("Интерфейс Xray «\(interface)» поднят: профиль «\(profile.displayName)»")
+        }
         let args: [String]
         if repair {
             args = ["xray-apply", interface, "repair", ipAddress]
