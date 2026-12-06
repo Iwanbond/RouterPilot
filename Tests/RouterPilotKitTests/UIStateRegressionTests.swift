@@ -95,4 +95,36 @@ final class UIStateRegressionTests: XCTestCase {
         XCTAssertEqual(dns.currentPathBadge(vpnUp: false, routingPolicy: .auto), "сейчас: всё через провайдера")
         XCTAssertEqual(dns.currentPathBadge(vpnUp: nil, routingPolicy: .auto), "сейчас: неизвестно")
     }
+
+    func testPathCheckPresentationReflectsActualPathAndHidesVPNWhenNoVPNExists() {
+        let activeVPN = [VPNStatus(id: "awg0", role: "Основной", present: true, alive: true)]
+
+        // 1. VPN active, host routed via VPN
+        let viaVPN = PathCheck.parse("active=awg0\nip=192.0.2.10|vpn\n", host: "example.com")
+        let p1 = viaVPN.presentation(vpns: activeVPN)
+        XCTAssertEqual(p1.title, "example.com идёт через VPN")
+        XCTAssertEqual(p1.iconName, "lock.shield")
+        XCTAssertFalse(p1.isDirect)
+        XCTAssertEqual(p1.subtitle, "Сейчас работает основной VPN (awg0).")
+
+        // 2. VPN exists, but active path is direct -> title & icon must show actual direct path, VPN rule as secondary line
+        let directMode = PathCheck.parse("active=direct\nip=192.0.2.10|vpn\n", host: "example.com")
+        let p2 = directMode.presentation(vpns: activeVPN)
+        XCTAssertEqual(p2.title, "example.com идёт напрямую")
+        XCTAssertEqual(p2.iconName, "arrow.up.right")
+        XCTAssertTrue(p2.isDirect)
+        XCTAssertEqual(p2.subtitle, "По правилам пошёл бы через VPN, но сейчас включён режим «Без VPN» — трафик идёт напрямую.")
+
+        // 3. No VPN configured at all -> actual direct path, zero mentions of VPN anywhere
+        let noVPN = PathCheck.parse("active=direct\nip=192.0.2.10|vpn\n", host: "example.com")
+        let p3 = noVPN.presentation(vpns: [])
+        XCTAssertEqual(p3.title, "example.com идёт напрямую")
+        XCTAssertEqual(p3.iconName, "arrow.up.right")
+        XCTAssertTrue(p3.isDirect)
+        XCTAssertNil(p3.subtitle)
+        XCTAssertFalse(p3.title.contains("VPN"))
+
+        let noResolveNoVPN = PathCheck.parse("active=\nnoresolve=1\nnoresolve_reason=dns_error\n", host: "example.com")
+        XCTAssertFalse(noResolveNoVPN.noResolveMessage(hasVPN: false).contains("VPN"))
+    }
 }

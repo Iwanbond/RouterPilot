@@ -3689,15 +3689,79 @@ struct PathCheck {
     var resolveFailure: ResolveFailure? = nil
     var hits: [Hit] = []
 
-    var noResolveMessage: String {
+    struct Presentation: Equatable {
+        let title: String
+        let subtitle: String?
+        let iconName: String
+        let isDirect: Bool
+    }
+
+    func presentation(vpns: [VPNStatus]) -> Presentation {
+        let hasAnyVPN = !vpns.isEmpty
+        let activeIsVPN = hasAnyVPN && !active.isEmpty && active != "direct" && active != "wan"
+        let rulesAllDirect = hits.allSatisfy(\.direct)
+        let rulesMixed = !rulesAllDirect && hits.contains(where: \.direct)
+        let actuallyDirect = !activeIsVPN || rulesAllDirect
+
+        let title: String
+        let iconName: String
+        let isDirect: Bool
+        if actuallyDirect {
+            title = L("\(host) идёт напрямую")
+            iconName = "arrow.up.right"
+            isDirect = true
+        } else if rulesMixed {
+            title = L("\(host): часть адресов напрямую, часть через VPN")
+            iconName = "lock.shield"
+            isDirect = false
+        } else {
+            title = L("\(host) идёт через VPN")
+            iconName = "lock.shield"
+            isDirect = false
+        }
+
+        let subtitle: String?
+        if !hasAnyVPN {
+            subtitle = nil
+        } else if activeIsVPN {
+            if rulesAllDirect {
+                subtitle = nil
+            } else if let vpn = vpns.first(where: { $0.id == active }) {
+                subtitle = L("Сейчас работает \(vpn.role.lowercased()) VPN (\(vpn.id)).")
+            } else {
+                subtitle = L("Сейчас работает VPN \(active).")
+            }
+        } else if !rulesAllDirect {
+            switch active {
+            case "wan":
+                subtitle = L("По правилам пошёл бы через VPN, но сейчас VPN не отвечает — трафик идёт напрямую.")
+            case "direct":
+                subtitle = L("По правилам пошёл бы через VPN, но сейчас включён режим «Без VPN» — трафик идёт напрямую.")
+            default:
+                subtitle = L("По правилам пошёл бы через VPN, но сейчас путь VPN не активен.")
+            }
+        } else {
+            subtitle = nil
+        }
+
+        return Presentation(title: title, subtitle: subtitle, iconName: iconName, isDirect: isDirect)
+    }
+
+    func noResolveMessage(hasVPN: Bool) -> String {
         switch resolveFailure {
         case .nxdomain:
             return L("Имя «\(host)» не нашлось в DNS. Проверьте написание.")
         case .ipv6Only:
             return L("У «\(host)» есть только IPv6-запись (AAAA), без IPv4-адреса.")
         case .dnsError, .unknown, nil:
-            return L("DNS не ответил при проверке «\(host)». Проверьте работу DNS или VPN.")
+            return hasVPN
+                ? L("DNS не ответил при проверке «\(host)». Проверьте работу DNS или VPN.")
+                : L("DNS не ответил при проверке «\(host)». Проверьте работу DNS.")
         }
+    }
+
+    var noResolveMessage: String {
+        noResolveMessage(hasVPN: true)
     }
 
     static func parse(_ text: String, host: String) -> PathCheck {

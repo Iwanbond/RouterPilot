@@ -24,9 +24,15 @@ private struct PathCheckCard: View {
     @State private var result: PathCheck?
     @State private var running = false
 
+    private var hasAnyVPN: Bool {
+        !(service.status?.vpns ?? []).isEmpty
+    }
+
     var body: some View {
         Card(title: L("Как открывается сайт")) {
-            Text(L("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера."))
+            Text(hasAnyVPN
+                ? L("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера.")
+                : L("Покажет, по какому пути и на какие IP-адреса открывается сайт на Wi‑Fi роутере."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField("", text: $host)
@@ -42,37 +48,56 @@ private struct PathCheckCard: View {
                 Divider()
                 if !r.resolved {
                     Label(
-                        r.noResolveMessage,
+                        r.noResolveMessage(hasVPN: hasAnyVPN),
                         systemImage: r.resolveFailure == .nxdomain ? "questionmark.circle" : "exclamationmark.triangle"
                     )
                     .foregroundStyle(.orange)
                 } else {
-                    let direct = r.hits.allSatisfy(\.direct)
-                    let mixed = !direct && r.hits.contains(where: \.direct)
+                    let vpns = service.status?.vpns ?? []
+                    let pres = r.presentation(vpns: vpns)
                     HStack(spacing: 10) {
-                        Image(systemName: direct ? "arrow.up.right" : "lock.shield")
+                        Image(systemName: pres.iconName)
                             .font(.title2)
-                            .foregroundStyle(direct ? .orange : .green)
+                            .foregroundStyle(pres.isDirect ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? L("\(r.host) идёт напрямую") : (mixed ? L("\(r.host): часть адресов напрямую, часть через VPN") : L("\(r.host) идёт через VPN")))
+                            Text(pres.title)
                                 .fontWeight(.medium)
-                            if !direct {
-                                Text(vpnNote(r.active)).font(.caption).foregroundStyle(.secondary)
+                            if let subtitle = pres.subtitle {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
-                    let reasons = r.hits.map { h in
-                        h.reason(listName: r.matchedListName(
-                            for: h.verdict,
-                            builtinDomains: service.builtinDomains,
-                            directDomains: service.domains,
-                            vpnDomains: service.vpnDomains
-                        ))
-                    }
-                    if let commonReason = reasons.first, Set(reasons).count == 1 {
-                        Text(commonReason)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                    if hasAnyVPN {
+                        let reasons = r.hits.map { h in
+                            h.reason(listName: r.matchedListName(
+                                for: h.verdict,
+                                builtinDomains: service.builtinDomains,
+                                directDomains: service.domains,
+                                vpnDomains: service.vpnDomains
+                            ))
+                        }
+                        if let commonReason = reasons.first, Set(reasons).count == 1 {
+                            Text(commonReason)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(r.hits) { h in
+                                    Text(h.ip)
+                                        .font(.callout.monospaced())
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        } else {
+                            ForEach(Array(zip(r.hits, reasons)), id: \.0.id) { h, reason in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
+                                    Text(reason).font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(r.hits) { h in
                                 Text(h.ip)
@@ -80,16 +105,9 @@ private struct PathCheckCard: View {
                                     .textSelection(.enabled)
                             }
                         }
-                    } else {
-                        ForEach(Array(zip(r.hits, reasons)), id: \.0.id) { h, reason in
-                            HStack(alignment: .firstTextBaseline) {
-                                Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
-                                Text(reason).font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)»."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта."))
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -107,18 +125,6 @@ private struct PathCheckCard: View {
             .replacingOccurrences(of: "http://", with: "")
         h = h.split(separator: "/").first.map(String.init) ?? ""
         return h
-    }
-
-    private func vpnNote(_ active: String) -> String {
-        if let vpn = service.status?.vpns.first(where: { $0.id == active }) {
-            return L("Сейчас работает \(vpn.role.lowercased()) VPN (\(vpn.id)).")
-        }
-        switch active {
-        case "wan": return L("Сейчас VPN молчат: такой трафик идёт напрямую через zapret.")
-        case "direct": return L("Сейчас включён режим «Без VPN»: на деле трафик идёт напрямую.")
-        case "": return L("Сейчас путь неизвестен.")
-        default: return L("Сейчас работает VPN \(active).")
-        }
     }
 
     private func run() async {
