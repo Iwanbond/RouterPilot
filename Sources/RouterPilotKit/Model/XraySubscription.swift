@@ -238,9 +238,7 @@ public struct XraySubscription: Sendable, Equatable {
             var profiles: [XrayProfile] = []
             for (idx, item) in items.enumerated() {
                 guard let obj = item.objectValue else { continue }
-                if let p = makeXrayProfile(from: obj, index: idx, fallbackName: nil) {
-                    profiles.append(p)
-                }
+                profiles.append(contentsOf: expandXrayProfiles(from: obj, index: idx, fallbackName: nil))
             }
             if profiles.isEmpty {
                 throw XraySubscriptionError.noProfiles
@@ -276,13 +274,77 @@ public struct XraySubscription: Sendable, Equatable {
             }
 
             // Short Xray bundle (single config object)
-            if let p = makeXrayProfile(from: obj, index: 0, fallbackName: fallbackTitle ?? "Xray") {
-                return [p]
+            let profiles = expandXrayProfiles(from: obj, index: 0, fallbackName: fallbackTitle ?? "Xray")
+            if !profiles.isEmpty {
+                return profiles
             }
             throw XraySubscriptionError.noProfiles
         }
 
         return nil
+    }
+
+    private static func isProxyOutbound(_ ob: [String: JSONValue]) -> Bool {
+        let proto = (ob["protocol"]?.stringValue ?? "").lowercased()
+        return !proto.isEmpty && proto != "freedom" && proto != "blackhole" && proto != "dns"
+    }
+
+    private static func expandXrayProfiles(
+        from obj: [String: JSONValue],
+        index: Int,
+        fallbackName: String?
+    ) -> [XrayProfile] {
+        guard let base = makeXrayProfile(from: obj, index: index, fallbackName: fallbackName),
+              let outbounds = obj["outbounds"]?.arrayValue else {
+            return []
+        }
+        let outboundObjs = outbounds.compactMap(\.objectValue)
+        let proxyOutbounds = outboundObjs.filter(isProxyOutbound)
+        guard proxyOutbounds.count > 1 else {
+            return [base]
+        }
+
+        let autoTitle = "\(base.displayName) · \(L("Автовыбор"))"
+        let autoProfile = XrayProfile(
+            id: base.id,
+            remarks: base.remarks,
+            flag: base.flag,
+            displayName: autoTitle,
+            protocolSummary: "\(base.protocolSummary) · \(proxyOutbounds.count)",
+            rawConfig: obj
+        )
+
+        let nonProxyOutbounds = outboundObjs.filter { !isProxyOutbound($0) }.map { JSONValue.object($0) }
+        var expanded: [XrayProfile] = [autoProfile]
+
+        for (subIdx, ob) in proxyOutbounds.enumerated() {
+            let tag = ob["tag"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let vnextAddr = ob["settings"]?.objectValue?["vnext"]?.arrayValue?.first?.objectValue?["address"]?.stringValue
+            let nodeName = (tag?.isEmpty == false ? tag! : (vnextAddr?.isEmpty == false ? vnextAddr! : "Server \(subIdx + 1)"))
+            let (flag, display) = splitFlagAndName(nodeName)
+
+            var nodeConfig: [String: JSONValue] = [
+                "outbounds": .array([.object(ob)] + nonProxyOutbounds),
+            ]
+            if let routing = obj["routing"]?.objectValue {
+                var cleanedRouting = routing
+                cleanedRouting.removeValue(forKey: "balancers")
+                if let rules = routing["rules"]?.arrayValue {
+                    cleanedRouting["rules"] = .array(rules.filter { $0.objectValue?["balancerTag"] == nil })
+                }
+                nodeConfig["routing"] = .object(cleanedRouting)
+            }
+
+            expanded.append(XrayProfile(
+                id: "\(index).\(subIdx):\(nodeName)",
+                remarks: nodeName,
+                flag: flag,
+                displayName: display,
+                protocolSummary: summarizeXrayOutbounds([.object(ob)]),
+                rawConfig: nodeConfig
+            ))
+        }
+        return expanded
     }
 
     private static func makeXrayProfile(

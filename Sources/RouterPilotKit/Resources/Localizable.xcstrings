@@ -3976,6 +3976,16 @@
         }
       }
     },
+    "Автовыбор" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto"
+          }
+        }
+      }
+    },
     "Автозапуск доступен, когда приложение лежит в /Applications." : {
       "localizations" : {
         "en" : {

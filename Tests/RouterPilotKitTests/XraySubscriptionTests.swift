@@ -295,4 +295,53 @@ final class XraySubscriptionTests: XCTestCase {
         let selector = built?["burstObservatory"]?.objectValue?["subjectSelector"]?.arrayValue?.compactMap(\.stringValue)
         XCTAssertEqual(selector, ["NODE-1"])
     }
+
+    func testMultiOutboundJSONExpandsIntoAutoAndIndividualProfiles() throws {
+        let json = """
+        [
+          {
+            "remarks": "VPN",
+            "outbounds": [
+              {
+                "tag": "NODE-A",
+                "protocol": "vless",
+                "settings": {"vnext": [{"address": "198.51.100.1", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]},
+                "streamSettings": {"network": "tcp", "security": "reality"}
+              },
+              {
+                "tag": "NODE-B",
+                "protocol": "vless",
+                "settings": {"vnext": [{"address": "198.51.100.2", "port": 443, "users": [{"id": "00000000-0000-4000-8000-000000000001"}]}]},
+                "streamSettings": {"network": "tcp", "security": "reality"}
+              },
+              { "tag": "direct", "protocol": "freedom" },
+              { "tag": "block", "protocol": "blackhole" }
+            ],
+            "routing": {
+              "balancers": [
+                { "tag": "main", "selector": ["NODE-A", "NODE-B"], "strategy": { "type": "leastLoad" } }
+              ],
+              "rules": [
+                { "type": "field", "network": "tcp,udp", "balancerTag": "main" }
+              ]
+            }
+          }
+        ]
+        """
+        let sub = try XraySubscription.parse(data: Data(json.utf8))
+        XCTAssertEqual(sub.profiles.count, 3)
+        XCTAssertEqual(sub.profiles[0].displayName, "VPN · Автовыбор")
+        XCTAssertEqual(sub.profiles[1].displayName, "NODE-A")
+        XCTAssertEqual(sub.profiles[2].displayName, "NODE-B")
+
+        let nodeAConfig = try JSONDecoder().decode(
+            JSONValue.self,
+            from: XrayRouterConfig.build(profile: sub.profiles[1])
+        ).objectValue
+        let nodeAOutbounds = nodeAConfig?["outbounds"]?.arrayValue?.compactMap { $0.objectValue?["tag"]?.stringValue }
+        XCTAssertEqual(nodeAOutbounds, ["NODE-A", "direct", "block"])
+        XCTAssertNil(nodeAConfig?["burstObservatory"])
+        XCTAssertNil(nodeAConfig?["routing"]?.objectValue?["balancers"])
+        XCTAssertEqual(nodeAConfig?["routing"]?.objectValue?["rules"]?.arrayValue?.count, 0)
+    }
 }
