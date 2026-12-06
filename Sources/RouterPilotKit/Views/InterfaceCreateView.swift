@@ -213,12 +213,7 @@ public struct InterfaceCreateView: View {
                 }
 
                 Section {
-                    TextField(
-                        InterfaceCreateRule.isVPNProtocol(proto)
-                            ? L("Например: awg2 или vpn0")
-                            : L("Например: wan2 или dmz"),
-                        text: $name
-                    )
+                    TextField(L("Имя интерфейса"), text: $name)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)

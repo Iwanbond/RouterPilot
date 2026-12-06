@@ -872,13 +872,13 @@ public struct InterfaceEditView: View {
                 if dhcpEnabled {
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Начало пула адресов (2–254)"))
-                        TextField("100", value: $dhcpStartValue, format: .number)
+                        TextField("", value: $dhcpStartValue, format: .number)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Лимит адресов (1–253)"))
-                        TextField("150", value: $dhcpLimitValue, format: .number)
+                        TextField("", value: $dhcpLimitValue, format: .number)
                             .inputField(.address)
                     }
 
