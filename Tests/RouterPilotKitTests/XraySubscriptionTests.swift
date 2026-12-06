@@ -233,6 +233,7 @@ final class XraySubscriptionTests: XCTestCase {
         defaults.removePersistentDomain(forName: suite)
     }
 
+    @MainActor
     func testHTTP403AndJSONHintSurfaceClearServerMessage() {
         let raw403 = """
         http_status=403
