@@ -717,4 +717,26 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(InterfaceKind.vpn.sectionTitle, "VPN")
         XCTAssertEqual(InterfaceKind.other.sectionTitle, "Прочие интерфейсы")
     }
+
+    func testRecommendedDevicesIncludesFreeWiredPortsForInternetAndPPPoEVPN() {
+        let devices: [InterfaceCreateOptions.DeviceOption] = [
+            .init(name: "eth1", kind: "ethernet", usedBy: ["wan", "wan6"], label: ""),
+            .init(name: "eth2", kind: "ethernet", usedBy: [], label: ""),
+            .init(name: "br-lan", kind: "bridge", usedBy: ["lan"], label: ""),
+            .init(name: "lan1", kind: "ethernet", usedBy: ["lan"], label: ""),
+            .init(name: "phy0-ap0", kind: "wireless", usedBy: [], label: "Wi-Fi"),
+        ]
+
+        let internetDevs = InterfaceCreatePreset.internet.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(internetDevs, ["eth1", "eth2"])
+
+        let vpnPPPoEDevs = InterfaceCreatePreset.vpn.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(vpnPPPoEDevs, ["eth1", "eth2"])
+    }
 }

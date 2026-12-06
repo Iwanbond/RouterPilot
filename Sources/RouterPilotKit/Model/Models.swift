@@ -1786,7 +1786,9 @@ public enum InterfaceCreatePreset: String, CaseIterable, Identifiable, Sendable 
                 if dev.kind == "wireless" || dev.kind == "bridge" || lower.hasPrefix("lan") {
                     return false
                 }
-                return lower.hasPrefix("wan") || dev.usedBy.contains { $0.lowercased().hasPrefix("wan") }
+                return lower.hasPrefix("wan")
+                    || dev.usedBy.contains { $0.lowercased().hasPrefix("wan") }
+                    || dev.usedBy.isEmpty
             }
             if !wanMatches.isEmpty { return wanMatches }
             let ethFallback = pool.filter { dev in
