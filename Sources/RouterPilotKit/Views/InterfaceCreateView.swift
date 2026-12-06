@@ -37,6 +37,7 @@ public struct InterfaceCreateView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var server = ""
+    @State private var pptpEncryption: PPTPEncryptionMode = .required128
     @State private var mtu = ""
     @State private var reqprefix = "auto"
     @State private var enabled = true
@@ -423,7 +424,7 @@ public struct InterfaceCreateView: View {
                 SecureField(L("Пароль"), text: $password)
             }
         case "pptp", "l2tp":
-            Section(proto == "pptp" ? L("Параметры PPTP") : L("Параметры L2TP")) {
+            Section {
                 TextField(L("Сервер (IP или домен)"), text: $server)
                     .autocorrectionDisabled()
                     #if os(iOS)
@@ -435,6 +436,36 @@ public struct InterfaceCreateView: View {
                     .textInputAutocapitalization(.never)
                     #endif
                 SecureField(L("Пароль"), text: $password)
+                if proto == "pptp" {
+                    Picker(L("Шифрование"), selection: $pptpEncryption) {
+                        ForEach(PPTPEncryptionMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    if !missingPPTPPackages.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                L("Не установлены пакеты: \(missingPPTPPackages.joined(separator: ", ")). Без них туннель PPTP/GRE может не подняться."),
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            if service.packageManager != "none" {
+                                Button(L("Установить недостающие пакеты")) {
+                                    let pkgs = missingPPTPPackages
+                                    Task { await service.installPackages(pkgs) }
+                                }
+                                .font(.footnote.weight(.medium))
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text(proto == "pptp" ? L("Параметры PPTP") : L("Параметры L2TP"))
+            } footer: {
+                if proto == "pptp" {
+                    Text(L("Для работы PPTP будет автоматически добавлено правило файрвола GRE для выбранной зоны."))
+                }
             }
         case "none":
             Section(L("Параметры")) {
@@ -785,11 +816,19 @@ public struct InterfaceCreateView: View {
         )
     }
 
+    private var missingPPTPPackages: [String] {
+        guard !service.packageReports.isEmpty else { return [] }
+        return PPTPEncryptionMode.requiredPackages.filter { pkg in
+            service.packageReports.first(where: { $0.name == pkg })?.installed == false
+        }
+    }
+
     private func loadOptions() async {
         isLoadingOptions = true
         defer { isLoadingOptions = false }
         async let optsLoad = service.loadInterfaceCreateOptions()
         await service.loadKeys()
+        await service.loadPackages()
         await service.loadXrayUserAgent()
         xrayUserAgent = service.xrayUserAgent
         if let loaded = await optsLoad {
@@ -999,6 +1038,9 @@ public struct InterfaceCreateView: View {
             params["server"] = server.trimmingCharacters(in: .whitespacesAndNewlines)
             params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if !password.isEmpty { params["password"] = password }
+            if proto == "pptp" {
+                params["pppd_options"] = pptpEncryption.pppdOptions
+            }
             let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
             if !mtuClean.isEmpty { params["mtu"] = mtuClean }
         case "dhcpv6":

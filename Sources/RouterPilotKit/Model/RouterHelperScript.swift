@@ -518,7 +518,7 @@ pkg_manager() {
 # Packages the app may install. Anything else is refused.
 pkg_allowed() {
 	case "$1" in
-		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|kmod-tun|adblock-fast|banip|https-dns-proxy) return 0 ;;
+		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|kmod-tun|adblock-fast|banip|https-dns-proxy|ppp-mod-pptp|kmod-gre|kmod-nf-nathelper-pptp) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -8195,7 +8195,7 @@ pkg-status)
 	_ps_mgr=$(pkg_manager)
 	echo "manager=$_ps_mgr"
 	[ "$_ps_mgr" = none ] && exit 0
-	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core kmod-tun adblock-fast banip https-dns-proxy; do
+	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core kmod-tun adblock-fast banip https-dns-proxy ppp-mod-pptp kmod-gre kmod-nf-nathelper-pptp; do
 		pkg_report_one "$_ps_pkg" "$_ps_mgr"
 	done
 	;;
@@ -10648,16 +10648,21 @@ iface-list)
 		printf '%s\n' "$_ubus_dump" | awk '
 			function flush_cur() {
 				if (cur != "") {
-					printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime
+					printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime, err_code
 				}
 			}
 			/"interface"[[:space:]]*:/ {
 				flush_cur()
 				line = $0; sub(/.*"interface"[[:space:]]*:[[:space:]]*"/, "", line); sub(/".*/, "", line)
-				cur = line; up = ""; ip4 = ""; mask4 = ""; gw4 = ""; bcast = ""; ip6 = ""; gw6 = ""; uptime = ""
+				cur = line; up = ""; ip4 = ""; mask4 = ""; gw4 = ""; bcast = ""; ip6 = ""; gw6 = ""; uptime = ""; err_code = ""; in_err = 0
 				next
 			}
 			cur == "" { next }
+			/"errors"[[:space:]]*:[[:space:]]*\[/ { in_err = 1 }
+			in_err && /\]/ { in_err = 0 }
+			in_err && err_code == "" && /"code"[[:space:]]*:[[:space:]]*"/ {
+				s = $0; sub(/.*"code"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); err_code = s
+			}
 			up == "" && /"up"[[:space:]]*:[[:space:]]*(true|false)/ {
 				if ($0 ~ /"up"[[:space:]]*:[[:space:]]*false/) up = "false"
 				else if ($0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up = "true"
@@ -10688,6 +10693,8 @@ iface-list)
 	fi
 
 	_first_iface=1
+	_log_tail=""
+	_log_loaded=0
 	_sep=$(printf '\037')
 	printf '['
 	while IFS=$_sep read -r _name _dev _proto _ip _mask _gw _bcast _dns_list _reqprefix _ip6addr _ip6gw _ip6prefix _disabled _enabled _zone _is_dhcp; do
@@ -10747,6 +10754,11 @@ iface-list)
 			_ifstat=$(ifstatus "$_name" 2>/dev/null)
 			if [ -n "$_ifstat" ]; then
 				_rt_line=$(printf '%s\n' "$_ifstat" | awk -v cur="$_name" '
+					/"errors"[[:space:]]*:[[:space:]]*\[/ { in_err = 1 }
+					in_err && /\]/ { in_err = 0 }
+					in_err && err_code == "" && /"code"[[:space:]]*:[[:space:]]*"/ {
+						s = $0; sub(/.*"code"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); err_code = s
+					}
 					up == "" && /"up"[[:space:]]*:[[:space:]]*(true|false)/ {
 						if ($0 ~ /"up"[[:space:]]*:[[:space:]]*false/) up = "false"
 						else if ($0 ~ /"up"[[:space:]]*:[[:space:]]*true/) up = "true"
@@ -10772,15 +10784,17 @@ iface-list)
 					uptime == "" && /"uptime"[[:space:]]*:[[:space:]]*[0-9]+/ {
 						s = $0; sub(/.*"uptime"[[:space:]]*:[[:space:]]*/, "", s); sub(/[^0-9].*/, "", s); uptime = s
 					}
-					END { printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime }
+					END { printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", cur, up, ip4, mask4, gw4, bcast, ip6, gw6, uptime, err_code }
 				')
 			fi
 		fi
+		_err_code=""
 		if [ -n "$_rt_line" ]; then
-			IFS=$_sep read -r _rt_n _rt_up _stat_ip _stat_mask _stat_gw _stat_bcast _stat_ip6 _stat_ip6gw _stat_uptime <<EOF
+			IFS=$_sep read -r _rt_n _rt_up _stat_ip _stat_mask _stat_gw _stat_bcast _stat_ip6 _stat_ip6gw _stat_uptime _stat_err <<EOF
 $_rt_line
 EOF
 			[ -n "$_rt_up" ] && _is_up="$_rt_up"
+			[ -n "$_stat_err" ] && _err_code="$_stat_err"
 			if [ -z "$_ip" ] && [ -n "$_stat_ip" ]; then valid_ipv4 "$_stat_ip" && _ip="$_stat_ip"; fi
 			if [ -z "$_mask" ] && [ -n "$_stat_mask" ]; then _mask=$(cidr_to_netmask "$_stat_mask"); fi
 			if [ -z "$_gw" ] && [ -n "$_stat_gw" ]; then valid_ipv4 "$_stat_gw" && _gw="$_stat_gw"; fi
@@ -10834,6 +10848,28 @@ EOF
 
 		if [ "$_is_vpn" = "true" ] && [ ! -d "/sys/class/net/$_vpn_dev" ]; then
 			_is_up="false"
+		fi
+		if [ "$_is_up" = "false" ] && [ -z "$_err_code" ]; then
+			case "$_proto" in
+				pptp|pppoe|l2tp)
+					if [ "$_log_loaded" = 0 ]; then
+						_log_tail=$(logread -l 100 2>/dev/null || true)
+						_log_loaded=1
+					fi
+					if [ -n "$_log_tail" ]; then
+						_err_code=$(printf '%s\n' "$_log_tail" | awk -v ifn="$_name" '
+							/pppd|pptp|pppoe|l2tp/ {
+								low = tolower($0)
+								if (index(low, "authentication failed") > 0 || index(low, "chap authentication failed") > 0 || index(low, "pap authentication failed") > 0) code = "AUTH_FAILED"
+								else if (index(low, "mppe") > 0 && (index(low, "required") > 0 || index(low, "refused") > 0 || index(low, "fail") > 0 || index(low, "error") > 0)) code = "MPPE_FAILED"
+								else if (index(low, "ccp terminated") > 0) code = "MPPE_FAILED"
+								else if (index(low, "no response to lcp") > 0 || index(low, "connection refused") > 0 || index(low, "timed out") > 0) code = "CONNECT_TIMEOUT"
+							}
+							END { print code }
+						')
+					fi
+					;;
+			esac
 		fi
 
 		_rx_bytes="null"
@@ -10908,12 +10944,13 @@ EOF
 		[ -n "$_ip6addr" ] && _ip6addr_json="\"$_ip6addr\"" || _ip6addr_json="null"
 		[ -n "$_ip6gw" ] && _ip6gw_json="\"$_ip6gw\"" || _ip6gw_json="null"
 		[ -n "$_ip6prefix" ] && _ip6prefix_json="\"$_ip6prefix\"" || _ip6prefix_json="null"
+		[ -n "$_err_code" ] && _err_json="\"$(_jesc "$_err_code")\"" || _err_json="null"
 
 		[ "$_first_iface" -eq 0 ] && printf ','
 		_first_iface=0
 
-		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","vpnType":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
-			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_vpn_type" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" \
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","vpnType":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"error":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_vpn_type" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" "$_err_json" \
 			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
 	done < "$_meta_tmp"
 	rm -f "$_meta_tmp" "$_rt_tmp" 2>/dev/null
@@ -11060,6 +11097,7 @@ iface-delete)
 		_zi=$((_zi + 1))
 	done
 	[ "$_id_noglob" = 0 ] && set +f
+	uci -q delete "firewall.pilot_gre_${_name}" 2>/dev/null || true
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null || true
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
@@ -11330,7 +11368,7 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|server|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
+			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|pppd_options|server|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
 
@@ -11712,6 +11750,18 @@ iface-set)
 			password)
 				uci -q set "network.$_name.password=$_v"
 				;;
+			pppd_options)
+				if [ -n "$_v" ]; then
+					if printf '%s\n' "$_v" | grep -qE '^[A-Za-z0-9_., -]{1,128}$'; then
+						uci -q set "network.$_name.pppd_options=$_v"
+					else
+						echo "invalid pppd_options" >&2
+						exit 1
+					fi
+				else
+					uci -q delete "network.$_name.pppd_options"
+				fi
+				;;
 			macaddr)
 				uci -q set "network.$_name.macaddr=$_v"
 				;;
@@ -11798,6 +11848,20 @@ iface-set)
 			esac
 			_zi=$((_zi + 1))
 		done
+	fi
+
+	_effective_proto="$_proto_val"
+	[ -z "$_effective_proto" ] && _effective_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+	if [ "$_effective_proto" = "pptp" ]; then
+		_gre_zone="$_zone_val"
+		[ -z "$_gre_zone" ] && _gre_zone=$(uci -q get "network.$_name.zone" 2>/dev/null)
+		[ -z "$_gre_zone" ] && _gre_zone="wan"
+		uci -q set "firewall.pilot_gre_${_name}=rule"
+		uci -q set "firewall.pilot_gre_${_name}.name=RouterPilot GRE ($_name)"
+		uci -q set "firewall.pilot_gre_${_name}.src=$_gre_zone"
+		uci -q set "firewall.pilot_gre_${_name}.proto=gre"
+		uci -q set "firewall.pilot_gre_${_name}.target=ACCEPT"
+		uci -q set "firewall.pilot_gre_${_name}.family=ipv4"
 	fi
 
 	uci commit network >/dev/null 2>&1 || true

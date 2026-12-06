@@ -766,4 +766,26 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(connections[1].statusText, "поднят")
         XCTAssertEqual(connections[1].detailAddress, "шлюз 198.51.100.1")
     }
+
+    func testPPTPEncryptionOptionsAndAuthEncryptionErrorDisplay() {
+        XCTAssertEqual(PPTPEncryptionMode.required128.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(PPTPEncryptionMode.optional.pppdOptions, "")
+        XCTAssertEqual(PPTPEncryptionMode.none.pppdOptions, "nomppe")
+        XCTAssertEqual(PPTPEncryptionMode.requiredPackages, ["ppp-mod-pptp", "kmod-gre", "kmod-nf-nathelper-pptp"])
+
+        let authFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "AUTH_FAILED")
+        XCTAssertEqual(authFail.errorDisplayText, "Ошибка входа: неверный логин или пароль")
+
+        let mppeFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "MPPE_FAILED")
+        XCTAssertEqual(mppeFail.errorDisplayText, "Ошибка шифрования MPPE: сервер не принял выбранный режим")
+
+        let timeoutFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "CONNECT_TIMEOUT")
+        XCTAssertEqual(timeoutFail.errorDisplayText, "Сервер не отвечает (проверьте адрес и GRE)")
+
+        var status = RouterStatus()
+        status.internetState = .ok
+        let wanPPPoEAuth = NetworkInterfaceInfo(name: "wan", device: "eth1", isUp: false, proto: "pppoe", zone: "wan", error: "AUTH_FAILED")
+        let summary = InternetConnectionSummary.build(interfaces: [wanPPPoEAuth], status: status)
+        XCTAssertEqual(summary.first?.statusText, "ошибка входа")
+    }
 }

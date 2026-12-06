@@ -4141,7 +4141,7 @@ echo "wan=$w"
         # Create valid PPTP and L2TP interfaces
         self.run_helper(
             'iface-set', 'pptp0', 'skip-reload',
-            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\nzone=wan\n'
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\npppd_options=require-mppe-128\nzone=wan\n'
         )
         self.run_helper(
             'iface-set', 'l2tp0', 'skip-reload',
@@ -4152,9 +4152,27 @@ echo "wan=$w"
         self.assertEqual(uci['network.pptp0.server'], 'vpn.example.com')
         self.assertEqual(uci['network.pptp0.username'], 'alice')
         self.assertEqual(uci['network.pptp0.password'], 's3cr3t')
+        self.assertEqual(uci['network.pptp0.pppd_options'], 'require-mppe-128')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0'], 'rule')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.proto'], 'gre')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.src'], 'wan')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.target'], 'ACCEPT')
         self.assertEqual(uci['network.l2tp0.proto'], 'l2tp')
         self.assertEqual(uci['network.l2tp0.server'], '203.0.113.10')
         self.assertEqual(uci['network.l2tp0.username'], 'bob')
+
+        # Switching to optional MPPE clears pppd_options; deleting pptp0 removes the GRE rule
+        self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='pppd_options=\n'
+        )
+        uci_after_opt = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.pptp0.pppd_options', uci_after_opt)
+
+        self.run_helper('iface-delete', 'pptp0')
+        uci_after_del = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_del)
+        self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
 
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

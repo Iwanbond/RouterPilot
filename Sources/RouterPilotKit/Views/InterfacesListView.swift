@@ -365,6 +365,11 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func collapsedSummary(_ iface: NetworkInterfaceInfo) -> some View {
         VStack(alignment: .leading, spacing: 4) {
+            if !iface.isUp, let errText = iface.errorDisplayText {
+                Text(errText)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
                 let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
@@ -396,6 +401,11 @@ public struct InterfacesListView: View {
     @ViewBuilder
     private func expandedDetails(for iface: NetworkInterfaceInfo) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !iface.isUp, let errText = iface.errorDisplayText {
+                Text(errText)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
                 let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")

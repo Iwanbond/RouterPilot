@@ -2583,6 +2583,10 @@ public struct InternetConnectionSummary: Identifiable, Equatable, Sendable {
                 statusText = L("неизвестно")
             } else if iface.isUp {
                 statusText = L("поднят")
+            } else if let errCode = iface.error?.uppercased(), errCode == "AUTH_FAILED" || errCode == "AUTHENTICATION_FAILED" {
+                statusText = L("ошибка входа")
+            } else if let errCode = iface.error?.uppercased(), errCode == "MPPE_FAILED" {
+                statusText = L("ошибка шифрования")
             } else {
                 statusText = L("нет связи")
             }
@@ -2608,6 +2612,36 @@ public struct InternetConnectionSummary: Identifiable, Equatable, Sendable {
             )
         }
     }
+}
+
+public enum PPTPEncryptionMode: String, CaseIterable, Identifiable, Sendable {
+    case required128 = "require_mppe_128"
+    case optional = "mppe_optional"
+    case none = "nomppe"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .required128: return L("Обязательно MPPE-128")
+        case .optional: return L("Если доступно")
+        case .none: return L("Без шифрования")
+        }
+    }
+
+    public var pppdOptions: String {
+        switch self {
+        case .required128: return "require-mppe-128"
+        case .optional: return ""
+        case .none: return "nomppe"
+        }
+    }
+
+    public static let requiredPackages: [String] = [
+        "ppp-mod-pptp",
+        "kmod-gre",
+        "kmod-nf-nathelper-pptp",
+    ]
 }
 
 public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
@@ -2636,6 +2670,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let ip6Address: String?
     public let ip6Gateway: String?
     public let ip6Prefix: String?
+    public let error: String?
     public var isStale: Bool
     public var lastConfirmedAt: Date?
 
@@ -2643,7 +2678,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         case name, device
         case upState = "isUp"
         case proto, vpnType, ipAddress, netmask, gateway, broadcast, dnsServers, zone, isVPN
-        case rxBytes, txBytes, uptime, protection, reqprefix, ip6Address, ip6Gateway, ip6Prefix
+        case rxBytes, txBytes, uptime, protection, reqprefix, ip6Address, ip6Gateway, ip6Prefix, error
         case isStale, lastConfirmedAt
     }
 
@@ -2654,7 +2689,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
             .filter { !$0.isEmpty && !$0.contains("/") }
     }
 
-    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", vpnType: String? = nil, ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", vpnType: String? = nil, ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, error: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.upState = isUp
@@ -2675,6 +2710,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ip6Address = ip6Address
         self.ip6Gateway = ip6Gateway
         self.ip6Prefix = ip6Prefix
+        self.error = error
         self.isStale = isStale
         self.lastConfirmedAt = lastConfirmedAt
     }
@@ -2701,8 +2737,29 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ip6Address = try? container.decodeIfPresent(String.self, forKey: .ip6Address)
         self.ip6Gateway = try? container.decodeIfPresent(String.self, forKey: .ip6Gateway)
         self.ip6Prefix = try? container.decodeIfPresent(String.self, forKey: .ip6Prefix)
+        self.error = try? container.decodeIfPresent(String.self, forKey: .error)
         self.isStale = (try? container.decodeIfPresent(Bool.self, forKey: .isStale)) ?? false
         self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
+    }
+
+    public var errorDisplayText: String? {
+        guard let code = error?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else {
+            return nil
+        }
+        switch code.uppercased() {
+        case "AUTH_FAILED", "AUTHENTICATION_FAILED":
+            return L("Ошибка входа: неверный логин или пароль")
+        case "MPPE_FAILED":
+            return L("Ошибка шифрования MPPE: сервер не принял выбранный режим")
+        case "CONNECT_TIMEOUT":
+            return L("Сервер не отвечает (проверьте адрес и GRE)")
+        case "NO_DEVICE":
+            return L("Устройство не найдено")
+        case "USER_REQUEST":
+            return nil
+        default:
+            return L("Ошибка подключения: \(code)")
+        }
     }
 
     public var resolvedVPNType: VPNType {

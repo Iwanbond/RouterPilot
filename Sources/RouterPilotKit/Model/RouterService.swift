@@ -3158,7 +3158,7 @@ public final class RouterService {
     /// Installs allowlisted packages with the router's own package manager.
     @discardableResult
     func installPackages(_ names: [String]) async -> Bool {
-        let allowed = Set(RouterAppOffer.all.flatMap(\.packages))
+        let allowed = Set(RouterAppOffer.all.flatMap(\.packages)).union(PPTPEncryptionMode.requiredPackages)
         let packages = names.filter { allowed.contains($0) }
         guard !packages.isEmpty else { return false }
         return await guarded(["packages"], L("Установка пакетов"), L("Устанавливаю пакеты…")) {
@@ -4991,7 +4991,10 @@ public final class RouterService {
         stopInterfaceApplyWatch()
         if let pw = params["password"] { rememberSecret(pw) }
         let started = Date()
-        let ok = await guarded(["network", "firewall"], L("Настройка интерфейса \(name)"), L("Применяю параметры интерфейса \(name)…"), celebrate: false, showVerify: false) {
+        let safeApplyTitle = (params["create"] == "1" && params["proto"] == "pptp")
+            ? L("Настройка интерфейса \(name) и правила GRE")
+            : L("Настройка интерфейса \(name)")
+        let ok = await guarded(["network", "firewall"], safeApplyTitle, L("Применяю параметры интерфейса \(name)…"), celebrate: false, showVerify: false) {
             do {
                 try await self.sendInterfaceEdit(router: router, port: name, params: params)
             } catch {
