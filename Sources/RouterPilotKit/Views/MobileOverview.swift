@@ -199,21 +199,37 @@ private struct RouterVPNCard: View {
 
             Divider().opacity(0.35)
 
-            HStack(alignment: .center, spacing: 10) {
-                StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(L("Интернет: \(status.internetState.title)"))
-                        .font(.subheadline)
-                    let wan = status.wanDevice.isEmpty ? "WAN" : status.wanDevice
-                    let gw = status.wanGateway.isEmpty ? "" : " · " + L("шлюз \(status.wanGateway)")
-                    Text("\(wan)\(gw)")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+            let connections = InternetConnectionSummary.build(interfaces: status.interfaces, status: status)
+            let primary = connections.first
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 10) {
+                    StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(L("Интернет: \(status.internetState.title)"))
+                            .font(.subheadline)
+                        if let primary {
+                            let detail = primary.detailAddress.map { " · \($0)" } ?? ""
+                            Text("\(primary.title)\(detail)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("overview.internetStatus")
+
+                ForEach(connections.dropFirst()) { conn in
+                    HStack(alignment: .center, spacing: 10) {
+                        StatusDot(ok: conn.isUp, neutral: !conn.isUpKnown)
+                        let detail = conn.detailAddress.map { " · \($0)" } ?? ""
+                        Text("\(conn.title) · \(conn.statusText)\(detail)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("overview.internetStatus")
         }
         .cardPadding()
         .glassCard()

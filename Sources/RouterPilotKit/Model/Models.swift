@@ -2485,6 +2485,131 @@ public struct InterfaceProtection: Codable, Sendable, Equatable {
     }
 }
 
+public struct InternetConnectionSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let protoLabel: String
+    public let physicalPort: String?
+    public let isPrimary: Bool
+    public let isUp: Bool
+    public let isUpKnown: Bool
+    public let statusText: String
+    public let detailAddress: String?
+
+    public var title: String {
+        var parts = [name, protoLabel]
+        if let physicalPort, !physicalPort.isEmpty {
+            parts.append(physicalPort)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public static func protoDisplayName(_ proto: String) -> String {
+        switch proto.lowercased() {
+        case "dhcp": return "DHCP"
+        case "dhcpv6": return "DHCPv6"
+        case "pppoe": return "PPPoE"
+        case "pptp": return "PPTP"
+        case "l2tp": return "L2TP"
+        case "static": return "Static"
+        case "none": return "None"
+        default: return proto.isEmpty ? "WAN" : proto.uppercased()
+        }
+    }
+
+    public static func physicalPortName(from device: String?) -> String? {
+        guard let raw = device?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("pppoe-") || lower.hasPrefix("pptp-") || lower.hasPrefix("l2tp-") || lower.hasPrefix("@") {
+            return nil
+        }
+        return raw
+    }
+
+    static func build(
+        interfaces: [NetworkInterfaceInfo],
+        status: RouterStatus
+    ) -> [InternetConnectionSummary] {
+        let wanIfaces = interfaces.filter { iface in
+            guard iface.zone?.lowercased() == "wan", !iface.isVPN else { return false }
+            let lowerName = iface.name.lowercased()
+            let lowerProto = iface.proto.lowercased()
+            if lowerProto == "dhcpv6" || lowerName == "wan6" || (iface.device?.hasPrefix("@") == true) {
+                return false
+            }
+            return true
+        }
+
+        if wanIfaces.isEmpty {
+            let fallbackPort = physicalPortName(from: status.wanDevice) ?? (status.wanDevice.isEmpty ? "WAN" : status.wanDevice)
+            let gw = status.wanGateway.isEmpty ? nil : L("шлюз \(status.wanGateway)")
+            return [
+                InternetConnectionSummary(
+                    id: "wan",
+                    name: fallbackPort,
+                    protoLabel: "WAN",
+                    physicalPort: nil,
+                    isPrimary: true,
+                    isUp: status.internetState == .ok,
+                    isUpKnown: status.internetState != .unknown,
+                    statusText: status.internetState.title,
+                    detailAddress: gw
+                )
+            ]
+        }
+
+        let primaryIndex = wanIfaces.firstIndex { iface in
+            if !status.wanGateway.isEmpty && iface.gateway == status.wanGateway { return true }
+            if !status.wanDevice.isEmpty && (iface.device == status.wanDevice || "pppoe-\(iface.name)" == status.wanDevice) {
+                return true
+            }
+            return iface.name.lowercased() == "wan"
+        } ?? 0
+
+        var ordered = wanIfaces
+        if primaryIndex != 0 {
+            let primary = ordered.remove(at: primaryIndex)
+            ordered.insert(primary, at: 0)
+        }
+
+        return ordered.enumerated().map { idx, iface in
+            let isPrimary = (idx == 0)
+            let port = physicalPortName(from: iface.device)
+                ?? (isPrimary ? physicalPortName(from: status.wanDevice) : nil)
+            let statusText: String
+            if !iface.isUpKnown {
+                statusText = L("неизвестно")
+            } else if iface.isUp {
+                statusText = L("поднят")
+            } else {
+                statusText = L("нет связи")
+            }
+            let gw = (iface.gateway?.isEmpty == false ? iface.gateway : (isPrimary && !status.wanGateway.isEmpty ? status.wanGateway : nil))
+            let detail: String?
+            if let gw, !gw.isEmpty {
+                detail = L("шлюз \(gw)")
+            } else if let ip = iface.ipAddress, !ip.isEmpty {
+                detail = ip
+            } else {
+                detail = nil
+            }
+            return InternetConnectionSummary(
+                id: iface.id,
+                name: iface.name,
+                protoLabel: protoDisplayName(iface.proto),
+                physicalPort: port,
+                isPrimary: isPrimary,
+                isUp: iface.isUp,
+                isUpKnown: iface.isUpKnown,
+                statusText: statusText,
+                detailAddress: detail
+            )
+        }
+    }
+}
+
 public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public var id: String { name }
     public let name: String

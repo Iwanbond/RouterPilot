@@ -739,4 +739,31 @@ final class InterfacesAndNavigationTests: XCTestCase {
         ).map(\.name)
         XCTAssertEqual(vpnPPPoEDevs, ["eth1", "eth2"])
     }
+
+    func testInternetConnectionSummaryOrderingLabelsAndPPPoEPort() {
+        var status = RouterStatus()
+        status.internetState = .ok
+        status.wanDevice = "pppoe-wan"
+        status.wanGateway = "10.0.0.1"
+
+        let interfaces: [NetworkInterfaceInfo] = [
+            NetworkInterfaceInfo(name: "wan6", device: "@wan", isUp: true, proto: "dhcpv6", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan2", device: "eth2", isUp: true, proto: "pppoe", ipAddress: "198.51.100.2", gateway: "198.51.100.1", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan", device: "eth1", isUp: true, proto: "pppoe", ipAddress: "203.0.113.5", gateway: "10.0.0.1", zone: "wan"),
+            NetworkInterfaceInfo(name: "lan", device: "br-lan", isUp: true, proto: "static", zone: "lan"),
+        ]
+
+        let connections = InternetConnectionSummary.build(interfaces: interfaces, status: status)
+        XCTAssertEqual(connections.count, 2)
+        XCTAssertEqual(connections[0].name, "wan")
+        XCTAssertTrue(connections[0].isPrimary)
+        XCTAssertEqual(connections[0].title, "wan · PPPoE · eth1")
+        XCTAssertEqual(connections[0].detailAddress, "шлюз 10.0.0.1")
+
+        XCTAssertEqual(connections[1].name, "wan2")
+        XCTAssertFalse(connections[1].isPrimary)
+        XCTAssertEqual(connections[1].title, "wan2 · PPPoE · eth2")
+        XCTAssertEqual(connections[1].statusText, "поднят")
+        XCTAssertEqual(connections[1].detailAddress, "шлюз 198.51.100.1")
+    }
 }
