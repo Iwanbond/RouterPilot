@@ -23,6 +23,7 @@ public struct InterfacesListView: View {
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
     @State private var showingCreateInterface = false
+    @State private var pendingCreateAction: (@MainActor () async -> Void)?
 
     public init() {}
 
@@ -78,8 +79,18 @@ public struct InterfacesListView: View {
         .sheet(item: $editingVPN) { vpn in
             VPNEditView(vpn: vpn.id)
         }
-        .sheet(isPresented: $showingCreateInterface) {
-            InterfaceCreateView()
+        .sheet(isPresented: $showingCreateInterface, onDismiss: {
+            if let action = pendingCreateAction {
+                pendingCreateAction = nil
+                Task { @MainActor in
+                    await action()
+                }
+            }
+        }) {
+            InterfaceCreateView { action in
+                pendingCreateAction = action
+                showingCreateInterface = false
+            }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

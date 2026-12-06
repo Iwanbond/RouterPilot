@@ -78,9 +78,12 @@ public struct InterfaceCreateView: View {
     @State private var isClosing = false
     @State private var pendingCreateAction: (@MainActor () async -> Void)?
 
+    private let onSubmitCreate: ((@escaping @MainActor () async -> Void) -> Void)?
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
 
-    public init() {}
+    public init(onSubmitCreate: ((@escaping @MainActor () async -> Void) -> Void)? = nil) {
+        self.onSubmitCreate = onSubmitCreate
+    }
 
     /// Basic structural validation preserving protocol & zone compatibility rules.
     public static func canCreate(name: String, proto: String, zone: String, existingNames: Set<String>) -> Bool {
@@ -1096,8 +1099,13 @@ public struct InterfaceCreateView: View {
     }
 
     private func scheduleCreateAfterDismiss(_ action: @escaping @MainActor () async -> Void) {
-        pendingCreateAction = action
-        requestDismiss()
+        if let onSubmitCreate {
+            isClosing = true
+            onSubmitCreate(action)
+        } else {
+            pendingCreateAction = action
+            requestDismiss()
+        }
     }
 
     private func requestDismiss() {
