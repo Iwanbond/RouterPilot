@@ -471,7 +471,7 @@ private struct CommandOverlaySheetHost: View {
     }
 
     var body: some View {
-        let current = service.commandDialog()
+        let current = isExiting ? nil : service.commandDialog()
         let live: CommandDialog = {
             if let current, current.usesCommandOverlaySheet {
                 return current
