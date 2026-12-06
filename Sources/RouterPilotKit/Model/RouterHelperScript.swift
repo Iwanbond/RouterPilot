@@ -10929,7 +10929,11 @@ iface-delete)
 	if [ "$_is_xray_del" = 1 ]; then
 		/etc/init.d/xray stop >/dev/null 2>&1 || true
 		/etc/init.d/xray disable >/dev/null 2>&1 || true
-		rm -f /etc/xray/config.json 2>/dev/null || true
+		rm -f /etc/xray/config.json /etc/xray/sub.json /etc/xray/sub.url 2>/dev/null || true
+		rm -f "/tmp/pilot-xray-ok.$_name" "/tmp/pilot-xray-rx.$_name" 2>/dev/null || true
+		if [ -n "$_old_dev" ]; then
+			rm -f "/tmp/pilot-xray-ok.$_old_dev" "/tmp/pilot-xray-rx.$_old_dev" 2>/dev/null || true
+		fi
 	fi
 	_id_noglob=0
 	case "$-" in *f*) _id_noglob=1 ;; esac

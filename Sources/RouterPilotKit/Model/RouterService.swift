@@ -4744,6 +4744,11 @@ public final class RouterService {
         removeInterfacePassword(interface: name)
         if ok {
             clearXrayActiveProfile(for: name)
+            xraySubscriptions[name] = nil
+            let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !h.isEmpty {
+                Keychain.removeXraySubscriptionURL(host: h, interface: name)
+            }
         }
         await refreshAfterInterfaceChange()
         return ok

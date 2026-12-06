@@ -6007,6 +6007,27 @@ echo "wan=$w"
         self.assertEqual(uci_after.get('network.xray.proto'), 'static')
         self.assertEqual(uci_after.get('network.xray.ipaddr'), '172.19.0.1')
 
+    def test_iface_delete_xray_removes_subscription_files_and_preserves_hwid(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'xray' / 'sub.json').write_text('{"profiles":[]}\n')
+        (self.root / 'xray' / 'sub.url').write_text('https://sub.example.invalid/token\n')
+        (self.root / 'xray' / 'hwid').write_text('0123456789abcdef0123456789abcdef\n')
+        (self.root / 'pilot-xray-ok.xray0').write_text('')
+        (self.root / 'pilot-xray-rx.xray0').write_text('1000\n')
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+
+        res = self.run_helper('iface-delete', 'xray')
+        self.assertIn('ok\n', res.stdout)
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.json').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.url').exists())
+        self.assertFalse((self.root / 'pilot-xray-ok.xray0').exists())
+        self.assertFalse((self.root / 'pilot-xray-rx.xray0').exists())
+        # HWID stays so re-adding Xray does not register a duplicate device.
+        self.assertTrue((self.root / 'xray' / 'hwid').exists())
+
     def test_xray_check_detects_slash30_overlap(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.lan': 'interface',
