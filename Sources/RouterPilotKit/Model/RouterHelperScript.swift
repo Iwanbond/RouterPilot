@@ -37,7 +37,7 @@ CMDLOG=/tmp/pilot-cmdlog
 # Skip the journal for read-only polls; keep mutations (set-*, ctl-set, mode, …).
 if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 	case "$CMD" in
-		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options|zone-lines|name-lines|pkg-status|xray-check)
+		status|health|probe|devices|domains|leases|dns|stats|wifi-air|device-info|clients-json|client-rates|client-usage|ctl-list|settings|caps|usage|journal|adblock|diag|safe-status|wifi-scan|keys|iface-list|iface-live|iface-create-options|zone-lines|name-lines|pkg-status|xray-check|xray-ua-get)
 			: ;;
 		iface-state)
 			if [ $# -gt 0 ]; then
@@ -52,7 +52,7 @@ if [ -n "$CMD" ] && [ "$CMD" != cmdlog ]; then
 					;;
 			esac
 			case "$CMD" in
-				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set|xray-hwid|xray-fetch|xray-apply|xray-setup|xray-stop) LOGARGS="(hidden)" ;;
+				set-password|apply-key|export-key|delete-key|detach-key|set-wifi|iface-set|xray-hwid|xray-ua-set|xray-fetch|xray-apply|xray-setup|xray-stop) LOGARGS="(hidden)" ;;
 				*) LOGARGS=$(echo "$*" | tr -d '|\r\n' | cut -c1-200) ;;
 			esac
 			echo "$(date '+%Y-%m-%dT%H:%M:%S%z') | client=${PILOT_CLIENT:-unknown} | ip=${SSH_CLIENT%% *} | cmd=$CMD | args=$LOGARGS" >> $CMDLOG 2>/dev/null
@@ -6744,6 +6744,22 @@ xray_apply_uci() {
 	trigger_config_change firewall || { echo "fw4 reload failed" >&2; exit 1; }
 }
 
+valid_xray_ua() {
+	_vxu="$1"
+	printf '%s\n' "$_vxu" | LC_ALL=C awk '
+		BEGIN { ok = 0; lines = 0 }
+		{
+			lines++
+			if (lines > 1 || length($0) < 1 || length($0) > 160 || $0 !~ /^[ -~]+$/ || $0 ~ /["'\''\\]/) {
+				ok = 0
+				exit 1
+			}
+			ok = 1
+		}
+		END { exit (lines == 1 && ok ? 0 : 1) }
+	'
+}
+
 
 case "$CMD" in
 
@@ -9050,18 +9066,49 @@ xray-hwid)
 	echo "hwid_present=1"
 	;;
 
+xray-ua-get)
+	if [ -s /etc/xray/sub.ua ]; then
+		_xug=$(head -n 1 /etc/xray/sub.ua | tr -d '\r\n')
+		if valid_xray_ua "$_xug"; then
+			printf 'ua=%s\n' "$_xug"
+		fi
+	fi
+	echo "ok"
+	;;
+
+xray-ua-set)
+	_xus=$(head -n 1 | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+	if [ -z "$_xus" ]; then
+		rm -f /etc/xray/sub.ua 2>/dev/null || true
+		echo "ok"
+		exit 0
+	fi
+	valid_xray_ua "$_xus" || { echo "invalid user agent" >&2; exit 1; }
+	umask 077
+	mkdir -p /etc/xray 2>/dev/null || { echo "cannot create /etc/xray" >&2; exit 1; }
+	chmod 700 /etc/xray 2>/dev/null || true
+	printf '%s\n' "$_xus" > /etc/xray/sub.ua.$$ && chmod 600 /etc/xray/sub.ua.$$ && mv -f /etc/xray/sub.ua.$$ /etc/xray/sub.ua || { rm -f /etc/xray/sub.ua.$$; echo "failed to save user agent" >&2; exit 1; }
+	echo "ok"
+	;;
+
 xray-fetch)
-	# argv: User-Agent RouterPilot/<version> from the app (AppBuildInfo). No other agent is accepted.
+	# argv: optional validated User-Agent (defaults to /etc/xray/sub.ua if saved, else RouterPilot/<version>).
 	# stdin: subscription URL (never passed in argv, never persisted on router).
 	_xf_ua="${1:-}"
+	if [ -z "$_xf_ua" ] && [ -s /etc/xray/sub.ua ]; then
+		_xf_ua=$(head -n 1 /etc/xray/sub.ua | tr -d '\r\n')
+	fi
+	valid_xray_ua "$_xf_ua" || { echo "invalid user agent" >&2; exit 1; }
 	case "$_xf_ua" in
-		RouterPilot/*) ;;
-		*) echo "invalid user agent" >&2; exit 1 ;;
-	esac
-	_xf_ver="${_xf_ua#RouterPilot/}"
-	[ -n "$_xf_ver" ] || { echo "invalid user agent" >&2; exit 1; }
-	case "$_xf_ver" in
-		*[!0-9A-Za-z._+-]*) echo "invalid user agent" >&2; exit 1 ;;
+		RouterPilot/*)
+			case "$_xf_ua" in
+				*"("*) _xf_send_ua="$_xf_ua" ;;
+				*) _xf_send_ua="${_xf_ua} (OpenWrt; Linux)" ;;
+			esac
+			;;
+		*)
+			_xf_send_ua="$_xf_ua"
+			;;
 	esac
 	_xf_url=$(head -n 1 | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 	case "$_xf_url" in
@@ -9097,7 +9144,7 @@ xray-fetch)
 	_xf_body="/tmp/pilot-xfetch.body.$$"
 	: > "$_xf_hdr"; chmod 600 "$_xf_hdr"
 	: > "$_xf_body"; chmod 600 "$_xf_body"
-	_xf_code=$(curl -sS -m 30 -L -A "${_xf_ua} (OpenWrt; Linux)" -H "x-hwid: $_xf_hwid" -H "x-device-os: OpenWrt" -H "x-ver-os: $_xf_os_ver" -H "x-device-model: $_xf_model" -D "$_xf_hdr" -o "$_xf_body" -w '%{http_code}' "$_xf_url")
+	_xf_code=$(curl -sS -m 30 -L -A "$_xf_send_ua" -H "x-hwid: $_xf_hwid" -H "x-device-os: OpenWrt" -H "x-ver-os: $_xf_os_ver" -H "x-device-model: $_xf_model" -D "$_xf_hdr" -o "$_xf_body" -w '%{http_code}' "$_xf_url")
 	_xf_rc=$?
 	if [ "$_xf_rc" != 0 ] && { [ -z "$_xf_code" ] || [ "$_xf_code" = "000" ]; }; then
 		rm -f "$_xf_hdr" "$_xf_body"
@@ -10942,7 +10989,7 @@ iface-delete)
 	if [ "$_is_xray_del" = 1 ]; then
 		/etc/init.d/xray stop >/dev/null 2>&1 || true
 		/etc/init.d/xray disable >/dev/null 2>&1 || true
-		rm -f /etc/xray/config.json /etc/xray/sub.json /etc/xray/sub.url 2>/dev/null || true
+		rm -f /etc/xray/config.json /etc/xray/sub.json /etc/xray/sub.url /etc/xray/sub.ua 2>/dev/null || true
 		rm -f "/tmp/pilot-xray-ok.$_name" "/tmp/pilot-xray-rx.$_name" 2>/dev/null || true
 		if [ -n "$_old_dev" ]; then
 			rm -f "/tmp/pilot-xray-ok.$_old_dev" "/tmp/pilot-xray-rx.$_old_dev" 2>/dev/null || true

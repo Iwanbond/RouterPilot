@@ -198,10 +198,17 @@ final class XraySubscriptionTests: XCTestCase {
         XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "1.2.3-beta"), "1.2.3-beta")
         XCTAssertEqual(AppBuildInfo.userAgentVersionToken(from: "—"), "unknown")
         XCTAssertEqual(AppBuildInfo.userAgent, "RouterPilot/\(AppBuildInfo.userAgentVersionToken)")
-        XCTAssertTrue(AppBuildInfo.userAgent.hasPrefix("RouterPilot/"))
+        XCTAssertEqual(XraySubscriptionFetch.defaultUserAgent, "\(AppBuildInfo.userAgent) (OpenWrt; Linux)")
         let command = XraySubscriptionFetch.commandLine()
-        XCTAssertTrue(command.contains("xray-fetch RouterPilot/"))
-        XCTAssertTrue(command.contains("xray-fetch \(AppBuildInfo.userAgent)"))
+        XCTAssertTrue(command.contains("xray-fetch"))
+        XCTAssertTrue(command.contains("RouterPilot/\(AppBuildInfo.userAgentVersionToken)"))
+        XCTAssertEqual(XraySubscriptionFetch.validateUserAgent("  CustomClient/2.0 (Linux)  "), "CustomClient/2.0 (Linux)")
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent(""))
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent("Bad\"Quote/1.0"))
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent("Bad'Quote/1.0"))
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent("Bad\nLine/1.0"))
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent("НеASCII/1.0"))
+        XCTAssertNil(XraySubscriptionFetch.validateUserAgent(String(repeating: "a", count: 161)))
     }
 
     @MainActor
@@ -228,7 +235,7 @@ final class XraySubscriptionTests: XCTestCase {
         } catch {
             XCTFail("unexpected error \(error)")
         }
-        XCTAssertTrue(commands.contains { $0.contains("xray-fetch RouterPilot/") && $0.contains(AppBuildInfo.userAgent) })
+        XCTAssertTrue(commands.contains { $0.contains("xray-fetch") && $0.contains(XraySubscriptionFetch.defaultUserAgent) })
         XCTAssertFalse(commands.contains { $0.contains("xray-apply") })
         defaults.removePersistentDomain(forName: suite)
     }
@@ -343,5 +350,47 @@ final class XraySubscriptionTests: XCTestCase {
         XCTAssertNil(nodeAConfig?["burstObservatory"])
         XCTAssertNil(nodeAConfig?["routing"]?.objectValue?["balancers"])
         XCTAssertEqual(nodeAConfig?["routing"]?.objectValue?["rules"]?.arrayValue?.count, 0)
+    }
+
+    func testParseClashYAML35NodesExpandsIntoSeparateProfiles() throws {
+        var yaml = "mixed-port: 7890\nproxies:\n"
+        for i in 1...35 {
+            if i % 3 == 0 {
+                yaml += """
+                - name: NODE-\(i) HY2
+                  type: hysteria2
+                  server: 198.51.100.\(i)
+                  port: 443
+                  password: pass-\(i)
+                  sni: hy\(i).example.invalid
+                  alpn:
+                  - h3
+
+                """
+            } else {
+                yaml += """
+                - name: NODE-\(i) WS
+                  type: vless
+                  server: 198.51.100.\(i)
+                  port: 443
+                  uuid: 00000000-0000-4000-8000-\(String(format: "%012d", i))
+                  tls: true
+                  network: ws
+                  servername: ws\(i).example.invalid
+                  alpn:
+                  - h2
+                  ws-opts:
+                    path: /ws
+                    headers:
+                      Host: ws\(i).example.invalid
+
+                """
+            }
+        }
+        let sub = try XraySubscription.parse(data: Data(yaml.utf8))
+        XCTAssertEqual(sub.profiles.count, 35)
+        XCTAssertEqual(sub.profiles.first?.displayName, "NODE-1 WS")
+        XCTAssertEqual(sub.profiles.last?.displayName, "NODE-35 WS")
+        XCTAssertEqual(sub.profiles[2].protocolSummary, "Hysteria2")
     }
 }

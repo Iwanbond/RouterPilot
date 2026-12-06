@@ -5792,6 +5792,7 @@ echo "wan=$w"
         # HTTP 403 with JSON hint must still pass status and body back instead of curl -f dropping body
         curl.write_text(
             '#!/bin/sh\n'
+            'echo "$*" > "$FIXTURE_ROOT/curl-args"\n'
             'hdr=""; out=""; write_fmt=""\n'
             'while [ $# -gt 0 ]; do\n'
             '  case "$1" in\n'
@@ -5814,14 +5815,40 @@ echo "wan=$w"
         self.assertIn('Device limit reached', err_res.stdout)
 
         (self.root / 'curl-args').unlink()
-        denied = self.run_helper(
-            'xray-fetch', 'OtherClient/2.0',
+        # Valid custom User-Agent via xray-ua-set/get and xray-fetch
+        self.run_helper('xray-ua-set', stdin='CustomClient/1.0\n')
+        ua_get = self.run_helper('xray-ua-get')
+        self.assertIn('ua=CustomClient/1.0\n', ua_get.stdout)
+        custom_res = self.run_helper(
+            'xray-fetch', '',
             stdin='https://sub.example.invalid/secret-token\n',
-            ok=False,
         )
-        self.assertIn('invalid user agent', denied.stderr)
-        self.assertFalse((self.root / 'curl-args').exists())
-        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        self.assertIn('---BODY---', custom_res.stdout)
+        self.assertIn('-A CustomClient/1.0', (self.root / 'curl-args').read_text())
+
+        # Invalid UAs (quotes, non-ASCII, empty) must be rejected before curl
+        for bad_ua in ['Bad"Quote/1.0', "Bad'Quote/1.0", 'НеASCII/1.0', '']:
+            (self.root / 'curl-args').unlink(missing_ok=True)
+            denied = self.run_helper(
+                'xray-fetch', bad_ua,
+                stdin='https://sub.example.invalid/secret-token\n',
+                ok=False,
+            ) if bad_ua != '' else None
+            if bad_ua == '':
+                # Empty with no sub.ua after clearing
+                self.run_helper('xray-ua-set', stdin='\n')
+                self.assertFalse((self.root / 'xray' / 'sub.ua').exists())
+                denied = self.run_helper(
+                    'xray-fetch', '',
+                    stdin='https://sub.example.invalid/secret-token\n',
+                    ok=False,
+                )
+            self.assertIn('invalid user agent', denied.stderr)
+            self.assertFalse((self.root / 'curl-args').exists())
+            self.assertFalse((self.root / 'xray' / 'config.json').exists())
+
+        bad_set = self.run_helper('xray-ua-set', stdin='Bad"UA\n', ok=False)
+        self.assertIn('invalid user agent', bad_set.stderr)
 
     def test_xray_apply_validates_config_creates_uci_reloads_and_stops(self):
         (self.root / 'uci.json').write_text(json.dumps({
@@ -6040,6 +6067,7 @@ echo "wan=$w"
         self.xray_fixture(rx='1000')
         (self.root / 'xray' / 'sub.json').write_text('{"profiles":[]}\n')
         (self.root / 'xray' / 'sub.url').write_text('https://sub.example.invalid/token\n')
+        (self.root / 'xray' / 'sub.ua').write_text('CustomClient/1.0\n')
         (self.root / 'xray' / 'hwid').write_text('0123456789abcdef0123456789abcdef\n')
         (self.root / 'pilot-xray-ok.xray0').write_text('')
         (self.root / 'pilot-xray-rx.xray0').write_text('1000\n')
@@ -6052,6 +6080,7 @@ echo "wan=$w"
         self.assertFalse((self.root / 'xray' / 'config.json').exists())
         self.assertFalse((self.root / 'xray' / 'sub.json').exists())
         self.assertFalse((self.root / 'xray' / 'sub.url').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.ua').exists())
         self.assertFalse((self.root / 'pilot-xray-ok.xray0').exists())
         self.assertFalse((self.root / 'pilot-xray-rx.xray0').exists())
         # HWID stays so re-adding Xray does not register a duplicate device.

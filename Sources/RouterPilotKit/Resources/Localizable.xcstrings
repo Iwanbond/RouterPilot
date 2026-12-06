@@ -2800,6 +2800,26 @@
         }
       }
     },
+    "User-Agent" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "User-Agent"
+          }
+        }
+      }
+    },
+    "User-Agent должен содержать только печатные ASCII-символы (до 160), без кавычек и переносов строк." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "User-Agent must contain printable ASCII characters only (up to 160), without quotes or newlines."
+          }
+        }
+      }
+    },
     "VLAN" : {
       "localizations" : {
         "en" : {
@@ -6246,12 +6266,32 @@
         }
       }
     },
+    "Дополнительно" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Advanced"
+          }
+        }
+      }
+    },
     "Дополнить список (Merge)" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Merge with Existing"
+          }
+        }
+      }
+    },
+    "Допустимы только печатные ASCII-символы (до 160), без кавычек и переносов строк." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only printable ASCII characters (up to 160) are allowed, without quotes or newlines."
           }
         }
       }
@@ -12541,6 +12581,16 @@
         }
       }
     },
+    "По умолчанию: %@. Сохраняется на роутере и используется при обновлении подписки." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Default: %@. Saved on the router and used when refreshing the subscription."
+          }
+        }
+      }
+    },
     "Поврежденные данные резервной копии" : {
       "localizations" : {
         "en" : {
@@ -14913,6 +14963,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "App Build"
+          }
+        }
+      }
+    },
+    "Сбросить" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reset"
           }
         }
       }

@@ -417,6 +417,7 @@ public final class RouterService {
     var xraySelectedProfileName: [String: String] = [:]
     var xrayLastUpdated: [String: Date] = [:]
     var xrayHWIDMasked: String?
+    var xrayUserAgent: String = XraySubscriptionFetch.defaultUserAgent
     let telemetry = TelemetryCoordinator()
     enum ClientUsageLoadState: Equatable, Sendable {
         case loading
@@ -3464,16 +3465,76 @@ public final class RouterService {
         return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
     }
 
+    func loadXrayUserAgent() async {
+        do {
+            let out = try await ssh.helper("xray-ua-get")
+            for line in out.split(whereSeparator: \.isNewline) {
+                if line.hasPrefix("ua=") {
+                    let raw = String(line.dropFirst("ua=".count))
+                    if let valid = XraySubscriptionFetch.validateUserAgent(raw) {
+                        xrayUserAgent = valid
+                        return
+                    }
+                }
+            }
+            xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
+        } catch {
+            // Keep current value if router query fails.
+        }
+    }
+
     @discardableResult
-    func fetchXraySubscription(url rawURL: String, for interface: String) async throws -> XraySubscription {
+    func saveXrayUserAgent(_ raw: String) async throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: String
+        let isDefault: Bool
+        if trimmed.isEmpty || trimmed == XraySubscriptionFetch.defaultUserAgent {
+            target = XraySubscriptionFetch.defaultUserAgent
+            isDefault = true
+        } else {
+            guard let valid = XraySubscriptionFetch.validateUserAgent(trimmed) else {
+                throw SSHError.failed(L("User-Agent должен содержать только печатные ASCII-символы (до 160), без кавычек и переносов строк."))
+            }
+            target = valid
+            isDefault = false
+        }
+        let payload = isDefault ? "\n" : "\(target)\n"
+        _ = try await ssh.helper(["xray-ua-set"], stdin: Data(payload.utf8), timeout: 15)
+        xrayUserAgent = target
+        return target
+    }
+
+    @discardableResult
+    func fetchXraySubscription(
+        url rawURL: String,
+        for interface: String,
+        userAgent: String? = nil
+    ) async throws -> XraySubscription {
         let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard url.lowercased().hasPrefix("http://") || url.lowercased().hasPrefix("https://"),
               !url.contains(where: \.isWhitespace) else {
             throw SSHError.failed(L("Введите корректную ссылку подписки (http:// или https://)."))
         }
+        let resolvedUA: String
+        if let userAgent {
+            let trimmed = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed == XraySubscriptionFetch.defaultUserAgent {
+                resolvedUA = XraySubscriptionFetch.defaultUserAgent
+                if xrayUserAgent != resolvedUA {
+                    _ = try? await saveXrayUserAgent("")
+                }
+            } else {
+                guard let valid = XraySubscriptionFetch.validateUserAgent(trimmed) else {
+                    throw SSHError.failed(L("User-Agent должен содержать только печатные ASCII-символы (до 160), без кавычек и переносов строк."))
+                }
+                resolvedUA = try await saveXrayUserAgent(valid)
+            }
+        } else {
+            resolvedUA = XraySubscriptionFetch.validateUserAgent(xrayUserAgent) ?? XraySubscriptionFetch.defaultUserAgent
+        }
         rememberSecret(url)
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let out = try await ssh.helper(XraySubscriptionFetch.helperArguments(), stdin: Data((url + "\n").utf8), timeout: 35)
+        let out = try await ssh.helper(XraySubscriptionFetch.helperArguments(userAgent: resolvedUA), stdin: Data((url + "\n").utf8), timeout: 35)
         let sub = try Self.parseXrayFetchOutput(out)
         if !h.isEmpty {
             _ = Keychain.saveXraySubscriptionURL(url, host: h, interface: interface)
@@ -3486,14 +3547,14 @@ public final class RouterService {
     }
 
     @discardableResult
-    func refreshXraySubscription(for interface: String) async throws -> XraySubscription? {
+    func refreshXraySubscription(for interface: String, userAgent: String? = nil) async throws -> XraySubscription? {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty,
               let url = Keychain.xraySubscriptionURL(host: h, interface: interface),
               !url.isEmpty else {
             return nil
         }
-        return try await fetchXraySubscription(url: url, for: interface)
+        return try await fetchXraySubscription(url: url, for: interface, userAgent: userAgent)
     }
 
     @discardableResult
@@ -4753,6 +4814,9 @@ public final class RouterService {
         if ok {
             clearXrayActiveProfile(for: name)
             xraySubscriptions[name] = nil
+            if status?.vpns.contains(where: { $0.id == name && $0.type == .xray }) == true {
+                xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
+            }
             let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
             if !h.isEmpty {
                 Keychain.removeXraySubscriptionURL(host: h, interface: name)

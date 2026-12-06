@@ -66,6 +66,8 @@ public struct InterfaceCreateView: View {
     @State private var xrayFetchError: String?
     @State private var isFetchingXray = false
     @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var xrayAdvancedExpanded = false
+    @State private var xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
 
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
@@ -721,6 +723,31 @@ public struct InterfaceCreateView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            DisclosureGroup(L("Дополнительно"), isExpanded: $xrayAdvancedExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel(L("User-Agent"))
+                    HStack(spacing: 8) {
+                        TextField("", text: $xrayUserAgent)
+                            .inputField(.name)
+                        Button(L("Сбросить")) {
+                            xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
+                        }
+                        .disabled(xrayUserAgent == XraySubscriptionFetch.defaultUserAgent)
+                    }
+                    if !xrayUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       XraySubscriptionFetch.validateUserAgent(xrayUserAgent) == nil {
+                        Text(L("Допустимы только печатные ASCII-символы (до 160), без кавычек и переносов строк."))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на роутере и используется при обновлении подписки."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 4)
+            }
         } header: {
             Text(L("Подписка Xray"))
         }
@@ -733,7 +760,7 @@ public struct InterfaceCreateView: View {
         defer { isFetchingXray = false }
         let targetName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "xray" : name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            let sub = try await service.fetchXraySubscription(url: xrayURLText, for: targetName)
+            let sub = try await service.fetchXraySubscription(url: xrayURLText, for: targetName, userAgent: xrayUserAgent)
             xraySubscription = sub
             if sub.profiles.count == 1 {
                 xraySelectedProfileID = sub.profiles.first?.id
@@ -763,6 +790,8 @@ public struct InterfaceCreateView: View {
         defer { isLoadingOptions = false }
         async let optsLoad = service.loadInterfaceCreateOptions()
         await service.loadKeys()
+        await service.loadXrayUserAgent()
+        xrayUserAgent = service.xrayUserAgent
         if let loaded = await optsLoad {
             options = loaded
             let allowed = presetProtocols

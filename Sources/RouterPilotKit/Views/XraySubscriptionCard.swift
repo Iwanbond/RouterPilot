@@ -16,6 +16,8 @@ struct XraySubscriptionCard: View {
     @State private var newURLText = ""
     @State private var xrayFixAudit: XrayParameterAudit?
     @State private var pendingProfileForFix: XrayProfile?
+    @State private var advancedExpanded = false
+    @State private var customUserAgent = XraySubscriptionFetch.defaultUserAgent
 
     private var subscription: XraySubscription? {
         service.xraySubscriptions[interfaceName]
@@ -39,6 +41,8 @@ struct XraySubscriptionCard: View {
         }
         .task(id: interfaceName) {
             await service.loadXrayHWID()
+            await service.loadXrayUserAgent()
+            customUserAgent = service.xrayUserAgent
             await autoRefreshIfNeeded()
         }
         .sheet(isPresented: $showingAddSheet) {
@@ -75,6 +79,7 @@ struct XraySubscriptionCard: View {
             .foregroundStyle(.secondary)
         Button {
             newURLText = ""
+            customUserAgent = service.xrayUserAgent
             errorText = nil
             showingAddSheet = true
         } label: {
@@ -195,6 +200,36 @@ struct XraySubscriptionCard: View {
                 .padding(.top, 6)
             }
         }
+
+        DisclosureGroup(L("Дополнительно"), isExpanded: $advancedExpanded) {
+            userAgentFieldView
+        }
+    }
+
+    @ViewBuilder
+    private var userAgentFieldView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            FieldLabel(L("User-Agent"))
+            HStack(spacing: 8) {
+                TextField("", text: $customUserAgent)
+                    .inputField(.name)
+                Button(L("Сбросить")) {
+                    customUserAgent = XraySubscriptionFetch.defaultUserAgent
+                }
+                .disabled(customUserAgent == XraySubscriptionFetch.defaultUserAgent)
+            }
+            if !customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               XraySubscriptionFetch.validateUserAgent(customUserAgent) == nil {
+                Text(L("Допустимы только печатные ASCII-символы (до 160), без кавычек и переносов строк."))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else {
+                Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на роутере и используется при обновлении подписки."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.top, 4)
     }
 
     private var addSubscriptionSheet: some View {
@@ -214,6 +249,11 @@ struct XraySubscriptionCard: View {
                     }
                 } header: {
                     Text(L("Подписка Xray"))
+                }
+                Section {
+                    DisclosureGroup(L("Дополнительно"), isExpanded: $advancedExpanded) {
+                        userAgentFieldView
+                    }
                 }
             }
             .navigationTitle(L("Добавить подписку"))
@@ -251,7 +291,7 @@ struct XraySubscriptionCard: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            _ = try await service.refreshXraySubscription(for: interfaceName)
+            _ = try await service.refreshXraySubscription(for: interfaceName, userAgent: customUserAgent)
         } catch {
             errorText = error.localizedDescription
         }
@@ -262,7 +302,7 @@ struct XraySubscriptionCard: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            _ = try await service.fetchXraySubscription(url: newURLText, for: interfaceName)
+            _ = try await service.fetchXraySubscription(url: newURLText, for: interfaceName, userAgent: customUserAgent)
             showingAddSheet = false
         } catch {
             errorText = error.localizedDescription

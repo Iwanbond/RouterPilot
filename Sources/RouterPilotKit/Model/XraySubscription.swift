@@ -491,11 +491,13 @@ public struct XraySubscription: Sendable, Equatable {
         var inProxies = false
         var itemMaps: [[String: String]] = []
         var current: [String: String]? = nil
+        var itemIndent: Int? = nil
 
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
-            if !rawLine.hasPrefix(" ") && !rawLine.hasPrefix("\t") && !rawLine.hasPrefix("-") {
+            let indent = rawLine.prefix(while: { $0 == " " || $0 == "\t" }).count
+            if indent == 0 && !rawLine.hasPrefix("-") {
                 if inProxies {
                     if let c = current { itemMaps.append(c); current = nil }
                     break
@@ -506,11 +508,13 @@ public struct XraySubscription: Sendable, Equatable {
                 continue
             }
             guard inProxies else { continue }
-            if trimmed.hasPrefix("- {") && trimmed.hasSuffix("}") {
+            if trimmed.hasPrefix("- {") && trimmed.hasSuffix("}") && (itemIndent == nil || indent <= itemIndent!) {
+                itemIndent = itemIndent ?? indent
                 if let c = current { itemMaps.append(c); current = nil }
                 let inner = String(trimmed.dropFirst(3).dropLast(1))
                 itemMaps.append(parseInlineYAMLMap(inner))
-            } else if trimmed.hasPrefix("- ") {
+            } else if trimmed.hasPrefix("- ") && (itemIndent == nil || indent <= itemIndent!) {
+                itemIndent = itemIndent ?? indent
                 if let c = current { itemMaps.append(c) }
                 current = [:]
                 let rest = String(trimmed.dropFirst(2))
@@ -968,14 +972,38 @@ public enum XrayRouterConfig {
     }
 }
 
-/// Arguments for `xray-fetch`. The User-Agent is always `AppBuildInfo.userAgent`.
+/// Arguments for `xray-fetch`. Defaults to `RouterPilot/<version> (OpenWrt; Linux)` unless
+/// the user explicitly configured a validated custom User-Agent.
 enum XraySubscriptionFetch {
-    static func helperArguments() -> [String] {
-        ["xray-fetch", AppBuildInfo.userAgent]
+    static var defaultUserAgent: String {
+        "\(AppBuildInfo.userAgent) (OpenWrt; Linux)"
     }
 
-    /// SSH command that runs `xray-fetch` with this app's User-Agent.
-    static func commandLine() -> String {
-        SSHClient.helperCommand + " " + helperArguments().map(SSHClient.quote).joined(separator: " ")
+    /// Validates a custom User-Agent: printable ASCII (`0x20...0x7E`), 1...160 chars,
+    /// no newlines, quotes, or backslashes.
+    static func validateUserAgent(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 160 else { return nil }
+        for scalar in trimmed.unicodeScalars {
+            let v = scalar.value
+            guard v >= 0x20 && v <= 0x7E else { return nil }
+            if v == 0x22 || v == 0x27 || v == 0x5C { return nil }
+        }
+        return trimmed
+    }
+
+    static func helperArguments(userAgent: String? = nil) -> [String] {
+        let resolved: String
+        if let userAgent, let valid = validateUserAgent(userAgent) {
+            resolved = valid
+        } else {
+            resolved = defaultUserAgent
+        }
+        return ["xray-fetch", resolved]
+    }
+
+    /// SSH command that runs `xray-fetch` with the resolved User-Agent.
+    static func commandLine(userAgent: String? = nil) -> String {
+        SSHClient.helperCommand + " " + helperArguments(userAgent: userAgent).map(SSHClient.quote).joined(separator: " ")
     }
 }
