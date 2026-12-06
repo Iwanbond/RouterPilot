@@ -2356,11 +2356,11 @@ check_dev() {
 			for _p in $_probes; do
 				curl --interface "$_dev" --connect-timeout 2 -m 3 -s -o /dev/null "http://${_p}:53/" >/dev/null 2>&1
 				case "$?" in
-					0|7|51|52|56|60) return 0 ;;
+					0|51|52|56|60) return 0 ;;
 				esac
 				curl --interface "$_dev" --connect-timeout 2 -m 3 -s -o /dev/null "https://${_p}/" >/dev/null 2>&1
 				case "$?" in
-					0|7|51|52|56|60) return 0 ;;
+					0|51|52|56|60) return 0 ;;
 				esac
 			done
 			return 1
@@ -5313,7 +5313,7 @@ xray_probe() {
 			for _xp_t in $_xp_targets; do
 				curl --interface "$_xp" --connect-timeout 2 -m 3 -s -o /dev/null "http://${_xp_t}:53/" >/dev/null 2>&1
 				case "$?" in
-					0|7|51|52|56|60)
+					0|51|52|56|60)
 						: > "$_xp_ok_file" 2>/dev/null || true
 						echo 1
 						return 0
@@ -5321,7 +5321,7 @@ xray_probe() {
 				esac
 				curl --interface "$_xp" --connect-timeout 2 -m 3 -s -o /dev/null "https://${_xp_t}/" >/dev/null 2>&1
 				case "$?" in
-					0|7|51|52|56|60)
+					0|51|52|56|60)
 						: > "$_xp_ok_file" 2>/dev/null || true
 						echo 1
 						return 0

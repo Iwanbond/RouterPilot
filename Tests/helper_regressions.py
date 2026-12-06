@@ -6143,13 +6143,13 @@ echo "wan=$w"
         self.assertIn('probe_xray0=1\n', out_ok)
         self.assertIn('probe_xray0_ok=1\n', out_ok)
 
-        # TCP RST / Connection refused (exit 7, e.g. DNS server not listening on 443/TCP) -> alive
+        # TCP RST / Connection refused (exit 7) must NOT count as alive
         curl_log = self.root / 'curl-calls'
         curl_bin.write_text(f'#!/bin/sh\necho "$*" >> "{curl_log}"\nexit 7\n')
         out_refused = self.run_helper('status').stdout
-        self.assertIn('xray0_probe=1\n', out_refused)
-        self.assertIn('probe_xray0=1\n', out_refused)
-        self.assertIn('probe_xray0_ok=1\n', out_refused)
+        self.assertIn('xray0_probe=0\n', out_refused)
+        self.assertIn('probe_xray0=0\n', out_refused)
+        self.assertIn('probe_xray0_ok=0\n', out_refused)
         self.assertIn('http://198.51.100.53:53/', curl_log.read_text())
 
     def test_xray_failover_script_does_not_use_icmp_as_liveliness(self):
@@ -6179,10 +6179,10 @@ echo "wan=$w"
         (self.bin / 'curl').write_text('#!/bin/sh\nexit 0\n')
         r_ok = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
         self.assertEqual(r_ok.returncode, 0)
-        # curl connection refused (exit 7) -> check_dev xray0 must not treat refused as dead
+        # curl connection refused (exit 7) -> check_dev xray0 must NOT treat refused as alive
         (self.bin / 'curl').write_text('#!/bin/sh\nexit 7\n')
         r_refused = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
-        self.assertEqual(r_refused.returncode, 0)
+        self.assertNotEqual(r_refused.returncode, 0)
 
     def test_diag_path_distinguishes_nxdomain_from_dns_timeout(self):
         nslookup = self.bin / 'nslookup'
