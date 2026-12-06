@@ -4180,6 +4180,11 @@ echo "wan=$w"
         self.assertEqual(uci['network.pilot_uplink_l2tp0'], 'route')
         self.assertEqual(uci['network.pilot_uplink_l2tp0.interface'], 'wan')
         self.assertEqual(uci['network.pilot_uplink_l2tp0.target'], '203.0.113.10/32')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.table'], '201')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0'], 'rule')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.dest'], '203.0.113.10/32')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.lookup'], '201')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.priority'], '50')
 
         # Switching to optional MPPE clears pppd_options; auto_gre=0 removes GRE rule; clearing l2tp0 uplink removes route
         self.run_helper(
@@ -4219,7 +4224,9 @@ echo "wan=$w"
         self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_del)
         self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
         self.assertNotIn('network.pilot_uplink_pptp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_rule_pptp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_rule_l2tp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
 
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):

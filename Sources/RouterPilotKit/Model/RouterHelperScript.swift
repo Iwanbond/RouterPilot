@@ -11118,10 +11118,13 @@ iface-delete)
 	[ "$_id_noglob" = 0 ] && set +f
 	uci -q delete "firewall.pilot_gre_${_name}" 2>/dev/null || true
 	uci -q delete "network.pilot_uplink_${_name}" 2>/dev/null || true
+	uci -q delete "network.pilot_uplink_rule_${_name}" 2>/dev/null || true
 	if [ -n "$_old_uplink_target" ]; then
 		ip -4 route del "$_old_uplink_target" 2>/dev/null || true
+		ip -4 route del "$_old_uplink_target" table 201 2>/dev/null || true
 	elif [ -n "$_old_srv" ] && valid_ipv4 "$_old_srv"; then
 		ip -4 route del "${_old_srv}/32" 2>/dev/null || true
+		ip -4 route del "${_old_srv}/32" table 201 2>/dev/null || true
 	fi
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null || true
 	uci commit network >/dev/null 2>&1 || true
@@ -11913,8 +11916,10 @@ iface-set)
 		if [ "$_create" != 1 ] && { [ "$_has_uplink" = 1 ] && [ "$_eff_uplink" != "$_old_uplink_val" ] || [ -n "$_server_val" ] && [ "$_server_val" != "$_old_server_val" ]; }; then
 			if [ -n "$_old_route_target" ]; then
 				ip -4 route del "$_old_route_target" 2>/dev/null || true
+				ip -4 route del "$_old_route_target" table 201 2>/dev/null || true
 			elif [ -n "$_old_server_val" ] && valid_ipv4 "$_old_server_val"; then
 				ip -4 route del "${_old_server_val}/32" 2>/dev/null || true
+				ip -4 route del "${_old_server_val}/32" table 201 2>/dev/null || true
 			fi
 		fi
 
@@ -11932,7 +11937,12 @@ iface-set)
 					uci -q set "network.pilot_uplink_${_name}=route"
 					uci -q set "network.pilot_uplink_${_name}.interface=$_eff_uplink"
 					uci -q set "network.pilot_uplink_${_name}.target=${_srv_ip}/32"
-					uci -q set "network.pilot_uplink_${_name}.metric=1"
+					uci -q set "network.pilot_uplink_${_name}.table=201"
+					uci -q set "network.pilot_uplink_${_name}.metric=0"
+					uci -q set "network.pilot_uplink_rule_${_name}=rule"
+					uci -q set "network.pilot_uplink_rule_${_name}.dest=${_srv_ip}/32"
+					uci -q set "network.pilot_uplink_rule_${_name}.lookup=201"
+					uci -q set "network.pilot_uplink_rule_${_name}.priority=50"
 					_up_gw=""
 					if command -v ifstatus >/dev/null 2>&1; then
 						_up_gw=$(ifstatus "$_eff_uplink" 2>/dev/null | awk -F'"' '/"nexthop"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ { print $4; exit }')
@@ -11949,6 +11959,7 @@ iface-set)
 				[ "$_effective_proto" = "pptp" ] && uci -q delete "network.$_name.interface"
 				uci -q delete "network.$_name.pilot_uplink"
 				uci -q delete "network.pilot_uplink_${_name}"
+				uci -q delete "network.pilot_uplink_rule_${_name}"
 			fi
 		fi
 	fi
