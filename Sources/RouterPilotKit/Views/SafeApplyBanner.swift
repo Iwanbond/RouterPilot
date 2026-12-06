@@ -640,6 +640,7 @@ private struct CommandStatusAlerts: ViewModifier {
     let deferConfirm: Bool
     let isClosing: Bool
     let onReadyToDismiss: (() -> Void)?
+    let onAfterDisappear: (() -> Void)?
     @State private var scopeID = UUID()
     @State private var coordinator = CommandAlertCoordinator()
     @State private var switchTask: Task<Void, Never>?
@@ -785,6 +786,7 @@ private struct CommandStatusAlerts: ViewModifier {
                 if inSheet {
                     service.popAlertScope(scopeID)
                 }
+                onAfterDisappear?()
             }
     }
 
@@ -1024,13 +1026,15 @@ extension View {
         inSheet: Bool = false,
         deferConfirm: Bool = false,
         isClosing: Bool = false,
-        onReadyToDismiss: (() -> Void)? = nil
+        onReadyToDismiss: (() -> Void)? = nil,
+        onAfterDisappear: (() -> Void)? = nil
     ) -> some View {
         modifier(CommandStatusAlerts(
             inSheet: inSheet,
             deferConfirm: deferConfirm,
             isClosing: isClosing,
-            onReadyToDismiss: onReadyToDismiss
+            onReadyToDismiss: onReadyToDismiss,
+            onAfterDisappear: onAfterDisappear
         ))
     }
 }

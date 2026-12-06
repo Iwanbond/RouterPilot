@@ -76,6 +76,7 @@ public struct InterfaceCreateView: View {
     @State private var isLoadingOptions = false
     @State private var isSaving = false
     @State private var isClosing = false
+    @State private var pendingCreateAction: (@MainActor () async -> Void)?
 
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
 
@@ -294,20 +295,16 @@ public struct InterfaceCreateView: View {
                     },
                     onApply: { proposed in
                         xrayFixAudit = nil
-                        Task {
-                            isSaving = true
-                            defer { isSaving = false }
-                            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
-                            dismiss()
-                            Task { @MainActor in
-                                _ = await service.createXrayInterface(
-                                    name: trimmed,
-                                    zone: proposed.zone,
-                                    profile: selectedProfile,
-                                    ipAddress: proposed.ipaddr
-                                )
-                            }
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
+                        let service = self.service
+                        scheduleCreateAfterDismiss {
+                            _ = await service.createXrayInterface(
+                                name: trimmed,
+                                zone: proposed.zone,
+                                profile: selectedProfile,
+                                ipAddress: proposed.ipaddr
+                            )
                         }
                     }
                 )
@@ -338,7 +335,15 @@ public struct InterfaceCreateView: View {
             inSheet: true,
             deferConfirm: isSaving || isClosing,
             isClosing: isClosing,
-            onReadyToDismiss: { dismiss() }
+            onReadyToDismiss: { dismiss() },
+            onAfterDisappear: {
+                if let action = pendingCreateAction {
+                    pendingCreateAction = nil
+                    Task { @MainActor in
+                        await action()
+                    }
+                }
+            }
         )
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 580)
@@ -962,12 +967,12 @@ public struct InterfaceCreateView: View {
         guard validationError == nil else { return }
 
         let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        let service = self.service
 
         if proto == "amneziawg", vpnMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
             let targetZone = zone
-            dismiss()
-            Task { @MainActor in
+            scheduleCreateAfterDismiss {
                 _ = await service.createAmneziaWGInterface(
                     name: trimmed,
                     config: parsedConf,
@@ -981,8 +986,7 @@ public struct InterfaceCreateView: View {
 
         if proto == "amneziawg", vpnMode == .saved, let selectedSavedKey {
             let targetZone = zone
-            dismiss()
-            Task { @MainActor in
+            scheduleCreateAfterDismiss {
                 _ = await service.createAmneziaWGInterface(
                     name: trimmed,
                     savedKey: selectedSavedKey,
@@ -1010,8 +1014,7 @@ public struct InterfaceCreateView: View {
                     xrayFixAudit = audit
                     return
                 }
-                dismiss()
-                Task { @MainActor in
+                scheduleCreateAfterDismiss {
                     _ = await service.createXrayInterface(
                         name: trimmed,
                         zone: audit.proposed.zone,
@@ -1021,8 +1024,7 @@ public struct InterfaceCreateView: View {
                 }
             } else {
                 let targetZone = zone
-                dismiss()
-                Task { @MainActor in
+                scheduleCreateAfterDismiss {
                     _ = await service.createXrayInterface(
                         name: trimmed,
                         zone: targetZone,
@@ -1088,10 +1090,14 @@ public struct InterfaceCreateView: View {
         }
 
         let finalParams = params
-        dismiss()
-        Task { @MainActor in
+        scheduleCreateAfterDismiss {
             _ = await service.createInterface(name: trimmed, params: finalParams)
         }
+    }
+
+    private func scheduleCreateAfterDismiss(_ action: @escaping @MainActor () async -> Void) {
+        pendingCreateAction = action
+        requestDismiss()
     }
 
     private func requestDismiss() {
