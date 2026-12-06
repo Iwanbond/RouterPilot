@@ -5969,6 +5969,44 @@ echo "wan=$w"
         self.assertIn('exists=1\n', chk.stdout)
         self.assertIn('drift=\n', chk.stdout)
 
+    def test_xray_setup_none_creates_unmanaged_stub_and_xray_apply_upgrades_to_static(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+        }))
+        (self.root / 'config' / 'network').write_text('')
+        (self.root / 'config' / 'firewall').write_text('')
+        res = self.run_helper('xray-setup', 'xray', 'xray0', 'none')
+        self.assertIn('proto=none\n', res.stdout)
+        uci = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci.get('network.xray.proto'), 'none')
+        self.assertEqual(uci.get('network.xray.device'), 'xray0')
+        self.assertNotIn('network.xray.ipaddr', uci)
+        self.assertNotIn('network.xray_rt', uci)
+
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+        applied = self.run_helper(
+            'xray-apply', 'xray',
+            stdin='{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0"}}],"outbounds":[{"protocol":"freedom"}]}',
+        )
+        self.assertIn('ok\n', applied.stdout)
+        uci_after = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_after.get('network.xray.proto'), 'static')
+        self.assertEqual(uci_after.get('network.xray.ipaddr'), '172.19.0.1')
+
     def test_xray_check_detects_slash30_overlap(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.lan': 'interface',

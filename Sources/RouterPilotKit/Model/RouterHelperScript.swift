@@ -6638,28 +6638,36 @@ xray_check_uci() {
 }
 
 xray_apply_uci() {
-	# Args: iface dev [ipaddr]
+	# Args: iface dev [ipaddr|none]
 	_xau_if="$1"
 	_xau_dev="$2"
 	_xau_ip="${3:-172.19.0.1}"
-	_xau_ip="${_xau_ip%/30}"
-	[ -n "$_xau_ip" ] || _xau_ip="172.19.0.1"
 
 	uci -q set "network.${_xau_if}=interface"
-	uci -q set "network.${_xau_if}.proto=static"
 	uci -q set "network.${_xau_if}.device=$_xau_dev"
-	uci -q set "network.${_xau_if}.ipaddr=$_xau_ip"
-	uci -q set "network.${_xau_if}.netmask=255.255.255.252"
 	uci -q delete "network.${_xau_if}.gateway" 2>/dev/null || true
 	uci -q set "network.${_xau_if}.defaultroute=0"
 	uci -q set "network.${_xau_if}.peerdns=0"
-	uci -q set "network.${_xau_if}_rt=route"
-	uci -q set "network.${_xau_if}_rt.interface=$_xau_if"
-	uci -q set "network.${_xau_if}_rt.target=0.0.0.0/0"
-	uci -q set "network.${_xau_if}_rt.table=100"
-	uci -q set "network.${_xau_if}_rule=rule"
-	uci -q set "network.${_xau_if}_rule.src=${_xau_ip}/32"
-	uci -q set "network.${_xau_if}_rule.lookup=100"
+	if [ "$_xau_ip" = "none" ]; then
+		uci -q set "network.${_xau_if}.proto=none"
+		uci -q delete "network.${_xau_if}.ipaddr" 2>/dev/null || true
+		uci -q delete "network.${_xau_if}.netmask" 2>/dev/null || true
+		uci -q delete "network.${_xau_if}_rt" 2>/dev/null || true
+		uci -q delete "network.${_xau_if}_rule" 2>/dev/null || true
+	else
+		_xau_ip="${_xau_ip%/30}"
+		[ -n "$_xau_ip" ] || _xau_ip="172.19.0.1"
+		uci -q set "network.${_xau_if}.proto=static"
+		uci -q set "network.${_xau_if}.ipaddr=$_xau_ip"
+		uci -q set "network.${_xau_if}.netmask=255.255.255.252"
+		uci -q set "network.${_xau_if}_rt=route"
+		uci -q set "network.${_xau_if}_rt.interface=$_xau_if"
+		uci -q set "network.${_xau_if}_rt.target=0.0.0.0/0"
+		uci -q set "network.${_xau_if}_rt.table=100"
+		uci -q set "network.${_xau_if}_rule=rule"
+		uci -q set "network.${_xau_if}_rule.src=${_xau_ip}/32"
+		uci -q set "network.${_xau_if}_rule.lookup=100"
+	fi
 	uci commit network >/dev/null 2>&1 || true
 
 	# Remove interface from any non-vpn firewall zone and ensure zone 'vpn' + forwarding lan -> vpn.
@@ -9124,7 +9132,12 @@ xray-setup)
 	echo "mode=setup"
 	echo "iface=$_xs_if"
 	echo "device=$_xs_dev"
-	echo "ipaddr=${_xs_ip%/30}"
+	if [ "$_xs_ip" = "none" ]; then
+		echo "proto=none"
+	else
+		echo "proto=static"
+		echo "ipaddr=${_xs_ip%/30}"
+	fi
 	;;
 
 xray-apply)
@@ -9152,12 +9165,16 @@ xray-apply)
 
 	xray_check_uci "$_xa_if" "$_xa_dev"
 	if [ "$_xc_exists" = 1 ] && [ -n "$_xc_drift" ] && [ "$_xa_mode" != "repair" ]; then
-		rm -f "$_xa_tmp"
-		echo "xray_drift=1"
-		echo "drift=$_xc_drift"
-		[ -n "$_xc_overlap" ] && echo "overlap=$_xc_overlap"
-		echo "xray interface drift: $_xc_drift" >&2
-		exit 2
+		if [ "$_xc_proto" = "none" ] && [ ! -f /etc/xray/config.json ]; then
+			:
+		else
+			rm -f "$_xa_tmp"
+			echo "xray_drift=1"
+			echo "drift=$_xc_drift"
+			[ -n "$_xc_overlap" ] && echo "overlap=$_xc_overlap"
+			echo "xray interface drift: $_xc_drift" >&2
+			exit 2
+		fi
 	fi
 
 	mkdir -p /etc/xray 2>/dev/null || { rm -f "$_xa_tmp"; echo "cannot create /etc/xray" >&2; exit 1; }

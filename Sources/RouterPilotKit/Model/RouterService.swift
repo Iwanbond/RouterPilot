@@ -3506,7 +3506,7 @@ public final class RouterService {
         clearXrayActiveProfile(for: name)
         let title = L("Интерфейс Xray «\(name)»")
         return await guarded(["network", "firewall"], title, L("Создаю интерфейс Xray и применяю настройки…"), celebrate: true) {
-            _ = try await ssh.helper(["xray-setup", name, XrayCorrectParameters.defaultDevice, ipAddress], timeout: 30)
+            _ = try await ssh.helper(["xray-setup", name, XrayCorrectParameters.defaultDevice, "none"], timeout: 30)
             await loadInterfaces()
             if connection != .disconnected { await pollHealth() }
         }

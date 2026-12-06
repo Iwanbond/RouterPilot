@@ -889,29 +889,40 @@ public struct InterfaceCreateView: View {
         }
 
         if proto == "xray" {
-            let audit = XrayParameterGuard.evaluate(
-                interfaceName: trimmed,
-                proto: "static",
-                device: XrayCorrectParameters.defaultDevice,
-                ipAddress: XrayCorrectParameters.defaultIP,
-                netmask: XrayCorrectParameters.defaultNetmask,
-                gateway: nil,
-                zone: zone.isEmpty ? nil : zone,
-                existingInterfaces: service.status?.interfaces ?? []
-            )
-            if audit.needsCorrection {
-                xrayFixAudit = audit
-                return
-            }
             let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
-            let ok = await service.createXrayInterface(
-                name: trimmed,
-                zone: audit.proposed.zone,
-                profile: selectedProfile,
-                ipAddress: audit.proposed.ipaddr
-            )
-            if ok {
-                finishCreateAfterApply()
+            if let selectedProfile {
+                let audit = XrayParameterGuard.evaluate(
+                    interfaceName: trimmed,
+                    proto: "static",
+                    device: XrayCorrectParameters.defaultDevice,
+                    ipAddress: XrayCorrectParameters.defaultIP,
+                    netmask: XrayCorrectParameters.defaultNetmask,
+                    gateway: nil,
+                    zone: zone.isEmpty ? nil : zone,
+                    existingInterfaces: service.status?.interfaces ?? []
+                )
+                if audit.needsCorrection {
+                    xrayFixAudit = audit
+                    return
+                }
+                let ok = await service.createXrayInterface(
+                    name: trimmed,
+                    zone: audit.proposed.zone,
+                    profile: selectedProfile,
+                    ipAddress: audit.proposed.ipaddr
+                )
+                if ok {
+                    finishCreateAfterApply()
+                }
+            } else {
+                let ok = await service.createXrayInterface(
+                    name: trimmed,
+                    zone: zone,
+                    profile: nil
+                )
+                if ok {
+                    finishCreateAfterApply()
+                }
             }
             return
         }

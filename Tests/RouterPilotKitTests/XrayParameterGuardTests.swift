@@ -153,7 +153,8 @@ final class XrayParameterGuardTests: XCTestCase {
         let ok = await service.createXrayInterface(name: "xray", zone: "wan", profile: nil)
         XCTAssertTrue(ok)
         XCTAssertTrue(commands.contains { $0.contains("safe-arm") })
-        XCTAssertTrue(commands.contains { $0.contains("xray-setup") && $0.contains("xray") && $0.contains("xray0") && $0.contains("172.19.0.1") })
+        XCTAssertTrue(commands.contains { $0.contains("xray-setup") && $0.contains("xray") && $0.contains("xray0") && $0.contains("none") })
+        XCTAssertFalse(commands.contains { $0.contains("172.19.0.1") })
         XCTAssertFalse(commands.contains { $0.contains("iface-set") })
     }
 }
