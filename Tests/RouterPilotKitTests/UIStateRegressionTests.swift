@@ -97,7 +97,21 @@ final class UIStateRegressionTests: XCTestCase {
     }
 
     func testPathCheckPresentationReflectsActualPathAndHidesVPNWhenNoVPNExists() {
-        let activeVPN = [VPNStatus(id: "awg0", role: "Основной", present: true, alive: true)]
+        let activeVPN = [
+            VPNStatus(
+                id: "awg0",
+                role: "Основной",
+                present: true,
+                endpoint: "198.51.100.1:51820",
+                address: "10.0.0.2/32",
+                handshakeAge: 10,
+                probeOK: true,
+                probeAnswered: true,
+                pingMs: 25,
+                rx: "100",
+                tx: "100"
+            )
+        ]
 
         // 1. VPN active, host routed via VPN
         let viaVPN = PathCheck.parse("active=awg0\nip=192.0.2.10|vpn\n", host: "example.com")
