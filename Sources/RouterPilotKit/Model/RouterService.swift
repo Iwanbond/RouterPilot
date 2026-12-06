@@ -3158,7 +3158,9 @@ public final class RouterService {
     /// Installs allowlisted packages with the router's own package manager.
     @discardableResult
     func installPackages(_ names: [String]) async -> Bool {
-        let allowed = Set(RouterAppOffer.all.flatMap(\.packages)).union(PPTPEncryptionMode.requiredPackages)
+        let allowed = Set(RouterAppOffer.all.flatMap(\.packages))
+            .union(PPTPEncryptionMode.requiredPackages)
+            .union(["xl2tpd"])
         let packages = names.filter { allowed.contains($0) }
         guard !packages.isEmpty else { return false }
         return await guarded(["packages"], L("Установка пакетов"), L("Устанавливаю пакеты…")) {
@@ -4843,6 +4845,13 @@ public final class RouterService {
     }
 
     @discardableResult
+    public func restartNetwork() async -> Bool {
+        await guarded([], L("Перезапуск сети"), L("Перезапускаю сеть роутера…"), celebrate: false, showVerify: false) {
+            _ = try await ssh.helper("network-restart", timeout: 10)
+        }
+    }
+
+    @discardableResult
     public func loadInterfaceCreateOptions() async -> InterfaceCreateOptions? {
         guard connection == .connected else { return nil }
         do {
@@ -4991,9 +5000,15 @@ public final class RouterService {
         stopInterfaceApplyWatch()
         if let pw = params["password"] { rememberSecret(pw) }
         let started = Date()
-        let safeApplyTitle = (params["create"] == "1" && params["proto"] == "pptp")
-            ? L("Настройка интерфейса \(name) и правила GRE")
-            : L("Настройка интерфейса \(name)")
+        let safeApplyTitle: String = {
+            if params["proto"] == "pptp" && params["auto_gre"] != "0" && (params["create"] == "1" || params["auto_gre"] == "1") {
+                return L("Настройка интерфейса \(name) и правила GRE")
+            }
+            if let uplink = params["uplink"], !uplink.isEmpty {
+                return L("Настройка интерфейса \(name) и маршрута через \(uplink)")
+            }
+            return L("Настройка интерфейса \(name)")
+        }()
         let ok = await guarded(["network", "firewall"], safeApplyTitle, L("Применяю параметры интерфейса \(name)…"), celebrate: false, showVerify: false) {
             do {
                 try await self.sendInterfaceEdit(router: router, port: name, params: params)

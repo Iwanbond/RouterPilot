@@ -518,7 +518,7 @@ pkg_manager() {
 # Packages the app may install. Anything else is refused.
 pkg_allowed() {
 	case "$1" in
-		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|kmod-tun|adblock-fast|banip|https-dns-proxy|ppp-mod-pptp|kmod-gre|kmod-nf-nathelper-pptp) return 0 ;;
+		kmod-amneziawg|amneziawg-tools|luci-proto-amneziawg|amneziawg|xray-core|kmod-tun|adblock-fast|banip|https-dns-proxy|ppp-mod-pptp|kmod-gre|kmod-nf-nathelper-pptp|xl2tpd) return 0 ;;
 		*) return 1 ;;
 	esac
 }
@@ -6179,6 +6179,8 @@ iface_state_load_uci() {
 					if (!(sec in fw_seen)) { fw_seen[sec] = 1; fw_order[++fw_n] = sec }
 					if (opt == "name") fw_name[sec] = v
 					else if (opt == "network") fw_net[sec] = (fw_net[sec] != "" ? fw_net[sec] " " v : v)
+					else if (opt == "proto") fw_proto[sec] = v
+					else if (opt == "target") fw_target[sec] = v
 				}
 			}
 		}
@@ -8195,7 +8197,7 @@ pkg-status)
 	_ps_mgr=$(pkg_manager)
 	echo "manager=$_ps_mgr"
 	[ "$_ps_mgr" = none ] && exit 0
-	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core kmod-tun adblock-fast banip https-dns-proxy ppp-mod-pptp kmod-gre kmod-nf-nathelper-pptp; do
+	for _ps_pkg in kmod-amneziawg amneziawg-tools luci-proto-amneziawg amneziawg xray-core kmod-tun adblock-fast banip https-dns-proxy ppp-mod-pptp kmod-gre kmod-nf-nathelper-pptp xl2tpd; do
 		pkg_report_one "$_ps_pkg" "$_ps_mgr"
 	done
 	;;
@@ -10569,6 +10571,8 @@ iface-list)
 					if (!(sec in fw_seen)) { fw_seen[sec] = 1; fw_order[++fw_n] = sec }
 					if (opt == "name") fw_name[sec] = v
 					else if (opt == "network") fw_net[sec] = (fw_net[sec] != "" ? fw_net[sec] " " v : v)
+					else if (opt == "proto") fw_proto[sec] = v
+					else if (opt == "target") fw_target[sec] = v
 				}
 			} else if (index(k, "dhcp.") == 1) {
 				rest = substr(k, 6)
@@ -10582,8 +10586,10 @@ iface-list)
 		}
 		END {
 			# Build firewall zone map (first zone matching interface wins).
+			fw_any_gre = 0
 			for (i = 1; i <= fw_n; i++) {
 				sec = fw_order[i]
+				if (fw_proto[sec] == "gre" && (fw_target[sec] == "" || fw_target[sec] == "ACCEPT")) fw_any_gre = 1
 				if (fw_name[sec] == "") continue
 				n = split(fw_net[sec], arr, /[ \t]+/)
 				for (j = 1; j <= n; j++) {
@@ -10627,11 +10633,14 @@ iface-list)
 				dev = (net[nm SUBSEP "device"] != "") ? net[nm SUBSEP "device"] : net[nm SUBSEP "ifname"]
 				zn = (fw_zone[nm] != "") ? fw_zone[nm] : net[nm SUBSEP "zone"]
 				is_dhcp = (dhcp[nm SUBSEP "interface"] == nm || (dhcp[nm SUBSEP "start"] != "" && dhcp[nm SUBSEP "ignore"] != "1")) ? "1" : "0"
-				printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", \
+				uplink = (net[nm SUBSEP "interface"] != "") ? net[nm SUBSEP "interface"] : net[nm SUBSEP "pilot_uplink"]
+				auto_gre = (("pilot_gre_" nm) in fw_seen) ? "1" : "0"
+				printf "%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s\n", \
 					nm, dev, net[nm SUBSEP "proto"], net[nm SUBSEP "ipaddr"], net[nm SUBSEP "netmask"], \
 					net[nm SUBSEP "gateway"], net[nm SUBSEP "broadcast"], net[nm SUBSEP "dns"], \
 					net[nm SUBSEP "reqprefix"], net[nm SUBSEP "ip6addr"], net[nm SUBSEP "ip6gw"], \
-					net[nm SUBSEP "ip6prefix"], net[nm SUBSEP "disabled"], net[nm SUBSEP "enabled"], zn, is_dhcp
+					net[nm SUBSEP "ip6prefix"], net[nm SUBSEP "disabled"], net[nm SUBSEP "enabled"], zn, is_dhcp, \
+					net[nm SUBSEP "server"], net[nm SUBSEP "username"], uplink, net[nm SUBSEP "pppd_options"], auto_gre, fw_any_gre
 			}
 		}
 	' > "$_meta_tmp"
@@ -10697,7 +10706,7 @@ iface-list)
 	_log_loaded=0
 	_sep=$(printf '\037')
 	printf '['
-	while IFS=$_sep read -r _name _dev _proto _ip _mask _gw _bcast _dns_list _reqprefix _ip6addr _ip6gw _ip6prefix _disabled _enabled _zone _is_dhcp; do
+	while IFS=$_sep read -r _name _dev _proto _ip _mask _gw _bcast _dns_list _reqprefix _ip6addr _ip6gw _ip6prefix _disabled _enabled _zone _is_dhcp _if_server _if_user _if_uplink _if_pppd_opts _if_auto_gre _fw_any_gre; do
 		[ -n "$_name" ] || continue
 		if [ -z "$_dev" ]; then
 			if [ "$_name" = "loopback" ]; then _dev="lo"
@@ -10857,13 +10866,16 @@ EOF
 						_log_loaded=1
 					fi
 					if [ -n "$_log_tail" ]; then
-						_err_code=$(printf '%s\n' "$_log_tail" | awk -v ifn="$_name" '
-							/pppd|pptp|pppoe|l2tp/ {
+						_err_code=$(printf '%s\n' "$_log_tail" | awk -v ifn="$_name" -v pr="$_proto" -v has_gre="$_fw_any_gre" '
+							/pppd|pptp|pppoe|l2tp|xl2tpd/ {
 								low = tolower($0)
 								if (index(low, "authentication failed") > 0 || index(low, "chap authentication failed") > 0 || index(low, "pap authentication failed") > 0) code = "AUTH_FAILED"
 								else if (index(low, "mppe") > 0 && (index(low, "required") > 0 || index(low, "refused") > 0 || index(low, "fail") > 0 || index(low, "error") > 0)) code = "MPPE_FAILED"
 								else if (index(low, "ccp terminated") > 0) code = "MPPE_FAILED"
-								else if (index(low, "no response to lcp") > 0 || index(low, "connection refused") > 0 || index(low, "timed out") > 0) code = "CONNECT_TIMEOUT"
+								else if (index(low, "could not open control connection") > 0 || index(low, "connection refused") > 0) code = "CONNECT_REFUSED"
+								else if (index(low, "no response to lcp") > 0 || index(low, "lcp: timeout") > 0 || index(low, "timed out") > 0) {
+									code = (pr == "pptp" && has_gre != "1") ? "GRE_BLOCKED" : "CONNECT_TIMEOUT"
+								}
 							}
 							END { print code }
 						')
@@ -10945,12 +10957,17 @@ EOF
 		[ -n "$_ip6gw" ] && _ip6gw_json="\"$_ip6gw\"" || _ip6gw_json="null"
 		[ -n "$_ip6prefix" ] && _ip6prefix_json="\"$_ip6prefix\"" || _ip6prefix_json="null"
 		[ -n "$_err_code" ] && _err_json="\"$(_jesc "$_err_code")\"" || _err_json="null"
+		[ -n "$_if_server" ] && _srv_json="\"$(_jesc "$_if_server")\"" || _srv_json="null"
+		[ -n "$_if_user" ] && _usr_json="\"$(_jesc "$_if_user")\"" || _usr_json="null"
+		[ -n "$_if_uplink" ] && _upl_json="\"$(_jesc "$_if_uplink")\"" || _upl_json="null"
+		[ -n "$_if_pppd_opts" ] && _pppd_json="\"$(_jesc "$_if_pppd_opts")\"" || _pppd_json="null"
+		[ "$_if_auto_gre" = "1" ] && _agre_json="true" || _agre_json="false"
 
 		[ "$_first_iface" -eq 0 ] && printf ','
 		_first_iface=0
 
-		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","vpnType":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"error":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
-			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_vpn_type" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" "$_err_json" \
+		printf '{"name":"%s","device":%s,"isUp":%s,"proto":"%s","vpnType":"%s","ipAddress":%s,"netmask":%s,"gateway":%s,"broadcast":%s,"dnsServers":%s,"zone":%s,"isVPN":%s,"rxBytes":%s,"txBytes":%s,"uptime":%s,"reqprefix":%s,"ip6Address":%s,"ip6Gateway":%s,"ip6Prefix":%s,"error":%s,"server":%s,"username":%s,"uplink":%s,"pppdOptions":%s,"autoGre":%s,"protection":{"isActiveSession":%s,"isDefaultGateway":%s,"isSystemCore":%s,"canDown":%s,"canDelete":%s,"reasons":[%s]}}' \
+			"$_name_esc" "$_dev_json" "$_is_up" "$_proto_esc" "$_vpn_type" "$_ip_json" "$_mask_json" "$_gw_json" "$_bcast_json" "$_dns_json" "$_zone_json" "$_is_vpn" "$_rx_bytes" "$_tx_bytes" "$_uptime" "$_reqprefix_json" "$_ip6addr_json" "$_ip6gw_json" "$_ip6prefix_json" "$_err_json" "$_srv_json" "$_usr_json" "$_upl_json" "$_pppd_json" "$_agre_json" \
 			"$_p_active" "$_p_def_gw" "$_p_sys_core" "$_p_can_down" "$_p_can_del" "$_p_reasons"
 	done < "$_meta_tmp"
 	rm -f "$_meta_tmp" "$_rt_tmp" 2>/dev/null
@@ -11010,6 +11027,8 @@ iface-delete)
 	_old_dev=$(uci -q get "network.$_name.device" 2>/dev/null)
 	[ -n "$_old_dev" ] || _old_dev=$(uci -q get "network.$_name.ifname" 2>/dev/null)
 	_old_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+	_old_srv=$(uci -q get "network.$_name.server" 2>/dev/null)
+	_old_uplink_target=$(uci -q get "network.pilot_uplink_${_name}.target" 2>/dev/null)
 	_is_xray_del=0
 	if [ "$_old_proto" = "xray" ]; then
 		_is_xray_del=1
@@ -11098,6 +11117,12 @@ iface-delete)
 	done
 	[ "$_id_noglob" = 0 ] && set +f
 	uci -q delete "firewall.pilot_gre_${_name}" 2>/dev/null || true
+	uci -q delete "network.pilot_uplink_${_name}" 2>/dev/null || true
+	if [ -n "$_old_uplink_target" ]; then
+		ip -4 route del "$_old_uplink_target" 2>/dev/null || true
+	elif [ -n "$_old_srv" ] && valid_ipv4 "$_old_srv"; then
+		ip -4 route del "${_old_srv}/32" 2>/dev/null || true
+	fi
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null || true
 	uci commit network >/dev/null 2>&1 || true
 	uci commit firewall >/dev/null 2>&1 || true
@@ -11354,6 +11379,10 @@ iface-set)
 	_device_val=""
 	_server_val=""
 	_username_val=""
+	_password_val=""
+	_uplink_val=""
+	_has_uplink=0
+	_auto_gre_val=""
 	_req_zone=""
 
 	_pairs=""
@@ -11368,7 +11397,7 @@ iface-set)
 		_v="${_line#*=}"
 
 		case "$_k" in
-			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|pppd_options|server|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
+			proto|device|ipaddr|netmask|gateway|broadcast|metric|mtu|enabled|dns|username|password|pppd_options|server|uplink|auto_gre|macaddr|zone|mssfix|reqprefix|ip6addr|ip6Address|ip6gw|ip6Gateway|ip6prefix|ip6Prefix|create) ;;
 			*) echo "bad key: $_k" >&2; exit 1 ;;
 		esac
 
@@ -11518,6 +11547,20 @@ iface-set)
 				case "$_v" in
 					*"$_cr"*|*"$_lf"*) echo "bad password" >&2; exit 1 ;;
 				esac
+				_password_val="$_v"
+				;;
+			uplink)
+				if [ -n "$_v" ]; then
+					valid_ifname "$_v" || { echo "bad uplink: $_v" >&2; exit 1; }
+				fi
+				_uplink_val="$_v"
+				_has_uplink=1
+				;;
+			auto_gre)
+				case "$_v" in
+					0|1) _auto_gre_val="$_v" ;;
+					*) echo "bad auto_gre: $_v" >&2; exit 1 ;;
+				esac
 				;;
 			macaddr)
 				valid_mac "$_v" || { echo "bad mac: $_v" >&2; exit 1; }
@@ -11600,6 +11643,10 @@ iface-set)
 					echo "$_proto_val requires username" >&2
 					exit 1
 				fi
+				if [ -z "$_password_val" ]; then
+					echo "$_proto_val requires password" >&2
+					exit 1
+				fi
 				;;
 			pppoe)
 				case "$_device_val" in
@@ -11638,6 +11685,10 @@ iface-set)
 
 	_zone_val=""
 	_mssfix_val=""
+	_old_uplink_val=$(uci -q get "network.$_name.interface" 2>/dev/null)
+	[ -z "$_old_uplink_val" ] && _old_uplink_val=$(uci -q get "network.$_name.pilot_uplink" 2>/dev/null)
+	_old_server_val=$(uci -q get "network.$_name.server" 2>/dev/null)
+	_old_route_target=$(uci -q get "network.pilot_uplink_${_name}.target" 2>/dev/null)
 
 	_saved_ifs=$IFS
 	IFS='
@@ -11852,16 +11903,94 @@ iface-set)
 
 	_effective_proto="$_proto_val"
 	[ -z "$_effective_proto" ] && _effective_proto=$(uci -q get "network.$_name.proto" 2>/dev/null)
+
+	if [ "$_has_uplink" = 1 ] || { [ -n "$_server_val" ] && [ "$_server_val" != "$_old_server_val" ]; }; then
+		_eff_uplink="$_uplink_val"
+		[ "$_has_uplink" = 0 ] && _eff_uplink="$_old_uplink_val"
+		_eff_server="$_server_val"
+		[ -z "$_eff_server" ] && _eff_server=$(uci -q get "network.$_name.server" 2>/dev/null)
+
+		if [ "$_create" != 1 ] && { [ "$_has_uplink" = 1 ] && [ "$_eff_uplink" != "$_old_uplink_val" ] || [ -n "$_server_val" ] && [ "$_server_val" != "$_old_server_val" ]; }; then
+			if [ -n "$_old_route_target" ]; then
+				ip -4 route del "$_old_route_target" 2>/dev/null || true
+			elif [ -n "$_old_server_val" ] && valid_ipv4 "$_old_server_val"; then
+				ip -4 route del "${_old_server_val}/32" 2>/dev/null || true
+			fi
+		fi
+
+		if [ "$_effective_proto" = "pptp" ]; then
+			if [ -n "$_eff_uplink" ]; then
+				uci -q set "network.$_name.interface=$_eff_uplink"
+				uci -q set "network.$_name.pilot_uplink=$_eff_uplink"
+			else
+				uci -q delete "network.$_name.interface"
+				uci -q delete "network.$_name.pilot_uplink"
+			fi
+			uci -q delete "network.pilot_uplink_${_name}"
+		elif [ "$_effective_proto" = "l2tp" ]; then
+			if [ -n "$_eff_uplink" ]; then
+				uci -q set "network.$_name.pilot_uplink=$_eff_uplink"
+				_srv_ip=""
+				if valid_ipv4 "$_eff_server"; then
+					_srv_ip="$_eff_server"
+				elif [ -n "$_eff_server" ] && command -v nslookup >/dev/null 2>&1; then
+					_srv_ip=$(nslookup "$_eff_server" 2>/dev/null | awk '/^Address/ && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }')
+				fi
+				if [ -n "$_srv_ip" ]; then
+					uci -q set "network.pilot_uplink_${_name}=route"
+					uci -q set "network.pilot_uplink_${_name}.interface=$_eff_uplink"
+					uci -q set "network.pilot_uplink_${_name}.target=${_srv_ip}/32"
+					uci -q set "network.pilot_uplink_${_name}.metric=1"
+					_up_gw=""
+					if command -v ifstatus >/dev/null 2>&1; then
+						_up_gw=$(ifstatus "$_eff_uplink" 2>/dev/null | awk -F'"' '/"nexthop"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/ { print $4; exit }')
+					fi
+					[ -z "$_up_gw" ] && _up_gw=$(uci -q get "network.${_eff_uplink}.gateway" 2>/dev/null)
+					_up_proto=$(uci -q get "network.${_eff_uplink}.proto" 2>/dev/null)
+					if [ -n "$_up_gw" ] && valid_ipv4 "$_up_gw" && [ "$_up_proto" != "pppoe" ]; then
+						uci -q set "network.pilot_uplink_${_name}.gateway=$_up_gw"
+					else
+						uci -q delete "network.pilot_uplink_${_name}.gateway"
+					fi
+				fi
+			else
+				uci -q delete "network.$_name.pilot_uplink"
+				uci -q delete "network.pilot_uplink_${_name}"
+			fi
+		fi
+	fi
+
 	if [ "$_effective_proto" = "pptp" ]; then
-		_gre_zone="$_zone_val"
-		[ -z "$_gre_zone" ] && _gre_zone=$(uci -q get "network.$_name.zone" 2>/dev/null)
-		[ -z "$_gre_zone" ] && _gre_zone="wan"
-		uci -q set "firewall.pilot_gre_${_name}=rule"
-		uci -q set "firewall.pilot_gre_${_name}.name=RouterPilot GRE ($_name)"
-		uci -q set "firewall.pilot_gre_${_name}.src=$_gre_zone"
-		uci -q set "firewall.pilot_gre_${_name}.proto=gre"
-		uci -q set "firewall.pilot_gre_${_name}.target=ACCEPT"
-		uci -q set "firewall.pilot_gre_${_name}.family=ipv4"
+		if [ "$_auto_gre_val" = "0" ]; then
+			uci -q delete "firewall.pilot_gre_${_name}" 2>/dev/null || true
+		elif [ "$_auto_gre_val" = "1" ] || [ "$_create" = 1 ]; then
+			_gre_zone=""
+			_eff_uplink_gre="$_uplink_val"
+			[ "$_has_uplink" = 0 ] && _eff_uplink_gre=$(uci -q get "network.$_name.interface" 2>/dev/null)
+			[ -z "$_eff_uplink_gre" ] && _eff_uplink_gre=$(uci -q get "network.$_name.pilot_uplink" 2>/dev/null)
+			if [ -n "$_eff_uplink_gre" ]; then
+				_gre_zone=$(uci -q get "network.$_eff_uplink_gre.zone" 2>/dev/null)
+				if [ -z "$_gre_zone" ]; then
+					_zi=0
+					while :; do
+						_zname=$(uci -q get "firewall.@zone[$_zi].name" 2>/dev/null)
+						[ -z "$_zname" ] && break
+						_znets=$(uci -q get "firewall.@zone[$_zi].network" 2>/dev/null)
+						case " $_znets " in *" $_eff_uplink_gre "*) _gre_zone="$_zname"; break ;; esac
+						_zi=$((_zi + 1))
+					done
+				fi
+			fi
+			[ -z "$_gre_zone" ] && _gre_zone="$_zone_val"
+			[ -z "$_gre_zone" ] && _gre_zone=$(uci -q get "network.$_name.zone" 2>/dev/null)
+			[ -z "$_gre_zone" ] && _gre_zone="wan"
+			uci -q set "firewall.pilot_gre_${_name}=rule"
+			uci -q set "firewall.pilot_gre_${_name}.name=RouterPilot GRE ($_name)"
+			uci -q set "firewall.pilot_gre_${_name}.src=$_gre_zone"
+			uci -q set "firewall.pilot_gre_${_name}.proto=gre"
+			uci -q set "firewall.pilot_gre_${_name}.target=ACCEPT"
+			uci -q set "firewall.pilot_gre_${_name}.family=ipv4"
+		fi
 	fi
 
 	uci commit network >/dev/null 2>&1 || true
@@ -11885,6 +12014,11 @@ iface-set)
 			/etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
 		fi
 	fi
+	echo "ok"
+	;;
+
+network-restart)
+	(sleep 1; /etc/init.d/network restart) >/dev/null 2>&1 &
 	echo "ok"
 	;;
 

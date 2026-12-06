@@ -33,6 +33,8 @@ public enum VPNType: String, Codable, Sendable, Equatable, CaseIterable {
     case awg
     case wireguard
     case xray
+    case pptp
+    case l2tp
     case tun
     case other
 
@@ -41,6 +43,8 @@ public enum VPNType: String, Codable, Sendable, Equatable, CaseIterable {
         case "awg", "amneziawg": self = .awg
         case "wg", "wireguard": self = .wireguard
         case "xray": self = .xray
+        case "pptp": self = .pptp
+        case "l2tp": self = .l2tp
         case "tun", "openvpn": self = .tun
         default: self = .other
         }
@@ -55,6 +59,8 @@ public enum VPNType: String, Codable, Sendable, Equatable, CaseIterable {
         case .awg: return "AmneziaWG"
         case .wireguard: return "WireGuard"
         case .xray: return "Xray"
+        case .pptp: return "PPTP"
+        case .l2tp: return "L2TP"
         case .tun: return "TUN"
         case .other: return "VPN"
         }
@@ -2042,7 +2048,8 @@ public enum InterfaceCreateRule {
         ipaddr: String = "",
         netmask: String = "",
         username: String = "",
-        server: String = ""
+        server: String = "",
+        password: String = ""
     ) -> String? {
         guard supportedProtocols.contains(proto) else {
             return L("Неподдерживаемый протокол интерфейса.")
@@ -2101,6 +2108,9 @@ public enum InterfaceCreateRule {
             }
             if username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return L("Укажите имя пользователя (логин).")
+            }
+            if password.isEmpty {
+                return L("Укажите пароль.")
             }
         }
 
@@ -2642,6 +2652,39 @@ public enum PPTPEncryptionMode: String, CaseIterable, Identifiable, Sendable {
         "kmod-gre",
         "kmod-nf-nathelper-pptp",
     ]
+
+    public static func from(pppdOptions: String?) -> PPTPEncryptionMode {
+        let trimmed = pppdOptions?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if trimmed == "nomppe" { return .none }
+        if trimmed.isEmpty { return .optional }
+        return .required128
+    }
+}
+
+public struct VPNUplinkOption: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let title: String
+
+    public static func available(from interfaces: [NetworkInterfaceInfo], excluding: String? = nil) -> [VPNUplinkOption] {
+        interfaces.filter { iface in
+            guard !iface.isVPN, iface.isUp else { return false }
+            let lower = iface.name.lowercased()
+            if lower == "loopback" || lower == "lo" { return false }
+            if let excluding, lower == excluding.lowercased() { return false }
+            return true
+        }
+        .map { iface in
+            var parts = [iface.name]
+            if let dev = InternetConnectionSummary.physicalPortName(from: iface.device) ?? iface.device, !dev.isEmpty {
+                parts.append(dev)
+            }
+            if let ip = iface.ipAddress, !ip.isEmpty {
+                parts.append(ip)
+            }
+            return VPNUplinkOption(id: iface.name, name: iface.name, title: parts.joined(separator: " · "))
+        }
+    }
 }
 
 public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
@@ -2671,6 +2714,11 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
     public let ip6Gateway: String?
     public let ip6Prefix: String?
     public let error: String?
+    public let server: String?
+    public let username: String?
+    public let uplink: String?
+    public let pppdOptions: String?
+    public let autoGre: Bool
     public var isStale: Bool
     public var lastConfirmedAt: Date?
 
@@ -2679,6 +2727,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         case upState = "isUp"
         case proto, vpnType, ipAddress, netmask, gateway, broadcast, dnsServers, zone, isVPN
         case rxBytes, txBytes, uptime, protection, reqprefix, ip6Address, ip6Gateway, ip6Prefix, error
+        case server, username, uplink, pppdOptions, autoGre
         case isStale, lastConfirmedAt
     }
 
@@ -2689,7 +2738,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
             .filter { !$0.isEmpty && !$0.contains("/") }
     }
 
-    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", vpnType: String? = nil, ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, error: String? = nil, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
+    public init(name: String, device: String? = nil, isUp: Bool? = true, proto: String = "dhcp", vpnType: String? = nil, ipAddress: String? = nil, netmask: String? = nil, gateway: String? = nil, broadcast: String? = nil, dnsServers: [String] = [], zone: String? = nil, isVPN: Bool = false, rxBytes: UInt64? = nil, txBytes: UInt64? = nil, uptime: TimeInterval? = nil, protection: InterfaceProtection = InterfaceProtection(), reqprefix: String? = nil, ip6Address: String? = nil, ip6Gateway: String? = nil, ip6Prefix: String? = nil, error: String? = nil, server: String? = nil, username: String? = nil, uplink: String? = nil, pppdOptions: String? = nil, autoGre: Bool = true, isStale: Bool = false, lastConfirmedAt: Date? = nil) {
         self.name = name
         self.device = device
         self.upState = isUp
@@ -2711,6 +2760,11 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ip6Gateway = ip6Gateway
         self.ip6Prefix = ip6Prefix
         self.error = error
+        self.server = server
+        self.username = username
+        self.uplink = uplink
+        self.pppdOptions = pppdOptions
+        self.autoGre = autoGre
         self.isStale = isStale
         self.lastConfirmedAt = lastConfirmedAt
     }
@@ -2738,6 +2792,11 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.ip6Gateway = try? container.decodeIfPresent(String.self, forKey: .ip6Gateway)
         self.ip6Prefix = try? container.decodeIfPresent(String.self, forKey: .ip6Prefix)
         self.error = try? container.decodeIfPresent(String.self, forKey: .error)
+        self.server = try? container.decodeIfPresent(String.self, forKey: .server)
+        self.username = try? container.decodeIfPresent(String.self, forKey: .username)
+        self.uplink = try? container.decodeIfPresent(String.self, forKey: .uplink)
+        self.pppdOptions = try? container.decodeIfPresent(String.self, forKey: .pppdOptions)
+        self.autoGre = (try? container.decodeIfPresent(Bool.self, forKey: .autoGre)) ?? true
         self.isStale = (try? container.decodeIfPresent(Bool.self, forKey: .isStale)) ?? false
         self.lastConfirmedAt = try? container.decodeIfPresent(Date.self, forKey: .lastConfirmedAt)
     }
@@ -2751,10 +2810,14 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
             return L("Ошибка входа: неверный логин или пароль")
         case "MPPE_FAILED":
             return L("Ошибка шифрования MPPE: сервер не принял выбранный режим")
+        case "GRE_BLOCKED":
+            return L("GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах")
+        case "CONNECT_REFUSED":
+            return L("Сервер не отвечает или отклонил соединение")
         case "CONNECT_TIMEOUT":
             return L("Сервер не отвечает (проверьте адрес и GRE)")
         case "NO_DEVICE":
-            return L("Устройство не найдено")
+            return L("Устройство не найдено — возможно, пакет протокола ещё не подхвачен netifd")
         case "USER_REQUEST":
             return nil
         default:

@@ -37,12 +37,19 @@ struct KeysView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 let mode = service.status?.vpnTabDisplayMode ?? .none
-                let visibleVPNs = service.status?.vpnTabCards ?? []
+                let tunnelIfaces = (service.status?.interfaces ?? []).filter { iface in
+                    let p = iface.proto.lowercased()
+                    return p == "pptp" || p == "l2tp" || (p == "none" && iface.error?.uppercased() == "NO_DEVICE")
+                }
+                let tunnelIDs = Set(tunnelIfaces.map(\.name))
+                let visibleVPNs = (service.status?.vpnTabCards ?? []).filter {
+                    !tunnelIDs.contains($0.uciInterface ?? $0.id) && $0.type != .pptp && $0.type != .l2tp
+                }
                 let showXray = mode == .xray || mode == .mixed
                 let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
 
                 AdaptiveStack {
-                    if visibleVPNs.isEmpty {
+                    if visibleVPNs.isEmpty && tunnelIfaces.isEmpty {
                         let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
                         Card(title: L("VPN")) {
                             switch vpnState {
@@ -64,6 +71,9 @@ struct KeysView: View {
                             } else {
                                 vpnCard(t)
                             }
+                        }
+                        ForEach(tunnelIfaces) { iface in
+                            TunnelVPNCard(iface: iface)
                         }
                     }
                 }
@@ -89,10 +99,20 @@ struct KeysView: View {
         }
         .screenRefreshable()
         .task {
-            if service.connection == .connected, !loaded { await service.loadKeys(); loaded = true }
+            if service.connection == .connected, !loaded {
+                await service.loadKeys()
+                await service.loadPackages()
+                loaded = true
+            }
         }
         .onChange(of: service.connection) { _, new in
-            if new == .connected, !loaded { Task { await service.loadKeys(); loaded = true } }
+            if new == .connected, !loaded {
+                Task {
+                    await service.loadKeys()
+                    await service.loadPackages()
+                    loaded = true
+                }
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             switch result {
@@ -500,5 +520,284 @@ private struct ConfirmDeleteAssignedKeySheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         #endif
+    }
+}
+
+private struct TunnelVPNCard: View {
+    @Environment(RouterService.self) private var service
+    let iface: NetworkInterfaceInfo
+
+    @State private var isEditing = false
+    @State private var server = ""
+    @State private var username = ""
+    @State private var password = ""
+    @State private var uplink = ""
+    @State private var encryption: PPTPEncryptionMode = .required128
+    @State private var autoGre = true
+    @State private var confirmingDelete = false
+    @State private var confirmingNetworkRestart = false
+    @State private var localError: String?
+
+    private var protoLower: String { iface.proto.lowercased() }
+    private var isPPTP: Bool { protoLower == "pptp" }
+    private var protoTitle: String {
+        switch protoLower {
+        case "pptp": return "PPTP VPN"
+        case "l2tp": return "L2TP VPN"
+        default: return "VPN"
+        }
+    }
+
+    private var statusText: String {
+        if iface.isUp { return L("Подключён") }
+        if let err = iface.errorDisplayText { return err }
+        if iface.upState == false { return L("Отключён") }
+        if !iface.isUpKnown { return L("Состояние неизвестно") }
+        return L("Подключение…")
+    }
+
+    private var needsNetworkRestartForProto: Bool {
+        guard iface.error?.uppercased() == "NO_DEVICE" else { return false }
+        let pkgName = isPPTP ? "ppp-mod-pptp" : "xl2tpd"
+        return service.packageReports.first(where: { $0.name == pkgName })?.installed == true
+    }
+
+    private var missingPackageName: String? {
+        guard !service.packageReports.isEmpty else { return nil }
+        let pkgName = isPPTP ? "ppp-mod-pptp" : "xl2tpd"
+        if service.packageReports.first(where: { $0.name == pkgName })?.installed == false {
+            return pkgName
+        }
+        return nil
+    }
+
+    var body: some View {
+        let uplinks = VPNUplinkOption.available(from: service.status?.interfaces ?? [], excluding: iface.name)
+        Card(title: protoTitle, trailing: iface.name) {
+            HStack(spacing: 8) {
+                StatusDot(ok: iface.isUp, neutral: !iface.isUpKnown || (!iface.isUp && iface.errorDisplayText == nil))
+                Text(statusText)
+                    .fontWeight(.medium)
+                    .foregroundStyle(!iface.isUp && iface.errorDisplayText != nil ? .red : .primary)
+                Spacer()
+            }
+
+            if let missing = missingPackageName {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(L("Не установлен пакет протокола: \(missing)."), systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                    if service.packageManager != "none" {
+                        Button(L("Установить \(missing)")) {
+                            Task { await service.installPackages([missing]) }
+                        }
+                        .font(.footnote.weight(.medium))
+                        .disabled(service.connection != .connected || service.isBusy)
+                    }
+                }
+            } else if needsNetworkRestartForProto {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("Пакет протокола установлен, но netifd ещё не подхватил его. Перезапустите сеть роутера."))
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                    Button(L("Перезапустить сеть")) {
+                        confirmingNetworkRestart = true
+                    }
+                    .font(.footnote.weight(.medium))
+                    .disabled(service.connection != .connected || service.isBusy)
+                }
+            }
+
+            if isEditing {
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField(L("Сервер (IP или домен)"), text: $server)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+
+                    TextField(L("Имя пользователя"), text: $username)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+
+                    SecureField(L("Новый пароль (пусто — оставить прежний)"), text: $password)
+                        .textFieldStyle(.roundedBorder)
+
+                    Picker(L("Подключение (аплинк)"), selection: $uplink) {
+                        Text(L("Автоматически (основной маршрут)")).tag("")
+                        ForEach(uplinks) { opt in
+                            Text(opt.title).tag(opt.name)
+                        }
+                    }
+
+                    if isPPTP {
+                        Picker(L("Шифрование"), selection: $encryption) {
+                            ForEach(PPTPEncryptionMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        Toggle(L("Разрешить GRE автоматически"), isOn: $autoGre)
+                        Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён"))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let localError {
+                        Text(localError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+
+                    HStack {
+                        Button(L("Отмена")) {
+                            resetFields()
+                            isEditing = false
+                        }
+                        .tint(.red)
+
+                        Spacer()
+
+                        Button(L("Сохранить")) {
+                            Task { await saveEdits() }
+                        }
+                        .primaryActionButtonStyle()
+                        .disabled(service.connection != .connected || service.isBusy)
+                    }
+                    .padding(.top, 4)
+                }
+            } else {
+                if let ip = iface.ipAddress, !ip.isEmpty {
+                    let cidr = iface.netmask.map { "\(ip)/\($0)" } ?? ip
+                    rowView(L("Адрес в VPN"), cidr)
+                }
+                if let srv = iface.server, !srv.isEmpty {
+                    rowView(L("Сервер"), srv)
+                }
+                if let usr = iface.username, !usr.isEmpty {
+                    rowView(L("Логин"), usr)
+                }
+                let uplinkLabel = uplinks.first(where: { $0.name == iface.uplink })?.title
+                    ?? (iface.uplink?.isEmpty == false ? iface.uplink! : L("Автоматически (основной маршрут)"))
+                rowView(L("Подключение"), uplinkLabel)
+                if isPPTP {
+                    rowView(L("Шифрование"), PPTPEncryptionMode.from(pppdOptions: iface.pppdOptions).title)
+                    rowView(L("Авто-GRE"), iface.autoGre ? L("Включено") : L("Выключено"))
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task {
+                            if iface.isUp {
+                                await service.ifaceDown(iface.name)
+                            } else {
+                                await service.ifaceUp(iface.name)
+                            }
+                        }
+                    } label: {
+                        Label(
+                            iface.isUp ? L("Выключить") : L("Включить"),
+                            systemImage: iface.isUp ? "pause.circle" : "play.circle"
+                        )
+                    }
+
+                    Button {
+                        resetFields()
+                        isEditing = true
+                    } label: {
+                        Label(L("Редактировать"), systemImage: "pencil")
+                    }
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        confirmingDelete = true
+                    } label: {
+                        Label(L("Удалить"), systemImage: "trash")
+                    }
+                }
+                .disabled(service.connection != .connected || service.isBusy)
+                .padding(.top, 4)
+            }
+        }
+        .onAppear { resetFields() }
+        .confirmationDialog(
+            L("Удалить интерфейс \(iface.name)?"),
+            isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button(L("Удалить"), role: .destructive) {
+                Task { await service.ifaceDelete(iface.name) }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: {
+            Text(L("Конфигурация интерфейса, маршрут аплинка и правило GRE будут удалены."))
+        }
+        .confirmationDialog(
+            L("Перезапустить сеть роутера?"),
+            isPresented: $confirmingNetworkRestart,
+            titleVisibility: .visible
+        ) {
+            Button(L("Перезапустить сеть"), role: .destructive) {
+                Task { await service.restartNetwork() }
+            }
+            Button(L("Отмена"), role: .cancel) {}
+        } message: {
+            Text(L("Соединение с роутером кратковременно прервётся на несколько секунд, пока netifd перезапускает интерфейсы."))
+        }
+    }
+
+    private func rowView(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).textSelection(.enabled)
+        }
+        .font(.callout)
+    }
+
+    private func resetFields() {
+        server = iface.server ?? ""
+        username = iface.username ?? ""
+        password = ""
+        uplink = iface.uplink ?? ""
+        encryption = PPTPEncryptionMode.from(pppdOptions: iface.pppdOptions)
+        autoGre = iface.autoGre
+        localError = nil
+    }
+
+    private func saveEdits() async {
+        let srv = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        let usr = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        if srv.isEmpty {
+            localError = L("Укажите адрес или домен сервера.")
+            return
+        }
+        if usr.isEmpty {
+            localError = L("Укажите имя пользователя.")
+            return
+        }
+        localError = nil
+        var params: [String: String] = [
+            "proto": protoLower,
+            "server": srv,
+            "username": usr,
+            "uplink": uplink,
+        ]
+        if !password.isEmpty {
+            params["password"] = password
+        }
+        if isPPTP {
+            params["pppd_options"] = encryption.pppdOptions
+            params["auto_gre"] = autoGre ? "1" : "0"
+        }
+        let ok = await service.ifaceSet(iface.name, params: params)
+        if ok {
+            password = ""
+            isEditing = false
+        }
     }
 }

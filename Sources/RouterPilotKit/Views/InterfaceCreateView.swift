@@ -37,6 +37,8 @@ public struct InterfaceCreateView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var server = ""
+    @State private var uplink = ""
+    @State private var autoGre = true
     @State private var pptpEncryption: PPTPEncryptionMode = .required128
     @State private var mtu = ""
     @State private var reqprefix = "auto"
@@ -149,7 +151,8 @@ public struct InterfaceCreateView: View {
             ipaddr: ipaddr,
             netmask: netmask,
             username: username,
-            server: server
+            server: server,
+            password: password
         ) {
             return base
         }
@@ -436,12 +439,23 @@ public struct InterfaceCreateView: View {
                     .textInputAutocapitalization(.never)
                     #endif
                 SecureField(L("Пароль"), text: $password)
+                let uplinks = VPNUplinkOption.available(from: service.status?.interfaces ?? [])
+                Picker(L("Подключение (аплинк)"), selection: $uplink) {
+                    Text(L("Автоматически (основной маршрут)")).tag("")
+                    ForEach(uplinks) { opt in
+                        Text(opt.title).tag(opt.name)
+                    }
+                }
                 if proto == "pptp" {
                     Picker(L("Шифрование"), selection: $pptpEncryption) {
                         ForEach(PPTPEncryptionMode.allCases) { mode in
                             Text(mode.title).tag(mode)
                         }
                     }
+                    Toggle(L("Разрешить GRE автоматически"), isOn: $autoGre)
+                    Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     if !missingPPTPPackages.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(
@@ -459,13 +473,24 @@ public struct InterfaceCreateView: View {
                             }
                         }
                     }
+                } else if proto == "l2tp" && !missingL2TPPackages.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(
+                            L("Не установлен пакет xl2tpd. Без него L2TP не поднимется."),
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        if service.packageManager != "none" {
+                            Button(L("Установить xl2tpd")) {
+                                Task { await service.installPackages(["xl2tpd"]) }
+                            }
+                            .font(.footnote.weight(.medium))
+                        }
+                    }
                 }
             } header: {
                 Text(proto == "pptp" ? L("Параметры PPTP") : L("Параметры L2TP"))
-            } footer: {
-                if proto == "pptp" {
-                    Text(L("Для работы PPTP будет автоматически добавлено правило файрвола GRE для выбранной зоны."))
-                }
             }
         case "none":
             Section(L("Параметры")) {
@@ -823,6 +848,11 @@ public struct InterfaceCreateView: View {
         }
     }
 
+    private var missingL2TPPackages: [String] {
+        guard !service.packageReports.isEmpty else { return [] }
+        return service.packageReports.first(where: { $0.name == "xl2tpd" })?.installed == false ? ["xl2tpd"] : []
+    }
+
     private func loadOptions() async {
         isLoadingOptions = true
         defer { isLoadingOptions = false }
@@ -1038,8 +1068,10 @@ public struct InterfaceCreateView: View {
             params["server"] = server.trimmingCharacters(in: .whitespacesAndNewlines)
             params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if !password.isEmpty { params["password"] = password }
+            params["uplink"] = uplink
             if proto == "pptp" {
                 params["pppd_options"] = pptpEncryption.pppdOptions
+                params["auto_gre"] = autoGre ? "1" : "0"
             }
             let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
             if !mtuClean.isEmpty { params["mtu"] = mtuClean }

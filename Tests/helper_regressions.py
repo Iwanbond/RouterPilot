@@ -4138,14 +4138,28 @@ echo "wan=$w"
         )
         self.assertIn('username', res_nouser.stderr)
 
-        # Create valid PPTP and L2TP interfaces
+        # Missing password on create must fail for PPTP and L2TP
+        res_no_pw_pptp = self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\n',
+            ok=False
+        )
+        self.assertIn('requires password', res_no_pw_pptp.stderr)
+        res_no_pw_l2tp = self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\n',
+            ok=False
+        )
+        self.assertIn('requires password', res_no_pw_l2tp.stderr)
+
+        # Create valid PPTP and L2TP interfaces with uplink
         self.run_helper(
             'iface-set', 'pptp0', 'skip-reload',
-            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\npppd_options=require-mppe-128\nzone=wan\n'
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\npppd_options=require-mppe-128\nuplink=wan\nauto_gre=1\nzone=wan\n'
         )
         self.run_helper(
             'iface-set', 'l2tp0', 'skip-reload',
-            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\npassword=p4ss!\n'
+            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\npassword=p4ss!\nuplink=wan\n'
         )
         uci = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(uci['network.pptp0.proto'], 'pptp')
@@ -4153,6 +4167,8 @@ echo "wan=$w"
         self.assertEqual(uci['network.pptp0.username'], 'alice')
         self.assertEqual(uci['network.pptp0.password'], 's3cr3t')
         self.assertEqual(uci['network.pptp0.pppd_options'], 'require-mppe-128')
+        self.assertEqual(uci['network.pptp0.interface'], 'wan')
+        self.assertEqual(uci['network.pptp0.pilot_uplink'], 'wan')
         self.assertEqual(uci['firewall.pilot_gre_pptp0'], 'rule')
         self.assertEqual(uci['firewall.pilot_gre_pptp0.proto'], 'gre')
         self.assertEqual(uci['firewall.pilot_gre_pptp0.src'], 'wan')
@@ -4160,19 +4176,36 @@ echo "wan=$w"
         self.assertEqual(uci['network.l2tp0.proto'], 'l2tp')
         self.assertEqual(uci['network.l2tp0.server'], '203.0.113.10')
         self.assertEqual(uci['network.l2tp0.username'], 'bob')
+        self.assertEqual(uci['network.l2tp0.pilot_uplink'], 'wan')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0'], 'route')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.interface'], 'wan')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.target'], '203.0.113.10/32')
 
-        # Switching to optional MPPE clears pppd_options; deleting pptp0 removes the GRE rule
+        # Switching to optional MPPE clears pppd_options; auto_gre=0 removes GRE rule; clearing l2tp0 uplink removes route
         self.run_helper(
             'iface-set', 'pptp0', 'skip-reload',
-            stdin='pppd_options=\n'
+            stdin='pppd_options=\nauto_gre=0\n'
+        )
+        self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='uplink=\n'
         )
         uci_after_opt = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('network.pptp0.pppd_options', uci_after_opt)
+        self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_opt)
+        self.assertNotIn('network.l2tp0.pilot_uplink', uci_after_opt)
+        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_opt)
 
+        # Re-enable auto_gre and uplink on l2tp0, then delete both interfaces and verify cleanup
+        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='auto_gre=1\n')
+        self.run_helper('iface-set', 'l2tp0', 'skip-reload', stdin='uplink=wan\n')
         self.run_helper('iface-delete', 'pptp0')
+        self.run_helper('iface-delete', 'l2tp0')
         uci_after_del = json.loads((self.root / 'uci.json').read_text())
         self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_del)
         self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
 
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

@@ -616,15 +616,17 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "eth0", existingNames: existing, username: "u", server: "vpn.example.com"))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "", existingNames: existing, username: "u", server: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "u", server: "-bad"))
-        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "", server: "10.0.0.1"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "", server: "10.0.0.1", password: "p"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "", existingNames: existing, username: "u", server: "vpn.example.com", password: ""))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "u", server: "10.0.0.1", password: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "@wan", existingNames: existing, username: "u"))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "bad"))
 
         XCTAssertNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "192.168.10.1", netmask: "255.255.255.0"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: "user1"))
-        XCTAssertNil(InterfaceCreateRule.validate(name: "pptp0", proto: "pptp", device: "", existingNames: existing, username: "user1", server: "vpn.example.com"))
-        XCTAssertNil(InterfaceCreateRule.validate(name: "l2tp0", proto: "l2tp", device: "", existingNames: existing, username: "user1", server: "203.0.113.10"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "pptp0", proto: "pptp", device: "", existingNames: existing, username: "user1", server: "vpn.example.com", password: "secret"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "l2tp0", proto: "l2tp", device: "", existingNames: existing, username: "user1", server: "203.0.113.10", password: "secret"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "wg1", proto: "wireguard", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "portmon", proto: "none", device: "eth0", existingNames: existing))
@@ -787,5 +789,38 @@ final class InterfacesAndNavigationTests: XCTestCase {
         let wanPPPoEAuth = NetworkInterfaceInfo(name: "wan", device: "eth1", isUp: false, proto: "pppoe", zone: "wan", error: "AUTH_FAILED")
         let summary = InternetConnectionSummary.build(interfaces: [wanPPPoEAuth], status: status)
         XCTAssertEqual(summary.first?.statusText, "ошибка входа")
+    }
+
+    func testVPNUplinkOptionsAndPPTPL2TPMetadataDecoding() throws {
+        let interfaces: [NetworkInterfaceInfo] = [
+            NetworkInterfaceInfo(name: "loopback", device: "lo", isUp: true, proto: "static"),
+            NetworkInterfaceInfo(name: "wan", device: "pppoe-wan", isUp: true, proto: "pppoe", ipAddress: "203.0.113.5", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan2", device: "eth2", isUp: true, proto: "static", ipAddress: "10.64.0.200", zone: "wan2"),
+            NetworkInterfaceInfo(name: "wan3", device: "eth3", isUp: false, proto: "dhcp", ipAddress: "192.0.2.2", zone: "wan"),
+            NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true),
+        ]
+        let uplinks = VPNUplinkOption.available(from: interfaces, excluding: "pptp0")
+        XCTAssertEqual(uplinks.map(\.name), ["wan", "wan2"])
+        XCTAssertEqual(uplinks[1].title, "wan2 · eth2 · 10.64.0.200")
+
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: "require-mppe-128"), .required128)
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: ""), .optional)
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: "nomppe"), .none)
+
+        let greErr = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", isVPN: true, error: "GRE_BLOCKED")
+        XCTAssertEqual(greErr.errorDisplayText, "GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах")
+        let refusedErr = NetworkInterfaceInfo(name: "l2tp0", isUp: false, proto: "l2tp", isVPN: true, error: "CONNECT_REFUSED")
+        XCTAssertEqual(refusedErr.errorDisplayText, "Сервер не отвечает или отклонил соединение")
+
+        let json = """
+        [{"name":"pptp0","device":"pptp-pptp0","isUp":false,"proto":"pptp","vpnType":"pptp","dnsServers":[],"zone":"wan","isVPN":true,"server":"10.64.0.1","username":"alice","uplink":"wan2","pppdOptions":"require-mppe-128","autoGre":false,"error":"GRE_BLOCKED"}]
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: json)
+        XCTAssertEqual(decoded.first?.server, "10.64.0.1")
+        XCTAssertEqual(decoded.first?.username, "alice")
+        XCTAssertEqual(decoded.first?.uplink, "wan2")
+        XCTAssertEqual(decoded.first?.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(decoded.first?.autoGre, false)
+        XCTAssertEqual(decoded.first?.error, "GRE_BLOCKED")
     }
 }
