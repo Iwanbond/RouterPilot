@@ -11083,9 +11083,29 @@ iface-create-options)
 		for _pf in "$_pdir"/*.sh; do
 			[ -e "$_pf" ] || continue
 			_pn=$(basename "$_pf" .sh)
+			[ "$_pn" = "ppp" ] && continue
 			valid_ifname "$_pn" || continue
 			case " $_protos " in *" $_pn "*) ;; *) _protos="${_protos:+$_protos }$_pn" ;; esac
 		done
+		if [ -e "$_pdir/ppp.sh" ]; then
+			_pppd_dir="${PILOT_PPPD_PLUGIN_DIR:-/usr/lib/pppd}"
+			_has_pppoe=0
+			_has_pptp=0
+			if [ -d "$_pppd_dir" ]; then
+				for _so in "$_pppd_dir"/*/pppoe.so "$_pppd_dir"/pppoe.so; do
+					[ -e "$_so" ] && _has_pppoe=1 && break
+				done
+				for _so in "$_pppd_dir"/*/pptp.so "$_pppd_dir"/pptp.so; do
+					[ -e "$_so" ] && _has_pptp=1 && break
+				done
+			fi
+			if [ "$_has_pppoe" = 1 ]; then
+				case " $_protos " in *" pppoe "*) ;; *) _protos="${_protos:+$_protos }pppoe" ;; esac
+			fi
+			if [ "$_has_pptp" = 1 ]; then
+				case " $_protos " in *" pptp "*) ;; *) _protos="${_protos:+$_protos }pptp" ;; esac
+			fi
+		fi
 		set -f
 	fi
 

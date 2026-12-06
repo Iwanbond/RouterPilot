@@ -3997,6 +3997,40 @@ echo "wan=$w"
         self.assertEqual(devs['@wan']['kind'], 'alias')
         self.assertEqual(devs['@lan']['kind'], 'alias')
 
+    def test_iface_create_options_ppp_plugins_and_l2tp(self):
+        proto_dir = self.root / 'proto_ppp'
+        proto_dir.mkdir()
+        pppd_dir = self.root / 'pppd_plugins'
+        pppd_ver = pppd_dir / '2.5.0'
+        pppd_ver.mkdir(parents=True)
+        self.env['PILOT_NETIFD_PROTO_DIR'] = str(proto_dir)
+        self.env['PILOT_PPPD_PLUGIN_DIR'] = str(pppd_dir)
+
+        (proto_dir / 'dhcp.sh').write_text('#!/bin/sh\n')
+        (pppd_ver / 'pppoe.so').write_text('')
+
+        # Without ppp.sh, pppoe.so alone must not expose pppoe or ppp
+        opts_no_ppp = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertNotIn('ppp', opts_no_ppp['protocols'])
+        self.assertNotIn('pppoe', opts_no_ppp['protocols'])
+        self.assertNotIn('pptp', opts_no_ppp['protocols'])
+
+        # With ppp.sh and pppoe.so, pppoe is exposed but ppp and pptp are not
+        (proto_dir / 'ppp.sh').write_text('#!/bin/sh\n')
+        opts_pppoe = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertIn('pppoe', opts_pppoe['protocols'])
+        self.assertNotIn('ppp', opts_pppoe['protocols'])
+        self.assertNotIn('pptp', opts_pppoe['protocols'])
+
+        # Adding pptp.so and l2tp.sh exposes pptp and l2tp as well, still omitting ppp
+        (pppd_ver / 'pptp.so').write_text('')
+        (proto_dir / 'l2tp.sh').write_text('#!/bin/sh\n')
+        opts_all = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertIn('pppoe', opts_all['protocols'])
+        self.assertIn('pptp', opts_all['protocols'])
+        self.assertIn('l2tp', opts_all['protocols'])
+        self.assertNotIn('ppp', opts_all['protocols'])
+
     def test_iface_create_options_wifi_ssid_labels_and_bridge_binding(self):
         for d in ('phy0-ap0', 'phy1-ap0', 'br-lan'):
             (self.root / 'sys-net' / d).mkdir(parents=True, exist_ok=True)
