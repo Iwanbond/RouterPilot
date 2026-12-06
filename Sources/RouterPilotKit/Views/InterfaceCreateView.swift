@@ -712,6 +712,7 @@ public struct InterfaceCreateView: View {
                                     .foregroundStyle(.tint)
                             }
                         }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -732,7 +733,11 @@ public struct InterfaceCreateView: View {
         defer { isFetchingXray = false }
         let targetName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "xray" : name.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            xraySubscription = try await service.fetchXraySubscription(url: xrayURLText, for: targetName)
+            let sub = try await service.fetchXraySubscription(url: xrayURLText, for: targetName)
+            xraySubscription = sub
+            if sub.profiles.count == 1 {
+                xraySelectedProfileID = sub.profiles.first?.id
+            }
         } catch {
             xraySubscription = nil
             xrayFetchError = error.localizedDescription
