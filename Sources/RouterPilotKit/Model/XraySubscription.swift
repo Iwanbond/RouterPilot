@@ -236,9 +236,15 @@ public struct XraySubscription: Sendable, Equatable {
     private static func parseJSON(_ value: JSONValue, fallbackTitle: String?) throws -> [XrayProfile]? {
         if case .array(let items) = value {
             var profiles: [XrayProfile] = []
-            for (idx, item) in items.enumerated() {
-                guard let obj = item.objectValue else { continue }
-                profiles.append(contentsOf: expandXrayProfiles(from: obj, index: idx, fallbackName: nil))
+            if items.count == 1, let obj = items[0].objectValue {
+                profiles = expandXrayProfiles(from: obj, index: 0, fallbackName: nil)
+            } else {
+                for (idx, item) in items.enumerated() {
+                    guard let obj = item.objectValue else { continue }
+                    if let p = makeXrayProfile(from: obj, index: idx, fallbackName: nil) {
+                        profiles.append(p)
+                    }
+                }
             }
             if profiles.isEmpty {
                 throw XraySubscriptionError.noProfiles
