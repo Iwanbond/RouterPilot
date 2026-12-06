@@ -6,7 +6,7 @@ import SwiftUI
 public struct RouterSelectionView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.screenRefresh) private var screenRefresh
-    @State private var manualHost = "192.168.1.1"
+    @State private var manualHost = ""
     @State private var pendingRemoval: String?
     private let onSelectRouter: ((String) -> Void)?
     #if os(iOS)
@@ -208,7 +208,7 @@ public struct RouterSelectionView: View {
                             .font(.callout)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 12) {
-                            TextField("192.168.1.1", text: $manualHost)
+                            TextField("", text: $manualHost)
                                 .inputField(.address)
                             routerAction(host: manualHost.trimmingCharacters(in: .whitespaces)) {
                                 Text(L("Выбрать"))

@@ -60,6 +60,12 @@ public enum ErrorSanitizer {
         try! NSRegularExpression(pattern: #"(?i)Bearer\s+([A-Za-z0-9._~+/=-]+)"#, options: []),
         // URLs with embedded userinfo (e.g. https://user:password@host)
         try! NSRegularExpression(pattern: #"(?i)(https?|ssh|ftp)://([^/\s:@]+):([^/\s@]+)@"#, options: []),
+        // Proxy / VPN URIs (vless://, vmess://, trojan://, ss://, hysteria2://, hy2://)
+        try! NSRegularExpression(pattern: #"(?i)(vless|vmess|trojan|ss|hysteria2|hy2)://[^\s"'<>]+"#, options: []),
+        // UUIDs (e.g. VLESS user ids)
+        try! NSRegularExpression(pattern: #"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"#, options: []),
+        // Reality / HWID / Xray key-value fields in JSON, headers, or logs
+        try! NSRegularExpression(pattern: #"(?i)(publicKey|shortId|privateKey|x-hwid|hwid|subscriptionUrl|subUrl)(["']?)\s*[:=]\s*(?:'((?:[^'\\]|\\.)+)'|"((?:[^"\\]|\\.)+)"|([^'"\s,;}\]]+))"#, options: []),
     ]
 
     public static func sanitize(_ text: String, knownSecrets: [String] = []) -> String {
@@ -88,6 +94,15 @@ public enum ErrorSanitizer {
 
         let urlRange = NSRange(result.startIndex..<result.endIndex, in: result)
         result = keyPatterns[6].stringByReplacingMatches(in: result, options: [], range: urlRange, withTemplate: "$1://$2:(hidden)@")
+
+        let vpnURIRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[7].stringByReplacingMatches(in: result, options: [], range: vpnURIRange, withTemplate: "$1://(hidden)")
+
+        let uuidRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[8].stringByReplacingMatches(in: result, options: [], range: uuidRange, withTemplate: "(hidden-uuid)")
+
+        let xrayFieldRange = NSRange(result.startIndex..<result.endIndex, in: result)
+        result = keyPatterns[9].stringByReplacingMatches(in: result, options: [], range: xrayFieldRange, withTemplate: "$1$2=(hidden)")
 
         // 2. Replace any remaining occurrences of known explicit secrets longest-first
         // so a short secret never partially masks a longer one.

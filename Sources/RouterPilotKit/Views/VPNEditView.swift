@@ -1,13 +1,13 @@
 import SwiftUI
 
-public struct TunnelEditView: View {
+public struct VPNEditView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
-    public let tunnel: String
+    public let vpn: String
 
     @State private var addressValue: String
     @State private var endpointValue: String
@@ -31,6 +31,7 @@ public struct TunnelEditView: View {
     @State private var copiedKey = false
     @State private var errorMessage: String?
     @State private var isSaving = false
+    @State private var isClosing = false
 
     public var address: String { addressValue }
     public var endpoint: String { endpointValue }
@@ -48,7 +49,7 @@ public struct TunnelEditView: View {
     public var h4: String { h4Value }
 
     public init(
-        tunnel: String,
+        vpn: String,
         initialConfig: AWGConfig? = nil,
         address: String? = nil,
         endpoint: String? = nil,
@@ -65,7 +66,7 @@ public struct TunnelEditView: View {
         h3: String? = nil,
         h4: String? = nil
     ) {
-        self.tunnel = tunnel
+        self.vpn = vpn
         _addressValue = State(initialValue: address ?? initialConfig?.address ?? "")
         _endpointValue = State(initialValue: endpoint ?? initialConfig?.endpoint ?? "")
         _privateKeyValue = State(initialValue: privateKey ?? "")
@@ -108,23 +109,24 @@ public struct TunnelEditView: View {
                 }
                 .pagePadding()
             }
-            .navigationTitle(L("Настройки туннеля \(tunnel)"))
+            .navigationTitle(L("Настройки VPN \(vpn)"))
             #if os(iOS)
             .toolbarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Отмена")) {
-                        dismiss()
+                        requestDismiss()
                     }
                     .tint(.red)
+                    .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Применить")) {
                         Task { await apply() }
                     }
                     .primaryActionButtonStyle()
-                    .disabled(isSaving)
+                    .disabled(isSaving || isClosing)
                 }
             }
         }
@@ -132,7 +134,7 @@ public struct TunnelEditView: View {
         .frame(minWidth: 460, minHeight: 540)
         #endif
         .task {
-            seedFromActiveTunnel()
+            seedFromActiveVPN()
         }
         #if os(iOS)
         .onChange(of: scenePhase) { _, newPhase in
@@ -142,16 +144,33 @@ public struct TunnelEditView: View {
             }
         }
         #endif
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
+        .onChange(of: service.connection) { _, newValue in
+            guard isSaving else { return }
+            if case .connected = newValue { return }
+            requestDismiss()
+        }
+        .interactiveDismissDisabled(isSaving || isClosing)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: { dismiss() }
+        )
     }
 
-    private func seedFromActiveTunnel() {
-        if let t = service.status?.tunnels.first(where: { $0.id == tunnel }) {
+    private func requestDismiss() {
+        guard !isClosing else { return }
+        isSaving = false
+        isClosing = true
+    }
+
+    private func seedFromActiveVPN() {
+        if let t = service.status?.vpns.first(where: { $0.id == vpn }) {
             if addressValue.isEmpty && !t.address.isEmpty { addressValue = t.address }
             if endpointValue.isEmpty && !t.endpoint.isEmpty { endpointValue = t.endpoint }
             if peerPublicKeyValue.isEmpty && !t.peerPublicKey.isEmpty { peerPublicKeyValue = t.peerPublicKey }
         }
-        if let key = service.savedKeys.first(where: { $0.activeOn.contains(tunnel) }) {
+        if let key = service.savedKeys.first(where: { $0.activeOn.contains(vpn) }) {
             if addressValue.isEmpty && !key.address.isEmpty { addressValue = key.address }
             if endpointValue.isEmpty && !key.endpoint.isEmpty { endpointValue = key.endpoint }
             if peerPublicKeyValue.isEmpty && !key.peerPublicKey.isEmpty { peerPublicKeyValue = key.peerPublicKey }
@@ -164,14 +183,14 @@ public struct TunnelEditView: View {
         Card(title: L("Параметры соединения")) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Адрес в туннеле"))
-                    TextField("10.0.0.2/32", text: $addressValue)
+                    FieldLabel(L("Адрес в VPN"))
+                    TextField("", text: $addressValue)
                         .inputField(.address)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Сервер туннеля (Endpoint)"))
-                    TextField("198.51.100.1:51820", text: $endpointValue)
+                    FieldLabel(L("Сервер VPN (Endpoint)"))
+                    TextField("", text: $endpointValue)
                         .inputField(.address)
                 }
             }
@@ -179,7 +198,7 @@ public struct TunnelEditView: View {
     }
 
     private var keysSection: some View {
-        Card(title: L("Ключи туннеля")) {
+        Card(title: L("Ключи VPN")) {
             VStack(alignment: .leading, spacing: 12) {
                 // First: Публичный ключ роутера
                 publicKeyBlock
@@ -192,14 +211,14 @@ public struct TunnelEditView: View {
                         text: $privateKeyValue,
                         kind: .password,
                         revealed: $privateKeyRevealed,
-                        id: "tunnel.privatekey"
+                        id: "vpn.privatekey"
                     )
                 }
 
                 // Third: Публичный ключ сервера
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Публичный ключ сервера"))
-                    TextField(L("например: hSDwCYkw..."), text: $peerPublicKeyValue)
+                    TextField("", text: $peerPublicKeyValue)
                         .inputField(.address)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -215,7 +234,7 @@ public struct TunnelEditView: View {
                         text: $presharedKeyValue,
                         kind: .password,
                         revealed: $presharedKeyRevealed,
-                        id: "tunnel.presharedkey"
+                        id: "vpn.presharedkey"
                     )
                 }
             }
@@ -357,10 +376,10 @@ public struct TunnelEditView: View {
         let trimmedPeer = peerPublicKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmedAddr.isEmpty {
-            return L("Укажите адрес в туннеле")
+            return L("Укажите адрес в VPN")
         }
         if trimmedEp.isEmpty || !AWGConfig.validEndpoint(trimmedEp) {
-            return L("Укажите корректный сервер туннеля (хост:порт)")
+            return L("Укажите корректный сервер VPN (хост:порт)")
         }
         if trimmedPriv.isEmpty {
             return L("Укажите приватный ключ")
@@ -425,16 +444,16 @@ public struct TunnelEditView: View {
         }
 
         isSaving = true
-        guard await service.askToApply(description: L("Туннель \(tunnel) получит новую конфигурацию и перезапустится.")) else {
+        guard await service.askToApply(description: L("VPN \(vpn) получит новую конфигурацию и перезапустится.")) else {
             isSaving = false
             return
         }
-        await service.applyKey(config, to: tunnel, originalName: "\(tunnel)-config")
+        await service.applyKey(config, to: vpn, originalName: "\(vpn)-config")
         if service.lastError == nil || service.keyResult?.ok == true {
-            dismiss()
+            requestDismiss()
         } else {
             isSaving = false
-            errorMessage = service.lastError ?? L("Не удалось применить конфигурацию туннеля")
+            errorMessage = service.lastError ?? L("Не удалось применить конфигурацию VPN")
         }
     }
 }

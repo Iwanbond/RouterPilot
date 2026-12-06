@@ -85,7 +85,7 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(MobileTab.router.title, "Settings")
 
             XCTAssertEqual(Page.status.title, "Status")
-            XCTAssertEqual(Page.tunnels.title, "Tunnels")
+            XCTAssertEqual(Page.vpns.title, "VPNs")
             XCTAssertEqual(Page.rules.title, "Sites & Rules")
             XCTAssertEqual(Page.dns.title, "DNS & Ad Blocking")
 
@@ -99,10 +99,8 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(ConnectionState.failed("timeout").title, "Unreachable")
 
             XCTAssertEqual(PathMode.auto.title, "Automatic")
-            XCTAssertEqual(PathMode.full.title, "All via Tunnel")
-            XCTAssertEqual(PathMode.direct.title, "No Tunnel")
-            XCTAssertFalse(PathMode.auto.title.localizedCaseInsensitiveContains("VPN"))
-            XCTAssertFalse(PathMode.full.title.localizedCaseInsensitiveContains("VPN"))
+            XCTAssertEqual(PathMode.full.title, "All via VPN")
+            XCTAssertEqual(PathMode.direct.title, "No VPN")
 
             XCTAssertEqual(Format.age(45), "45 s")
             XCTAssertEqual(Format.age(120), "2 min")
@@ -120,7 +118,7 @@ final class LocalizationTests: XCTestCase {
             // AGENTS.md DNS labels in English
             XCTAssertEqual(L("DNS-серверы"), "DNS Servers")
             XCTAssertEqual(L("Провайдерские / Локальные DNS"), "ISP / Local DNS")
-            XCTAssertEqual(L("Резолверы через туннель"), "Tunnel Resolvers")
+            XCTAssertEqual(L("Резолверы через VPN"), "VPN Resolvers")
             XCTAssertEqual(L("Перехват DNS-запросов (Port 53 redirect)"), "Intercept DNS Requests (Port 53 Redirect)")
 
             // App Intents LocalizedStringResource via Bundle.module

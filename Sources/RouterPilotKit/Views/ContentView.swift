@@ -5,7 +5,8 @@ enum Page: String, CaseIterable, Identifiable {
     case traffic = "Трафик"
     case interfaces = "Интерфейсы"
     case mode = "Режим работы"
-    case tunnels = "Туннели"
+    case vpns = "VPN"
+    case packages = "Приложения"
     case rules = "Сайты и правила"
     case dns = "DNS и реклама"
     case devices = "Устройства"
@@ -24,7 +25,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .traffic: return L("Трафик")
         case .interfaces: return L("Интерфейсы")
         case .mode: return L("Режим работы")
-        case .tunnels: return L("Туннели")
+        case .vpns: return L("VPN")
+        case .packages: return L("Приложения")
         case .rules: return L("Сайты и правила")
         case .dns: return L("DNS и реклама")
         case .devices: return L("Устройства")
@@ -43,7 +45,8 @@ enum Page: String, CaseIterable, Identifiable {
         case .traffic: return "chart.xyaxis.line"
         case .interfaces: return "rectangle.stack"
         case .mode: return "point.3.connected.trianglepath.dotted"
-        case .tunnels: return "lock.shield"
+        case .vpns: return "lock.shield"
+        case .packages: return "shippingbox"
         case .rules: return "arrow.triangle.branch"
         case .dns: return "shield.lefthalf.filled"
         case .devices: return "laptopcomputer.and.iphone"
@@ -72,10 +75,11 @@ enum Page: String, CaseIterable, Identifiable {
             async let s: Void = service.loadSettings(force: true)
             async let r: Void = service.refresh()
             _ = await (s, r)
-        case .tunnels:
+        case .vpns:
             async let k: Void = service.loadKeys()
             async let r: Void = service.refresh()
             _ = await (k, r)
+        case .packages: await service.loadPackages()
         case .rules: await service.loadSplit(force: true)
         case .dns:
             async let d: Void = service.loadDNS()
@@ -111,7 +115,7 @@ enum Page: String, CaseIterable, Identifiable {
 
 enum PageGroup: String, CaseIterable, Identifiable {
     case overview = "Обзор"
-    case internet = "Интернет и туннели"
+    case internet = "Интернет и VPN"
     case home = "Домашняя сеть"
     case router = "Wi‑Fi Роутер"
 
@@ -120,7 +124,7 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .overview: return L("Обзор")
-        case .internet: return L("Интернет и туннели")
+        case .internet: return L("Интернет и VPN")
         case .home: return L("Домашняя сеть")
         case .router: return L("Wi‑Fi Роутер")
         }
@@ -129,9 +133,9 @@ enum PageGroup: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .overview: return [.status, .traffic]
-        case .internet: return [.interfaces, .mode, .tunnels, .rules, .dns, .lan]
+        case .internet: return [.interfaces, .mode, .vpns, .rules, .dns, .lan]
         case .home: return [.devices, .wifi]
-        case .router: return [.system, .diagnostics, .journal]
+        case .router: return [.packages, .system, .diagnostics, .journal]
         }
     }
 }
@@ -304,6 +308,7 @@ struct AutoConnectFailedView: View {
 /// system material.
 private struct DesktopRoot: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 
@@ -335,6 +340,10 @@ private struct DesktopRoot: View {
             && (service.connection == .connecting || !service.didStart || service.isInitialStatusLoading)
     }
 
+    private var commandBackdropBlurred: Bool {
+        service.commandDialog()?.usesCommandOverlaySheet == true
+    }
+
     private var isAutoConnectFailed: Bool {
         if !service.isConnectingInSheet,
            (service.canAutoConnect || service.hasAuthorizedConnection(for: service.host)),
@@ -349,6 +358,8 @@ private struct DesktopRoot: View {
         Group {
             if showWorkspace {
                 connectedWorkspace
+                    .blur(radius: commandBackdropBlurred ? CommandBackdrop.blurRadius : 0)
+                    .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: commandBackdropBlurred)
             } else if isAutoConnecting {
                 AutoConnectConnectingView()
                     .task { await service.start() }
@@ -386,7 +397,8 @@ private struct DesktopRoot: View {
                 case .traffic: TrafficView()
                 case .interfaces: InterfacesListView()
                 case .mode: ModeView()
-                case .tunnels: KeysView()
+                case .vpns: KeysView()
+                case .packages: PackagesView()
                 case .rules: RulesView()
                 case .dns: DNSView()
                 case .devices: DesktopDevices(page: pageBinding)

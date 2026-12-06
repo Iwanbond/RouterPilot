@@ -95,17 +95,18 @@ public enum Keychain {
     // MARK: - Interface Passwords
 
     public static let interfacePasswordService = "RouterPilot.interface-password"
+    public static let xraySubscriptionService = "RouterPilot.xray-subscription"
 
-    private static func interfaceAccountsKey(_ host: String) -> String {
-        "routerInterfacePasswordAccounts.\(host)"
+    private static func scopedAccountsKey(prefix: String, host: String) -> String {
+        "\(prefix).\(host)"
     }
 
-    public static func interfacePasswordAccounts(for host: String) -> [String] {
-        UserDefaults.standard.stringArray(forKey: interfaceAccountsKey(host)) ?? []
+    private static func scopedAccounts(prefix: String, host: String) -> [String] {
+        UserDefaults.standard.stringArray(forKey: scopedAccountsKey(prefix: prefix, host: host)) ?? []
     }
 
-    private static func recordInterfacePasswordAccount(_ interface: String, host: String) {
-        let key = interfaceAccountsKey(host)
+    private static func recordScopedAccount(_ interface: String, prefix: String, host: String) {
+        let key = scopedAccountsKey(prefix: prefix, host: host)
         var list = UserDefaults.standard.stringArray(forKey: key) ?? []
         if !list.contains(interface) {
             list.append(interface)
@@ -113,8 +114,8 @@ public enum Keychain {
         }
     }
 
-    private static func forgetInterfacePasswordAccount(_ interface: String, host: String) {
-        let key = interfaceAccountsKey(host)
+    private static func forgetScopedAccount(_ interface: String, prefix: String, host: String) {
+        let key = scopedAccountsKey(prefix: prefix, host: host)
         guard var list = UserDefaults.standard.stringArray(forKey: key) else { return }
         list.removeAll { $0 == interface }
         if list.isEmpty {
@@ -124,44 +125,19 @@ public enum Keychain {
         }
     }
 
-    public static func interfacePassword(host: String, interface: String) -> String? {
-        let account = "\(host):\(interface)"
-        cleanSimStorage(service: interfacePasswordService, account: account)
-        return get(service: interfacePasswordService, account: account)
-    }
-
-    @discardableResult
-    public static func saveInterfacePassword(_ password: String, host: String, interface: String) -> Bool {
-        let account = "\(host):\(interface)"
-        cleanSimStorage(service: interfacePasswordService, account: account)
-        let ok = set(password, service: interfacePasswordService, account: account)
-        if ok {
-            recordInterfacePasswordAccount(interface, host: host)
-        }
-        return ok
-    }
-
-    public static func removeInterfacePassword(host: String, interface: String) {
-        let account = "\(host):\(interface)"
-        remove(service: interfacePasswordService, account: account)
-        forgetInterfacePasswordAccount(interface, host: host)
-    }
-
-    /// Removes all interface passwords stored for `host` (e.g. when deleting a router profile).
-    public static func deleteAllInterfacePasswords(for host: String) {
+    private static func deleteAllScopedItems(service: String, indexPrefix: String, for host: String) {
         guard !host.isEmpty else { return }
-        let recorded = UserDefaults.standard.stringArray(forKey: interfaceAccountsKey(host)) ?? []
+        let recorded = UserDefaults.standard.stringArray(forKey: scopedAccountsKey(prefix: indexPrefix, host: host)) ?? []
         for iface in recorded {
-            remove(service: interfacePasswordService, account: "\(host):\(iface)")
+            remove(service: service, account: "\(host):\(iface)")
         }
-        UserDefaults.standard.removeObject(forKey: interfaceAccountsKey(host))
+        UserDefaults.standard.removeObject(forKey: scopedAccountsKey(prefix: indexPrefix, host: host))
 
-        // Sweep real Keychain attributes too in case pre-index entries exist.
         guard secItemCopyMatchingOverride == nil else { return }
         let prefix = "\(host):"
         var queries: [[String: Any]] = [[
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: interfacePasswordService,
+            kSecAttrService as String: service,
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll
         ]]
@@ -179,11 +155,75 @@ public enum Keychain {
                 guard let account = row[kSecAttrAccount as String] as? String,
                       account.hasPrefix(prefix) else { continue }
                 let suffix = account.dropFirst(prefix.count)
-                // OpenWrt interface names do not contain colons; guard against partial IPv6 host prefixes.
                 guard !suffix.isEmpty, !suffix.contains(":") else { continue }
-                remove(service: interfacePasswordService, account: account)
+                remove(service: service, account: account)
             }
         }
+    }
+
+    public static func interfacePasswordAccounts(for host: String) -> [String] {
+        scopedAccounts(prefix: "routerInterfacePasswordAccounts", host: host)
+    }
+
+    public static func interfacePassword(host: String, interface: String) -> String? {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: interfacePasswordService, account: account)
+        return get(service: interfacePasswordService, account: account)
+    }
+
+    @discardableResult
+    public static func saveInterfacePassword(_ password: String, host: String, interface: String) -> Bool {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: interfacePasswordService, account: account)
+        let ok = set(password, service: interfacePasswordService, account: account)
+        if ok {
+            recordScopedAccount(interface, prefix: "routerInterfacePasswordAccounts", host: host)
+        }
+        return ok
+    }
+
+    public static func removeInterfacePassword(host: String, interface: String) {
+        let account = "\(host):\(interface)"
+        remove(service: interfacePasswordService, account: account)
+        forgetScopedAccount(interface, prefix: "routerInterfacePasswordAccounts", host: host)
+    }
+
+    /// Removes all interface passwords stored for `host` (e.g. when deleting a router profile).
+    public static func deleteAllInterfacePasswords(for host: String) {
+        deleteAllScopedItems(service: interfacePasswordService, indexPrefix: "routerInterfacePasswordAccounts", for: host)
+    }
+
+    // MARK: - Xray Subscription URLs
+
+    public static func xraySubscriptionAccounts(for host: String) -> [String] {
+        scopedAccounts(prefix: "routerXraySubscriptionAccounts", host: host)
+    }
+
+    public static func xraySubscriptionURL(host: String, interface: String) -> String? {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: xraySubscriptionService, account: account)
+        return get(service: xraySubscriptionService, account: account)
+    }
+
+    @discardableResult
+    public static func saveXraySubscriptionURL(_ url: String, host: String, interface: String) -> Bool {
+        let account = "\(host):\(interface)"
+        cleanSimStorage(service: xraySubscriptionService, account: account)
+        let ok = set(url, service: xraySubscriptionService, account: account)
+        if ok {
+            recordScopedAccount(interface, prefix: "routerXraySubscriptionAccounts", host: host)
+        }
+        return ok
+    }
+
+    public static func removeXraySubscriptionURL(host: String, interface: String) {
+        let account = "\(host):\(interface)"
+        remove(service: xraySubscriptionService, account: account)
+        forgetScopedAccount(interface, prefix: "routerXraySubscriptionAccounts", host: host)
+    }
+
+    public static func deleteAllXraySubscriptions(for host: String) {
+        deleteAllScopedItems(service: xraySubscriptionService, indexPrefix: "routerXraySubscriptionAccounts", for: host)
     }
 
     // MARK: - Host Keys

@@ -45,7 +45,7 @@ extension Page {
         switch self {
         case .interfaces: return L("Интерфейсы")
         case .traffic: return L("Нагрузка и потребление")
-        case .tunnels: return L("Туннели")
+        case .vpns: return L("VPN")
         case .rules: return L("Маршруты")
         case .devices: return DeviceGroup.all.title
         case .lan: return "DHCP"
@@ -57,9 +57,9 @@ extension Page {
     var mobileTab: MobileTab {
         switch self {
         case .status, .traffic: return .overview
-        case .interfaces, .mode, .tunnels, .rules, .dns, .lan: return .internet
+        case .interfaces, .mode, .vpns, .rules, .dns, .lan: return .internet
         case .devices, .wifi: return .network
-        case .system, .diagnostics, .journal, .connection: return .router
+        case .packages, .system, .diagnostics, .journal, .connection: return .router
         }
     }
 
@@ -150,6 +150,10 @@ struct MobileRoot: View {
         connectSheetTarget != nil && rootPhase != .workspace
     }
 
+    private var backdropBlurred: Bool {
+        isSheetBackdropBlurred || service.commandDialog()?.usesCommandOverlaySheet == true
+    }
+
     private func openConnectSheet(for host: String) {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -211,6 +215,8 @@ struct MobileRoot: View {
                 }
                 .tabViewStyle(.sidebarAdaptable)
                 .tabBarMinimizeBehavior(.onScrollDown)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(1)
                 .transition(
                     reduceMotion
@@ -230,16 +236,16 @@ struct MobileRoot: View {
                     message: autoConnectFailureMessage,
                     onOpenConnectSheet: { openConnectSheet(for: $0) }
                 )
-                .blur(radius: isSheetBackdropBlurred ? 4.5 : 0)
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: isSheetBackdropBlurred)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             case .routerSelection:
                 NavigationStack {
                     RouterSelectionView(onSelectRouter: { openConnectSheet(for: $0) })
                 }
-                .blur(radius: isSheetBackdropBlurred ? 4.5 : 0)
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: isSheetBackdropBlurred)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             }
@@ -411,7 +417,8 @@ private struct MobileDestination: View {
         case .traffic: TrafficView()
         case .interfaces: InterfacesListView()
         case .mode: ModeView()
-        case .tunnels: KeysView()
+        case .vpns: KeysView()
+        case .packages: PackagesView()
         case .rules: RulesView()
         case .dns: DNSView()
         case .devices: DevicesView()
@@ -571,6 +578,7 @@ private struct RouterHome: View {
         let s = service.settings
         List {
             Section {
+                HomeLink(route: .page(.packages), id: "router.packages", title: L("Приложения"), icon: Page.packages.icon)
                 HomeLink(route: .page(.system), id: "router.system", title: L("Система"), icon: Page.system.icon,
                          detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? L("Имя, часовой пояс, сведения"))
                 HomeLink(route: .password, id: "router.password", title: L("Пароль"), icon: "key",

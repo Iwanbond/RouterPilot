@@ -57,8 +57,8 @@ final class DeviceIconTests: XCTestCase {
     func testDirectBypassBindingIsNotInverted() {
         let device = LANDevice(ip: "10.0.0.5", mac: "00:11:22:33:44:55", bypass: true, blocked: false, online: true)
         XCTAssertTrue(device.bypass)
-        let throughTunnel = !device.bypass
-        XCTAssertFalse(throughTunnel)
+        let throughVPN = !device.bypass
+        XCTAssertFalse(throughVPN)
     }
 
     func testIconURLRejectsLoopbackMetadataAndMalformedIPv6() {

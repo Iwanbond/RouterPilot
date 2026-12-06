@@ -2,12 +2,12 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// LuCI-faithful interface creation sheet backed by real router protocol/device/zone discovery (#55),
-/// supporting standard L2/L3 interfaces as well as AmneziaWG/WireGuard tunnels with inline config import.
+/// supporting standard L2/L3 interfaces as well as AmneziaWG/WireGuard vpns with inline config import.
 public struct InterfaceCreateView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
 
-    enum TunnelConfigMode: String, CaseIterable, Identifiable {
+    enum VPNConfigMode: String, CaseIterable, Identifiable {
         case file
         case saved
         case later
@@ -23,6 +23,7 @@ public struct InterfaceCreateView: View {
         }
     }
 
+    @State private var preset: InterfaceCreatePreset = .internet
     @State private var name = ""
     @State private var proto = "dhcp"
     @State private var selectedDevice = ""
@@ -35,13 +36,25 @@ public struct InterfaceCreateView: View {
     @State private var dns = ""
     @State private var username = ""
     @State private var password = ""
+    @State private var server = ""
+    @State private var uplink = ""
+    @State private var autoGre = true
+    @State private var pptpEncryption: PPTPEncryptionMode = .required128
     @State private var mtu = ""
     @State private var reqprefix = "auto"
     @State private var enabled = true
     @State private var zone = ""
+    @State private var allowWithoutZone = false
 
-    // AmneziaWG tunnel config state
-    @State private var tunnelMode: TunnelConfigMode = .file
+    @State private var userEditedName = false
+    @State private var userEditedZone = false
+    @State private var userEditedProto = false
+    @State private var lastSuggestedName = ""
+    @State private var showAdvancedDevices = false
+    @State private var showAdvancedSection = false
+
+    // AmneziaWG vpn config state
+    @State private var vpnMode: VPNConfigMode = .file
     @State private var pickingConfFile = false
     @State private var pickedConfName = ""
     @State private var parsedConf: AWGConfig?
@@ -50,14 +63,27 @@ public struct InterfaceCreateView: View {
     @State private var confReadError: String?
     @State private var selectedSavedKeyID = ""
 
+    @State private var xrayURLText = ""
+    @State private var xraySubscription: XraySubscription?
+    @State private var xraySelectedProfileID: String?
+    @State private var xrayFetchError: String?
+    @State private var isFetchingXray = false
+    @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var xrayAdvancedExpanded = false
+    @State private var xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
+
     @State private var options: InterfaceCreateOptions?
     @State private var isLoadingOptions = false
     @State private var isSaving = false
-    @State private var waitingForPendingDecision = false
+    @State private var isClosing = false
+    @State private var pendingCreateAction: (@MainActor () async -> Void)?
 
+    private let onSubmitCreate: ((@escaping @MainActor () async -> Void) -> Void)?
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
 
-    public init() {}
+    public init(onSubmitCreate: ((@escaping @MainActor () async -> Void) -> Void)? = nil) {
+        self.onSubmitCreate = onSubmitCreate
+    }
 
     /// Basic structural validation preserving protocol & zone compatibility rules.
     public static func canCreate(name: String, proto: String, zone: String, existingNames: Set<String>) -> Bool {
@@ -81,8 +107,29 @@ public struct InterfaceCreateView: View {
         InterfaceCreateRule.availableProtocols(from: options)
     }
 
+    private var presetProtocols: [String] {
+        preset.allowedProtocols(from: availableProtocols)
+    }
+
     private var compatibleDevices: [InterfaceCreateOptions.DeviceOption] {
         InterfaceCreateRule.compatibleDevices(from: effectiveOptions.devices, proto: proto)
+    }
+
+    private var recommendedDevices: [InterfaceCreateOptions.DeviceOption] {
+        preset.recommendedDevices(from: compatibleDevices, proto: proto)
+    }
+
+    private var visibleDevices: [InterfaceCreateOptions.DeviceOption] {
+        if showAdvancedDevices {
+            return compatibleDevices
+        }
+        var filtered = recommendedDevices
+        if !selectedDevice.isEmpty,
+           !filtered.contains(where: { $0.name == selectedDevice }),
+           let match = compatibleDevices.first(where: { $0.name == selectedDevice }) {
+            filtered.append(match)
+        }
+        return filtered.isEmpty ? compatibleDevices : filtered
     }
 
     private var effectiveDevice: String {
@@ -107,12 +154,27 @@ public struct InterfaceCreateView: View {
             zone: zone,
             ipaddr: ipaddr,
             netmask: netmask,
-            username: username
+            username: username,
+            server: server,
+            password: password
         ) {
             return base
         }
+        if proto != "dhcpv6" && proto != "none",
+           let mtuError = InterfaceCreateRule.isValidMTU(mtu) {
+            return mtuError
+        }
+        if let zoneError = InterfaceCreateRule.zoneValidationError(
+            zone: zone,
+            proto: proto,
+            availableZones: effectiveOptions.zones,
+            optionsLoaded: options != nil,
+            allowWithoutZone: allowWithoutZone
+        ) {
+            return zoneError
+        }
         if proto == "amneziawg" {
-            switch tunnelMode {
+            switch vpnMode {
             case .file:
                 if let parsedConf {
                     if !parsedConf.isComplete {
@@ -129,6 +191,16 @@ public struct InterfaceCreateView: View {
                 break
             }
         }
+        if proto == "xray" {
+            let trimmedURL = xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let sub = xraySubscription {
+                if xraySelectedProfileID == nil || !sub.profiles.contains(where: { $0.id == xraySelectedProfileID }) {
+                    return L("Выберите сервер из списка подписки.")
+                }
+            } else if !trimmedURL.isEmpty {
+                return L("Нажмите «Загрузить список» и выберите сервер, либо очистите ссылку.")
+            }
+        }
         return nil
     }
 
@@ -136,19 +208,29 @@ public struct InterfaceCreateView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(
-                        proto == "amneziawg" || proto == "wireguard"
-                            ? L("Например: awg2 или vpn0")
-                            : L("Например: wan2 или dmz"),
-                        text: $name
-                    )
+                    Picker(L("Сценарий"), selection: $preset) {
+                        ForEach(InterfaceCreatePreset.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text(preset.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text(L("Сценарий"))
+                }
+
+                Section {
+                    TextField(L("Имя интерфейса"), text: $name)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
 
-                    Picker(L("Протокол"), selection: $proto) {
-                        ForEach(availableProtocols, id: \.self) { p in
+                    Picker(L("Протокол"), selection: protoBinding) {
+                        ForEach(presetProtocols, id: \.self) { p in
                             Text(InterfaceCreateRule.protocolTitle(p)).tag(p)
                         }
                     }
@@ -171,14 +253,9 @@ public struct InterfaceCreateView: View {
 
                 protocolParametersSection
 
-                Section(L("Зона межсетевого экрана")) {
-                    Picker(L("Зона (Firewall)"), selection: $zone) {
-                        Text(L("Не назначена")).tag("")
-                        ForEach(effectiveOptions.zones, id: \.self) { z in
-                            Text(z).tag(z)
-                        }
-                    }
-                }
+                firewallZoneSection
+
+                advancedOpenWrtSection
 
                 if let validationError, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
@@ -194,15 +271,15 @@ public struct InterfaceCreateView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Отменить")) { dismiss() }
-                        .disabled(isSaving)
+                    Button(L("Отменить")) { requestDismiss() }
+                        .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Создать")) {
-                        Task { await create() }
+                        create()
                     }
                     .primaryActionButtonStyle()
-                    .disabled(validationError != nil || isSaving || service.isBusy)
+                    .disabled(validationError != nil || isSaving || isClosing || service.isBusy)
                 }
             }
             .fileImporter(isPresented: $pickingConfFile, allowedContentTypes: [.item]) { result in
@@ -213,26 +290,64 @@ public struct InterfaceCreateView: View {
                     confReadError = err.localizedDescription
                 }
             }
+            .sheet(item: $xrayFixAudit) { audit in
+                XrayParameterFixSheet(
+                    audit: audit,
+                    onCancel: {
+                        xrayFixAudit = nil
+                    },
+                    onApply: { proposed in
+                        xrayFixAudit = nil
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
+                        let service = self.service
+                        scheduleCreateAfterDismiss {
+                            _ = await service.createXrayInterface(
+                                name: trimmed,
+                                zone: proposed.zone,
+                                profile: selectedProfile,
+                                ipAddress: proposed.ipaddr
+                            )
+                        }
+                    }
+                )
+            }
             .task {
+                applyPresetDefaults(forceName: true, forceZone: true)
                 await loadOptions()
+            }
+            .onChange(of: name) { _, newValue in
+                if newValue != lastSuggestedName {
+                    userEditedName = !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            }
+            .onChange(of: preset) { _, newPreset in
+                applyPresetChange(newPreset)
             }
             .onChange(of: proto) { _, newProto in
                 reconcileProtocolSelection(for: newProto)
             }
-            .onChange(of: service.pendingConfirm) { _, newPending in
-                if waitingForPendingDecision, newPending == nil {
-                    waitingForPendingDecision = false
-                    dismiss()
-                }
-            }
             .onChange(of: service.connection) { _, newValue in
-                guard isSaving || waitingForPendingDecision else { return }
+                guard isSaving else { return }
                 if case .connected = newValue { return }
-                waitingForPendingDecision = false
-                dismiss()
+                requestDismiss()
             }
         }
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving)
+        .interactiveDismissDisabled(isSaving || isClosing)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: { dismiss() },
+            onAfterDisappear: {
+                if let action = pendingCreateAction {
+                    pendingCreateAction = nil
+                    Task { @MainActor in
+                        await action()
+                    }
+                }
+            }
+        )
         #if os(macOS)
         .frame(minWidth: 500, minHeight: 580)
         #endif
@@ -243,7 +358,7 @@ public struct InterfaceCreateView: View {
         Section {
             if !InterfaceCreateRule.usesDevice(proto: proto) {
                 Label(
-                    L("Устройство создаётся самим туннелем — выбор физического порта для этого протокола недоступен."),
+                    L("Устройство создаётся самим VPN — выбор физического порта для этого протокола недоступен."),
                     systemImage: "network.badge.shield.half.filled"
                 )
                 .font(.caption)
@@ -253,27 +368,35 @@ public struct InterfaceCreateView: View {
                     if !InterfaceCreateRule.requiresDevice(proto: proto) {
                         Text(L("Не выбрано")).tag("")
                     }
-                    ForEach(compatibleDevices) { dev in
-                        Text(deviceLabel(dev)).tag(dev.name)
+                    ForEach(visibleDevices) { dev in
+                        Text(dev.displayTitle).tag(dev.name)
                     }
-                    Text(L("Другое устройство…")).tag("__custom__")
+                    if showAdvancedDevices || useCustomDevice {
+                        Text(L("Другое устройство…")).tag("__custom__")
+                    }
                 }
 
                 if useCustomDevice {
-                    TextField(L("Например: eth0.10 или br-lan"), text: $customDevice)
+                    TextField("", text: $customDevice)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
+                }
+
+                if compatibleDevices.count > recommendedDevices.count || compatibleDevices.contains(where: \.isAdvanced) || useCustomDevice {
+                    Toggle(L("Показать системные устройства и псевдонимы"), isOn: $showAdvancedDevices)
                 }
             }
         } header: {
             Text(L("Устройство"))
         } footer: {
             if InterfaceCreateRule.requiresDevice(proto: proto) {
-                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и туннели несовместимы."))
+                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и VPN несовместим."))
             } else if InterfaceCreateRule.usesDevice(proto: proto) {
-                Text(L("Несовместимые с выбранным протоколом устройства скрыты автоматически."))
+                Text(showAdvancedDevices
+                    ? L("Несовместимые с выбранным протоколом устройства скрыты автоматически.")
+                    : L("Показаны устройства, подходящие для выбранного сценария."))
             }
         }
     }
@@ -283,59 +406,218 @@ public struct InterfaceCreateView: View {
         switch proto {
         case "amneziawg":
             amneziawgSection
+        case "xray":
+            xraySection
         case "wireguard":
             Section {
-                TextField(L("MTU (необязательно)"), text: $mtu)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
-            } header: {
-                Text(L("Параметры туннеля"))
-            } footer: {
                 Text(L("Ключи и пиры WireGuard настраиваются после создания в параметрах интерфейса."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text(L("Параметры VPN"))
             }
         case "static":
             Section(L("Параметры статического IPv4")) {
-                TextField(L("IPv4-адрес (192.168.2.1)"), text: $ipaddr)
+                TextField(L("IPv4-адрес"), text: $ipaddr)
                     .autocorrectionDisabled()
-                TextField(L("Маска (255.255.255.0)"), text: $netmask)
+                TextField(L("Маска подсети"), text: $netmask)
                     .autocorrectionDisabled()
                 TextField(L("Шлюз (необязательно)"), text: $gateway)
                     .autocorrectionDisabled()
                 TextField(L("DNS через пробел (необязательно)"), text: $dns)
                     .autocorrectionDisabled()
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
             }
         case "pppoe":
             Section(L("Параметры PPPoE")) {
                 TextField(L("Имя пользователя"), text: $username)
                     .autocorrectionDisabled()
                 SecureField(L("Пароль"), text: $password)
-                TextField(L("MTU (по умолчанию 1492)"), text: $mtu)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
             }
-        case "dhcpv6":
-            Section(L("Параметры DHCPv6")) {
-                Picker(L("Запрос префикса IPv6"), selection: $reqprefix) {
-                    ForEach(reqprefixChoices, id: \.self) { val in
-                        Text(val == "auto" ? L("Авто") : (val == "no" ? L("Отключён") : "/\(val)")).tag(val)
+        case "pptp", "l2tp":
+            Section {
+                TextField(L("Сервер (IP или домен)"), text: $server)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                TextField(L("Имя пользователя"), text: $username)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                SecureField(L("Пароль"), text: $password)
+                let uplinks = VPNUplinkOption.available(from: service.status?.interfaces ?? [])
+                Picker(L("Подключение (аплинк)"), selection: $uplink) {
+                    Text(L("Автоматически (основной маршрут)")).tag("")
+                    ForEach(uplinks) { opt in
+                        Text(opt.title).tag(opt.name)
                     }
                 }
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
+                if proto == "pptp" {
+                    Picker(L("Шифрование"), selection: $pptpEncryption) {
+                        ForEach(PPTPEncryptionMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Toggle(L("Разрешить GRE автоматически"), isOn: $autoGre)
+                    Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if !missingPPTPPackages.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(
+                                L("Не установлены пакеты: \(missingPPTPPackages.joined(separator: ", ")). Без них туннель PPTP/GRE может не подняться."),
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            if service.packageManager != "none" {
+                                Button(L("Установить недостающие пакеты")) {
+                                    let pkgs = missingPPTPPackages
+                                    Task { await service.installPackages(pkgs) }
+                                }
+                                .font(.footnote.weight(.medium))
+                            }
+                        }
+                    }
+                } else if proto == "l2tp" && !missingL2TPPackages.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label(
+                            L("Не установлен пакет xl2tpd. Без него L2TP не поднимется."),
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        if service.packageManager != "none" {
+                            Button(L("Установить xl2tpd")) {
+                                Task { await service.installPackages(["xl2tpd"]) }
+                            }
+                            .font(.footnote.weight(.medium))
+                        }
+                    }
+                }
+            } header: {
+                Text(proto == "pptp" ? L("Параметры PPTP") : L("Параметры L2TP"))
             }
         case "none":
             Section(L("Параметры")) {
                 Toggle(L("Поднимать устройство при старте"), isOn: $enabled)
             }
         default:
-            Section(L("Параметры DHCP")) {
-                TextField(L("DNS через пробел (необязательно)"), text: $dns)
-                    .autocorrectionDisabled()
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
+            EmptyView()
+        }
+    }
+
+    private var advancedSummary: String {
+        var parts: [String] = []
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !mtuClean.isEmpty {
+            parts.append("MTU \(mtuClean)")
+        } else if proto == "amneziawg" {
+            let confMTU = (vpnMode == .file ? parsedConf?.mtu : nil) ?? ""
+            parts.append(confMTU.isEmpty ? "MTU 1280" : "MTU \(confMTU)")
+        }
+        parts.append(enabled ? L("автозапуск") : L("без автозапуска"))
+        return parts.joined(separator: " · ")
+    }
+
+    private var protoBinding: Binding<String> {
+        Binding(
+            get: { proto },
+            set: { newValue in
+                proto = newValue
+                userEditedProto = true
+                allowWithoutZone = false
+            }
+        )
+    }
+
+    private var zoneBinding: Binding<String> {
+        Binding(
+            get: { zone },
+            set: { newValue in
+                zone = newValue
+                userEditedZone = true
+                if !newValue.isEmpty {
+                    allowWithoutZone = false
+                }
+            }
+        )
+    }
+
+    private var firewallZoneSection: some View {
+        Section {
+            Picker(L("Зона (Firewall)"), selection: zoneBinding) {
+                Text(L("Не назначена")).tag("")
+                if !zone.isEmpty, !effectiveOptions.zones.contains(zone) {
+                    Text(zone).tag(zone)
+                }
+                ForEach(effectiveOptions.zones, id: \.self) { z in
+                    Text(z).tag(z)
+                }
+            }
+
+            if let fallbackNotice = InterfaceCreateRule.zoneFallbackNotice(
+                preset: preset,
+                zone: zone,
+                availableZones: effectiveOptions.zones,
+                optionsLoaded: options != nil
+            ) {
+                Text(fallbackNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if zone.isEmpty, proto != "none", options != nil {
+                Toggle(L("Создать без зоны firewall"), isOn: $allowWithoutZone)
+            }
+        } header: {
+            Text(L("Зона (Firewall)"))
+        } footer: {
+            Text(L("Определяет правила доступа и NAT: для интернета и VPN обычно «wan» или «vpn», для домашней сети — «lan»."))
+        }
+    }
+
+    private var advancedOpenWrtSection: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showAdvancedSection) {
+                if proto == "dhcpv6" {
+                    Picker(L("Запрос префикса IPv6"), selection: $reqprefix) {
+                        ForEach(reqprefixChoices, id: \.self) { val in
+                            Text(val == "auto" ? L("Авто") : (val == "no" ? L("Отключён") : "/\(val)")).tag(val)
+                        }
+                    }
+                }
+
+                if proto == "dhcp" {
+                    TextField(L("DNS через пробел (необязательно)"), text: $dns)
+                        .autocorrectionDisabled()
+                }
+
+                if proto != "dhcpv6" && proto != "none" {
+                    TextField(
+                        proto == "pppoe"
+                            ? L("MTU (по умолчанию 1492)")
+                            : (proto == "amneziawg" ? L("MTU (из .conf, формы или 1280)") : L("MTU (необязательно)")),
+                        text: $mtu
+                    )
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                }
+
+                if proto != "none" {
+                    Toggle(L("Автозапуск при старте"), isOn: $enabled)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Расширенные параметры (OpenWrt)"))
+                    if !showAdvancedSection {
+                        Text(advancedSummary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
@@ -343,14 +625,14 @@ public struct InterfaceCreateView: View {
     @ViewBuilder
     private var amneziawgSection: some View {
         Section {
-            Picker(L("Ключ и конфигурация"), selection: $tunnelMode) {
-                ForEach(TunnelConfigMode.allCases) { mode in
+            Picker(L("Ключ и конфигурация"), selection: $vpnMode) {
+                ForEach(VPNConfigMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
 
-            switch tunnelMode {
+            switch vpnMode {
             case .file:
                 Button {
                     pickingConfFile = true
@@ -388,8 +670,20 @@ public struct InterfaceCreateView: View {
                 if let parsedConf, parsedConf.isComplete {
                     LabeledContent(L("Сервер"), value: parsedConf.endpoint)
                         .font(.caption)
-                    LabeledContent(L("Адрес в туннеле"), value: parsedConf.address)
+                    LabeledContent(L("Адрес в VPN"), value: parsedConf.address)
                         .font(.caption)
+                    if !parsedConf.mtu.isEmpty {
+                        LabeledContent(L("MTU"), value: parsedConf.mtu)
+                            .font(.caption)
+                    }
+                    if !parsedConf.listenPort.isEmpty {
+                        LabeledContent(L("Порт прослушивания"), value: parsedConf.listenPort)
+                            .font(.caption)
+                    }
+                    if !parsedConf.dns.isEmpty {
+                        LabeledContent(L("DNS"), value: parsedConf.dns)
+                            .font(.caption)
+                    }
                 }
 
             case .saved:
@@ -404,23 +698,139 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     if let selectedSavedKey {
-                        LabeledContent(L("Адрес в туннеле"), value: selectedSavedKey.address)
+                        LabeledContent(L("Адрес в VPN"), value: selectedSavedKey.address)
                             .font(.caption)
                     }
                 }
 
             case .later:
-                TextField(L("MTU (необязательно)"), text: $mtu)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-                Toggle(L("Автозапуск при старте"), isOn: $enabled)
-                Text(L("Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «Туннели»."))
+                Text(L("Создаст интерфейс AmneziaWG без ключей — файл .conf можно назначить позже на экране «VPN»."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text(L("Конфигурация туннеля"))
+            Text(L("Конфигурация VPN"))
+        }
+    }
+
+    @ViewBuilder
+    private var xraySection: some View {
+        Section {
+            TextField(L("Ссылка подписки (https://…)"), text: $xrayURLText)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+                #endif
+
+            Button {
+                Task { await fetchXraySubscription() }
+            } label: {
+                HStack {
+                    Label(L("Загрузить список серверов"), systemImage: "arrow.down.circle")
+                    if isFetchingXray {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .disabled(xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isFetchingXray || isSaving)
+
+            if let xrayFetchError {
+                Label(xrayFetchError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            if let sub = xraySubscription {
+                if sub.profiles.isEmpty {
+                    Label(L("Подписка добавлена, но получено 0 серверов."), systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                } else {
+                    Label(L("Подписка добавлена, получено серверов: \(sub.profiles.count)"), systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+                if let title = sub.title, !title.isEmpty {
+                    LabeledContent(L("Подписка"), value: title)
+                        .font(.caption)
+                }
+                ForEach(sub.profiles) { profile in
+                    Button {
+                        xraySelectedProfileID = profile.id
+                    } label: {
+                        HStack(spacing: 10) {
+                            if let flag = profile.flag {
+                                Text(flag)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(profile.displayName)
+                                    .foregroundStyle(.primary)
+                                Text(profile.protocolSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if xraySelectedProfileID == profile.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.tint)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if xrayURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(L("Можно оставить пустым и добавить подписку позже на вкладке «VPN»."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            DisclosureGroup(L("Дополнительно"), isExpanded: $xrayAdvancedExpanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    FieldLabel(L("User-Agent"))
+                    HStack(spacing: 8) {
+                        TextField("", text: $xrayUserAgent)
+                            .inputField(.name)
+                        Button(L("Сбросить")) {
+                            xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
+                        }
+                        .disabled(xrayUserAgent == XraySubscriptionFetch.defaultUserAgent)
+                    }
+                    if !xrayUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                       XraySubscriptionFetch.validateUserAgent(xrayUserAgent) == nil {
+                        Text(L("Допустимы только печатные ASCII-символы (до 160), без кавычек и переносов строк."))
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на роутере и используется при обновлении подписки."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        } header: {
+            Text(L("Подписка Xray"))
+        }
+    }
+
+    private func fetchXraySubscription() async {
+        xrayFetchError = nil
+        xraySelectedProfileID = nil
+        isFetchingXray = true
+        defer { isFetchingXray = false }
+        let targetName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "xray" : name.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let sub = try await service.fetchXraySubscription(url: xrayURLText, for: targetName, userAgent: xrayUserAgent)
+            xraySubscription = sub
+            if sub.profiles.count == 1 {
+                xraySelectedProfileID = sub.profiles.first?.id
+            }
+        } catch {
+            xraySubscription = nil
+            xrayFetchError = error.localizedDescription
         }
     }
 
@@ -438,11 +848,16 @@ public struct InterfaceCreateView: View {
         )
     }
 
-    private func deviceLabel(_ dev: InterfaceCreateOptions.DeviceOption) -> String {
-        if dev.usedBy.isEmpty {
-            return "\(dev.name) · \(dev.kindTitle)"
+    private var missingPPTPPackages: [String] {
+        guard !service.packageReports.isEmpty else { return [] }
+        return PPTPEncryptionMode.requiredPackages.filter { pkg in
+            service.packageReports.first(where: { $0.name == pkg })?.installed == false
         }
-        return "\(dev.name) · \(dev.kindTitle) (\(dev.usedBy.joined(separator: ", ")))"
+    }
+
+    private var missingL2TPPackages: [String] {
+        guard !service.packageReports.isEmpty else { return [] }
+        return service.packageReports.first(where: { $0.name == "xl2tpd" })?.installed == false ? ["xl2tpd"] : []
     }
 
     private func loadOptions() async {
@@ -450,11 +865,16 @@ public struct InterfaceCreateView: View {
         defer { isLoadingOptions = false }
         async let optsLoad = service.loadInterfaceCreateOptions()
         await service.loadKeys()
+        await service.loadPackages()
+        await service.loadXrayUserAgent()
+        xrayUserAgent = service.xrayUserAgent
         if let loaded = await optsLoad {
             options = loaded
-            if !availableProtocols.contains(proto), let first = availableProtocols.first {
+            let allowed = presetProtocols
+            if !userEditedProto || !allowed.contains(proto), let first = allowed.first {
                 proto = first
             }
+            applyPresetDefaults(forceName: !userEditedName, forceZone: !userEditedZone)
             reconcileProtocolSelection(for: proto)
         }
         if selectedSavedKeyID.isEmpty, let firstKey = service.savedKeys.first {
@@ -462,7 +882,37 @@ public struct InterfaceCreateView: View {
         }
     }
 
+    private func applyPresetChange(_ target: InterfaceCreatePreset) {
+        userEditedProto = false
+        allowWithoutZone = false
+        let allowed = target.allowedProtocols(from: availableProtocols)
+        if let first = allowed.first {
+            proto = first
+        }
+        showAdvancedDevices = false
+        selectedDevice = ""
+        useCustomDevice = false
+        customDevice = ""
+        applyPresetDefaults(forceName: !userEditedName, forceZone: !userEditedZone)
+        reconcileProtocolSelection(for: proto)
+    }
+
+    private func applyPresetDefaults(forceName: Bool, forceZone: Bool) {
+        if forceZone {
+            zone = preset.defaultZone(from: effectiveOptions.zones)
+        }
+        if forceName || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let suggested = preset.suggestedName(existing: existingNames, proto: proto)
+            lastSuggestedName = suggested
+            name = suggested
+            userEditedName = false
+        }
+    }
+
     private func reconcileProtocolSelection(for targetProto: String) {
+        if !userEditedName {
+            applyPresetDefaults(forceName: true, forceZone: false)
+        }
         if !InterfaceCreateRule.usesDevice(proto: targetProto) {
             selectedDevice = ""
             useCustomDevice = false
@@ -474,12 +924,17 @@ public struct InterfaceCreateView: View {
             }
             return
         }
-        let validNames = Set(InterfaceCreateRule.compatibleDevices(from: effectiveOptions.devices, proto: targetProto).map(\.name))
+        let validNames: Set<String>
+        if showAdvancedDevices {
+            validNames = Set(InterfaceCreateRule.compatibleDevices(from: effectiveOptions.devices, proto: targetProto).map(\.name))
+        } else {
+            validNames = Set(recommendedDevices.map(\.name))
+        }
         if !useCustomDevice && !selectedDevice.isEmpty && !validNames.contains(selectedDevice) {
             selectedDevice = ""
         }
         if InterfaceCreateRule.requiresDevice(proto: targetProto) && !useCustomDevice && selectedDevice.isEmpty {
-            selectedDevice = compatibleDevices.first?.name ?? ""
+            selectedDevice = visibleDevices.first?.name ?? compatibleDevices.first?.name ?? ""
         }
     }
 
@@ -503,39 +958,82 @@ public struct InterfaceCreateView: View {
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var idx = 0
             while existingNames.contains("awg\(idx)") { idx += 1 }
-            name = "awg\(idx)"
+            let suggested = "awg\(idx)"
+            lastSuggestedName = suggested
+            name = suggested
+            userEditedName = false
         }
     }
 
-    private func create() async {
+    private func create() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard validationError == nil else { return }
 
-        isSaving = true
-        defer { isSaving = false }
+        let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+        let service = self.service
 
-        if proto == "amneziawg", tunnelMode == .file, let parsedConf {
+        if proto == "amneziawg", vpnMode == .file, let parsedConf {
             let fileName = pickedConfName.isEmpty ? "\(trimmed).conf" : pickedConfName
-            let ok = await service.createAmneziaWGInterface(
-                name: trimmed,
-                config: parsedConf,
-                originalName: fileName,
-                zone: zone
-            )
-            if ok {
-                finishCreateAfterApply()
+            let targetZone = zone
+            scheduleCreateAfterDismiss {
+                _ = await service.createAmneziaWGInterface(
+                    name: trimmed,
+                    config: parsedConf,
+                    originalName: fileName,
+                    zone: targetZone,
+                    mtu: mtuClean
+                )
             }
             return
         }
 
-        if proto == "amneziawg", tunnelMode == .saved, let selectedSavedKey {
-            let ok = await service.createAmneziaWGInterface(
-                name: trimmed,
-                savedKey: selectedSavedKey,
-                zone: zone
-            )
-            if ok {
-                finishCreateAfterApply()
+        if proto == "amneziawg", vpnMode == .saved, let selectedSavedKey {
+            let targetZone = zone
+            scheduleCreateAfterDismiss {
+                _ = await service.createAmneziaWGInterface(
+                    name: trimmed,
+                    savedKey: selectedSavedKey,
+                    zone: targetZone,
+                    mtu: mtuClean
+                )
+            }
+            return
+        }
+
+        if proto == "xray" {
+            let selectedProfile = xraySubscription?.profiles.first { $0.id == xraySelectedProfileID }
+            if let selectedProfile {
+                let audit = XrayParameterGuard.evaluate(
+                    interfaceName: trimmed,
+                    proto: "static",
+                    device: XrayCorrectParameters.defaultDevice,
+                    ipAddress: XrayCorrectParameters.defaultIP,
+                    netmask: XrayCorrectParameters.defaultNetmask,
+                    gateway: nil,
+                    zone: zone.isEmpty ? nil : zone,
+                    existingInterfaces: service.status?.interfaces ?? []
+                )
+                if audit.needsCorrection {
+                    xrayFixAudit = audit
+                    return
+                }
+                scheduleCreateAfterDismiss {
+                    _ = await service.createXrayInterface(
+                        name: trimmed,
+                        zone: audit.proposed.zone,
+                        profile: selectedProfile,
+                        ipAddress: audit.proposed.ipaddr
+                    )
+                }
+            } else {
+                let targetZone = zone
+                scheduleCreateAfterDismiss {
+                    _ = await service.createXrayInterface(
+                        name: trimmed,
+                        zone: targetZone,
+                        profile: nil
+                    )
+                }
             }
             return
         }
@@ -549,6 +1047,11 @@ public struct InterfaceCreateView: View {
         }
 
         switch proto {
+        case "dhcp":
+            let dnsClean = dns.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dnsClean.isEmpty { params["dns"] = dnsClean }
+            let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mtuClean.isEmpty { params["mtu"] = mtuClean }
         case "static":
             let ipClean = ipaddr.trimmingCharacters(in: .whitespacesAndNewlines)
             if !ipClean.isEmpty { params["ipaddr"] = ipClean }
@@ -558,9 +1061,22 @@ public struct InterfaceCreateView: View {
             if !gwClean.isEmpty { params["gateway"] = gwClean }
             let dnsClean = dns.trimmingCharacters(in: .whitespacesAndNewlines)
             if !dnsClean.isEmpty { params["dns"] = dnsClean }
+            let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mtuClean.isEmpty { params["mtu"] = mtuClean }
         case "pppoe":
             params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
             if !password.isEmpty { params["password"] = password }
+            let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !mtuClean.isEmpty { params["mtu"] = mtuClean }
+        case "pptp", "l2tp":
+            params["server"] = server.trimmingCharacters(in: .whitespacesAndNewlines)
+            params["username"] = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !password.isEmpty { params["password"] = password }
+            params["uplink"] = uplink
+            if proto == "pptp" {
+                params["pppd_options"] = pptpEncryption.pppdOptions
+                params["auto_gre"] = autoGre ? "1" : "0"
+            }
             let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
             if !mtuClean.isEmpty { params["mtu"] = mtuClean }
         case "dhcpv6":
@@ -568,9 +1084,6 @@ public struct InterfaceCreateView: View {
         case "amneziawg", "wireguard":
             let mtuClean = mtu.trimmingCharacters(in: .whitespacesAndNewlines)
             if !mtuClean.isEmpty { params["mtu"] = mtuClean }
-        case "dhcp":
-            let dnsClean = dns.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !dnsClean.isEmpty { params["dns"] = dnsClean }
         default:
             break
         }
@@ -579,19 +1092,24 @@ public struct InterfaceCreateView: View {
             params["zone"] = zone
         }
 
-        let ok = await service.createInterface(name: trimmed, params: params)
-        if ok {
-            finishCreateAfterApply()
+        let finalParams = params
+        scheduleCreateAfterDismiss {
+            _ = await service.createInterface(name: trimmed, params: finalParams)
         }
     }
 
-    private func finishCreateAfterApply() {
-        if service.pendingConfirm != nil {
-            // Stay open so `.commandStatusAlerts(inSheet: true)` transitions directly from
-            // progress to Safe Apply confirm inside the create sheet with the full 90 s countdown.
-            waitingForPendingDecision = true
+    private func scheduleCreateAfterDismiss(_ action: @escaping @MainActor () async -> Void) {
+        if let onSubmitCreate {
+            isClosing = true
+            onSubmitCreate(action)
         } else {
-            dismiss()
+            pendingCreateAction = action
+            requestDismiss()
         }
+    }
+
+    private func requestDismiss() {
+        guard !isClosing else { return }
+        isClosing = true
     }
 }

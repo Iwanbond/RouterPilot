@@ -5,7 +5,7 @@ import CryptoKit
 /// Preserve the original portable file (sections, comments and other options);
 /// the helper snapshots and validates consumed fields before applying them.
 public struct AWGConfig {
-    static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
+    static let fields = "PrivateKey Address Endpoint PublicKey PresharedKey MTU ListenPort DNS Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5 HeaderProtectionKey ContentPaddingAddition RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts PersistentKeepalive".split(separator: " ").map(String.init)
     private static let keyFields: Set<String> = ["PrivateKey", "PublicKey", "PresharedKey", "HeaderProtectionKey"]
     private static let initPacketFields: Set<String> = ["I1", "I2", "I3", "I4", "I5"]
     private static let forbiddenCommandDirectives: Set<String> = [
@@ -22,6 +22,9 @@ public struct AWGConfig {
     let address: String
     let endpoint: String
     let jc: String
+    public let mtu: String
+    public let listenPort: String
+    public let dns: String
     let paramsSummary: String
     public let publicKey: String
     let hasPrivateKey: Bool
@@ -35,6 +38,9 @@ public struct AWGConfig {
         address: String,
         endpoint: String,
         jc: String,
+        mtu: String = "",
+        listenPort: String = "",
+        dns: String = "",
         paramsSummary: String = "",
         publicKey: String = "",
         hasPrivateKey: Bool,
@@ -47,6 +53,9 @@ public struct AWGConfig {
         self.address = address
         self.endpoint = endpoint
         self.jc = jc
+        self.mtu = mtu
+        self.listenPort = listenPort
+        self.dns = dns
         self.paramsSummary = paramsSummary
         self.publicKey = publicKey
         self.hasPrivateKey = hasPrivateKey
@@ -169,6 +178,12 @@ public struct AWGConfig {
                 valid = val.range(of: #"^[0-9]+(-[0-9]+)?$"#, options: .regularExpression) != nil
             } else if initPacketFields.contains(key) {
                 valid = val.range(of: #"^([ ]*(<b 0x[0-9a-fA-F]+>|<r[dc]? [0-9]+>|<t>|<c>)[ ]*)+$"#, options: .regularExpression) != nil
+            } else if key == "MTU" {
+                valid = val.utf8.allSatisfy({ (48...57).contains($0) }) && (Int(val).map { (576...9200).contains($0) } == true)
+            } else if key == "ListenPort" {
+                valid = val.utf8.allSatisfy({ (48...57).contains($0) }) && (Int(val).map { (1...65535).contains($0) } == true)
+            } else if key == "DNS" {
+                valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.: ,]+$"#, options: .regularExpression) != nil
             } else if key == "Address" {
                 valid = !val.isEmpty && val.range(of: #"^[0-9a-fA-F.:/ ,]+$"#, options: .regularExpression) != nil
             } else if key == "Endpoint" {
@@ -194,6 +209,9 @@ public struct AWGConfig {
             address: kv["Address"] ?? "",
             endpoint: kv["Endpoint"] ?? "",
             jc: kv["Jc"] ?? "",
+            mtu: kv["MTU"] ?? "",
+            listenPort: kv["ListenPort"] ?? "",
+            dns: kv["DNS"] ?? "",
             paramsSummary: summary,
             publicKey: kv["PublicKey"] ?? "",
             hasPrivateKey: !(kv["PrivateKey"] ?? "").isEmpty,

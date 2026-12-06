@@ -499,5 +499,233 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertEqual(OrbSheetMotion.dismissEaseDuration, 0.24)
         XCTAssertEqual(OrbSheetMotion.dismissSettle, .milliseconds(250))
         XCTAssertEqual(OrbSheetMotion.standardDisplaySize, 204)
+        XCTAssertEqual(CommandDialog.overlayExitSettleInterval, 0.25)
+    }
+
+    func testCoordinatorErrorAndFailureReportAfterProgressIncludeOverlayExitSettle() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 4_000)
+        XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0), .showNow)
+
+        // Direct switch .progress -> .error waits both orb exit settle (250ms) and switchGap (550ms).
+        let t1 = t0.addingTimeInterval(0.40)
+        let directDecision = coordinator.sync(
+            to: .command(.error),
+            now: t1,
+            overlayExitSettle: CommandDialog.overlayExitSettleInterval
+        )
+        guard case .wait(let directDelay) = directDecision else {
+            return XCTFail("Expected wait after progress -> error, got \(directDecision)")
+        }
+        XCTAssertGreaterThanOrEqual(directDelay, .milliseconds(790))
+        XCTAssertNil(coordinator.shown)
+        XCTAssertEqual(coordinator.closedAt, t1.addingTimeInterval(0.25))
+
+        // Two-step switch .progress -> nil -> .failureReport preserves the exit settle window across nil.
+        coordinator.reset()
+        XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0), .showNow)
+        let cleared = coordinator.sync(
+            to: nil,
+            now: t1,
+            overlayExitSettle: CommandDialog.overlayExitSettleInterval
+        )
+        XCTAssertEqual(cleared, .cleared(recordedCloseAt: t1.addingTimeInterval(0.25)))
+
+        let reportKind = PresentedAlertKind.failureReport(UUID())
+        let t2 = t1.addingTimeInterval(0.05)
+        let reportDecision = coordinator.sync(to: reportKind, now: t2)
+        guard case .wait(let reportDelay) = reportDecision else {
+            return XCTFail("Expected wait for failureReport while overlay exits, got \(reportDecision)")
+        }
+        XCTAssertGreaterThanOrEqual(reportDelay, .milliseconds(740))
+        XCTAssertNil(coordinator.shown)
+
+        let t3 = t1.addingTimeInterval(0.80)
+        coordinator.completeWait(for: reportKind, now: t3)
+        XCTAssertEqual(coordinator.shown, reportKind)
+    }
+
+    func testCoordinatorReusesOverlaySheetAcrossAllOverlayTransitions() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 5_000)
+
+        XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0), .showNow)
+        XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: t0.addingTimeInterval(0.1)), .noop)
+        XCTAssertEqual(coordinator.shown, .command(.confirm))
+        // Tapping Continue/Cancel switches confirm -> progress inside the same sheet.
+        XCTAssertEqual(coordinator.sync(to: .command(.progress), now: t0.addingTimeInterval(0.2)), .noop)
+        XCTAssertEqual(coordinator.shown, .command(.progress))
+        XCTAssertEqual(coordinator.sync(to: .command(.routerWillRevert), now: t0.addingTimeInterval(0.3)), .noop)
+        XCTAssertEqual(coordinator.shown, .command(.routerWillRevert))
+        XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: t0.addingTimeInterval(0.4)), .noop)
+        XCTAssertEqual(coordinator.shown, .command(.confirm))
+
+        // If .progress cleared briefly to nil (e.g. deferConfirm) while exit animation is still visible,
+        // .confirm adopts the already-open sheet immediately instead of dismissing and reopening.
+        _ = coordinator.sync(to: nil, now: t0.addingTimeInterval(1.0), overlayExitSettle: 0.25)
+        XCTAssertEqual(
+            coordinator.sync(to: .command(.confirm), now: t0.addingTimeInterval(1.05), isOverlayStillPresented: true),
+            .showNow
+        )
+        XCTAssertEqual(coordinator.shown, .command(.confirm))
+    }
+
+    func testCoordinatorCapsDroppedPresentationRetriesToPreventInfiniteLoop() {
+        var coordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 6_000)
+        XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: t0), .showNow)
+
+        var now = t0
+        for attempt in 1...CommandAlertCoordinator.maxDroppedRetries {
+            now = now.addingTimeInterval(0.1)
+            let res = coordinator.systemDismissed(stillDesired: .command(.confirm), now: now)
+            XCTAssertTrue(res.shouldRetry, "Retry \(attempt) should be allowed")
+            now = now.addingTimeInterval(0.6)
+            XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: now), .showNow)
+        }
+
+        // Next consecutive drop exceeds maxDroppedRetries and stops retrying.
+        now = now.addingTimeInterval(0.1)
+        let exhausted = coordinator.systemDismissed(stillDesired: .command(.confirm), now: now)
+        XCTAssertEqual(exhausted.closedKind, .command(.confirm))
+        XCTAssertFalse(exhausted.shouldRetry)
+
+        // Clearing desire resets the retry budget for future presentations.
+        _ = coordinator.sync(to: nil, now: now.addingTimeInterval(0.1))
+        XCTAssertEqual(coordinator.sync(to: .command(.confirm), now: now.addingTimeInterval(0.7)), .showNow)
+        let freshDrop = coordinator.systemDismissed(stillDesired: .command(.confirm), now: now.addingTimeInterval(0.8))
+        XCTAssertTrue(freshDrop.shouldRetry)
+    }
+
+    func testSheetDismissWaitsForActiveAlertAndOverlayBeforeHandingOffToRoot() {
+        let service = RouterService()
+        service.connection = .connected
+        let sheetScopeID = UUID()
+        service.pushAlertScope(sheetScopeID)
+        XCTAssertFalse(service.isAlertScopeActive(nil))
+        XCTAssertTrue(service.isAlertScopeActive(sheetScopeID))
+
+        var sheetCoordinator = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 7_000)
+        XCTAssertEqual(sheetCoordinator.sync(to: .command(.progress), now: t0), .showNow)
+
+        // Sheet initiates close while .progress overlay is active:
+        // coordinator clears shown with overlayExitSettle, and dismissWaitDuration waits 250ms + 550ms.
+        let t1 = t0.addingTimeInterval(0.5)
+        _ = sheetCoordinator.sync(to: nil, now: t1, overlayExitSettle: CommandDialog.overlayExitSettleInterval)
+        XCTAssertNil(sheetCoordinator.shown)
+        guard let waitAtStart = sheetCoordinator.dismissWaitDuration(now: t1, isExitingOverlay: true) else {
+            return XCTFail("Sheet must not dismiss while overlay exit animation is running")
+        }
+        XCTAssertGreaterThanOrEqual(waitAtStart, .milliseconds(790))
+
+        // After orb exit finishes (300ms elapsed), UIKit sheet dismissal still needs remaining switchGap.
+        let t2 = t1.addingTimeInterval(0.30)
+        guard let waitMidDismiss = sheetCoordinator.dismissWaitDuration(now: t2, isExitingOverlay: false) else {
+            return XCTFail("Sheet must wait for remaining switchGap before dismissing self")
+        }
+        XCTAssertGreaterThanOrEqual(waitMidDismiss, .milliseconds(490))
+
+        // After 800ms total, the sheet may safely dismiss.
+        XCTAssertNil(sheetCoordinator.dismissWaitDuration(now: t1.addingTimeInterval(0.80), isExitingOverlay: false))
+
+        // Even while exiting overlay is flagged, dismissWaitDuration never returns nil.
+        XCTAssertNotNil(sheetCoordinator.dismissWaitDuration(now: t1.addingTimeInterval(1.0), isExitingOverlay: true))
+
+        // Once the sheet disappears, it pops its scope and root waits switchGap before showing .success.
+        let popTime = Date()
+        service.popAlertScope(sheetScopeID)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+        var rootCoordinator = CommandAlertCoordinator()
+        let rootDecision = rootCoordinator.sync(
+            to: .command(.success),
+            now: popTime,
+            externalClosedAt: service.lastAlertTransitionAt
+        )
+        guard case .wait = rootDecision else {
+            return XCTFail("Root must wait switchGap after sheet popAlertScope, got \(rootDecision)")
+        }
+
+        // Also verify direct .alert (.success) dismiss wait before host sheet closes.
+        var alertSheetCoordinator = CommandAlertCoordinator()
+        XCTAssertEqual(alertSheetCoordinator.sync(to: .command(.success), now: t0), .showNow)
+        _ = alertSheetCoordinator.sync(to: nil, now: t1)
+        XCTAssertNotNil(alertSheetCoordinator.dismissWaitDuration(now: t1))
+        XCTAssertNil(alertSheetCoordinator.dismissWaitDuration(now: t1.addingTimeInterval(0.56)))
+    }
+
+    func testRepeatedInterfaceCreateCyclesResetScopeAndHandleFailureThenSuccess() {
+        let service = RouterService()
+        service.connection = .connected
+        var rootCoordinator = CommandAlertCoordinator()
+
+        // Cycle 1: PPTP interface creation fails during progress -> failureReport -> user cancels sheet.
+        let scope1 = UUID()
+        service.pushAlertScope(scope1)
+        XCTAssertTrue(service.isAlertScopeActive(scope1))
+        XCTAssertFalse(service.isAlertScopeActive(nil))
+
+        var sheet1 = CommandAlertCoordinator()
+        let t0 = Date(timeIntervalSince1970: 8_000)
+        XCTAssertEqual(sheet1.sync(to: .command(.progress), now: t0), .showNow)
+
+        let reportKind = PresentedAlertKind.failureReport(UUID())
+        let t1 = t0.addingTimeInterval(0.45)
+        guard case .wait(let errDelay) = sheet1.sync(
+            to: reportKind,
+            now: t1,
+            overlayExitSettle: CommandDialog.overlayExitSettleInterval
+        ) else {
+            return XCTFail("Expected wait before failureReport after progress")
+        }
+        XCTAssertGreaterThanOrEqual(errDelay, .milliseconds(790))
+        sheet1.completeWait(for: reportKind, now: t1.addingTimeInterval(0.80))
+        XCTAssertEqual(sheet1.shown, reportKind)
+
+        // Sheet dismisses while failureReport alert was just closed.
+        let t2 = t1.addingTimeInterval(1.20)
+        _ = sheet1.sync(to: nil, now: t2)
+        XCTAssertNotNil(sheet1.dismissWaitDuration(now: t2))
+        XCTAssertNil(sheet1.dismissWaitDuration(now: t2.addingTimeInterval(0.60)))
+        sheet1.reset()
+        service.popAlertScope(scope1)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+
+        // Cycle 2: User re-opens create sheet for L2TP -> progress -> confirm -> progress -> confirm done -> dismiss -> root success.
+        let scope2 = UUID()
+        service.pushAlertScope(scope2)
+        XCTAssertTrue(service.isAlertScopeActive(scope2))
+        XCTAssertFalse(service.isAlertScopeActive(nil))
+
+        var sheet2 = CommandAlertCoordinator()
+        let t3 = t2.addingTimeInterval(2.0)
+        XCTAssertEqual(sheet2.sync(to: .command(.progress), now: t3), .showNow)
+        // deferConfirm briefly drops desired to nil while orb exits, then confirm reuses the open sheet.
+        _ = sheet2.sync(to: nil, now: t3.addingTimeInterval(0.4), overlayExitSettle: CommandDialog.overlayExitSettleInterval)
+        XCTAssertEqual(
+            sheet2.sync(to: .command(.confirm), now: t3.addingTimeInterval(0.45), isOverlayStillPresented: true),
+            .showNow
+        )
+        // User taps Continue -> confirm transitions to progress inside the same sheet.
+        XCTAssertEqual(sheet2.sync(to: .command(.progress), now: t3.addingTimeInterval(1.5)), .noop)
+        XCTAssertEqual(sheet2.shown, .command(.progress))
+
+        // pendingConfirm clears -> sheet requests dismiss instead of presenting .success mid-dismiss.
+        let t4 = t3.addingTimeInterval(2.0)
+        _ = sheet2.sync(to: nil, now: t4, overlayExitSettle: CommandDialog.overlayExitSettleInterval)
+        XCTAssertNotNil(sheet2.dismissWaitDuration(now: t4, isExitingOverlay: true))
+        XCTAssertNil(sheet2.dismissWaitDuration(now: t4.addingTimeInterval(0.80), isExitingOverlay: false))
+        sheet2.reset()
+        service.popAlertScope(scope2)
+        XCTAssertTrue(service.alertScopes.isEmpty)
+        XCTAssertTrue(service.isAlertScopeActive(nil))
+
+        // Root picks up .success after popAlertScope cooldown.
+        let popNow = service.lastAlertTransitionAt ?? Date()
+        guard case .wait = rootCoordinator.sync(to: .command(.success), now: popNow, externalClosedAt: service.lastAlertTransitionAt) else {
+            return XCTFail("Root must wait switchGap after sheet2 pops")
+        }
+        rootCoordinator.completeWait(for: .command(.success), now: popNow.addingTimeInterval(0.60))
+        XCTAssertEqual(rootCoordinator.shown, .command(.success))
     }
 }

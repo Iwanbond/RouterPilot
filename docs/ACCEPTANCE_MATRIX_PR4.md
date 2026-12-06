@@ -133,11 +133,11 @@ opkg install bash curl nftables ip-full iw kmod-nft-netdev vnstat2
 | Набор тестов (Suite) | Тестов | Область проверки | Статус |
 |---|---|---|---|
 | `BackupCryptoTests` | 8 | Аутентифицированное шифрование AES-256-GCM, PBKDF2 (100k итераций), формат `.rpbackup`, совместимость с CLI-декриптором `scripts/decrypt-backup.py`, отказ при повреждении шифротекста или пароля | **PASSED** |
-| `ChartsAndOverviewTests` | 21 | Расчёт `RatePoint`, фильтрация `SpeedFilter`, 4 режима графиков, side-by-side гистограммы `UsageChart`, независимость WAN и туннеля на Обзоре, адаптивный шаг временной оси (3–6 делений), модель `DeviceRate` (active / zero / missing / stale), деривация дельт и защита от сброса счётчиков | **PASSED** |
+| `ChartsAndOverviewTests` | 21 | Расчёт `RatePoint`, фильтрация `SpeedFilter`, 4 режима графиков, side-by-side гистограммы `UsageChart`, независимость WAN и VPN на Обзоре, адаптивный шаг временной оси (3–6 делений), модель `DeviceRate` (active / zero / missing / stale), деривация дельт и защита от сброса счётчиков | **PASSED** |
 | `DeviceIconTests` | 13 | Политика `IconURLPolicy` (только HTTP, только литеральный IP устройства), парсинг `ClientsJSON`, кэш иконок, OUI-поиск | **PASSED** |
-| `InterfaceAndTunnelEditTests` | 18 | Клиентская валидация `InterfaceEditView` (MTU 576..9200, логины, шлюзы, DNS), `TunnelEditView` (генерация конфигов AWG/WG, автодеривация публичного ключа Curve25519 через CryptoKit), валидация Base64 | **PASSED** |
+| `InterfaceAndVPNEditTests` | 18 | Клиентская валидация `InterfaceEditView` (MTU 576..9200, логины, шлюзы, DNS), `VPNEditView` (генерация конфигов AWG/WG, автодеривация публичного ключа Curve25519 через CryptoKit), валидация Base64 | **PASSED** |
 | `InterfacesAndNavigationTests` | 24 | Парсинг JSON сетевых интерфейсов `NetworkInterfaceInfo`, классификация по зонам брандмауэра (`wan`, `lan`, `vpn`, `other`), серверный Anti-Lockout, таб `InternetRootView`, переключение навигации | **PASSED** |
-| `ModelRegressionTests` | 15 | Парсер `RouterStatus.parse`, динамические имена туннелей `^[A-Za-z0-9_.-]{1,15}$`, расчёт статусов связности, вычисление `modeApply` | **PASSED** |
+| `ModelRegressionTests` | 15 | Парсер `RouterStatus.parse`, динамические имена VPN `^[A-Za-z0-9_.-]{1,15}$`, расчёт статусов связности, вычисление `modeApply` | **PASSED** |
 | `RoutingAndMigrationTests` | 11 | Миграция устаревших режимов `force=awg0/awg1` в `auto`, баннер миграции, очистка `PathMode.availableModes`, независимость zapret | **PASSED** |
 | `RulesImportAndDNSTests` | 7 | Импорт правил PBR по HTTPS URL и тексту, расчёт Diff View (+N / -M), лимиты 1 МБ / 50 000 строк, POSIX `inet_pton` валидация IP/CIDR, перехват DNS 53 порта | **PASSED** |
 | `SessionRegressionTests` | 84 | Пул соединений Citadel/NIOSSH, отпечатки SHA256 SSH-ключей, Zero-Touch Router, Safe Apply с отслеживанием pending ID, очистка данных и скоростей устройств при смене роутера, маскирование секретов `ErrorSanitizer`, генерация диагностического отчёта в офлайне | **PASSED** |
@@ -153,7 +153,7 @@ opkg install bash curl nftables ip-full iw kmod-nft-netdev vnstat2
 |---|---|---|---|
 | Сетевые интерфейсы и Anti-Lockout | 12 | `iface-list`, `iface-up`, `iface-down` (отказ с exit-code 2 для активного SSH), `iface-delete` (блокировка для системных интерфейсов), `iface-set` (пароли через stdin, CIDR, DHCPv6) | **PASSED** |
 | Учёт трафика устройств (§7.2) | 3 | `client-rates` (JSON-вывод, дельты счётчиков, разграничение 0 Б/с от null/unsupported, защита от переполнения и сброса счётчиков, инвариантность сетевых политик) | **PASSED** |
-| Зондирование и авто-failover | 14 | `probe`, `health`, `status` (отсутствие хардкодных DNS, динамические имена туннелей, опрос через шлюз провайдера, failover в `direct` при остановке всех туннелей) | **PASSED** |
+| Зондирование и авто-failover | 14 | `probe`, `health`, `status` (отсутствие хардкодных DNS, динамические имена VPN, опрос через шлюз провайдера, failover в `direct` при остановке всех VPN) | **PASSED** |
 | Безопасность и хранение ключей | 15 | `apply-key` (отказ при path-traversal и command substitution), `export-key`, `delete-key`, права `0600` на архив `backup`, экранирование Wi-Fi ключей | **PASSED** |
 | Ограничения устройств и DNS | 18 | `ctl-set` (валидация dry-run `nft -c -f`), `ctl-list`, `domains`, `set-domains`, `set-bypass`, перехват DNS 53 порта, `set-dns` | **PASSED** |
 | Миграция и изоляция сторонних служб | 11 | `settings`, `caps`, миграция `force=awg0/awg1`, полное удаление сторожа `/etc/init.d/vpnfailover`, разделение zapret installed/running | **PASSED** |
@@ -167,14 +167,14 @@ opkg install bash curl nftables ip-full iw kmod-nft-netdev vnstat2
 
 | Тест | Проверяемое поведение | Результат |
 |---|---|---|
-| `test_auto_mode_with_present_tunnel_selects_tunnel` | В режиме `auto` активный туннель выбирается источником правды | **OK** |
-| `test_auto_mode_with_stopped_tunnels_falls_back_to_direct` | При остановке туннелей маршрутизация автоматически переходит на провайдера (`direct`) | **OK** |
-| `test_auto_mode_without_tunnels_falls_back_to_direct` | При отсутствии настроенных туннелей режим `auto` сохраняет прямой доступ | **OK** |
+| `test_auto_mode_with_present_vpn_selects_vpn` | В режиме `auto` активный VPN выбирается источником правды | **OK** |
+| `test_auto_mode_with_stopped_vpns_falls_back_to_direct` | При остановке VPN маршрутизация автоматически переходит на провайдера (`direct`) | **OK** |
+| `test_auto_mode_without_vpns_falls_back_to_direct` | При отсутствии настроенных VPN режим `auto` сохраняет прямой доступ | **OK** |
 | `test_auto_removes_full_policy` | Переключение из `full` в `auto` чисто снимает цепочку `pilot_fullvpn` | **OK** |
 | `test_ctl_set_dry_run_validation` | Некорректный синтаксис правил DeviceLimits отклоняется до применения в брандмауэр | **OK** |
 | `test_device_policy_and_limits_invariance_across_mode_switches` | Переключение режимов (`full` ↔ `auto` ↔ `direct`) **не сбрасывает** `BYPASS_IPS` и `DeviceLimits` | **OK** |
 | `test_full_confirms_applied_policy_and_clears_pin` | Успешное включение `full` подтверждает политику и сбрасывает устаревший пин | **OK** |
-| `test_full_without_tunnels_does_not_apply` | Режим `full` категорически отклоняется, если на роутере нет сконфигурированных туннелей | **OK** |
+| `test_full_without_vpns_does_not_apply` | Режим `full` категорически отклоняется, если на роутере нет сконфигурированных VPN | **OK** |
 | `test_legacy_force_migration_to_auto_in_settings_and_status` | Записи `force=awg0/awg1` мигрируют в `auto` со статусом `migrated_from` | **OK** |
 | `test_rejected_full_preserves_existing_pin_and_config` | Ошибка транзакции `full` не повреждает текущую конфигурацию | **OK** |
 | `test_rejected_removal_keeps_full_policy` | Ошибка снятия политики `full` сохраняет работоспособное состояние сети | **OK** |
@@ -202,11 +202,11 @@ opkg install bash curl nftables ip-full iw kmod-nft-netdev vnstat2
 
 #### 4.2. Режимы маршрутизации и автоматический failover
 * **Сценарий:**
-  1. На роутере настроены туннели `wg0` и `awg0`.
-  2. `pilot.sh set-mode auto` -> раздельное туннелирование, домены из списков идут через туннель, остальной трафик через WAN (`table main`).
-  3. `pilot.sh set-mode full` -> монтируется `/etc/nftables.d/36-pilot-fullvpn.nft`, весь интернет локальной сети направляется в туннель.
-  4. Остановка туннелей (`ifdown wg0`, `ifdown awg0`) -> фоновый опрос `pilot.sh probe` фиксирует отсутствие активных туннелей и выполняет безаварийный перенос маршрута на прямое соединение (`direct`), предотвращая изоляцию локальной сети.
-  *Результат:* Отсутствие ложных зависаний в «мертвом» туннеле.
+  1. На роутере настроены VPN `wg0` и `awg0`.
+  2. `pilot.sh set-mode auto` -> разделение через VPN, домены из списков идут через VPN, остальной трафик через WAN (`table main`).
+  3. `pilot.sh set-mode full` -> монтируется `/etc/nftables.d/36-pilot-fullvpn.nft`, весь интернет локальной сети направляется в VPN.
+  4. Остановка VPN (`ifdown wg0`, `ifdown awg0`) -> фоновый опрос `pilot.sh probe` фиксирует отсутствие активных VPN и выполняет безаварийный перенос маршрута на прямое соединение (`direct`), предотвращая изоляцию локальной сети.
+  *Результат:* Отсутствие ложных зависаний в «мертвом» VPN.
 
 #### 4.3. Обработка интерфейсов DHCPv6 и синтаксис CIDR
 * **Сценарий:**
@@ -231,11 +231,11 @@ opkg install bash curl nftables ip-full iw kmod-nft-netdev vnstat2
   4. Приложение отображает нативный информационный баннер с кнопкой «Понятно».
   *Результат:* Плавный апгрейд без падения приложения и без нарушения связности.
 
-#### 4.6. Разделение статусов связности и мертвые туннели
+#### 4.6. Разделение статусов связности и мертвые VPN
 * **Сценарий:**
-  1. Провайдер доступен (WAN шлюз отвечает), туннель остановлен или заблокирован (хэндшейк старше 180 с).
-  2. `status` и `health` возвращают `tunnels=awg0`, `awg0_up=0`, `wan_up=1`.
-  *Результат:* На Обзоре отображается «Интернет: работает», «Туннель: не отвечает». Ложные алерты о пропадании интернета не генерируются.
+  1. Провайдер доступен (WAN шлюз отвечает), VPN остановлен или заблокирован (хэндшейк старше 180 с).
+  2. `status` и `health` возвращают `vpns=awg0`, `awg0_up=0`, `wan_up=1`.
+  *Результат:* На Обзоре отображается «Интернет: работает», «VPN: не отвечает». Ложные алерты о пропадании интернета не генерируются.
 
 #### 4.7. Восстановление соединения после завершения процесса
 * **Сценарий:**
