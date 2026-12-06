@@ -3405,17 +3405,20 @@ public final class RouterService {
         let headerPart = String(raw[..<range.lowerBound])
         let bodyPart = String(raw[range.upperBound...])
         var headers: [String: String] = [:]
+        var httpStatus: Int? = nil
         for line in headerPart.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             let k = String(line[..<eq]).trimmingCharacters(in: .whitespacesAndNewlines)
             let v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if k == "header_profile_title", !v.isEmpty {
+            if k == "http_status", let code = Int(v) {
+                httpStatus = code
+            } else if k == "header_profile_title", !v.isEmpty {
                 headers["profile-title"] = v
             } else if k == "header_profile_update_interval", !v.isEmpty {
                 headers["profile-update-interval"] = v
             }
         }
-        return try XraySubscription.parse(data: Data(bodyPart.utf8), headers: headers)
+        return try XraySubscription.parse(data: Data(bodyPart.utf8), headers: headers, httpStatus: httpStatus)
     }
 
     func loadXrayHWID() async {

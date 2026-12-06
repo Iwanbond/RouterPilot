@@ -5749,16 +5749,18 @@ echo "wan=$w"
         curl.write_text(
             '#!/bin/sh\n'
             'echo "$*" > "$FIXTURE_ROOT/curl-args"\n'
-            'hdr=""; out=""\n'
+            'hdr=""; out=""; write_fmt=""\n'
             'while [ $# -gt 0 ]; do\n'
             '  case "$1" in\n'
             '    -D) hdr="$2"; shift 2 ;;\n'
             '    -o) out="$2"; shift 2 ;;\n'
+            '    -w) write_fmt="$2"; shift 2 ;;\n'
             '    *) shift ;;\n'
             '  esac\n'
             'done\n'
             'printf "HTTP/1.1 200 OK\\r\\nProfile-Title: base64:VGVzdA==\\r\\nProfile-Update-Interval: 2\\r\\n\\r\\n" > "$hdr"\n'
             'printf \'[{"remarks":"Test","outbounds":[]}]\' > "$out"\n'
+            '[ -n "$write_fmt" ] && printf "200"\n'
             'exit 0\n'
         )
         curl.chmod(0o755)
@@ -5766,23 +5768,50 @@ echo "wan=$w"
             'xray-fetch', 'RouterPilot/9.9.9',
             stdin='https://sub.example.invalid/secret-token\n',
         )
+        self.assertIn('http_status=200\n', res.stdout)
         self.assertIn('header_profile_title=base64:VGVzdA==\n', res.stdout)
         self.assertIn('header_profile_update_interval=2\n', res.stdout)
         self.assertIn('---BODY---\n[{"remarks":"Test","outbounds":[]}]', res.stdout)
         curl_args = (self.root / 'curl-args').read_text()
-        self.assertIn('-A RouterPilot/9.9.9', curl_args)
+        self.assertIn('-A RouterPilot/9.9.9 (OpenWrt; Linux)', curl_args)
         beta = self.run_helper(
             'xray-fetch', 'RouterPilot/1.2.3-beta',
             stdin='https://sub.example.invalid/secret-token\n',
         )
         self.assertIn('---BODY---', beta.stdout)
-        self.assertIn('-A RouterPilot/1.2.3-beta', (self.root / 'curl-args').read_text())
+        self.assertIn('-A RouterPilot/1.2.3-beta (OpenWrt; Linux)', (self.root / 'curl-args').read_text())
         self.assertIn('-A RouterPilot/', curl_args)
         self.assertIn('x-hwid: 0123456789abcdef0123456789abcdef', curl_args)
         self.assertIn('x-device-os: OpenWrt', curl_args)
+        self.assertIn('x-ver-os: ', curl_args)
+        self.assertIn('x-device-model: ', curl_args)
         cmdlog = (self.root / 'pilot-cmdlog').read_text()
         self.assertIn('cmd=xray-fetch | args=(hidden)', cmdlog)
         self.assertNotIn('secret-token', cmdlog)
+
+        # HTTP 403 with JSON hint must still pass status and body back instead of curl -f dropping body
+        curl.write_text(
+            '#!/bin/sh\n'
+            'hdr=""; out=""; write_fmt=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -D) hdr="$2"; shift 2 ;;\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -w) write_fmt="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'printf "HTTP/1.1 403 Forbidden\\r\\n\\r\\n" > "$hdr"\n'
+            'printf \'{"message":"Device limit reached"}\' > "$out"\n'
+            '[ -n "$write_fmt" ] && printf "403"\n'
+            'exit 0\n'
+        )
+        err_res = self.run_helper(
+            'xray-fetch', 'RouterPilot/9.9.9',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('http_status=403\n', err_res.stdout)
+        self.assertIn('Device limit reached', err_res.stdout)
 
         (self.root / 'curl-args').unlink()
         denied = self.run_helper(

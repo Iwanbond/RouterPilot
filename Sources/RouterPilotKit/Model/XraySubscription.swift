@@ -4,6 +4,7 @@ import Foundation
 public enum XraySubscriptionError: LocalizedError, Equatable, Sendable {
     case emptyResponse
     case hwidRequired(String?)
+    case serverMessage(String)
     case unsupportedFormat
     case noProfiles
     case invalidProfileConfig(String)
@@ -17,6 +18,8 @@ public enum XraySubscriptionError: LocalizedError, Equatable, Sendable {
                 return L("Сервер требует HWID устройства: \(hint)")
             }
             return L("Сервер подписки требует HWID. Повторите загрузку — роутер передаёт HWID автоматически.")
+        case .serverMessage(let message):
+            return message
         case .unsupportedFormat:
             return L("Формат подписки не поддерживается.")
         case .noProfiles:
@@ -132,11 +135,37 @@ public struct XraySubscription: Sendable, Equatable {
     /// body throws `unsupportedFormat` and must not be written to the router.
     public static func parse(
         data: Data,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        httpStatus: Int? = nil
     ) throws -> XraySubscription {
-        guard let rawText = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-              !rawText.isEmpty else {
+        let rawText = String(data: data, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let httpStatus, httpStatus >= 400 {
+            if !rawText.isEmpty,
+               (rawText.hasPrefix("{") || rawText.hasPrefix("[")),
+               let jsonVal = try? JSONDecoder().decode(JSONValue.self, from: Data(rawText.utf8)),
+               case .object(let obj) = jsonVal {
+                let textFields = ["message", "error", "detail", "title", "description", "info"]
+                    .compactMap { obj[$0]?.stringValue }
+                    .joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if looksLikeHWIDPrompt(textFields) {
+                    throw XraySubscriptionError.hwidRequired(textFields.isEmpty ? nil : textFields)
+                }
+                if !textFields.isEmpty {
+                    throw XraySubscriptionError.serverMessage(L("Сервер подписки (HTTP \(httpStatus)): \(textFields)"))
+                }
+            }
+            if !rawText.isEmpty,
+               !(rawText.hasPrefix("<") && (rawText.lowercased().contains("<html") || rawText.lowercased().contains("<!doctype"))) {
+                if looksLikeHWIDPrompt(rawText) {
+                    throw XraySubscriptionError.hwidRequired(String(rawText.prefix(200)))
+                }
+                throw XraySubscriptionError.serverMessage(L("Сервер подписки (HTTP \(httpStatus)): \(String(rawText.prefix(200)))"))
+            }
+            throw XraySubscriptionError.serverMessage(L("Сервер подписки вернул ошибку HTTP \(httpStatus)."))
+        }
+        guard !rawText.isEmpty else {
             throw XraySubscriptionError.emptyResponse
         }
 
@@ -232,6 +261,9 @@ public struct XraySubscription: Sendable, Equatable {
                    let rawStr = String(data: rawData, encoding: .utf8),
                    looksLikeHWIDPrompt(rawStr) {
                     throw XraySubscriptionError.hwidRequired(nil)
+                }
+                if !textFields.isEmpty {
+                    throw XraySubscriptionError.serverMessage(textFields)
                 }
                 return nil
             }

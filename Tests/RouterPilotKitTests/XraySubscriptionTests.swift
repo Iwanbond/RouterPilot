@@ -228,9 +228,38 @@ final class XraySubscriptionTests: XCTestCase {
         } catch {
             XCTFail("unexpected error \(error)")
         }
-        XCTAssertTrue(commands.contains { $0.contains("xray-fetch") && $0.contains(AppBuildInfo.userAgent) })
-        XCTAssertFalse(commands.contains { $0.localizedCaseInsensitiveContains("happ") })
+        XCTAssertTrue(commands.contains { $0.contains("xray-fetch RouterPilot/") && $0.contains(AppBuildInfo.userAgent) })
         XCTAssertFalse(commands.contains { $0.contains("xray-apply") })
         defaults.removePersistentDomain(forName: suite)
+    }
+
+    func testHTTP403AndJSONHintSurfaceClearServerMessage() {
+        let raw403 = """
+        http_status=403
+        header_profile_title=
+        header_profile_update_interval=
+        ---BODY---
+        {"message":"Device limit reached"}
+        """
+        XCTAssertThrowsError(try RouterService.parseXrayFetchOutput(raw403)) { error in
+            XCTAssertEqual(
+                error as? XraySubscriptionError,
+                .serverMessage("Сервер подписки (HTTP 403): Device limit reached")
+            )
+        }
+
+        let rawHint = """
+        http_status=200
+        header_profile_title=
+        header_profile_update_interval=
+        ---BODY---
+        {"error":"Subscription expired"}
+        """
+        XCTAssertThrowsError(try RouterService.parseXrayFetchOutput(rawHint)) { error in
+            XCTAssertEqual(
+                error as? XraySubscriptionError,
+                .serverMessage("Subscription expired")
+            )
+        }
     }
 }

@@ -9089,17 +9089,24 @@ xray-fetch)
 	_xf_hwid=$(tr -d ' \t\r\n' < /etc/xray/hwid 2>/dev/null)
 	[ -n "$_xf_hwid" ] || { echo "empty hwid" >&2; exit 1; }
 	command -v curl >/dev/null 2>&1 || { echo "curl is required on the router to fetch Xray subscriptions with x-hwid" >&2; exit 1; }
+	_xf_os_ver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d "\"'\r\n")
+	[ -n "$_xf_os_ver" ] || _xf_os_ver="OpenWrt"
+	_xf_model=$(tr -d '\r\n\t' < /tmp/sysinfo/model 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+	[ -n "$_xf_model" ] || _xf_model="OpenWrt Router"
 	_xf_hdr="/tmp/pilot-xfetch.hdr.$$"
 	_xf_body="/tmp/pilot-xfetch.body.$$"
 	: > "$_xf_hdr"; chmod 600 "$_xf_hdr"
 	: > "$_xf_body"; chmod 600 "$_xf_body"
-	if ! curl -sS -f -m 30 -L -A "$_xf_ua" -H "x-hwid: $_xf_hwid" -H 'x-device-os: OpenWrt' -D "$_xf_hdr" -o "$_xf_body" "$_xf_url"; then
+	_xf_code=$(curl -sS -m 30 -L -A "${_xf_ua} (OpenWrt; Linux)" -H "x-hwid: $_xf_hwid" -H "x-device-os: OpenWrt" -H "x-ver-os: $_xf_os_ver" -H "x-device-model: $_xf_model" -D "$_xf_hdr" -o "$_xf_body" -w '%{http_code}' "$_xf_url")
+	_xf_rc=$?
+	if [ "$_xf_rc" != 0 ] && { [ -z "$_xf_code" ] || [ "$_xf_code" = "000" ]; }; then
 		rm -f "$_xf_hdr" "$_xf_body"
 		echo "subscription download failed" >&2
 		exit 1
 	fi
 	_xf_title=$(awk -F':' 'tolower($1)=="profile-title"{sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit}' "$_xf_hdr" 2>/dev/null)
 	_xf_int=$(awk -F':' 'tolower($1)=="profile-update-interval"{sub(/^[^:]*:[[:space:]]*/,""); sub(/\r$/,""); print; exit}' "$_xf_hdr" 2>/dev/null)
+	echo "http_status=${_xf_code:-200}"
 	echo "header_profile_title=$_xf_title"
 	echo "header_profile_update_interval=$_xf_int"
 	echo "---BODY---"
