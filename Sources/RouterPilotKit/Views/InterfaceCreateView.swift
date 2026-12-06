@@ -76,7 +76,6 @@ public struct InterfaceCreateView: View {
     @State private var isLoadingOptions = false
     @State private var isSaving = false
     @State private var isClosing = false
-    @State private var waitingForPendingDecision = false
 
     private let reqprefixChoices = ["auto", "56", "60", "64", "no"]
 
@@ -328,20 +327,13 @@ public struct InterfaceCreateView: View {
             .onChange(of: proto) { _, newProto in
                 reconcileProtocolSelection(for: newProto)
             }
-            .onChange(of: service.pendingConfirm) { _, newPending in
-                if waitingForPendingDecision, newPending == nil {
-                    waitingForPendingDecision = false
-                    requestDismiss()
-                }
-            }
             .onChange(of: service.connection) { _, newValue in
-                guard isSaving || waitingForPendingDecision else { return }
+                guard isSaving else { return }
                 if case .connected = newValue { return }
-                waitingForPendingDecision = false
                 requestDismiss()
             }
         }
-        .interactiveDismissDisabled(isSaving || isClosing || waitingForPendingDecision)
+        .interactiveDismissDisabled(isSaving || isClosing)
         .commandStatusAlerts(
             inSheet: true,
             deferConfirm: isSaving || isClosing,
@@ -1102,13 +1094,7 @@ public struct InterfaceCreateView: View {
     }
 
     private func finishCreateAfterApply() {
-        if service.pendingConfirm != nil {
-            // Stay open so `.commandStatusAlerts(inSheet: true)` transitions directly from
-            // progress to Safe Apply confirm inside the create sheet with the full 90 s countdown.
-            waitingForPendingDecision = true
-        } else {
-            requestDismiss()
-        }
+        requestDismiss()
     }
 
     private func requestDismiss() {
