@@ -49,7 +49,7 @@
 - A visual task does not cover the helper, probes, SSH or Keychain. Change those only when the task names them. Agreed architectural changes are allowed; keep `docs/ARCHITECTURE.md` updated per Workflow.
 
 ## Architecture
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership, embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the repository layout, target graph, SSH transport & security layer, data flow, source module ownership (including `Sources/RouterPilotKit/Model/XrayParameterGuard.swift` and `Sources/RouterPilotKit/Views/XrayParameterFixSheet.swift`), embedded OpenWrt helper (`/etc/vpnsplit/pilot.sh`), key subsystems, "Where to change X" map, and test/build architecture.
 
 ## Skills
 Use the matching installed skill (read its `SKILL.md` from your agent's skills directory before starting work):

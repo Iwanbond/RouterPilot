@@ -2309,6 +2309,16 @@
         }
       }
     },
+    "DNS не ответил при проверке «%@». Проверьте работу DNS." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DNS did not respond when checking \"%@\". Check DNS."
+          }
+        }
+      }
+    },
     "DNS через пробел (необязательно)" : {
       "localizations" : {
         "en" : {
@@ -7325,6 +7335,16 @@
         }
       }
     },
+    "Изменить путь сайта можно в разделе «%@»." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can change the site's path in \"%@\"."
+          }
+        }
+      }
+    },
     "Изменить путь сайта можно в разделе «%@». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта." : {
       "localizations" : {
         "en" : {
@@ -7878,6 +7898,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Xray interface \"%@\""
+          }
+        }
+      }
+    },
+    "Интерфейс Xray «%@» поднят: профиль «%@»" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray interface \"%@\" is up: profile \"%@\""
+          }
+        }
+      }
+    },
+    "Интерфейс Xray «%@» поднят: профиль «%@» (подписка добавлена, серверов: %lld)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray interface \"%@\" is up: profile \"%@\" (subscription added, servers: %lld)"
+          }
+        }
+      }
+    },
+    "Интерфейс Xray «%@» создан (без подписки)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Xray interface \"%@\" created (without subscription)"
           }
         }
       }
@@ -12431,6 +12481,36 @@
         }
       }
     },
+    "По правилам пошёл бы через VPN, но сейчас VPN не отвечает — трафик идёт напрямую." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By rules it would go via VPN, but VPN is not responding — traffic goes direct."
+          }
+        }
+      }
+    },
+    "По правилам пошёл бы через VPN, но сейчас включён режим «Без VPN» — трафик идёт напрямую." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By rules it would go via VPN, but \"No VPN\" mode is active — traffic goes direct."
+          }
+        }
+      }
+    },
+    "По правилам пошёл бы через VPN, но сейчас путь VPN не активен." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "By rules it would go via VPN, but no VPN path is active."
+          }
+        }
+      }
+    },
     "По ссылке (HTTPS)" : {
       "localizations" : {
         "en" : {
@@ -12742,6 +12822,26 @@
         }
       }
     },
+    "Подписка добавлена, но получено 0 серверов." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription added, but 0 servers received."
+          }
+        }
+      }
+    },
+    "Подписка добавлена, получено серверов: %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription added, servers received: %lld"
+          }
+        }
+      }
+    },
     "Подсети. Это списки адресов, не служба." : {
       "localizations" : {
         "en" : {
@@ -12948,6 +13048,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nothing saved yet."
+          }
+        }
+      }
+    },
+    "Покажет, по какому пути и на какие IP-адреса открывается сайт на Wi‑Fi роутере." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows which path and IP addresses a site uses on the Wi‑Fi router."
           }
         }
       }
@@ -15218,6 +15328,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Server not responding"
+          }
+        }
+      }
+    },
+    "Сервер подписки (HTTP %lld): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription server (HTTP %lld): %@"
+          }
+        }
+      }
+    },
+    "Сервер подписки вернул ошибку HTTP %lld." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Subscription server returned HTTP %lld."
           }
         }
       }
