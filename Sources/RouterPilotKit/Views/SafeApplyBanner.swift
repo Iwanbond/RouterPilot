@@ -883,7 +883,7 @@ private struct CommandStatusAlerts: ViewModifier {
         case .failureReport(let failure):
             Text(failure.message)
         case .dnsmasqInstall:
-            Text(L("Для списков доменов нужен пакет dnsmasq-full. Установить его на роутер?"))
+            Text(L("Для списков доменов нужен пакет dnsmasq-full. Установить его на Wi‑Fi роутер?"))
         case .command(let d):
             Text(d.message)
         }

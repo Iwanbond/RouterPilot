@@ -39,7 +39,8 @@ final class RouteCatalogTests: XCTestCase {
         let telegram = items.first { $0.title == "telegram" }
         XCTAssertEqual(telegram?.fileName, "svc-telegram")
         XCTAssertEqual(telegram?.resources.count, 2)
-        XCTAssertEqual(telegram?.resources.map(\.lastPathComponent).sorted(), ["telegram.lst", "telegram.lst"])
+        XCTAssertTrue(telegram?.resources.contains { $0.absoluteString.contains("/Services/telegram.lst") } == true)
+        XCTAssertTrue(telegram?.resources.contains { $0.absoluteString.contains("/Subnets/IPv4/telegram.lst") } == true)
         let discord = items.first { $0.title == "discord" }
         XCTAssertEqual(discord?.resources.count, 2)
         XCTAssertTrue(discord?.resources.contains { $0.absoluteString.contains("/Services/discord.lst") } == false)

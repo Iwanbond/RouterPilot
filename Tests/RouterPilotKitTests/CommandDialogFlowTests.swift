@@ -1035,4 +1035,145 @@ final class CommandDialogFlowTests: XCTestCase {
         XCTAssertTrue(log.sent("safe-rollback"))
         XCTAssertTrue(service.lastError?.contains("Шаг 4") == true, "Expected step 4 error, got: \(service.lastError ?? "nil")")
     }
+
+    func testDnsmasqInstallEarlyExitsWhenAlreadySupportedOnCheck() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.dnsmasqSupportsNftset = false
+        let log = RouterLog()
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("dnsmasq-install") && command.contains("check") {
+                return SSHResult(code: 0, out: "ok already_supported=1 running=1 enabled=1\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Пакет dnsmasq-full\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.installDnsmasqFull()
+        XCTAssertTrue(ok)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, true)
+        XCTAssertTrue(log.sent("dnsmasq-install 'check'") || log.sent("dnsmasq-install check"))
+        XCTAssertFalse(log.sent("download"))
+        XCTAssertFalse(log.sent("swap"))
+        XCTAssertFalse(log.sent("verify"))
+    }
+
+    func testDnsmasqInstallRetriesSaveDomainListsAfterConfirm() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        let log = RouterLog()
+        var nftsetInstalled = false
+        var safeArmed = false
+
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("safe-arm") {
+                safeArmed = true
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if command.contains("safe-confirm") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-rollback") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: safeArmed ? "armed=1\nremaining=90\ntitle=Список\n" : "armed=0\n", err: "")
+            }
+            if command.contains("dnsmasq-install") {
+                if command.contains("verify") {
+                    nftsetInstalled = true
+                    return SSHResult(code: 0, out: "ok step=verify running=1 enabled=1 nftset=1\n", err: "")
+                }
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("set-domains") {
+                if !nftsetInstalled {
+                    return SSHResult(code: 1, out: "", err: "dnsmasq does not support nftset; install dnsmasq-full\n")
+                }
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("domains") {
+                return SSHResult(code: 0, out: nftsetInstalled ? "dnsmasq_nftset=1\n" : "dnsmasq_nftset=0\n", err: "")
+            }
+            if command.contains("pkg-status") {
+                return SSHResult(code: 0, out: "manager=opkg\npkg:dnsmasq-full|1|2.90\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let initialOK = await service.saveDomainLists(direct: ["example.ru"], vpn: ["youtube.com"])
+        XCTAssertFalse(initialOK)
+        guard let prompt = service.dnsmasqInstallPrompt else {
+            return XCTFail("Expected dnsmasq-full prompt")
+        }
+
+        service.answerDnsmasqFullInstall(true, id: prompt.id)
+        await waitUntil { service.pendingConfirm != nil && !service.isBusy }
+        XCTAssertEqual(service.dnsmasqSupportsNftset, true)
+
+        let setDomainsBefore = log.commands.filter { $0.contains("set-domains") }.count
+        await service.confirmPending(id: service.pendingConfirm?.id)
+        let setDomainsAfter = log.commands.filter { $0.contains("set-domains") }.count
+        XCTAssertEqual(setDomainsAfter, setDomainsBefore + 1, "Pending saveDomainLists must be retried after confirming dnsmasq-full")
+        XCTAssertEqual(service.domains, ["example.ru"])
+        XCTAssertEqual(service.vpnDomains, ["youtube.com"])
+    }
+
+    func testInstallPackagesFiltersAllowlistHandlesFailureAndUpdatesReports() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        let log = RouterLog()
+
+        // 1. Disallowed-only list does not call helper
+        let rejectedOnly = await service.installPackages(["evil-pkg"])
+        XCTAssertFalse(rejectedOnly)
+        XCTAssertTrue(log.commands.isEmpty)
+
+        // 2. Allowlisted packages pass, missing "ok " fails
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("pkg-add") {
+                return SSHResult(code: 0, out: "done without confirmation\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let noOk = await service.installPackages(["xl2tpd", "not-allowed"])
+        XCTAssertFalse(noOk)
+        let pkgAddCmd = try? XCTUnwrap(log.commands.first { $0.contains("pkg-add") })
+        XCTAssertTrue(pkgAddCmd?.contains("xl2tpd") == true)
+        XCTAssertFalse(pkgAddCmd?.contains("not-allowed") == true)
+
+        // 3. Valid "ok " refreshes packageReports
+        log.commands.removeAll()
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { log.commands.append(command) }
+            if command.contains("pkg-add") {
+                return SSHResult(code: 0, out: "ok packages=xl2tpd\n", err: "")
+            }
+            if command.contains("pkg-status") {
+                return SSHResult(code: 0, out: "manager=opkg\npkg:xl2tpd|1|1.3.18\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let ok = await service.installPackages(["xl2tpd"])
+        XCTAssertTrue(ok)
+        XCTAssertEqual(service.packageManager, "opkg")
+        XCTAssertEqual(service.packageReports.first(where: { $0.name == "xl2tpd" })?.installed, true)
+    }
 }

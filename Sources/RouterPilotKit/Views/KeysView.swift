@@ -464,8 +464,8 @@ private struct ConfirmDeleteAssignedKeySheet: View {
         assignment.assignedIfaces.map { iface in
             let role = ifaceLabel(iface)
             return assignment.activeSlotIfaces.contains(iface)
-                ? "\(role) (\(iface), активный)"
-                : "\(role) (\(iface), запасной)"
+                ? L("\(role) (\(iface), активный)")
+                : L("\(role) (\(iface), запасной)")
         }.joined(separator: ", ")
     }
 
@@ -684,7 +684,7 @@ private struct TunnelVPNCard: View {
                             }
                         }
                         Toggle(L("Разрешить GRE автоматически"), isOn: $autoGre)
-                        Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён"))
+                        Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в файрволе для выбранного подключения. Выключайте, только если правила файрвола настраиваете сами или GRE уже разрешён."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -714,7 +714,7 @@ private struct TunnelVPNCard: View {
                 }
             } else {
                 if let ip = iface.ipAddress, !ip.isEmpty {
-                    let cidr = iface.netmask.map { "\(ip)/\($0)" } ?? ip
+                    let cidr = InterfacesListView.formatCIDR(ip: ip, netmask: iface.netmask)
                     rowView(L("Адрес в VPN"), cidr)
                 }
                 if let srv = iface.server, !srv.isEmpty {

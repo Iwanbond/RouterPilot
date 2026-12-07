@@ -77,9 +77,7 @@ final class UIStateRegressionTests: XCTestCase {
         let check = PathCheck.parse("active=awg0\nip=192.0.2.10|direct-list\nip=192.0.2.11|direct-list\n", host: "avito.ru")
         let listName = check.matchedListName(
             for: "direct-list",
-            builtinDomains: ["avito.ru"],
-            directDomains: [],
-            vpnDomains: []
+            builtinDomains: ["avito.ru"]
         )
         XCTAssertEqual(listName, "Исключения на роутере")
         let reason = check.hits[0].reason(listName: listName)

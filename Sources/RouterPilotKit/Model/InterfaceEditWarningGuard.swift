@@ -25,7 +25,7 @@ public enum InterfaceEditWarning: Equatable, Sendable {
         switch self {
         case .vpnInvalidProto(let name, let proto):
             let shown = proto.isEmpty ? L("не задан") : proto
-            return L("Протокол «\(shown)» не подходит для VPN-интерфейса «\(name)» — туннель перестанет работать.")
+            return L("Протокол «\(shown)» не подходит для VPN-интерфейса «\(name)» — VPN перестанет работать.")
         case .vpnInWanZone(let name):
             return L("VPN-интерфейс «\(name)» окажется в зоне wan — маршрутизация VPN и пересылка lan → vpn сломаются.")
         case .vpnRemovedFromVpnZone(let name, let newZone):

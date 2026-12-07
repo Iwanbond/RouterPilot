@@ -62,6 +62,9 @@ struct RouteCatalogSheet: View {
                 }
             }
             .navigationTitle(L("Добавить список"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .navigationDestination(for: Step.self) { step in
                 switch step {
                 case .source(let group):
@@ -148,6 +151,9 @@ struct RouteCatalogSheet: View {
             }
         }
         .navigationTitle(group.sourceName)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 
     private func letterPage(_ group: RouteCatalog.Group, letter: String) -> some View {
@@ -160,6 +166,9 @@ struct RouteCatalogSheet: View {
             }
         }
         .navigationTitle(letter)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
 
     private func pickRow(_ item: RouteCatalog.Item) -> some View {

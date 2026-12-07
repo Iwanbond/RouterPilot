@@ -3364,7 +3364,7 @@ public final class RouterService {
         return await guarded(["packages"], L("Установка пакетов"), L("Устанавливаю пакеты…")) {
             let out = try await ssh.helper(["pkg-add"] + packages, timeout: 180)
             if !out.contains("ok ") {
-                throw SSHError.failed(L("Роутер не подтвердил установку."))
+                throw SSHError.failed(L("Wi‑Fi Роутер не подтвердил установку."))
             }
             let status = try await ssh.helper("pkg-status", timeout: 30)
             let parsed = RouterPackageReport.parse(status)
@@ -6018,7 +6018,7 @@ public final class RouterService {
             return stepMsg
         }
         if e.contains("dnsmasq does not support nftset") {
-            return L("Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на роутере.")
+            return L("Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на Wi‑Fi роутере.")
         }
         if e.contains("could not install vpn scripts") {
             return L("Не удалось установить скрипты маршрутизации VPN на роутере.")
@@ -6051,7 +6051,7 @@ public final class RouterService {
 
     private static func translateDnsmasqStepReason(_ reason: String) -> String {
         if reason.contains("insufficient space") {
-            return L("недостаточно свободного места на роутере (\(reason))")
+            return L("недостаточно свободного места на Wi‑Fi роутере (\(reason))")
         }
         if reason.contains("package manager not found") {
             return L("менеджер пакетов opkg/apk не найден")

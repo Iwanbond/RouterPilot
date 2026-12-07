@@ -231,7 +231,7 @@ struct XraySubscriptionCard: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             } else {
-                Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на роутере и используется при обновлении подписки."))
+                Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на Wi‑Fi роутере и используется при обновлении подписки."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -264,9 +264,12 @@ struct XraySubscriptionCard: View {
                 }
             }
             .navigationTitle(L("Добавить подписку"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Отменить")) { showingAddSheet = false }
+                    Button(L("Отмена")) { showingAddSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("Загрузить")) {
@@ -274,6 +277,7 @@ struct XraySubscriptionCard: View {
                             await fetchNewURL()
                         }
                     }
+                    .primaryActionButtonStyle()
                     .disabled(newURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
                 }
             }

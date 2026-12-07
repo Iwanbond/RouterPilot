@@ -217,6 +217,7 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .labelsHidden()
 
                     Text(preset.subtitle)
                         .font(.caption)
@@ -257,7 +258,9 @@ public struct InterfaceCreateView: View {
                                 .controlSize(.small)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
                     }
                 } header: {
                     Text(L("Основное"))
@@ -280,9 +283,16 @@ public struct InterfaceCreateView: View {
 
                 if let validationError, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
-                        Label(validationError, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                            Text(validationError)
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -292,7 +302,7 @@ public struct InterfaceCreateView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Отменить")) { requestDismiss() }
+                    Button(L("Отмена")) { requestDismiss() }
                         .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -358,7 +368,7 @@ public struct InterfaceCreateView: View {
                 ),
                 presenting: dangerousCreateWarning
             ) { _ in
-                Button(L("Отменить"), role: .cancel) {
+                Button(L("Отмена"), role: .cancel) {
                     dangerousCreateWarning = nil
                     pendingCreateConfirmation = nil
                 }
@@ -427,7 +437,7 @@ public struct InterfaceCreateView: View {
                 }
 
                 if useCustomDevice {
-                    TextField("", text: $customDevice)
+                    TextField(L("Имя устройства"), text: $customDevice)
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -442,7 +452,7 @@ public struct InterfaceCreateView: View {
             Text(L("Устройство"))
         } footer: {
             if InterfaceCreateRule.requiresDevice(proto: proto) {
-                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и VPN несовместим."))
+                Text(L("PPPoE требует физический порт, мост или VLAN — псевдонимы @интерфейс и VPN несовместимы."))
             } else if InterfaceCreateRule.usesDevice(proto: proto) {
                 Text(showAdvancedDevices
                     ? L("Несовместимые с выбранным протоколом устройства скрыты автоматически.")
@@ -510,13 +520,13 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     Toggle(L("Разрешить GRE автоматически"), isOn: $autoGre)
-                    Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в фаерволе для выбранного подключения. Выключайте, только если правила фаервола настраиваете сами или GRE уже разрешён"))
+                    Text(L("PPTP передаёт данные через протокол GRE. Приложение откроет его в файрволе для выбранного подключения. Выключайте, только если правила файрвола настраиваете сами или GRE уже разрешён."))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if !missingPPTPPackages.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(
-                                L("Не установлены пакеты: \(missingPPTPPackages.joined(separator: ", ")). Без них туннель PPTP/GRE может не подняться."),
+                                L("Не установлены пакеты: \(missingPPTPPackages.joined(separator: ", ")). Без них VPN PPTP/GRE может не подняться."),
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.footnote)
@@ -597,7 +607,7 @@ public struct InterfaceCreateView: View {
 
     private var firewallZoneSection: some View {
         Section {
-            Picker(L("Зона (Firewall)"), selection: zoneBinding) {
+            Picker(L("Зона"), selection: zoneBinding) {
                 Text(L("Не назначена")).tag("")
                 if !zone.isEmpty, !effectiveOptions.zones.contains(zone) {
                     Text(zone).tag(zone)
@@ -619,10 +629,10 @@ public struct InterfaceCreateView: View {
             }
 
             if zone.isEmpty, proto != "none", options != nil {
-                Toggle(L("Создать без зоны firewall"), isOn: $allowWithoutZone)
+                Toggle(L("Создать без зоны файрвола"), isOn: $allowWithoutZone)
             }
         } header: {
-            Text(L("Зона (Firewall)"))
+            Text(L("Зона файрвола"))
         } footer: {
             Text(L("Определяет правила доступа и NAT: для интернета и VPN обычно «wan» или «vpn», для домашней сети — «lan»."))
         }
@@ -632,9 +642,9 @@ public struct InterfaceCreateView: View {
         Section {
             DisclosureGroup(isExpanded: $showAdvancedSection) {
                 if proto == "dhcpv6" {
-                    Picker(L("Запрос префикса IPv6"), selection: $reqprefix) {
+                    Picker(L("Запрос IPv6-префикса"), selection: $reqprefix) {
                         ForEach(reqprefixChoices, id: \.self) { val in
-                            Text(val == "auto" ? L("Авто") : (val == "no" ? L("Отключён") : "/\(val)")).tag(val)
+                            Text(val == "auto" ? L("Автоматически (auto)") : (val == "no" ? L("Отключено (no)") : "/\(val)")).tag(val)
                         }
                     }
                 }
@@ -657,7 +667,7 @@ public struct InterfaceCreateView: View {
                 }
 
                 if proto != "none" {
-                    Toggle(L("Автозапуск при старте"), isOn: $enabled)
+                    Toggle(L("Включен"), isOn: $enabled)
                 }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
@@ -854,7 +864,7 @@ public struct InterfaceCreateView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     } else {
-                        Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на роутере и используется при обновлении подписки."))
+                        Text(L("По умолчанию: \(XraySubscriptionFetch.defaultUserAgent). Сохраняется на Wi‑Fi роутере и используется при обновлении подписки."))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

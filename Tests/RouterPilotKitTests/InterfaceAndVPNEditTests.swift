@@ -835,6 +835,49 @@ final class InterfaceAndVPNEditTests: XCTestCase {
         XCTAssertEqual(pppoeCleared["password"], "")
         XCTAssertEqual(pppoeCleared["pppd_options"], "")
         XCTAssertEqual(pppoeCleared["dns"], "")
+
+        // Switching static <-> dhcpv6 clears incompatible IPv6 / IPv4 / reqprefix fields.
+        let staticWithV6 = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "static",
+            ipAddress: "10.0.0.2",
+            netmask: "255.255.255.0",
+            zone: "wan",
+            ip6Address: "2001:db8::2/64",
+            ip6Gateway: "2001:db8::1",
+            ip6Prefix: "2001:db8:1::/48"
+        )
+        let staticToV6 = InterfaceEditView(interface: staticWithV6, proto: "dhcpv6")
+        let toV6Params = staticToV6.buildChangedParams()
+        XCTAssertEqual(toV6Params["proto"], "dhcpv6")
+        XCTAssertEqual(toV6Params["ipaddr"], "")
+        XCTAssertEqual(toV6Params["netmask"], "")
+        XCTAssertEqual(toV6Params["ip6addr"], "")
+        XCTAssertEqual(toV6Params["ip6gw"], "")
+        XCTAssertEqual(toV6Params["ip6prefix"], "")
+
+        let dhcpv6Wan = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcpv6",
+            zone: "wan",
+            reqprefix: "56"
+        )
+        let v6ToStatic = InterfaceEditView(interface: dhcpv6Wan, proto: "static", ipaddr: "10.0.0.2", netmask: "255.255.255.0")
+        let toStaticParams = v6ToStatic.buildChangedParams()
+        XCTAssertEqual(toStaticParams["proto"], "static")
+        XCTAssertEqual(toStaticParams["reqprefix"], "")
+
+        // InterfaceProtocolFields.keysToClearOnSwitch for pptp, l2tp, and none.
+        let pptpToStatic = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "pptp", to: "static"))
+        XCTAssertTrue(["username", "password", "pppd_options", "server", "uplink", "dns"].allSatisfy { pptpToStatic.contains($0) })
+        let l2tpToDHCP = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "l2tp", to: "dhcp"))
+        XCTAssertTrue(["username", "password", "pppd_options", "server", "uplink", "dns"].allSatisfy { l2tpToDHCP.contains($0) })
+        let staticToNone = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "static", to: "none"))
+        XCTAssertEqual(staticToNone, Set(InterfaceProtocolFields.allProtocolSpecificKeys))
     }
 
     func testMissingRuntimeAddressWithStaleUCIIsFlagged() throws {

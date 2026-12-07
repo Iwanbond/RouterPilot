@@ -534,7 +534,7 @@ public struct InterfaceEditView: View {
         let (ip, mask) = Self.splitIPv4AndMask(
             ip: seed.ipaddr,
             explicitMask: seed.netmask.isEmpty ? nil : seed.netmask,
-            fallbackMask: protoValue == "static" ? netmaskValue : netmaskValue
+            fallbackMask: netmaskValue
         )
         ipaddrValue = ip
         if !seed.netmask.isEmpty || seed.ipaddr.contains("/") || protoValue == "static" {
@@ -685,15 +685,15 @@ public struct InterfaceEditView: View {
                     }
                 } else if proto == "pppoe" {
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel(L("Имя пользователя (логин)"))
-                        TextField(L("Логин провайдера"), text: $usernameValue)
+                        FieldLabel(L("Имя пользователя"))
+                        TextField(L("Имя пользователя"), text: $usernameValue)
                             .inputField(.name)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Пароль"))
                         SecretField(
-                            prompt: L("Пароль провайдера"),
+                            prompt: L("Пароль"),
                             text: $passwordValue,
                             kind: .password,
                             revealed: $passwordRevealed,
@@ -814,7 +814,7 @@ public struct InterfaceEditView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("MTU (576–9200)"))
-                    TextField("1500", text: $mtuValue)
+                    TextField("", text: $mtuValue)
                         .inputField(.address)
                     Text(L("Обычно 1500 для Ethernet и 1492 для PPPoE. Меняйте только по требованию провайдера."))
                         .font(.caption)
@@ -823,7 +823,7 @@ public struct InterfaceEditView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Клонирование MAC-адреса"))
-                    TextField("AA:BB:CC:DD:EE:FF", text: $macaddrValue)
+                    TextField("", text: $macaddrValue)
                         .inputField(.address)
                     Text(L("Нужно, если провайдер привязывает доступ к MAC-адресу старого роутера."))
                         .font(.caption)
@@ -851,11 +851,11 @@ public struct InterfaceEditView: View {
         DisclosureGroup(isExpanded: $showOpenWrtAdvanced) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(L("Зона брандмауэра"))
+                    Text(L("Зона файрвола"))
                         .foregroundStyle(.secondary)
                     Spacer()
                     Picker("", selection: $zoneValue) {
-                        Text(L("Не назначено")).tag("")
+                        Text(L("Не назначена")).tag("")
                         Text("WAN").tag("wan")
                         Text("LAN").tag("lan")
                         Text(L("VPN")).tag("vpn")
@@ -878,7 +878,7 @@ public struct InterfaceEditView: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Метрика шлюза (0–65535)"))
-                    TextField("10", text: $metricValue)
+                    TextField("", text: $metricValue)
                         .inputField(.address)
                 }
 
@@ -889,19 +889,19 @@ public struct InterfaceEditView: View {
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("IPv6-адрес (с префиксом)"))
-                        TextField("2001:db8::1/64", text: $ip6addrValue)
+                        TextField("", text: $ip6addrValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("IPv6-шлюз"))
-                        TextField("2001:db8::ffff", text: $ip6gwValue)
+                        TextField("", text: $ip6gwValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Пользовательский IPv6-префикс"))
-                        TextField("2001:db8:1::/48", text: $ip6prefixValue)
+                        TextField("", text: $ip6prefixValue)
                             .inputField(.address)
                     }
                 }

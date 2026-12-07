@@ -86,7 +86,7 @@ public struct XrayParameterFixSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Отменить"), role: .cancel) {
+                    Button(L("Отмена"), role: .cancel) {
                         onCancel()
                     }
                 }
@@ -94,7 +94,7 @@ public struct XrayParameterFixSheet: View {
                     Button(L("Применить")) {
                         onApply(audit.proposed)
                     }
-                    .fontWeight(.semibold)
+                    .primaryActionButtonStyle()
                 }
             }
         }

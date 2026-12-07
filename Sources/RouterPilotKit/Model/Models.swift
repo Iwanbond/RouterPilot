@@ -1940,7 +1940,7 @@ public enum InterfaceCreateRule {
         case "dhcp": return L("DHCP-клиент")
         case "dhcpv6": return L("DHCPv6-клиент")
         case "static": return L("Статический адрес")
-        case "pppoe": return L("PPPoE (VPN)")
+        case "pppoe": return L("PPPoE")
         case "none": return L("Неуправляемый (Unmanaged)")
         case "amneziawg": return L("AmneziaWG (VPN)")
         case "wireguard": return L("WireGuard (VPN)")
@@ -1960,7 +1960,7 @@ public enum InterfaceCreateRule {
         case "static":
             return L("Ручное указание IPv4-адреса, маски подсети и, при необходимости, шлюза.")
         case "pppoe":
-            return L("VPN-подключение по логину и паролю. Можно использовать и как подключение к провайдеру.")
+            return L("Подключение по логину и паролю. Можно использовать и для доступа к провайдеру, и как VPN.")
         case "none":
             return L("Интерфейс без назначения IP-адреса на уровне OpenWrt (например, порт моста или мониторинга).")
         case "amneziawg":
@@ -2853,7 +2853,7 @@ public struct NetworkInterfaceInfo: Identifiable, Codable, Sendable, Equatable {
         case "MPPE_FAILED":
             return L("Ошибка шифрования MPPE: сервер не принял выбранный режим (\(code))")
         case "GRE_BLOCKED":
-            return L("GRE заблокирован фаерволом — включите авто-GRE или разрешите GRE в правилах (\(code))")
+            return L("GRE заблокирован файрволом — включите авто-GRE или разрешите GRE в правилах (\(code))")
         case "CONNECT_REFUSED":
             return L("Сервер не отвечает или отклонил соединение (\(code))")
         case "CONNECT_FAILED":
@@ -4044,9 +4044,7 @@ struct PathCheck {
 
     func matchedListName(
         for verdict: String,
-        builtinDomains: [String],
-        directDomains: [String],
-        vpnDomains: [String]
+        builtinDomains: [String]
     ) -> String? {
         let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         func matches(_ entries: [String]) -> Bool {
@@ -4057,11 +4055,8 @@ struct PathCheck {
         }
         switch verdict {
         case "direct-list":
-            if matches(builtinDomains) { return L("Исключения на роутере") }
-            if matches(directDomains) { return L("Напрямую") }
-            return L("Напрямую")
+            return matches(builtinDomains) ? L("Исключения на роутере") : L("Напрямую")
         case "vpn-list":
-            if matches(vpnDomains) { return L("Через VPN") }
             return L("Через VPN")
         default:
             return nil

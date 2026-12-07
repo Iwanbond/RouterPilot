@@ -12,7 +12,7 @@ struct MobileOverview: View {
         ScrollView {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) })
+                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
                     if s.hasUpVPNs {
@@ -43,7 +43,9 @@ struct MobileOverview: View {
         }
         .screenRefreshable()
         .loadWhenConnected {
-            if service.settings == nil { await service.loadSettings() }
+            async let settings: Void = service.settings == nil ? service.loadSettings() : ()
+            async let split: Void = service.domainsLoaded ? () : service.loadSplit()
+            _ = await (settings, split)
         }
     }
 
@@ -97,7 +99,7 @@ struct MobileOverview: View {
         if let ping = t.pingText {
             return L("\(state), \(t.handshakeText), пинг \(ping)")
         }
-        return "\(state), \(t.handshakeText)"
+        return L("\(state), \(t.handshakeText)")
     }
 
     private func dnsCard(_ s: RouterStatus) -> some View {
@@ -128,6 +130,7 @@ private struct RouterVPNCard: View {
     let openRouter: () -> Void
     let openVPN: () -> Void
     let openMode: () -> Void
+    let openRules: () -> Void
     @State private var country: ExitCountry.Info?
     @ScaledMetric(relativeTo: .title2) private var badge: CGFloat = 40
 
@@ -179,6 +182,10 @@ private struct RouterVPNCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("overview.vpnStatus")
+
+                if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                    UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: openRules)
+                }
             } else {
                 Button(action: openMode) {
                     HStack {

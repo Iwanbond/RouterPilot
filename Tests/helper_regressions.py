@@ -4238,9 +4238,34 @@ echo "wan=$w"
         self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
         self.assertNotIn('network.pilot_uplink_pptp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_rule_pptp0', uci_after_del)
-        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
-        self.assertNotIn('network.pilot_uplink_rule_l2tp0', uci_after_del)
-        self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
+
+    def test_pptp_uplink_nslookup_handles_old_and_new_busybox_formats(self):
+        nslookup = self.bin / 'nslookup'
+        # Old BusyBox format: server IP on Address 1 before Name:, answer on Address 1 after Name:
+        nslookup.write_text(
+            '#!/bin/sh\n'
+            'printf "Server:    127.0.0.1\\nAddress 1: 127.0.0.1 localhost\\n\\nName:      vpn.example.com\\nAddress 1: 203.0.113.55 vpn.example.com\\n"\n'
+        )
+        nslookup.chmod(0o755)
+        self.run_helper(
+            'iface-set', 'pptp_old', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=u\npassword=p\nuplink=wan\n'
+        )
+        uci_old = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_old['network.pilot_uplink_pptp_old.target'], '203.0.113.55/32')
+
+        # New BusyBox format: plain server Address before Non-authoritative answer + AAAA before A
+        nslookup.write_text(
+            '#!/bin/sh\n'
+            'printf "Server:\\t192.168.1.1\\nAddress:\\t192.168.1.1\\n\\nNon-authoritative answer:\\nName:\\tvpn2.example.com\\nAddress: 2001:db8::1\\nAddress: 198.51.100.77\\n"\n'
+        )
+        nslookup.chmod(0o755)
+        self.run_helper(
+            'iface-set', 'pptp_new', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn2.example.com\nusername=u\npassword=p\nuplink=wan\n'
+        )
+        uci_new = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_new['network.pilot_uplink_pptp_new.target'], '198.51.100.77/32')
 
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')

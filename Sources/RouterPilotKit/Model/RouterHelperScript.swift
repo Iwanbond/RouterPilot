@@ -12666,7 +12666,18 @@ iface-set)
 				if valid_ipv4 "$_eff_server"; then
 					_srv_ip="$_eff_server"
 				elif [ -n "$_eff_server" ] && command -v nslookup >/dev/null 2>&1; then
-					_srv_ip=$(nslookup "$_eff_server" 2>/dev/null | awk '/^Address/ && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print $2; exit }')
+					_srv_ip=$(nslookup "$_eff_server" 2>/dev/null | awk '
+						/^Server:/ { in_ans = 0; next }
+						/^Non-authoritative answer:/ || /^Name:/ { in_ans = 1; next }
+						in_ans && /^Address/ {
+							for (i = 2; i <= NF; i++) {
+								if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) {
+									print $i
+									exit
+								}
+							}
+						}
+					')
 				fi
 				if [ -n "$_srv_ip" ]; then
 					uci -q set "network.pilot_uplink_${_name}=route"

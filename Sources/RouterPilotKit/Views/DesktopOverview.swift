@@ -101,7 +101,7 @@ struct DesktopOverview: View {
         }
         let state = t.alive ? L("живой") : L("не отвечает")
         if let ping = t.pingText { return L("\(state), \(t.handshakeText), пинг \(ping)") }
-        return "\(state), \(t.handshakeText)"
+        return L("\(state), \(t.handshakeText)")
     }
 }
 

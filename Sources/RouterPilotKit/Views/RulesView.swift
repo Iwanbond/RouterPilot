@@ -49,7 +49,6 @@ struct RulesView: View {
     private struct ZoneFileEditor: Identifiable {
         let name: String
         let target: String
-        var lines: [String]
         var id: String { name }
     }
 
@@ -258,7 +257,7 @@ struct RulesView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(L("Для списков доменов нужен пакет dnsmasq-full"))
                         .font(.subheadline.weight(.semibold))
-                    Text(L("Обычный dnsmasq не поддерживает nftset. Списки подсетей работают и так, а для доменных списков нужно установить dnsmasq-full."))
+                    Text(L("Обычный dnsmasq не поддерживает nftset. Списки подсетей работают и так, а для доменных списков нужно установить dnsmasq-full на Wi‑Fi роутер."))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button {
@@ -328,13 +327,13 @@ struct RulesView: View {
         case .mode(let mode):
             switch mode {
             case .direct, .wan:
-                return L("Весь трафик идёт напрямую через провайдера. Правила сохраняются на роутере и начнут действовать при включении режима «Автоматически».")
+                return L("Весь трафик идёт напрямую через провайдера. Правила сохраняются на Wi‑Fi роутере и начнут действовать при включении режима «Автоматически».")
             case .auto:
                 return L("Списки «Напрямую», «Через VPN» и «Исключения на роутере» применяются сразу после сохранения.")
             case .full:
                 return L("Всё идёт через VPN; действуют только исключения отдельных устройств. Списки «Напрямую» и «Исключения на роутере» временно отключены.")
             default:
-                return L("Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на роутере.")
+                return L("Трафик направлен через выбранный VPN. Списки «Напрямую», «Через VPN» и «Исключения на роутере» сохраняются на Wi‑Fi роутере.")
             }
         }
     }
@@ -805,7 +804,7 @@ struct RulesView: View {
         zoneLineEdit = nil
         zoneOpenGroups = []
         zoneGroupShown = [:]
-        zoneEditor = ZoneFileEditor(name: file.name, target: file.target, lines: lines)
+        zoneEditor = ZoneFileEditor(name: file.name, target: file.target)
     }
 
     @ViewBuilder
@@ -857,6 +856,9 @@ struct RulesView: View {
                 .padding(16)
             }
             .navigationTitle(L("Файл списка"))
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Отмена")) { zoneEditor = nil }
@@ -872,6 +874,7 @@ struct RulesView: View {
                         }
                         zoneEditor = nil
                     }
+                    .primaryActionButtonStyle()
                     .disabled(zoneLines.isEmpty || service.isBusy)
                 }
             }

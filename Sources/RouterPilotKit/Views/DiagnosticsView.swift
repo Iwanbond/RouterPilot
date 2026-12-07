@@ -71,9 +71,7 @@ private struct PathCheckCard: View {
                         let reasons = r.hits.map { h in
                             h.reason(listName: r.matchedListName(
                                 for: h.verdict,
-                                builtinDomains: service.builtinDomains,
-                                directDomains: service.domains,
-                                vpnDomains: service.vpnDomains
+                                builtinDomains: service.builtinDomains
                             ))
                         }
                         if let commonReason = reasons.first, Set(reasons).count == 1 {
