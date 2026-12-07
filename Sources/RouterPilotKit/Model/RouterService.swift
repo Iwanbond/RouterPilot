@@ -670,6 +670,8 @@ public final class RouterService {
         cacheHost = ""; capsText = ""; capsUpdatedAt = nil; settingsLoadedAt = nil
         sessionSecrets.removeAll()
         loadedKeychainPassword = nil
+        autoConnectSnapshot = nil
+        Keychain.resetSessionCache()
         WidgetSnapshotStore.clear()
     }
 
@@ -743,7 +745,6 @@ public final class RouterService {
             return
         }
         guard canAutoConnect else {
-            _ = warmKnownSecretsIfAllowed()
             return
         }
         if password == nil, rememberPassword { password = Keychain.password(for: host) }
@@ -1466,7 +1467,7 @@ public final class RouterService {
     public func canConnect(password: String? = nil, for targetHost: String? = nil) -> Bool {
         let status = hostStatus(for: targetHost)
         guard status == .verified else { return false }
-        let pw = password ?? self.password ?? (rememberPassword ? Keychain.password(for: targetHost ?? host) : nil)
+        let pw = password ?? self.password ?? (rememberPassword ? savedPassword(for: targetHost ?? host) : nil)
         guard let p = pw, !p.isEmpty else { return false }
         guard connection != .connecting else { return false }
         return true
@@ -1581,11 +1582,13 @@ public final class RouterService {
             }
             if rememberPassword {
                 defaults.set(true, forKey: "rememberPassword.\(host)")
-                let saved = Keychain.savePassword(pw, for: host)
-                invalidateAutoConnectSnapshot()
-                if !saved {
-                    lastError = L("Пароль не сохранён, связка ключей недоступна")
-                    note(.fail, L("Связка ключей"), L("Пароль не сохранён, связка ключей недоступна"))
+                if !canReadKeychainInCurrentContext || Keychain.password(for: host) != pw {
+                    let saved = Keychain.savePassword(pw, for: host)
+                    invalidateAutoConnectSnapshot()
+                    if !saved {
+                        lastError = L("Пароль не сохранён, связка ключей недоступна")
+                        note(.fail, L("Связка ключей"), L("Пароль не сохранён, связка ключей недоступна"))
+                    }
                 }
             } else {
                 defaults.set(false, forKey: "rememberPassword.\(host)")
@@ -2378,13 +2381,11 @@ public final class RouterService {
                 parsed = status ?? parsed
                 parsed.interfaces = merged
                 status = parsed
-                _ = warmKnownSecretsIfAllowed()
                 remember("iface-list", ifaceOut)
                 if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
                     InterfaceCache.saveAsync(merged, forFingerprint: fp)
                 }
             } else if generation == sessionID, !Task.isCancelled {
-                _ = warmKnownSecretsIfAllowed()
                 let shown = status?.interfaces ?? []
                 if shown.contains(where: { !$0.isStale }) {
                     status?.interfaces = shown.map { var c = $0; c.isStale = true; return c }
@@ -3645,6 +3646,12 @@ public final class RouterService {
     func hasXraySubscription(for interface: String) -> Bool {
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { return false }
+        if xraySubscriptions[interface] != nil { return true }
+        guard canReadKeychainInCurrentContext else { return false }
+        if !Keychain.hasCachedXraySubscriptionURL(host: h, interface: interface),
+           !Keychain.xraySubscriptionAccounts(for: h).contains(interface) {
+            return false
+        }
         return !(Keychain.xraySubscriptionURL(host: h, interface: interface) ?? "").isEmpty
     }
 
@@ -4999,7 +5006,6 @@ public final class RouterService {
             isFullList: true
         )
         status?.interfaces = merged
-        _ = warmKnownSecretsIfAllowed()
         remember("iface-list", out)
         if let fp = currentHostKeyFingerprint {
             InterfaceCache.saveAsync(merged, forFingerprint: fp)
@@ -5683,6 +5689,20 @@ public final class RouterService {
         pendingActionFailure = nil
     }
 
+    func savedPassword(for targetHost: String? = nil) -> String? {
+        let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty, canReadKeychainInCurrentContext else { return nil }
+        let current = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if h == current, let loaded = loadedKeychainPassword, !loaded.isEmpty {
+            return loaded
+        }
+        let pw = Keychain.password(for: h)
+        if h == current {
+            noteLoadedPassword(pw)
+        }
+        return pw
+    }
+
     func allKnownSecrets() -> [String] {
         var list: [String] = sessionSecrets
         if let p = password, !p.isEmpty { list.append(p) }
@@ -5694,17 +5714,9 @@ public final class RouterService {
         if let radios = settings?.radios {
             for radio in radios where !radio.key.isEmpty { list.append(radio.key) }
         }
-        // SecItemCopyMatching on the main thread deadlocks when securityd needs
-        // that thread, and the command dialog stays on «Выполняю…». Passphrases
-        // already in memory are listed above; the keychain is only for a background read.
-        guard !Thread.isMainThread else { return list }
-        if !host.isEmpty, let p = Keychain.password(for: host), !p.isEmpty { list.append(p) }
-        if let ifaces = status?.interfaces {
-            for iface in ifaces {
-                if let pw = Keychain.interfacePassword(host: host, interface: iface.name), !pw.isEmpty {
-                    list.append(pw)
-                }
-            }
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedHost.isEmpty {
+            list.append(contentsOf: Keychain.cachedSecrets(for: trimmedHost, includeRouterPassword: rememberPassword))
         }
         return list
     }
@@ -5715,21 +5727,26 @@ public final class RouterService {
         return warmKnownSecrets()
     }
 
-    /// Loads saved router and interface passwords off the main thread into the in-memory redaction list
-    /// so `@MainActor` callers of `allKnownSecrets()` redact them without touching `SecItemCopyMatching` on the UI thread.
+    /// Loads saved router and interface passwords once into the in-memory session cache
+    /// so UI redraws, refreshes, and error sanitization never touch Keychain.
     @discardableResult
     func warmKnownSecrets() -> Task<Void, Never>? {
         let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !targetHost.isEmpty else { return nil }
+        if Keychain.hasCachedPassword(for: targetHost), (loadedKeychainPassword?.isEmpty ?? true) {
+            noteLoadedPassword(Keychain.password(for: targetHost))
+        }
+        for cached in Keychain.cachedSecrets(for: targetHost, includeRouterPassword: false) {
+            rememberSecret(cached)
+        }
         let needRouterPw = (password?.isEmpty ?? true)
             && (loadedKeychainPassword?.isEmpty ?? true)
             && (autoConnectSnapshot?.savedPassword?.isEmpty ?? true)
-        var ifaceSet = Set((status?.interfaces ?? []).map(\.name))
-        for recorded in Keychain.interfacePasswordAccounts(for: targetHost) {
-            ifaceSet.insert(recorded)
-        }
+            && !Keychain.hasCachedPassword(for: targetHost)
+        let ifaceNames = Keychain.interfacePasswordAccounts(for: targetHost)
+            .filter { !Keychain.hasCachedInterfacePassword(host: targetHost, interface: $0) }
         let xraySubAccounts = Keychain.xraySubscriptionAccounts(for: targetHost)
-        let ifaceNames = Array(ifaceSet)
+            .filter { !Keychain.hasCachedXraySubscriptionURL(host: targetHost, interface: $0) }
         guard needRouterPw || !ifaceNames.isEmpty || !xraySubAccounts.isEmpty else { return nil }
         secretWarmupTask?.cancel()
         let task = Task.detached(priority: .utility) { [weak self] in

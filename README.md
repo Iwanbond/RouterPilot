@@ -42,12 +42,21 @@ LAN discovery only checks whether TCP port 22 is open. It does not log in.
 swift build
 ```
 
-Mac app bundle (release binary, resources, optional widget plugin, ad-hoc signature):
+Mac app bundle (release binary, resources, optional widget plugin):
 
 ```sh
+export RP_SIGN_IDENTITY="Your Certificate Name"
 scripts/build-app.sh
 # dist/RouterPilot.app
 ```
+
+To avoid macOS Keychain password prompts after every rebuild, create a self-signed Code Signing certificate once in **Keychain Access**:
+
+1. Open **Keychain Access** → **Certificate Assistant** → **Create a Certificate…**.
+2. Enter a name (for example `RouterPilot Local Signing`), set **Identity Type** to `Self Signed Root`, **Certificate Type** to `Code Signing`, and create it in your `login` keychain.
+3. Export `RP_SIGN_IDENTITY` with that certificate name before running `scripts/build-app.sh` (both the app and widget extension are signed with it).
+
+Without `RP_SIGN_IDENTITY`, `scripts/build-app.sh` falls back to an ad-hoc signature (`-`) and prints a warning; macOS treats each ad-hoc build as a new binary and re-prompts for Keychain access.
 
 If the widget `xcodebuild` fails, the script still packages the app and prints a warning.
 
