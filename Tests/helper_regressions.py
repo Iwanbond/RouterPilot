@@ -349,6 +349,10 @@ elif name=='ip':
             rules_f.write_text('\n'.join(lines)+('\n' if lines else ''))
         sys.exit(0)
     if args[:2] in (['route','flush'],['route','replace']):
+        fail_sub=os.environ.get('IP_ROUTE_REPLACE_FAIL','')
+        if fail_sub and args[:2]==['route','replace'] and fail_sub in ' '.join(args):
+            sys.stderr.write('ip route replace failed\n')
+            sys.exit(1)
         sys.exit(0)
 elif name=='sysupgrade':
     if '-b' in args:
@@ -6563,6 +6567,7 @@ echo "wan=$w"
         })
         (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
         (self.router / 'dns.conf').write_text('RU_DNS="10.0.2.3"\nGLOBAL_DNS="8.8.8.8"\n')
+        self.env['PING_OK'] = '8.8.8.8'
         self.env['TEST_FULL'] = '0'
 
         # (1) No user lists -> default route goes via pptp-pptp (metric 1) and table 100 via pptp-pptp
@@ -6934,6 +6939,305 @@ echo "wan=$w"
         wan6 = by_name['wan6']
         self.assertEqual(wan6['ipAddress'], '172.16.0.10')
         self.assertEqual(wan6['gateway'], '172.16.0.1')
+
+    def test_pppoe_zero_nexthop_keeps_one_wan_pair_and_still_installs_fwmark(self):
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'tun0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'pppoe-wan').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'pppoe',
+            'network.wan.device': 'eth1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'pppoe-wan', 'device': 'eth1', 'proto': 'pppoe',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '0.0.0.0'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text(
+            'default via 9.9.9.9 dev tun0\n'
+            'default via 9.9.9.8 dev awg0\n'
+            'default via 0.0.0.0 dev pppoe-wan\n'
+        )
+        self.run_helper('iface-set', 'awg0', stdin='create=1\nproto=wireguard\n')
+        route_sh = self.router / 'route.sh'
+        self.assertTrue(route_sh.is_file(), 'VPN iface-set must deploy route.sh')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ran = subprocess.run(['/bin/sh', str(route_sh)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'dev', 'pppoe-wan'], ip_cmds)
+        flat = [' '.join(cmd) for cmd in ip_cmds]
+        self.assertFalse(any('0.0.0.0' in cmd for cmd in flat), flat)
+        self.assertFalse(any('dev tun0' in cmd or 'dev awg0' in cmd for cmd in flat), flat)
+        self.assertTrue(any('fwmark 0x200 table 200' in cmd for cmd in flat), flat)
+        self.assertTrue(any('fwmark 0x100 table 100' in cmd for cmd in flat), flat)
+
+        # A partial ifstatus pair must not borrow the other half from a different route,
+        # and a tunnel default must not become table 200.
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'wireguard',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '0.0.0.0'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text(
+            'default via 9.9.9.9 dev awg0\n'
+            'default via 10.0.0.1 dev eth0\n'
+        )
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ran_mix = subprocess.run(['/bin/sh', str(route_sh)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran_mix.returncode, 0, ran_mix.stderr)
+        mixed = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'via', '10.0.0.1', 'dev', 'eth0'], mixed)
+        replaced = [' '.join(cmd) for cmd in mixed if 'replace' in cmd]
+        self.assertFalse(any('dev eth1' in cmd or 'dev awg0' in cmd or '0.0.0.0' in cmd for cmd in replaced), replaced)
+
+    def test_tunnel_route_errors_for_pin_metric_and_table100_are_not_ignored(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0_peer.endpoint_host': '203.0.113.9',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '192.0.2.1'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev eth1\n')
+        self.run_helper('set-mode', 'auto')
+        script = self.router / 'tunnel-routes.sh'
+        self.assertIn('table 100', script.read_text())
+
+        def run_routes():
+            (self.root / 'commands.jsonl').unlink(missing_ok=True)
+            (self.root / 'active').write_text('wg0\n')
+            return subprocess.run(['/bin/sh', str(script)], env=self.env, capture_output=True, text=True)
+
+        self.env['IP_ROUTE_REPLACE_FAIL'] = '/32'
+        pin_fail = run_routes()
+        self.assertNotEqual(pin_fail.returncode, 0, pin_fail.stderr + pin_fail.stdout)
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'metric 100'
+        metric_fail = run_routes()
+        self.assertNotEqual(metric_fail.returncode, 0, metric_fail.stderr + metric_fail.stdout)
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'table 100'
+        table_fail = run_routes()
+        self.assertNotEqual(table_fail.returncode, 0, table_fail.stderr + table_fail.stdout)
+        self.env.pop('IP_ROUTE_REPLACE_FAIL', None)
+
+        # DHCP WAN with a real gateway still installs the via-route. A live wg stays on metric 1.
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ok = run_routes()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', '203.0.113.9/32', 'via', '192.0.2.1', 'dev', 'eth1'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'via', '192.0.2.1', 'dev', 'eth1', 'metric', '100'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'wg0', 'table', '100'], ip_cmds)
+
+    def test_dnsmasq_rollback_requires_saved_package_and_restore_failure_is_nonzero(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_need_bak'
+        bak_dir = self.root / 'dm_need_bak_pkg'
+        etc_dhcp = self.root / 'etc_dhcp_need_bak'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq_need_bak'
+        init_dm.write_text('#!/bin/sh\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            '(root / "opkg_calls.txt").open("a").write(" ".join(args) + "\\n")\n'
+            'if args[:1] == ["status"]:\n'
+            '    pkg = args[1] if len(args) > 1 else ""\n'
+            '    if pkg == installed:\n'
+            '        print("Status: install ok installed")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"]:\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    if pkg == "dnsmasq" and os.environ.get("TEST_FAIL_BAK") == "1":\n'
+            '        sys.exit(1)\n'
+            '    if os.environ.get("TEST_FAIL_DL") == "1":\n'
+            '        sys.exit(1)\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    if os.environ.get("TEST_RESTORE_FAIL") == "1" and "dnsmasq-full" not in " ".join(args):\n'
+            '        sys.exit(1)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        if os.environ.get("TEST_FULL_INSTALL_FAIL") == "1":\n'
+            '            sys.exit(1)\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        self.env['TEST_FAIL_BAK'] = '1'
+        missing_bak = self.run_helper('dnsmasq-install', 'download', ok=False)
+        self.env.pop('TEST_FAIL_BAK', None)
+        self.assertIn('rollback', missing_bak.stderr.lower())
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+        # Swap must not remove dnsmasq when the rollback file was never saved.
+        full_ipk = dl_dir / 'dnsmasq-full_2.90.ipk'
+        full_ipk.parent.mkdir(parents=True, exist_ok=True)
+        full_ipk.write_text('fake')
+        (bak_dir / 'pkg').mkdir(parents=True, exist_ok=True)
+        refused = self.run_helper('dnsmasq-install', 'swap', ok=False)
+        self.assertIn('rollback', refused.stderr.lower())
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        calls = (self.root / 'opkg_calls.txt').read_text()
+        self.assertNotIn('remove dnsmasq', calls)
+
+        # A failed restore of the saved package is a non-zero result, including rollback.
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertTrue(any((bak_dir / 'pkg').glob('*.ipk')))
+        self.env['TEST_RESTORE_FAIL'] = '1'
+        restore_fail = self.run_helper('dnsmasq-install', 'rollback', ok=False)
+        self.env.pop('TEST_RESTORE_FAIL', None)
+        self.assertNotEqual(restore_fail.returncode, 0)
+        self.assertNotIn('ok step=rollback', restore_fail.stdout)
+
+        # Successful download, swap, and verify still install dnsmasq-full and keep dhcp config.
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver.stdout)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+    def test_pptp_without_probe_is_not_alive_and_skips_metric_one(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.router / 'failover.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp': {'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp'},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.env.pop('PING_OK', None)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        res = self.run_helper('set-mode', 'auto')
+        ip_cmds = self.logged_commands('ip')
+        self.assertNotIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds)
+        self.assertNotIn('state=pptp\n', res.stdout)
+
+        failover = (self.router / 'failover.sh').read_text()
+        once = failover.replace(
+            'while true; do',
+            'if [ "$PILOT_CHECK_ONCE" = 1 ]; then\n'
+            'check_dev "$1"\n'
+            'exit $?\n'
+            'fi\n'
+            'while true; do',
+            1,
+        )
+        once_path = self.root / 'failover-once.sh'
+        once_path.write_text(once)
+        once_path.chmod(0o755)
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        dead = subprocess.run(['/bin/sh', str(once_path), 'pptp'], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(dead.returncode, 0, dead.stderr)
+
+        # A PPTP that answers a configured probe is still the live tunnel.
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'network.pptp.dns': '8.8.8.8',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.router / 'dns.conf').write_text('GLOBAL_DNS="8.8.8.8"\n')
+        self.env['PING_OK'] = '8.8.8.8'
+        self.env.pop('PILOT_CHECK_ONCE', None)
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        live = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp\n', live.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], self.logged_commands('ip'))
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        alive = subprocess.run(['/bin/sh', str(once_path), 'pptp'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(alive.returncode, 0, alive.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

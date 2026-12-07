@@ -578,9 +578,6 @@ public final class RouterService {
     public private(set) var isLoadingInterfaces = false
     /// Live-port reads must not share the poll lane with a 20 s iface-list.
     static let liveInterfaceLane = "iface"
-    /// Fixed timeout for watching an interface come up after the user confirms Safe Apply.
-    static let postConfirmWatchSeconds: TimeInterval = 30
-    var postConfirmWatchTimeout: TimeInterval = postConfirmWatchSeconds
     /// True when the active Safe Apply round contains an interface create/edit.
     private var pendingIncludesInterfaceChange = false
     /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
@@ -4592,8 +4589,17 @@ public final class RouterService {
             lastError: lastError,
             hasFailureReport: pendingActionFailure != nil,
             ask: applyRequest,
-            now: now
+            now: now,
+            interfaceApplyReady: interfaceConfirmAllowed
         )
+    }
+
+    /// «Продолжить» waits until a port edit matches the fields that were sent
+    /// and live netifd. A stale `isUp` is not that match.
+    private var interfaceConfirmAllowed: Bool {
+        guard let mark = interfaceApplyWatch?.mark else { return true }
+        if case .ready = mark { return true }
+        return false
     }
 
     /// Shows «Отменить» / «Применить» and waits. True only for «Применить».
@@ -4776,13 +4782,13 @@ public final class RouterService {
             return
         }
         guard connection == .connected else { return }
-        // A port edit is not «Готово» until the live port matches. Keeping the
-        // change early must not show success ahead of that.
-        let portStillWaiting = interfaceApplyWatch?.mark == .spinning
+        // A port edit is not «Готово» until the live port matches what was sent
+        // and netifd. safe-confirm must not clear the rollback timer before that.
+        guard interfaceConfirmAllowed else { return }
         let hadInterfaceChange = pendingIncludesInterfaceChange || interfaceApplyWatch != nil
         let hadDnsmasqInstall = pendingDnsmasqInstallConfirm
         let retryAction = hadDnsmasqInstall ? pendingDnsmasqRetryAction : nil
-        let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: !portStillWaiting && retryAction == nil) {
+        let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: retryAction == nil) {
             let out = try await ssh.helper("safe-confirm")
             if out.contains("nothing pending") {
                 throw SSHError.failed(L("Не успели: Wi‑Fi роутер уже вернул прежние настройки."))
@@ -4792,9 +4798,6 @@ public final class RouterService {
         if ok {
             if let current = pendingConfirm, (id == nil || current.id == id) {
                 setPending(nil)
-            }
-            if interfaceApplyWatch?.mark == .spinning {
-                interfaceApplyWatch?.deadline = Date().addingTimeInterval(postConfirmWatchTimeout)
             }
             await loadDNS()
             if hadDnsmasqInstall {
@@ -4808,14 +4811,6 @@ public final class RouterService {
             }
             if hadInterfaceChange {
                 await loadInterfaces()
-                if let watch = interfaceApplyWatch, watch.mark == .spinning,
-                   let live = status?.interfaces.first(where: { $0.name == watch.port }),
-                   live.isUp == true {
-                    interfaceWatchGeneration += 1
-                    interfaceWatchTask?.cancel()
-                    interfaceWatchTask = nil
-                    interfaceApplyWatch?.mark = .ready
-                }
             }
         } else {
             let savedError = lastError

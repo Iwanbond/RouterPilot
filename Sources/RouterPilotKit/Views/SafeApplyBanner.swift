@@ -70,7 +70,8 @@ struct CommandDialog: Equatable {
         lastError: String?,
         hasFailureReport: Bool,
         ask: ApplyRequest? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        interfaceApplyReady: Bool = true
     ) -> CommandDialog? {
         if let pending, !connected {
             return CommandDialog(
@@ -94,7 +95,7 @@ struct CommandDialog: Equatable {
                 kind: .confirm,
                 title: L("Подтвердите изменения"),
                 message: revertMessage(pending, now: now, offline: false),
-                allowsConfirm: true
+                allowsConfirm: interfaceApplyReady
             )
         }
         // A fresh question wins over a stale result from the previous command.

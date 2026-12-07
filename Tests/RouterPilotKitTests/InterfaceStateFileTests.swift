@@ -543,13 +543,72 @@ final class InterfaceStateFileTests: XCTestCase {
     }
 
     @MainActor
-    func testConfirmPendingReloadsInterfacesAndUsesPostConfirmWatchTimeout() async {
+    func testConfirmPendingStaysBlockedUntilSentFieldsMatchNetifd() async throws {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        let staleUp = """
+        [{"name":"wan","device":"eth1","isUp":true,"proto":"dhcp","ipAddress":"10.0.0.2","netmask":"255.255.255.0","gateway":"10.0.0.1","broadcast":null,"dnsServers":[],"zone":"wan","isVPN":false,"rxBytes":0,"txBytes":0,"uptime":30,"protection":{"isActiveSession":false,"isDefaultGateway":true,"isSystemCore":false,"canDown":true,"canDelete":false,"reasons":[]}}]
+        """
+        var commands: [String] = []
+        var liveMatches = false
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("192.168.1.1")) {
+                let proto = liveMatches ? "pptp" : "dhcp"
+                let tail = liveMatches
+                    ? "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=pptp-wan"
+                    : "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=eth1"
+                return SSHResult(code: 0, out: self.line("wan", 1, proto, zone: "wan") + tail + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let applied = await service.ifaceSet("wan", params: ["proto": "pptp", "enabled": "1", "server": "10.64.0.1"])
+        XCTAssertTrue(applied)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .spinning)
+        service.status = RouterStatus()
+        service.status?.interfaces = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(staleUp.utf8))
+        XCTAssertEqual(service.status?.interfaces.first?.isUp, true)
+
+        let pendingID = service.pendingConfirm?.id
+        XCTAssertNotNil(pendingID)
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+        XCTAssertEqual(
+            service.commandDialog()?.allowsConfirm,
+            false,
+            "«Продолжить» must stay disabled until the live port matches the sent fields and netifd"
+        )
+
+        commands.removeAll()
+        await service.confirmPending(id: pendingID)
+        XCTAssertFalse(commands.contains { $0.contains("safe-confirm") }, "safe-confirm must not run while the watch is still spinning")
+        XCTAssertEqual(service.pendingConfirm?.id, pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .spinning, "A stale isUp snapshot must not mark the port ready")
+
+        liveMatches = true
+        let matched = await service.ifaceSet("wan", params: ["proto": "pptp", "enabled": "1"])
+        XCTAssertTrue(matched)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .ready)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, true)
+
+        commands.removeAll()
+        await service.confirmPending(id: service.pendingConfirm?.id)
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+    }
+
+    @MainActor
+    func testConfirmPendingDoesNotConfirmWhileNetifdIsDown() async {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
         service.status = RouterStatus()
         service.interfaceApplyProgressHold = 0
-        service.postConfirmWatchTimeout = 45
         var commands: [String] = []
         let liveListJSON = """
         [{"name":"guest","device":"eth2","isUp":false,"proto":"static","ipAddress":"192.168.50.1","netmask":"255.255.255.0","gateway":null,"broadcast":null,"dnsServers":[],"zone":"lan","isVPN":false,"rxBytes":0,"txBytes":0,"uptime":0,"protection":{"isActiveSession":false,"isDefaultGateway":false,"isSystemCore":false,"canDown":true,"canDelete":true,"reasons":[]}}]
@@ -573,22 +632,18 @@ final class InterfaceStateFileTests: XCTestCase {
 
         let ok = await service.ifaceSet("guest", params: ["proto": "static", "enabled": "1"])
         XCTAssertTrue(ok)
-        let beforeConfirmDeadline = service.interfaceApplyWatch?.deadline ?? .distantPast
         let pendingID = service.pendingConfirm?.id
         XCTAssertNotNil(pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .spinning)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
 
         commands.removeAll()
         await service.confirmPending(id: pendingID)
 
-        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
-        XCTAssertTrue(commands.contains { $0.contains("iface-list") }, "confirmPending must reload interfaces when an interface change was pending")
-        let afterConfirmDeadline = service.interfaceApplyWatch?.deadline ?? .distantPast
-        XCTAssertGreaterThan(
-            afterConfirmDeadline.timeIntervalSince(beforeConfirmDeadline),
-            20,
-            "Post-confirm watch must use the fixed post-confirm timeout instead of the short Safe Apply rollback deadline"
-        )
-        XCTAssertEqual(service.status?.interfaces.first { $0.name == "guest" }?.device, "eth2")
+        XCTAssertFalse(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertFalse(commands.contains { $0.contains("iface-list") }, "A netifd miss must not confirm or reload the port as success")
+        XCTAssertEqual(service.pendingConfirm?.id, pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .spinning)
     }
 
     @MainActor

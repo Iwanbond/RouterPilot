@@ -558,6 +558,7 @@ dnsmasq_wait_running() {
 }
 
 dnsmasq_install_restore() {
+	_dr_ok=0
 	_dr_mgr=$(pkg_manager)
 	_dr_noglob=0
 	case "$-" in *f*) _dr_noglob=1 ;; esac
@@ -568,9 +569,9 @@ dnsmasq_install_restore() {
 				opkg remove dnsmasq-full >/dev/null 2>&1 || true
 			fi
 			if ls "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
-				opkg install --cache "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || opkg install "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1 || opkg install dnsmasq >/dev/null 2>&1 || true
-			else
-				opkg install dnsmasq >/dev/null 2>&1 || true
+				if opkg install --cache "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || opkg install "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
+					_dr_ok=1
+				fi
 			fi
 			;;
 		apk)
@@ -578,9 +579,9 @@ dnsmasq_install_restore() {
 				apk del dnsmasq-full >/dev/null 2>&1 || true
 			fi
 			if ls "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
-				apk add --no-network "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1 || apk add --allow-untrusted "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1 || apk add dnsmasq >/dev/null 2>&1 || true
-			else
-				apk add dnsmasq >/dev/null 2>&1 || true
+				if apk add --no-network "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1 || apk add --allow-untrusted "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
+					_dr_ok=1
+				fi
 			fi
 			;;
 	esac
@@ -590,6 +591,7 @@ dnsmasq_install_restore() {
 		"$DM_INIT" enable >/dev/null 2>&1 || true
 		"$DM_INIT" restart >/dev/null 2>&1 || "$DM_INIT" start >/dev/null 2>&1 || true
 	fi
+	[ "$_dr_ok" = 1 ]
 }
 
 pkg_report_one() {
@@ -1762,10 +1764,98 @@ wan_if() {
 	IFS=$_sifs
 }
 
+valid_gw() {
+	valid_v4 "$1" || return 1
+	[ "$1" != "0.0.0.0" ]
+}
+collect_vpn_devs() {
+	_cv_noglob=0
+	case "$-" in *f*) _cv_noglob=1 ;; esac
+	set -f
+	_cv=$(uci -q show network 2>/dev/null | sed "s/'//g" | awk -F'[.=]' '
+		$3=="proto" && ($4=="amneziawg" || $4=="wireguard" || $4=="openvpn" || $4=="wg" || $4=="tun" || $4=="pptp" || $4=="l2tp" || $4=="xray") { printf "%s ", $2 }
+	')
+	for _cv_n in $_cv; do
+		_cv_d=$(uci -q get "network.${_cv_n}.device" 2>/dev/null)
+		_cv_d=${_cv_d#\'}; _cv_d=${_cv_d%\'}
+		[ -n "$_cv_d" ] && _cv="$_cv $_cv_d"
+		_cv_p=$(uci -q get "network.${_cv_n}.proto" 2>/dev/null)
+		_cv_p=${_cv_p#\'}; _cv_p=${_cv_p%\'}
+		case "$_cv_p" in
+			pptp|l2tp) _cv="$_cv ${_cv_p}-${_cv_n}" ;;
+		esac
+	done
+	set +f
+	for _cv_k in /sys/class/net/wg* /sys/class/net/awg* /sys/class/net/tun* /sys/class/net/tap*; do
+		[ -e "$_cv_k" ] || continue
+		_cv="$_cv ${_cv_k##*/}"
+	done
+	if [ "$_cv_noglob" = 1 ]; then set -f; else set +f; fi
+	printf '%s' "$_cv"
+}
+pick_wan_route() {
+	awk -v tuns=" $1 " '
+		function is_vpn(dv,    n, i, a) {
+			if (dv == "") return 1
+			if (dv ~ /^(wg|awg|tun|tap)/) return 1
+			if (dv ~ /^(pptp|l2tp)-/) return 1
+			n = split(tuns, a, " ")
+			for (i = 1; i <= n; i++) if (a[i] != "" && a[i] == dv) return 1
+			return 0
+		}
+		$1 == "default" || $1 == "0.0.0.0/0" {
+			gw = ""; dv = ""
+			for (i = 1; i <= NF; i++) {
+				if ($i == "via" && i < NF) gw = $(i+1)
+				if ($i == "dev" && i < NF) dv = $(i+1)
+			}
+			if (is_vpn(dv)) next
+			if (gw != "" && gw != "0.0.0.0" && gw ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print dv "|" gw; exit }
+			if (dv ~ /^pppoe-/ || dv ~ /^ppp[0-9]/) { print dv "|"; exit }
+		}
+	'
+}
+resolve_wan_pair() {
+	_ap_dev=""
+	_ap_gw=""
+	_ap_ppp=0
+	if valid_if "$WAN_DEV" && valid_gw "$WAN_GW"; then
+		_ap_dev=$WAN_DEV
+		_ap_gw=$WAN_GW
+	elif valid_if "$WAN_DEV"; then
+		case "$WAN_PROTO" in
+			pppoe|pptp|l2tp|pppoa|ppp) _ap_dev=$WAN_DEV; _ap_ppp=1 ;;
+		esac
+		if [ -z "$_ap_dev" ]; then
+			case "$WAN_DEV" in
+				pppoe-*|ppp[0-9]*) _ap_dev=$WAN_DEV; _ap_ppp=1 ;;
+			esac
+		fi
+	fi
+	if [ -z "$_ap_dev" ]; then
+		_ap_excl=$(collect_vpn_devs)
+		_ap_ml=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null) | pick_wan_route "$_ap_excl")
+		if [ -z "$_ap_ml" ]; then
+			_ap_ml=$(ip route show table 200 2>/dev/null | pick_wan_route "$_ap_excl")
+		fi
+		if [ -n "$_ap_ml" ]; then
+			_ap_dev=${_ap_ml%%|*}
+			_ap_gw=${_ap_ml#*|}
+			if ! valid_gw "$_ap_gw"; then
+				_ap_gw=""
+				_ap_ppp=1
+			fi
+		fi
+	fi
+	printf '%s|%s|%s\n' "$_ap_dev" "$_ap_gw" "$_ap_ppp"
+}
+
 WAN_IF=$(wan_if 2>/dev/null)
 WAN_DEV=""
 WAN_GW=""
+WAN_PROTO=""
 if [ -n "$WAN_IF" ]; then
+	WAN_PROTO=$(uci -q get "network.${WAN_IF}.proto" 2>/dev/null | tr -d "'")
 	_st=""
 	if command -v ubus >/dev/null 2>&1; then
 		_st=$(ubus call "network.interface.$WAN_IF" status 2>/dev/null)
@@ -1778,33 +1868,17 @@ if [ -n "$WAN_IF" ]; then
 			/"device"[[:space:]]*:/ { s=$0; sub(/.*"device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); dv=s }
 			END { print (l3 != "" ? l3 : dv) }
 		')
-		WAN_GW=$(printf '%s\n' "$_flat" | awk '/"nexthop"[[:space:]]*:/ { s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); print s; exit }')
+		WAN_GW=$(printf '%s\n' "$_flat" | awk '/"nexthop"[[:space:]]*:/ { s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); if (s != "" && s != "0.0.0.0") { print s; exit } }')
 	fi
 fi
-if [ -z "$WAN_DEV" ] || [ -z "$WAN_GW" ]; then
-	_vpns=$(uci -q show network 2>/dev/null | awk -F'[.=]' '$3=="proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun|pptp|l2tp|xray)'\''?$/ {printf "%s ", $2}')
-	_ml=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null) | awk -v tuns=" $_vpns " '
-		/^default|^0\.0\.0\.0\/0/ {
-			gw=""; dv=""
-			for (i=1; i<=NF; i++) {
-				if ($i=="via" && i<NF) gw=$(i+1)
-				if ($i=="dev" && i<NF) dv=$(i+1)
-			}
-			if (dv != "" && gw != "" && index(tuns, " " dv " ") == 0 && dv !~ /^(pptp|l2tp)-/) { print dv "|" gw; exit }
-		}')
-	if [ -n "$_ml" ]; then
-		[ -z "$WAN_DEV" ] && WAN_DEV=${_ml%%|*}
-		[ -z "$WAN_GW" ] && WAN_GW=${_ml#*|}
-	fi
-fi
-if [ -z "$WAN_GW" ]; then
-	_t200=$(ip route show table 200 2>/dev/null | awk '/^default/{gw=""; dv=""; for(i=1;i<=NF;i++){if($i=="via")gw=$(i+1); if($i=="dev")dv=$(i+1)} print dv "|" gw; exit}')
-	if [ -n "$_t200" ]; then
-		[ -z "$WAN_DEV" ] && WAN_DEV=${_t200%%|*}
-		WAN_GW=${_t200#*|}
-	fi
-fi
-if valid_if "$WAN_DEV" && valid_v4 "$WAN_GW"; then
+_pair=$(resolve_wan_pair)
+WAN_DEV=${_pair%%|*}
+_prest=${_pair#*|}
+WAN_GW=${_prest%%|*}
+_wan_ppp=${_prest#*|}
+if [ "$_wan_ppp" = 1 ] && valid_if "$WAN_DEV"; then
+	ip route replace table 200 default dev "$WAN_DEV" 2>/dev/null || exit 1
+elif valid_if "$WAN_DEV" && valid_gw "$WAN_GW"; then
 	ip route replace table 200 default via "$WAN_GW" dev "$WAN_DEV" 2>/dev/null || exit 1
 fi
 _n=0; while ip rule del fwmark 0x200 table 200 2>/dev/null; do _n=$((_n + 1)); [ "$_n" -gt 20 ] && break; done
@@ -1955,7 +2029,26 @@ alive() {
 	[ -d "/sys/class/net/$_dev" ] || return 1
 	_pr=$(uci -q get "network.$1.proto" 2>/dev/null)
 	case "$_pr" in
-		openvpn|tun|pptp|l2tp|xray) return 0 ;;
+		openvpn|tun|pptp|l2tp|xray)
+			_al_raw="$(uci -q get "network.$1.dns" 2>/dev/null) $(uci -q get "network.$1_peer.dns" 2>/dev/null)"
+			if [ -f "/etc/vpnsplit/secrets/$1.conf" ]; then
+				_al_raw="$_al_raw $(sed -n 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/$1.conf" 2>/dev/null)"
+			fi
+			if [ -f /etc/vpnsplit/dns.conf ]; then
+				_al_gl=$(sed -n 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
+				_al_raw="$_al_raw $_al_gl"
+			fi
+			_al_seen=""
+			for _al_ip in $(printf '%s' "$_al_raw" | tr -d "\"'" | tr ',' ' '); do
+				_al_ip=${_al_ip%%/*}
+				valid_v4 "$_al_ip" || continue
+				case "$_al_ip" in 127.*|0.*|169.254.*) continue ;; esac
+				case " $_al_seen " in *" $_al_ip "*) continue ;; esac
+				_al_seen="$_al_seen $_al_ip"
+				ping -I "$_dev" -c 1 -W 3 "$_al_ip" >/dev/null 2>&1 && return 0
+			done
+			return 1
+			;;
 	esac
 	_hs=$(awg show "$_dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
@@ -1970,10 +2063,99 @@ alive() {
 	return 1
 }
 
+valid_gw() {
+	valid_v4 "$1" || return 1
+	[ "$1" != "0.0.0.0" ]
+}
+collect_vpn_devs() {
+	_cv_noglob=0
+	case "$-" in *f*) _cv_noglob=1 ;; esac
+	set -f
+	_cv=$(uci -q show network 2>/dev/null | sed "s/'//g" | awk -F'[.=]' '
+		$3=="proto" && ($4=="amneziawg" || $4=="wireguard" || $4=="openvpn" || $4=="wg" || $4=="tun" || $4=="pptp" || $4=="l2tp" || $4=="xray") { printf "%s ", $2 }
+	')
+	for _cv_n in $_cv; do
+		_cv_d=$(uci -q get "network.${_cv_n}.device" 2>/dev/null)
+		_cv_d=${_cv_d#\'}; _cv_d=${_cv_d%\'}
+		[ -n "$_cv_d" ] && _cv="$_cv $_cv_d"
+		_cv_p=$(uci -q get "network.${_cv_n}.proto" 2>/dev/null)
+		_cv_p=${_cv_p#\'}; _cv_p=${_cv_p%\'}
+		case "$_cv_p" in
+			pptp|l2tp) _cv="$_cv ${_cv_p}-${_cv_n}" ;;
+		esac
+	done
+	set +f
+	for _cv_k in /sys/class/net/wg* /sys/class/net/awg* /sys/class/net/tun* /sys/class/net/tap*; do
+		[ -e "$_cv_k" ] || continue
+		_cv="$_cv ${_cv_k##*/}"
+	done
+	if [ "$_cv_noglob" = 1 ]; then set -f; else set +f; fi
+	printf '%s' "$_cv"
+}
+pick_wan_route() {
+	awk -v tuns=" $1 " '
+		function is_vpn(dv,    n, i, a) {
+			if (dv == "") return 1
+			if (dv ~ /^(wg|awg|tun|tap)/) return 1
+			if (dv ~ /^(pptp|l2tp)-/) return 1
+			n = split(tuns, a, " ")
+			for (i = 1; i <= n; i++) if (a[i] != "" && a[i] == dv) return 1
+			return 0
+		}
+		$1 == "default" || $1 == "0.0.0.0/0" {
+			gw = ""; dv = ""
+			for (i = 1; i <= NF; i++) {
+				if ($i == "via" && i < NF) gw = $(i+1)
+				if ($i == "dev" && i < NF) dv = $(i+1)
+			}
+			if (is_vpn(dv)) next
+			if (gw != "" && gw != "0.0.0.0" && gw ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print dv "|" gw; exit }
+			if (dv ~ /^pppoe-/ || dv ~ /^ppp[0-9]/) { print dv "|"; exit }
+		}
+	'
+}
+resolve_wan_pair() {
+	_ap_dev=""
+	_ap_gw=""
+	_ap_ppp=0
+	if valid_if "$WAN_DEV" && valid_gw "$WAN_GW"; then
+		_ap_dev=$WAN_DEV
+		_ap_gw=$WAN_GW
+	elif valid_if "$WAN_DEV"; then
+		case "$WAN_PROTO" in
+			pppoe|pptp|l2tp|pppoa|ppp) _ap_dev=$WAN_DEV; _ap_ppp=1 ;;
+		esac
+		if [ -z "$_ap_dev" ]; then
+			case "$WAN_DEV" in
+				pppoe-*|ppp[0-9]*) _ap_dev=$WAN_DEV; _ap_ppp=1 ;;
+			esac
+		fi
+	fi
+	if [ -z "$_ap_dev" ]; then
+		_ap_excl=$(collect_vpn_devs)
+		_ap_ml=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null) | pick_wan_route "$_ap_excl")
+		if [ -z "$_ap_ml" ]; then
+			_ap_ml=$(ip route show table 200 2>/dev/null | pick_wan_route "$_ap_excl")
+		fi
+		if [ -n "$_ap_ml" ]; then
+			_ap_dev=${_ap_ml%%|*}
+			_ap_gw=${_ap_ml#*|}
+			if ! valid_gw "$_ap_gw"; then
+				_ap_gw=""
+				_ap_ppp=1
+			fi
+		fi
+	fi
+	printf '%s|%s|%s\n' "$_ap_dev" "$_ap_gw" "$_ap_ppp"
+}
+
 WAN_IF=$(wan_if 2>/dev/null)
 WAN_DEV=""
 GW=""
+WAN_GW=""
+WAN_PROTO=""
 if [ -n "$WAN_IF" ]; then
+	WAN_PROTO=$(uci -q get "network.${WAN_IF}.proto" 2>/dev/null | tr -d "'")
 	_st=""
 	if command -v ubus >/dev/null 2>&1; then
 		_st=$(ubus call "network.interface.$WAN_IF" status 2>/dev/null)
@@ -1986,7 +2168,7 @@ if [ -n "$WAN_IF" ]; then
 			/"device"[[:space:]]*:/ { s=$0; sub(/.*"device"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); dv=s }
 			END { print (l3 != "" ? l3 : dv) }
 		')
-		GW=$(printf '%s\n' "$_flat" | awk '/"nexthop"[[:space:]]*:/ { s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); print s; exit }')
+		GW=$(printf '%s\n' "$_flat" | awk '/"nexthop"[[:space:]]*:/ { s=$0; sub(/.*"nexthop"[[:space:]]*:[[:space:]]*"/, "", s); sub(/".*/, "", s); if (s != "" && s != "0.0.0.0") { print s; exit } }')
 	fi
 fi
 VPNS=$(discover_vpns)
@@ -1995,29 +2177,18 @@ for _v in $VPNS; do
 	_vk=$(vpn_dev "$_v" 2>/dev/null || true)
 	[ -n "$_vk" ] && VPN_DEVS="$VPN_DEVS $_vk"
 done
-if [ -z "$WAN_DEV" ] || [ -z "$GW" ]; then
-	_ml=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null) | awk -v tuns=" $VPNS $VPN_DEVS " '
-		/^default|^0\.0\.0\.0\/0/ {
-			gw=""; dv=""
-			for (i=1; i<=NF; i++) {
-				if ($i=="via" && i<NF) gw=$(i+1)
-				if ($i=="dev" && i<NF) dv=$(i+1)
-			}
-			if (dv != "" && gw != "" && index(tuns, " " dv " ") == 0 && dv !~ /^(pptp|l2tp)-/) { print dv "|" gw; exit }
-		}')
-	if [ -n "$_ml" ]; then
-		[ -z "$WAN_DEV" ] && WAN_DEV=${_ml%%|*}
-		[ -z "$GW" ] && GW=${_ml#*|}
-	fi
+WAN_GW=$GW
+_pair=$(resolve_wan_pair)
+WAN_DEV=${_pair%%|*}
+_prest=${_pair#*|}
+GW=${_prest%%|*}
+WAN_GW=$GW
+_wan_ppp=${_prest#*|}
+if [ "$_wan_ppp" = 1 ]; then
+	valid_if "$WAN_DEV" || { echo "wan gateway not found" >&2; exit 1; }
+else
+	valid_if "$WAN_DEV" && valid_gw "$GW" || { echo "wan gateway not found" >&2; exit 1; }
 fi
-if [ -z "$GW" ]; then
-	_t200=$(ip route show table 200 2>/dev/null | awk '/^default/{gw=""; dv=""; for(i=1;i<=NF;i++){if($i=="via")gw=$(i+1); if($i=="dev")dv=$(i+1)} print dv "|" gw; exit}')
-	if [ -n "$_t200" ]; then
-		[ -z "$WAN_DEV" ] && WAN_DEV=${_t200%%|*}
-		GW=${_t200#*|}
-	fi
-fi
-[ -n "$GW" ] && [ -n "$WAN_DEV" ] || { echo "wan gateway not found" >&2; exit 1; }
 
 # Pin every VPN endpoint to WAN so tunnel handshakes never loop into the tunnel.
 _eps="$PRIMARY_EP $BACKUP_EP"
@@ -2027,10 +2198,19 @@ for _v in $VPNS; do
 	_eps="$_eps $_ep1 $_ep2"
 done
 for _ep in $_eps; do
-	valid_v4 "$_ep" && ip route replace "$_ep/32" via "$GW" dev "$WAN_DEV" 2>/dev/null || true
+	if valid_v4 "$_ep"; then
+		if [ "$_wan_ppp" = 1 ]; then
+			ip route replace "$_ep/32" dev "$WAN_DEV" 2>/dev/null || exit 1
+		else
+			ip route replace "$_ep/32" via "$GW" dev "$WAN_DEV" 2>/dev/null || exit 1
+		fi
+	fi
 done
-
-ip route replace default via "$GW" dev "$WAN_DEV" metric 100 2>/dev/null || true
+if [ "$_wan_ppp" = 1 ]; then
+	ip route replace default dev "$WAN_DEV" metric 100 2>/dev/null || exit 1
+else
+	ip route replace default via "$GW" dev "$WAN_DEV" metric 100 2>/dev/null || exit 1
+fi
 
 ACTIVE=$(sed -n '1{s/\r$//; s/[[:space:]]*$//; p;}' "$STATE_FILE" 2>/dev/null)
 if ! valid_if "$ACTIVE"; then ACTIVE=""; fi
@@ -2141,7 +2321,7 @@ done
 
 ip route flush table 100 2>/dev/null || true
 if [ "$_active_alive" = 1 ] && [ -n "$ACTIVE_DEV" ]; then
-	ip route replace default dev "$ACTIVE_DEV" table 100 2>/dev/null || true
+	ip route replace default dev "$ACTIVE_DEV" table 100 2>/dev/null || exit 1
 fi
 
 _n=0; while ip rule del priority 94 2>/dev/null; do _n=$((_n + 1)); [ "$_n" -gt 50 ] && break; done
@@ -2450,7 +2630,16 @@ has_fresh_handshake() {
 	_dev=$(vpn_dev "$1" 2>/dev/null) || return 1
 	[ -d "/sys/class/net/$_dev" ] || return 1
 	_pr=$(uci -q get "network.$1.proto" 2>/dev/null)
-	case "$_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
+	case "$_pr" in
+		openvpn|tun|pptp|l2tp|xray)
+			_hf_probes=$(vpn_probes "$1")
+			[ -n "$_hf_probes" ] || return 1
+			for _hf_p in $_hf_probes; do
+				ping -I "$_dev" -c 1 -W 3 "$_hf_p" >/dev/null 2>&1 && return 0
+			done
+			return 1
+			;;
+	esac
 	[ -e "/sys/class/net/$_dev/tun_flags" ] && return 0
 	_hs=$(awg show "$_dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -z "$_hs" ] || [ "$_hs" -eq 0 ] 2>/dev/null; then
@@ -2510,6 +2699,18 @@ check_dev() {
 		[ -f "/tmp/pilot-xray-ok.$_dev" ] && return 0
 		return 1
 	fi
+	_cd_pr=$(uci -q get "network.${_dev}.proto" 2>/dev/null | tr -d "'")
+	case "$_cd_pr" in
+		openvpn|tun|pptp|l2tp|xray)
+			_probes=$(vpn_probes "$_dev")
+			[ -n "$_probes" ] || return 1
+			_kdev=$(vpn_dev "$_dev" 2>/dev/null || echo "$_dev")
+			for _p in $_probes; do
+				ping -I "$_kdev" -c 1 -W 3 "$_p" >/dev/null 2>&1 && return 0
+			done
+			return 1
+			;;
+	esac
 	has_fresh_handshake "$_dev" || return 1
 	_probes=$(vpn_probes "$_dev")
 	[ -n "$_probes" ] || return 0
@@ -2670,7 +2871,26 @@ ensure_bypass_hook() {
 BYPASS_IPS=""
 
 [ "$ACTION" = "ifup" ] && {
-	_vpns=$(uci -q show network 2>/dev/null | awk -F'[.=]' '$3=="proto" && $4 ~ /^'\''?(amneziawg|wireguard|openvpn|wg|tun|pptp|l2tp|xray)'\''?$/ {printf "%s ", $2}')
+	_bv_noglob=0
+	case "$-" in *f*) _bv_noglob=1 ;; esac
+	set -f
+	_vpns=$(uci -q show network 2>/dev/null | sed "s/'//g" | awk -F'[.=]' '
+		$3=="proto" && ($4=="amneziawg" || $4=="wireguard" || $4=="openvpn" || $4=="wg" || $4=="tun" || $4=="pptp" || $4=="l2tp" || $4=="xray") { printf "%s ", $2 }
+	')
+	for _bv_n in $_vpns; do
+		_bv_d=$(uci -q get "network.${_bv_n}.device" 2>/dev/null | tr -d "'")
+		[ -n "$_bv_d" ] && _vpns="$_vpns $_bv_d"
+		_bv_p=$(uci -q get "network.${_bv_n}.proto" 2>/dev/null | tr -d "'")
+		case "$_bv_p" in
+			pptp|l2tp) _vpns="$_vpns ${_bv_p}-${_bv_n}" ;;
+		esac
+	done
+	set +f
+	for _bv_k in /sys/class/net/wg* /sys/class/net/awg* /sys/class/net/tun* /sys/class/net/tap*; do
+		[ -e "$_bv_k" ] || continue
+		_vpns="$_vpns ${_bv_k##*/}"
+	done
+	if [ "$_bv_noglob" = 1 ]; then set -f; else set +f; fi
 	_ml=$( (ip -4 route show 0.0.0.0/0 table main 2>/dev/null; ip route show table main 2>/dev/null) | awk -v tuns=" $_vpns " '
 		/^default|^0\.0\.0\.0\/0/ {
 			gw=""; dv=""
@@ -2678,17 +2898,27 @@ BYPASS_IPS=""
 				if ($i=="via" && i<NF) gw=$(i+1)
 				if ($i=="dev" && i<NF) dv=$(i+1)
 			}
-			if (dv != "" && gw != "" && index(tuns, " " dv " ") == 0 && dv !~ /^(pptp|l2tp)-/) { print dv "|" gw; exit }
+			if (dv == "" || dv ~ /^(wg|awg|tun|tap)/ || dv ~ /^(pptp|l2tp)-/) next
+			if (index(tuns, " " dv " ") > 0) next
+			if (gw != "" && gw != "0.0.0.0") { print dv "|" gw; exit }
+			if (dv ~ /^pppoe-/ || dv ~ /^ppp[0-9]/) { print dv "|"; exit }
 		}')
 	WAN_DEV=${_ml%%|*}
 	WAN_GW=${_ml#*|}
-	if [ -n "$WAN_GW" ] && [ -n "$WAN_DEV" ]; then
+	if [ -n "$WAN_DEV" ] && [ -n "$WAN_GW" ] && [ "$WAN_GW" != "0.0.0.0" ]; then
 		ip route replace table 200 default via "$WAN_GW" dev "$WAN_DEV" 2>/dev/null || true
+	elif [ -n "$WAN_DEV" ]; then
+		case "$WAN_DEV" in
+			pppoe-*|ppp[0-9]*) ip route replace table 200 default dev "$WAN_DEV" 2>/dev/null || true ;;
+		esac
+	fi
+	if [ -n "$WAN_DEV" ]; then
 		for ip in $BYPASS_IPS; do
 			ip rule del from "$ip/32" table 200 2>/dev/null || true
 			ip rule add from "$ip/32" table 200 priority 100 2>/dev/null || true
 		done
 	fi
+
 }
 EOF
 }
@@ -2729,6 +2959,14 @@ EOF
 	fi
 }
 
+probe_required_proto() {
+	_prp=$(uci -q get "network.$1.proto" 2>/dev/null | tr -d "'")
+	case "$_prp" in
+		openvpn|tun|pptp|l2tp|xray) return 0 ;;
+	esac
+	return 1
+}
+
 vpn_has_fresh_handshake() {
 	_vh_if=$1
 	_vh_kdev=$(vpn_netdev "$_vh_if" 2>/dev/null || true)
@@ -2738,7 +2976,16 @@ vpn_has_fresh_handshake() {
 		return $?
 	fi
 	_vh_pr=$(uci -q get "network.${_vh_if}.proto" 2>/dev/null)
-	case "$_vh_pr" in openvpn|tun|pptp|l2tp|xray) return 0 ;; esac
+	case "$_vh_pr" in
+		openvpn|tun|pptp|l2tp|xray)
+			_vh_probes=$(vpn_dns_candidates "$_vh_if" 2>/dev/null || true)
+			[ -n "$_vh_probes" ] || return 1
+			for _vh_p in $_vh_probes; do
+				ping -c 1 -W 3 -I "$_vh_kdev" "$_vh_p" >/dev/null 2>&1 && return 0
+			done
+			return 1
+			;;
+	esac
 	[ -e "/sys/class/net/$_vh_kdev/tun_flags" ] && return 0
 	_vh_hs=$(awg show "$_vh_kdev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
 	if [ -z "$_vh_hs" ] || [ "$_vh_hs" -eq 0 ] 2>/dev/null; then
@@ -8631,7 +8878,11 @@ dnsmasq-install)
 						echo "step=download: failed to download dnsmasq-full" >&2
 						exit 1
 					fi
-					(cd "$DM_BAK_DIR/pkg" && opkg download dnsmasq >/dev/null 2>&1) || true
+						if ! (cd "$DM_BAK_DIR/pkg" && opkg download dnsmasq >/dev/null 2>&1) || ! ls "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
+						[ "$_di_noglob" = 1 ] && set -f || set +f
+						echo "step=download: missing dnsmasq rollback package" >&2
+						exit 1
+					fi
 					;;
 				apk)
 					apk fetch -R -o "$DM_DL_DIR" dnsmasq-full >/dev/null 2>&1 || \
@@ -8641,8 +8892,11 @@ dnsmasq-install)
 						echo "step=download: failed to download dnsmasq-full" >&2
 						exit 1
 					fi
-					apk fetch -R -o "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || \
-					apk fetch -o "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || true
+					if ! apk fetch -R -o "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 && ! apk fetch -o "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || ! ls "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
+						[ "$_di_noglob" = 1 ] && set -f || set +f
+						echo "step=download: missing dnsmasq rollback package" >&2
+						exit 1
+					fi
 					;;
 			esac
 			[ "$_di_noglob" = 1 ] && set -f || set +f
@@ -8663,6 +8917,11 @@ dnsmasq-install)
 					if ! ls "$DM_DL_DIR"/*dnsmasq-full*.ipk >/dev/null 2>&1; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing downloaded dnsmasq-full ipk" >&2
+						exit 1
+					fi
+					if ! ls "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
+						[ "$_di_noglob" = 1 ] && set -f || set +f
+						echo "step=swap: missing dnsmasq rollback package" >&2
 						exit 1
 					fi
 					if opkg status dnsmasq 2>/dev/null | grep -q '^Status: install ok installed'; then
@@ -8686,6 +8945,11 @@ dnsmasq-install)
 					if ! ls "$DM_DL_DIR"/*dnsmasq-full*.apk >/dev/null 2>&1; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing downloaded dnsmasq-full apk" >&2
+						exit 1
+					fi
+					if ! ls "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
+						[ "$_di_noglob" = 1 ] && set -f || set +f
+						echo "step=swap: missing dnsmasq rollback package" >&2
 						exit 1
 					fi
 					if apk info -e dnsmasq >/dev/null 2>&1; then
@@ -8747,7 +9011,10 @@ dnsmasq-install)
 			echo "ok step=verify running=1 enabled=1 nftset=1"
 			;;
 		rollback)
-			dnsmasq_install_restore
+			if ! dnsmasq_install_restore; then
+				echo "step=rollback: failed to restore dnsmasq" >&2
+				exit 1
+			fi
 			rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
 			rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
 			echo "ok step=rollback"
@@ -10430,7 +10697,7 @@ set-mode)
 				if [ -z "$chosen" ]; then
 					if [ -n "$cur_state" ]; then
 						_cs_kd=$(vpn_netdev "$cur_state" 2>/dev/null || true)
-						if [ -n "$_cs_kd" ] && [ -d "/sys/class/net/$_cs_kd" ]; then
+						if [ -n "$_cs_kd" ] && [ -d "/sys/class/net/$_cs_kd" ] && ! probe_required_proto "$cur_state"; then
 							case " $all_tuns " in *" $cur_state "*) chosen="$cur_state" ;; esac
 						fi
 					fi
@@ -10438,7 +10705,7 @@ set-mode)
 				if [ -z "$chosen" ]; then
 					for _t in $all_tuns; do
 						_t_kd=$(vpn_netdev "$_t" 2>/dev/null || true)
-						if [ -n "$_t_kd" ] && [ -d "/sys/class/net/$_t_kd" ]; then
+						if [ -n "$_t_kd" ] && [ -d "/sys/class/net/$_t_kd" ] && ! probe_required_proto "$_t"; then
 							chosen="$_t"
 							break
 						fi
@@ -10876,8 +11143,9 @@ safe-rollback)
 		rm -f /etc/xray/config.json
 		changed="$changed xray"
 	fi
+	_dnsmasq_restore_err=0
 	if [ -f "$R/dnsmasq-rollback" ]; then
-		dnsmasq_install_restore
+		dnsmasq_install_restore || _dnsmasq_restore_err=1
 		rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
 		changed="$changed dhcp"
 	fi
@@ -10885,6 +11153,7 @@ safe-rollback)
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
 	# Reload services in dependency order (network before firewall/dhcp).
 	_rb_reload_err=0
+	[ "${_dnsmasq_restore_err:-0}" = 1 ] && _rb_reload_err=1
 	for c in network firewall wireless dhcp system upnpd rules xray; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
