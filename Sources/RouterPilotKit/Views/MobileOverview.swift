@@ -13,6 +13,7 @@ struct MobileOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
+                    CustomScriptsBanner()
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
                     if s.hasUpVPNs {

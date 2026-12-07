@@ -12,6 +12,7 @@ struct ModeView: View {
             if let s = service.settings {
                 VStack(alignment: .leading, spacing: 16) {
                     LegacyModeBanner()
+                    CustomScriptsBanner()
                     modeCard(s)
                 }
                 .padding(compact ? 16 : 20)
@@ -204,6 +205,34 @@ struct LegacyModeBanner: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                 }
+            }
+            .cardPadding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard()
+        }
+    }
+}
+
+/// Warns the user when one or more managed routing scripts on the router
+/// were edited manually or foreign and therefore left untouched during updates.
+struct CustomScriptsBanner: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        let scripts = service.status?.customRoutingScripts ?? []
+        if !scripts.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(L("Пользовательский скрипт маршрутизации сохранён без изменений"))
+                        .font(.callout.weight(.medium))
+                    Text(L("Файлы \(scripts.joined(separator: ", ")) отличаются от стандартных и не были перезаписаны при обновлении."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
             .cardPadding()
             .frame(maxWidth: .infinity, alignment: .leading)

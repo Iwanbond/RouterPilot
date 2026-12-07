@@ -16,6 +16,9 @@ struct InternetRootView: View {
             LegacyModeBanner()
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
+            CustomScriptsBanner()
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
             Section(L("Сейчас")) {
                 currentPath

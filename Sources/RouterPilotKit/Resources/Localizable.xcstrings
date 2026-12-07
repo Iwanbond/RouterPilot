@@ -10495,6 +10495,38 @@
         }
       }
     },
+    "Не удалось подтвердить состояние интерфейса %@. Вы можете продолжить без подтверждения или отменить изменения.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not verify interface %@ state. You can continue without verification or cancel the changes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подтвердить состояние интерфейса %@. Вы можете продолжить без подтверждения или отменить изменения."
+          }
+        }
+      }
+    },
+    "Не удалось подтвердить состояние интерфейса %@: %@. Вы можете продолжить без подтверждения или отменить изменения.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not verify interface %@ state: %@. You can continue without verification or cancel the changes."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось подтвердить состояние интерфейса %@: %@. Вы можете продолжить без подтверждения или отменить изменения."
+          }
+        }
+      }
+    },
     "Не удалось применить конфигурацию VPN": {
       "localizations": {
         "en": {
@@ -13995,6 +14027,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "Custom IPv6 Prefix"
+          }
+        }
+      }
+    },
+    "Пользовательский скрипт маршрутизации не обновлён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom routing script was not updated"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пользовательский скрипт маршрутизации не обновлён"
+          }
+        }
+      }
+    },
+    "Пользовательский скрипт маршрутизации сохранён без изменений": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom routing script kept unchanged"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пользовательский скрипт маршрутизации сохранён без изменений"
           }
         }
       }
@@ -19397,6 +19461,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "The list file and its rules will be removed from the Wi-Fi router."
+          }
+        }
+      }
+    },
+    "Файлы %@ отличаются от стандартных и не были перезаписаны при обновлении.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Files %@ differ from standard templates and were not overwritten during update."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы %@ отличаются от стандартных и не были перезаписаны при обновлении."
           }
         }
       }

@@ -652,6 +652,7 @@ public final class RouterService {
     }
 
     private func clearRouterData() {
+        reportedCustomScripts.removeAll()
         status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
         deviceInfo = [:]; vendorHook = false; deviceInfoAt = nil
         domains = []; vpnDomains = []; builtinDomains = []; routingZoneFiles = []; routingNameFiles = []; packageManager = ""; packageReports = []; ruleSources = []; domainsLoaded = false; dnsmasqSupportsNftset = nil; dnsmasqInstallPrompt = nil; pendingDnsmasqRetryAction = nil; pendingDnsmasqInstallConfirm = false; savedKeys = []; journal = ""
@@ -2354,6 +2355,7 @@ public final class RouterService {
             let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
             var parsed = RouterStatus.parse(out, existingInterfaces: existingIfaces)
             status = parsed
+            reportCustomScriptsIfNeeded(parsed.customRoutingScripts)
             lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
@@ -2516,6 +2518,8 @@ public final class RouterService {
             if !h.probeRUAddress.isEmpty { updated.probeRUAddress = h.probeRUAddress }
             updated.probeVPN = h.probeVPN
             updated.probeVPNOK = h.probeVPNOK
+            updated.customRoutingScripts = h.customRoutingScripts
+            reportCustomScriptsIfNeeded(h.customRoutingScripts)
             if !h.hostname.isEmpty { updated.hostname = h.hostname }
             var vpns = updated.vpns
             for t in h.vpns {
@@ -4590,16 +4594,33 @@ public final class RouterService {
             hasFailureReport: pendingActionFailure != nil,
             ask: applyRequest,
             now: now,
-            interfaceApplyReady: interfaceConfirmAllowed
+            interfaceApplyReady: interfaceConfirmAllowed,
+            interfaceConfirmWarning: interfaceConfirmWarning
         )
     }
 
-    /// «Продолжить» waits until a port edit matches the fields that were sent
-    /// and live netifd. A stale `isUp` is not that match.
+    /// «Продолжить» waits while a port edit check is actively spinning.
+    /// Once it succeeds (`.ready`) or fails (`.failed`), confirming is allowed
+    /// (with an explicit warning on `.failed`) so a slow/unresponsive port
+    /// never forces rollback of a valid change.
     private var interfaceConfirmAllowed: Bool {
         guard let mark = interfaceApplyWatch?.mark else { return true }
-        if case .ready = mark { return true }
-        return false
+        switch mark {
+        case .spinning:
+            return false
+        case .ready, .failed:
+            return true
+        }
+    }
+
+    private var interfaceConfirmWarning: String? {
+        guard let watch = interfaceApplyWatch,
+              case .failed(let reason) = watch.mark else { return nil }
+        let detail = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        if detail.isEmpty {
+            return L("Не удалось подтвердить состояние интерфейса \(watch.port). Вы можете продолжить без подтверждения или отменить изменения.")
+        }
+        return L("Не удалось подтвердить состояние интерфейса \(watch.port): \(detail). Вы можете продолжить без подтверждения или отменить изменения.")
     }
 
     /// Shows «Отменить» / «Применить» and waits. True only for «Применить».
@@ -4810,6 +4831,9 @@ public final class RouterService {
                 }
             }
             if hadInterfaceChange {
+                if case .failed = interfaceApplyWatch?.mark {
+                    stopInterfaceApplyWatch()
+                }
                 await loadInterfaces()
             }
         } else {
@@ -5273,6 +5297,19 @@ public final class RouterService {
             }
         }
         return true
+    }
+
+    private var reportedCustomScripts: Set<String> = []
+
+    private func reportCustomScriptsIfNeeded(_ scripts: [String]) {
+        let unseen = scripts.filter { !reportedCustomScripts.contains($0) }
+        guard !unseen.isEmpty else { return }
+        reportedCustomScripts.formUnion(unseen)
+        note(
+            .info,
+            L("Пользовательский скрипт маршрутизации не обновлён"),
+            unseen.joined(separator: ", ")
+        )
     }
 
     /// Live UCI for one port. Does not rewrite the state file.

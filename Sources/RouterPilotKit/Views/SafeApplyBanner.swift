@@ -39,6 +39,8 @@ struct CommandDialog: Equatable {
     var allowsConfirm: Bool
     /// The question being answered, for `.ask`.
     var requestID: UUID? = nil
+    /// Non-blocking warning shown on `.confirm` when port verification timed out/failed.
+    var warning: String? = nil
 
     /// `.confirm` and `.routerWillRevert` use the compact `SafeApplyConfirmSheet`
     /// so `TimelineView` keeps ticking live every second (#9).
@@ -71,7 +73,8 @@ struct CommandDialog: Equatable {
         hasFailureReport: Bool,
         ask: ApplyRequest? = nil,
         now: Date = Date(),
-        interfaceApplyReady: Bool = true
+        interfaceApplyReady: Bool = true,
+        interfaceConfirmWarning: String? = nil
     ) -> CommandDialog? {
         if let pending, !connected {
             return CommandDialog(
@@ -91,11 +94,14 @@ struct CommandDialog: Equatable {
             return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
         }
         if let pending, !isBusy {
+            let base = revertMessage(pending, now: now, offline: false)
+            let message = interfaceConfirmWarning.map { "\(base)\n\($0)" } ?? base
             return CommandDialog(
                 kind: .confirm,
                 title: L("Подтвердите изменения"),
-                message: revertMessage(pending, now: now, offline: false),
-                allowsConfirm: interfaceApplyReady
+                message: message,
+                allowsConfirm: interfaceApplyReady,
+                warning: interfaceConfirmWarning
             )
         }
         // A fresh question wins over a stale result from the previous command.
@@ -556,6 +562,16 @@ struct SafeApplyConfirmContent: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .monospacedDigit()
+
+                    if live.kind == .confirm, let warning = live.warning, !warning.isEmpty {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                 }
 
                 Spacer(minLength: 4)

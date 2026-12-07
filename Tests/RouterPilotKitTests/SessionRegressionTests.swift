@@ -6285,6 +6285,22 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(switched)
         XCTAssertFalse(log.commands.contains { $0.contains("export-key") })
     }
+
+    @MainActor
+    func testCustomRoutingScriptsParsedAndNotified() {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh\n")
+        XCTAssertEqual(
+            service.status?.customRoutingScripts,
+            ["/etc/vpnsplit/route.sh", "/etc/vpnsplit/tunnel-routes.sh"]
+        )
+        XCTAssertTrue(service.activity.contains {
+            $0.detail.contains("/etc/vpnsplit/route.sh")
+        })
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

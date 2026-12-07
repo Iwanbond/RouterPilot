@@ -296,6 +296,8 @@ struct RouterStatus: Equatable {
     var probeVPNOK: Bool?
     /// The helper looked and found no vpn interfaces. An empty list is this state, not a quiet success.
     var vpnsMissing = false
+    /// Managed routing scripts that were modified manually or belong to another tool and were kept untouched.
+    var customRoutingScripts: [String] = []
 
     var vpnsMissingTitle: String { L("VPN не найдены") }
 
@@ -752,6 +754,10 @@ struct RouterStatus: Equatable {
 
         s.probeVPN = kv["probe_vpn"] ?? ""
         if let ok = kv["probe_vpn_ok"], !ok.isEmpty, ok != "unknown" { s.probeVPNOK = ok == "1" }
+        s.customRoutingScripts = (kv["custom_scripts"] ?? "")
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
 
         var vpnIDs: [String] = {
             if let list = kv["vpns"] {

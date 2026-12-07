@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import time
 import unittest
+import zlib
 import zoneinfo
 
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -4242,6 +4243,9 @@ echo "wan=$w"
         self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
         self.assertNotIn('network.pilot_uplink_pptp0', uci_after_del)
         self.assertNotIn('network.pilot_uplink_rule_pptp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_rule_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
 
     def test_pptp_uplink_nslookup_handles_old_and_new_busybox_formats(self):
         nslookup = self.bin / 'nslookup'
@@ -7237,6 +7241,248 @@ echo "wan=$w"
         self.env['PILOT_CHECK_ONCE'] = '1'
         alive = subprocess.run(['/bin/sh', str(once_path), 'pptp'], env=self.env, capture_output=True, text=True)
         self.assertEqual(alive.returncode, 0, alive.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
+
+    def test_dnsmasq_rollback_marker_ordering_retry_preservation_and_restore_safety(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_dl_ord'
+        bak_dir = self.root / 'dm_bak_ord'
+        etc_dhcp = self.root / 'etc_dhcp_ord'
+        etc_dhcp.write_text("config dnsmasq\n\toption local '/lan/'\n")
+        init_dm = self.root / 'init_dnsmasq_ord'
+        init_dm.write_text(f'#!/bin/sh\necho "$1" >> "{self.root / "init_ord.txt"}"\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'state_file = root / "installed_pkg"\n'
+            'with (root / "opkg_ord_calls.txt").open("a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")\n'
+            'args = sys.argv[1:]\n'
+            'if args[:1] == ["update"]: sys.exit(0)\n'
+            'if args[:1] == ["info"] and args[1:] == ["dnsmasq-full"]:\n'
+            '    print("Package: dnsmasq-full"); sys.exit(0)\n'
+            'if args[:1] == ["status"]:\n'
+            '    cur = state_file.read_text().strip() if state_file.exists() else ""\n'
+            '    if cur == args[1]:\n'
+            '        print(f"Package: {cur}\\nStatus: install ok installed\\nVersion: 2.90")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if os.environ.get("TEST_RESTORE_FAIL") == "1" and "dnsmasq-full" not in joined:\n'
+            '        sys.exit(1)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        # (1) If swap fails validation (missing rollback pkg), dnsmasq-rollback marker must NOT be left behind.
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        for p in (bak_dir / 'pkg').glob('*.ipk'):
+            p.unlink()
+        self.run_helper('dnsmasq-install', 'swap', ok=False)
+        self.assertFalse((self.root / 'pilot-safe' / 'dnsmasq-rollback').exists())
+        (self.root / 'opkg_ord_calls.txt').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertNotIn('remove', (self.root / 'opkg_ord_calls.txt').read_text() if (self.root / 'opkg_ord_calls.txt').exists() else '')
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+        # (2) dnsmasq_install_restore checks old package exists+readable BEFORE removing dnsmasq-full.
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'verify').returncode, 0)
+        saved_ipks = list((bak_dir / 'pkg').glob('*.ipk'))
+        for p in saved_ipks:
+            p.unlink()
+        (self.root / 'opkg_ord_calls.txt').unlink(missing_ok=True)
+        rb_no_pkg = self.run_helper('dnsmasq-install', 'rollback', ok=False)
+        self.assertNotEqual(rb_no_pkg.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertNotIn('remove dnsmasq-full', (self.root / 'opkg_ord_calls.txt').read_text() if (self.root / 'opkg_ord_calls.txt').exists() else '')
+
+        # (3) When installing old dnsmasq fails during safe-rollback:
+        #     dnsmasq-full is restored from saved copy (router not left without dnsmasq),
+        #     marker & package dirs are preserved for retry, safe-rollback exits non-zero, and retry succeeds.
+        self.run_helper('safe-confirm')
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        (self.root / 'dnsmasq_nftset').unlink(missing_ok=True)
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'verify').returncode, 0)
+        self.env['TEST_RESTORE_FAIL'] = '1'
+        fail_rb = self.run_helper('safe-rollback', ok=False)
+        self.env.pop('TEST_RESTORE_FAIL', None)
+        self.assertNotEqual(fail_rb.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertTrue((self.root / 'pilot-safe' / 'dnsmasq-rollback').exists())
+        self.assertTrue(bak_dir.exists())
+        self.assertTrue(dl_dir.exists())
+
+        retry_rb = self.run_helper('safe-rollback')
+        self.assertEqual(retry_rb.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+    def test_versioned_routing_scripts_upgrade_old_preserve_custom_and_30_pc_bypass_errors(self):
+        ROUTE_AB8A = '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'
+        TUNNEL_AB8A = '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'
+        BYPASS_AB8A = 'eNqNVW1vm0gQ/gy/Yrp2anCCF7v9cnKplN41VaXKFylVo5ObRGuzOCtj2OPFJA30t98sLIHk3BfZEuzsvD7zzDB4QVcioumtOYB395KlKXw5X4Dli4SvM9gLBpenCxuCOIGUhyjjPnw6XYDP92LN0wnafY6B+T5N+C7ec2D66gS4LzLIbjm8++f89OLi5uP5BYQizWDFw7gAK5VszZ2US5YwdGtPzE7RI8Q0l0CGp39+/vj3goAHRAS5JHAFL1/Cg2ncrPY3UbwJ45XnmsaapRy1HQIignEwtqF3P4X5HHjK1qaR8gycAK33Mkq9oZWvBTj/QnqLCUU8K+JkC7O3FEugUR6GUGLVPpCUjijdEDyyYgvO2Wg58a5GMDINY/jK84hM4iwmKjNr+BrPbBfxb4IVyqSEWlQgopucJX4niiWPMI+eTk8/y3sXUmayO4Wz/ukuYffEhgeQiYiyAMhRCuQEhjOoTGNkm4bqXY2GwmZYVz4HP8bcldTvUNggOESjMBk+1DbVpGkneQZLloCDwIwIBjCW4ESIfu1Od6gBmDThQF/pkPJXITWcP4mo+117Uz1HkaFAKhU29vPotV9ZOW0AgoRAi4YSfhzxhhjHQQfWVoFF0/uUrkOcCoo50mIzfi5iB2TYuf/LmBxr0BGsNvWtAgv7uI6jTEQ5V/gcyHw7GIxpRdpURQBL7aAhuJqOKVzN1bBF0FAcCR8iRE1ZcwgEcn4XIvBgCQnOa0jiPOMN8d1J/aMuZGwVctgxrL0H/hzQpKd/WMtup2MPiADWoLkGpJ4Teu3zgOVhVl67Xyftn7pUDbNhbAoceURoryYfz6oPlvCmGPuNtzjDx/Gx3agqAKyhQOrjeqqHTrxZnNmALoaWOJ7aT5Uwv54SBuiUKlMr+nvwcMPUQ4Xv34FeW8WmxO6WWEuJ3bNp/66jmkNtXBx3WetJRD6/sxQAJ1g4URb4sOEtuE8VNwW8qENiavpd96Eb5tq6JHiP7bzDbdpPWCUipYy5008NJUvX+eOKPnfS81CprYBr/eav9188pNguPDoqx1Uj+3DZiAbjstJcq4db6+vx7gk/XD7KOkG/nJaZGPmRRwmXIW5/TaWZ64JmR/3J6fxg8/qxn2wEtRLUzPDwUJaPMfWqeLxpl4VCbly2eOEX4zeS+3U6/c2ihu6nqSmSY1S1lrtPn14TNVY5xvd5CEES79CFkPTVjPTyOohHZ4qf5R+aIjfiRGT3MP2hn2bdYBVmZf4HfDZckw=='
+
+        def put(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+        route_sh = self.router / 'route.sh'
+        tunnel_sh = self.router / 'tunnel-routes.sh'
+        bypass_sh = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+        put(route_sh, zlib.decompress(base64.b64decode(ROUTE_AB8A)).decode())
+        t_old = zlib.decompress(base64.b64decode(TUNNEL_AB8A)).decode().replace("PRIMARY_EP=''", "PRIMARY_EP='wg0'")
+        put(tunnel_sh, t_old)
+        b_old = zlib.decompress(base64.b64decode(BYPASS_AB8A)).decode().replace('BYPASS_IPS=""', 'BYPASS_IPS="192.168.1.50"')
+        put(bypass_sh, b_old)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.dns': '198.51.100.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'wg0',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.bin / 'wg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'wg').chmod(0o755)
+        self.env['PING_OK'] = '198.51.100.1'
+
+        # (1) Unmodified older shipped scripts MUST upgrade while preserving PRIMARY_EP / BYPASS_IPS.
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('# pilot-script-ver:', route_sh.read_text())
+        self.assertIn('# pilot-script-ver:', tunnel_sh.read_text())
+        self.assertIn('# pilot-script-ver:', bypass_sh.read_text())
+        self.assertIn("PRIMARY_EP='wg0'", tunnel_sh.read_text())
+        self.assertIn('BYPASS_IPS="192.168.1.50"', bypass_sh.read_text())
+        self.assertNotIn('custom_scripts=', self.run_helper('status').stdout)
+
+        # (2) Manually modified script MUST NOT be overwritten and MUST be reported via status.
+        put(route_sh, route_sh.read_text() + '# user manual edit\n')
+        put(tunnel_sh, tunnel_sh.read_text() + '# user manual edit\n')
+        put(bypass_sh, bypass_sh.read_text() + '# user manual edit\n')
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('# user manual edit', route_sh.read_text())
+        self.assertIn('# user manual edit', tunnel_sh.read_text())
+        self.assertIn('# user manual edit', bypass_sh.read_text())
+        st_out = self.run_helper('status').stdout
+        self.assertIn('custom_scripts=', st_out)
+
+        # (3) 30-pc-bypass must NOT swallow ip route replace table 200 errors.
+        bypass_sh.unlink(missing_ok=True)
+        (self.root / 'pilot-custom-scripts').unlink(missing_ok=True)
+        self.run_helper('set-bypass', '192.168.1.50', 'on')
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'table 200'
+        bypass_env = dict(self.env, ACTION='ifup')
+        res = subprocess.run(['/bin/sh', str(bypass_sh)], env=bypass_env, capture_output=True, text=True)
+        self.env.pop('IP_ROUTE_REPLACE_FAIL', None)
+        self.assertNotEqual(res.returncode, 0, '30-pc-bypass must fail non-zero when ip route replace table 200 fails')
+
+    def test_pptp_runtime_ifstatus_dns_and_fallback_probe_prevent_false_dead_tunnel(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.router / 'failover.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp0': 'interface',
+            'network.pptp0.proto': 'pptp',
+            'network.pptp0.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp0',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp0': {'up': True, 'l3_device': 'pptp-pptp0', 'proto': 'pptp', 'dns-server': ['10.99.0.53']},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['PING_OK'] = '10.99.0.53'
+
+        # (1) Peer-pushed runtime DNS from ifstatus/ubus makes PPTP alive in tunnel-routes & failover.
+        res_dns = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp0\n', res_dns.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp0', 'metric', '1'], self.logged_commands('ip'))
+        failover = (self.router / 'failover.sh').read_text()
+        once_path = self.root / 'failover-once-dns.sh'
+        once_path.write_text(failover.replace(
+            'while true; do',
+            'if [ "$PILOT_CHECK_ONCE" = 1 ]; then\ncheck_dev "$1"\nexit $?\nfi\nwhile true; do',
+            1,
+        ))
+        once_path.chmod(0o755)
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        fo_dns = subprocess.run(['/bin/sh', str(once_path), 'pptp0'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(fo_dns.returncode, 0, fo_dns.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
+
+        # (2) When no DNS candidates exist at all, tunnel-routes & failover probe public fallback via tunnel dev.
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp0': {'up': True, 'l3_device': 'pptp-pptp0', 'proto': 'pptp'},
+        })
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['PING_OK'] = '208.67.222.222'
+        res_pub = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp0\n', res_pub.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp0', 'metric', '1'], self.logged_commands('ip'))
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        fo_pub = subprocess.run(['/bin/sh', str(once_path), 'pptp0'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(fo_pub.returncode, 0, fo_pub.stderr)
         self.env.pop('PILOT_CHECK_ONCE', None)
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')

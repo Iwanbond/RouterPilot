@@ -557,6 +557,33 @@ dnsmasq_wait_running() {
 	return 1
 }
 
+dnsmasq_has_pkg_file() {
+	_hp_dir=$1
+	_hp_pat=$2
+	_hp_noglob=0
+	case "$-" in *f*) _hp_noglob=1 ;; esac
+	set +f
+	_hp_found=0
+	for _hp_f in "$_hp_dir"/$_hp_pat; do
+		if [ -f "$_hp_f" ] && [ -r "$_hp_f" ]; then
+			_hp_found=1
+			break
+		fi
+	done
+	[ "$_hp_noglob" = 1 ] && set -f || set +f
+	[ "$_hp_found" = 1 ]
+}
+
+dnsmasq_mark_rollback() {
+	if [ -d "$SAFE_DIR" ]; then
+		_dm_um=$(umask)
+		umask 077
+		: > "$SAFE_DIR/dnsmasq-rollback"
+		chmod 600 "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+		umask "$_dm_um"
+	fi
+}
+
 dnsmasq_install_restore() {
 	_dr_ok=0
 	_dr_mgr=$(pkg_manager)
@@ -565,23 +592,33 @@ dnsmasq_install_restore() {
 	set +f
 	case "$_dr_mgr" in
 		opkg)
-			if opkg status dnsmasq-full 2>/dev/null | grep -q '^Status: install ok installed'; then
-				opkg remove dnsmasq-full >/dev/null 2>&1 || true
+			if ! dnsmasq_has_pkg_file "$DM_BAK_DIR/pkg" "*.ipk"; then
+				[ "$_dr_noglob" = 1 ] && set -f || set +f
+				return 1
 			fi
-			if ls "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
-				if opkg install --cache "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || opkg install "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
-					_dr_ok=1
-				fi
+			_dr_had_full=0
+			if opkg status dnsmasq-full 2>/dev/null | grep -q '^Status: install ok installed'; then
+				opkg remove dnsmasq-full >/dev/null 2>&1 && _dr_had_full=1 || true
+			fi
+			if opkg install --cache "$DM_BAK_DIR/pkg" dnsmasq >/dev/null 2>&1 || opkg install "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
+				_dr_ok=1
+			elif [ "$_dr_had_full" = 1 ] && dnsmasq_has_pkg_file "$DM_DL_DIR" "*dnsmasq-full*.ipk"; then
+				opkg install --cache "$DM_DL_DIR" dnsmasq-full >/dev/null 2>&1 || opkg install "$DM_DL_DIR"/*.ipk >/dev/null 2>&1 || true
 			fi
 			;;
 		apk)
-			if apk info -e dnsmasq-full >/dev/null 2>&1; then
-				apk del dnsmasq-full >/dev/null 2>&1 || true
+			if ! dnsmasq_has_pkg_file "$DM_BAK_DIR/pkg" "*.apk"; then
+				[ "$_dr_noglob" = 1 ] && set -f || set +f
+				return 1
 			fi
-			if ls "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
-				if apk add --no-network "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1 || apk add --allow-untrusted "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
-					_dr_ok=1
-				fi
+			_dr_had_full=0
+			if apk info -e dnsmasq-full >/dev/null 2>&1; then
+				apk del dnsmasq-full >/dev/null 2>&1 && _dr_had_full=1 || true
+			fi
+			if apk add --no-network "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1 || apk add --allow-untrusted "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
+				_dr_ok=1
+			elif [ "$_dr_had_full" = 1 ] && dnsmasq_has_pkg_file "$DM_DL_DIR" "*dnsmasq-full*.apk"; then
+				apk add --no-network "$DM_DL_DIR"/*.apk >/dev/null 2>&1 || apk add --allow-untrusted "$DM_DL_DIR"/*.apk >/dev/null 2>&1 || true
 			fi
 			;;
 	esac
@@ -1686,6 +1723,66 @@ is_zapret_installed() {
 
 # Atomically create a router script or config only when it does not already exist.
 # Never overwrites or renames an existing file.
+CUSTOM_SCRIPTS_FILE="/tmp/pilot-custom-scripts"
+
+_pilot_md5() {
+	if command -v md5sum >/dev/null 2>&1; then
+		md5sum | awk '{print $1}'
+	elif command -v md5 >/dev/null 2>&1; then
+		md5 -q
+	else
+		openssl md5 -r | awk '{print $1}'
+	fi
+}
+
+_pilot_norm_stream() {
+	case "$2" in
+		tunnel_routes)
+			sed -e "s/^PRIMARY_EP=.*/PRIMARY_EP=''/" -e "s/^BACKUP_EP=.*/BACKUP_EP=''/" "$1"
+			;;
+		bypass)
+			sed -e 's/^BYPASS_IPS=.*/BYPASS_IPS=""/' "$1"
+			;;
+		*)
+			cat "$1"
+			;;
+	esac
+}
+
+record_custom_script() {
+	_rcs_p=$1
+	[ -n "$_rcs_p" ] || return 0
+	if [ -f "$CUSTOM_SCRIPTS_FILE" ] && grep -qxF "$_rcs_p" "$CUSTOM_SCRIPTS_FILE" 2>/dev/null; then
+		return 0
+	fi
+	_rcs_um=$(umask)
+	umask 077
+	printf '%s\n' "$_rcs_p" >> "$CUSTOM_SCRIPTS_FILE"
+	chmod 600 "$CUSTOM_SCRIPTS_FILE" 2>/dev/null || true
+	umask "$_rcs_um"
+}
+
+clear_custom_script() {
+	_ccs_p=$1
+	[ -f "$CUSTOM_SCRIPTS_FILE" ] || return 0
+	grep -vxF "$_ccs_p" "$CUSTOM_SCRIPTS_FILE" > "${CUSTOM_SCRIPTS_FILE}.tmp.$$" 2>/dev/null || true
+	if [ -s "${CUSTOM_SCRIPTS_FILE}.tmp.$$" ]; then
+		mv -f "${CUSTOM_SCRIPTS_FILE}.tmp.$$" "$CUSTOM_SCRIPTS_FILE"
+	else
+		rm -f "${CUSTOM_SCRIPTS_FILE}.tmp.$$" "$CUSTOM_SCRIPTS_FILE"
+	fi
+}
+
+current_custom_scripts() {
+	[ -f "$CUSTOM_SCRIPTS_FILE" ] || return 0
+	_cs_out=""
+	while IFS= read -r _cs_line; do
+		[ -n "$_cs_line" ] && [ -e "$_cs_line" ] || continue
+		_cs_out="${_cs_out:+$_cs_out,}$_cs_line"
+	done < "$CUSTOM_SCRIPTS_FILE"
+	printf '%s' "$_cs_out"
+}
+
 write_if_missing() {
 	_wim_dest=$1
 	_wim_mode=$2
@@ -1698,9 +1795,76 @@ write_if_missing() {
 	mv -f "$_wim_tmp" "$_wim_dest" || { rm -f "$_wim_tmp"; return 1; }
 }
 
+# Deploy when missing, or atomically upgrade an unmodified older shipped script
+# whose normalized MD5 matches a released hash; never overwrite user-edited or foreign files.
+write_versioned_script() {
+	_wvs_dest=$1
+	_wvs_mode=$2
+	_wvs_ver=$3
+	_wvs_norm=$4
+	_wvs_known=$5
+	_wvs_dir=${_wvs_dest%/*}
+	mkdir -p "$_wvs_dir" || return 1
+	_wvs_tmp="${_wvs_dest}.tmp.$$"
+	cat > "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
+	if [ ! -e "$_wvs_dest" ]; then
+		clear_custom_script "$_wvs_dest"
+		chmod "$_wvs_mode" "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
+		mv -f "$_wvs_tmp" "$_wvs_dest" || { rm -f "$_wvs_tmp"; return 1; }
+		return 0
+	fi
+	_wvs_cur_ver=$(sed -n 's/^# pilot-script-ver:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$_wvs_dest" | head -n 1)
+	[ -n "$_wvs_cur_ver" ] || _wvs_cur_ver=0
+	_wvs_new_hash=$(_pilot_norm_stream "$_wvs_tmp" "$_wvs_norm" | _pilot_md5)
+	_wvs_cur_hash=$(_pilot_norm_stream "$_wvs_dest" "$_wvs_norm" | _pilot_md5)
+	if [ -n "$_wvs_cur_hash" ] && [ "$_wvs_cur_hash" = "$_wvs_new_hash" ]; then
+		clear_custom_script "$_wvs_dest"
+		rm -f "$_wvs_tmp"
+		return 0
+	fi
+	_wvs_matched=0
+	case " $_wvs_known " in
+		*" $_wvs_cur_hash "*) _wvs_matched=1 ;;
+	esac
+	if [ "$_wvs_matched" = 1 ] && [ "$_wvs_cur_ver" -le "$_wvs_ver" ] 2>/dev/null; then
+		case "$_wvs_norm" in
+			tunnel_routes)
+				_ep_p=$(sed -n "s/^PRIMARY_EP='\\(.*\\)'/\\1/p" "$_wvs_dest" | head -n 1)
+				_ep_b=$(sed -n "s/^BACKUP_EP='\\(.*\\)'/\\1/p" "$_wvs_dest" | head -n 1)
+				if [ -n "$_ep_p" ] || [ -n "$_ep_b" ]; then
+					_P_VAL=$_ep_p _B_VAL=$_ep_b awk '
+						BEGIN { q = sprintf("%c", 39) }
+						/^PRIMARY_EP=/ { print "PRIMARY_EP=" q ENVIRON["_P_VAL"] q; next }
+						/^BACKUP_EP=/ { print "BACKUP_EP=" q ENVIRON["_B_VAL"] q; next }
+						{ print }
+					' "$_wvs_tmp" > "${_wvs_tmp}.sub" && mv -f "${_wvs_tmp}.sub" "$_wvs_tmp" || { rm -f "$_wvs_tmp" "${_wvs_tmp}.sub"; return 1; }
+				fi
+				;;
+			bypass)
+				_by_val=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_wvs_dest" | head -n 1)
+				if [ -n "$_by_val" ]; then
+					_BY_VAL=$_by_val awk '
+						/^BYPASS_IPS=/ { print "BYPASS_IPS=\"" ENVIRON["_BY_VAL"] "\""; next }
+						{ print }
+					' "$_wvs_tmp" > "${_wvs_tmp}.sub" && mv -f "${_wvs_tmp}.sub" "$_wvs_tmp" || { rm -f "$_wvs_tmp" "${_wvs_tmp}.sub"; return 1; }
+				fi
+				;;
+		esac
+		clear_custom_script "$_wvs_dest"
+		chmod "$_wvs_mode" "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
+		mv -f "$_wvs_tmp" "$_wvs_dest" || { rm -f "$_wvs_tmp"; return 1; }
+		return 0
+	fi
+	rm -f "$_wvs_tmp"
+	record_custom_script "$_wvs_dest"
+	logger -t pilot "custom script kept: $_wvs_dest" 2>/dev/null || true
+	return 0
+}
+
 ensure_route_sh() {
-	write_if_missing /etc/vpnsplit/route.sh 755 << 'EOF'
+	write_versioned_script /etc/vpnsplit/route.sh 755 2 none "25aa7037e1b0ae6a6e2ec0fbe0388060 ce56380a149b2099640e251f063433ff 5e08ac1f2e45cf008a2331686f737654" << 'EOF'
 #!/bin/sh
+# pilot-script-ver: 2
 # Ensure direct-marked traffic (fwmark 0x200) goes via WAN (table 200)
 # and VPN-marked traffic (fwmark 0x100) goes via active VPN (table 100).
 valid_if() {
@@ -1896,8 +2060,9 @@ EOF
 }
 
 ensure_tunnel_routes_sh() {
-	write_if_missing /etc/vpnsplit/tunnel-routes.sh 755 << 'EOF'
+	write_versioned_script /etc/vpnsplit/tunnel-routes.sh 755 2 tunnel_routes "f526c1e30a7e6fdf4173a51de1595e69 7bee04ccb5d64eeb78bfef88e8f56700 48e75bca8beb8f3e19610225c8dd72dd c7b6588db89d7a1370e3602ad1992b01" << 'EOF'
 #!/bin/sh
+# pilot-script-ver: 2
 # Install routes for split or full VPN routing using dynamic WAN and VPN discovery.
 PRIMARY_EP=''
 BACKUP_EP=''
@@ -2024,6 +2189,36 @@ vpn_dev() {
 	[ -n "$_vd_cfg" ] && [ -d "/sys/class/net/$_vd_cfg" ] && { echo "$_vd_cfg"; return 0; }
 	return 1
 }
+iface_runtime_dns() {
+	_ird_if=$1
+	_ird_json=""
+	if command -v ubus >/dev/null 2>&1; then
+		_ird_json=$(ubus call "network.interface.$_ird_if" status 2>/dev/null)
+	fi
+	[ -z "$_ird_json" ] && command -v ifstatus >/dev/null 2>&1 && _ird_json=$(ifstatus "$_ird_if" 2>/dev/null)
+	[ -n "$_ird_json" ] || return 0
+	printf '%s\n' "$_ird_json" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
+		BEGIN { in_inact=0; depth=0; in_dns=0; out="" }
+		{
+			line=$0
+			ob=gsub(/\{/, "{", line); cb=gsub(/\}/, "}", line)
+			if (!in_inact && $0 ~ /"inactive"[[:space:]]*:[[:space:]]*\{/) { in_inact=1; idp=depth+ob-cb }
+			if (!in_inact) {
+				if ($0 ~ /"dns-server"[[:space:]]*:[[:space:]]*\[/) in_dns=1
+				else if (in_dns) {
+					if ($0 ~ /\]/) in_dns=0
+					else if ($0 ~ /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/) {
+						s=$0; sub(/[^"]*"/, "", s); sub(/".*/, "", s)
+						out = (out == "" ? s : out " " s)
+					}
+				}
+			}
+			depth += ob - cb
+			if (in_inact && depth < idp) in_inact=0
+		}
+		END { print out }
+	'
+}
 alive() {
 	_dev=$(vpn_dev "$1" 2>/dev/null) || return 1
 	[ -d "/sys/class/net/$_dev" ] || return 1
@@ -2034,6 +2229,7 @@ alive() {
 			if [ -f "/etc/vpnsplit/secrets/$1.conf" ]; then
 				_al_raw="$_al_raw $(sed -n 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/$1.conf" 2>/dev/null)"
 			fi
+			_al_raw="$_al_raw $(iface_runtime_dns "$1")"
 			if [ -f /etc/vpnsplit/dns.conf ]; then
 				_al_gl=$(sed -n 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
 				_al_raw="$_al_raw $_al_gl"
@@ -2044,7 +2240,10 @@ alive() {
 				valid_v4 "$_al_ip" || continue
 				case "$_al_ip" in 127.*|0.*|169.254.*) continue ;; esac
 				case " $_al_seen " in *" $_al_ip "*) continue ;; esac
-				_al_seen="$_al_seen $_al_ip"
+				_al_seen="${_al_seen:+$_al_seen }$_al_ip"
+			done
+			[ -n "$_al_seen" ] || _al_seen="208.67.222.222 94.140.14.14"
+			for _al_ip in $_al_seen; do
 				ping -I "$_dev" -c 1 -W 3 "$_al_ip" >/dev/null 2>&1 && return 0
 			done
 			return 1
@@ -2300,6 +2499,7 @@ for _v in $VPNS; do
 	if [ -f "/etc/vpnsplit/secrets/${_v}.conf" ]; then
 		_vdns="$_vdns $(sed -n 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/${_v}.conf" 2>/dev/null)"
 	fi
+	_vdns="$_vdns $(iface_runtime_dns "$_v")"
 	for _dip in $(echo "$_vdns" | tr -d "\"'" | tr ',' ' '); do
 		_dip=${_dip%%/*}
 		valid_v4 "$_dip" && ip route replace "$_dip" dev "$_vk" 2>/dev/null || true
@@ -2633,7 +2833,7 @@ has_fresh_handshake() {
 	case "$_pr" in
 		openvpn|tun|pptp|l2tp|xray)
 			_hf_probes=$(vpn_probes "$1")
-			[ -n "$_hf_probes" ] || return 1
+			[ -n "$_hf_probes" ] || _hf_probes="208.67.222.222 94.140.14.14"
 			for _hf_p in $_hf_probes; do
 				ping -I "$_dev" -c 1 -W 3 "$_hf_p" >/dev/null 2>&1 && return 0
 			done
@@ -2657,6 +2857,40 @@ vpn_probes() {
 	_cands=""
 	_raw="$(uci -q get "network.${_dev}.dns" 2>/dev/null) $(uci -q get "network.${_dev}_peer.dns" 2>/dev/null)"
 	[ -f "/etc/vpnsplit/secrets/${_dev}.conf" ] && _raw="$_raw $(sed -n 's/^[[:space:]]*[Dd][Nn][Ss][[:space:]]*=[[:space:]]*//p' "/etc/vpnsplit/secrets/${_dev}.conf" 2>/dev/null)"
+	_vp_pr=$(uci -q get "network.${_dev}.proto" 2>/dev/null | tr -d "'")
+	case "$_vp_pr" in
+		pptp|l2tp|openvpn|tun|xray)
+			_vp_st=""
+			if command -v ubus >/dev/null 2>&1; then
+				_vp_st=$(ubus call "network.interface.$_dev" status 2>/dev/null)
+			fi
+			[ -z "$_vp_st" ] && command -v ifstatus >/dev/null 2>&1 && _vp_st=$(ifstatus "$_dev" 2>/dev/null)
+			if [ -n "$_vp_st" ]; then
+				_vp_ifdns=$(printf '%s\n' "$_vp_st" | sed 's/[{},[]/&\n/g; s/]/\n]/g' | awk '
+					BEGIN { in_inact=0; depth=0; in_dns=0; out="" }
+					{
+						line=$0
+						ob=gsub(/\{/, "{", line); cb=gsub(/\}/, "}", line)
+						if (!in_inact && $0 ~ /"inactive"[[:space:]]*:[[:space:]]*\{/) { in_inact=1; idp=depth+ob-cb }
+						if (!in_inact) {
+							if ($0 ~ /"dns-server"[[:space:]]*:[[:space:]]*\[/) in_dns=1
+							else if (in_dns) {
+								if ($0 ~ /\]/) in_dns=0
+								else if ($0 ~ /"[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"/) {
+									s=$0; sub(/[^"]*"/, "", s); sub(/".*/, "", s)
+									out = (out == "" ? s : out " " s)
+								}
+							}
+						}
+						depth += ob - cb
+						if (in_inact && depth < idp) in_inact=0
+					}
+					END { print out }
+				')
+				_raw="$_raw $_vp_ifdns"
+			fi
+			;;
+	esac
 	if [ -f /etc/vpnsplit/dns.conf ]; then
 		_gl=$(sed -n 's/^[[:space:]]*GLOBAL_DNS[[:space:]]*=[[:space:]]*["'\'']\{0,1\}\([^"'\'']*\)["'\'']\{0,1\}.*/\1/p' /etc/vpnsplit/dns.conf 2>/dev/null | head -1)
 		_raw="$_raw $_gl"
@@ -2683,7 +2917,8 @@ check_dev() {
 			[ "$(/etc/init.d/xray status 2>/dev/null)" = "running" ] || return 1
 		fi
 		_probes=$(vpn_probes "$_dev")
-		if [ -n "$_probes" ] && command -v curl >/dev/null 2>&1; then
+		[ -n "$_probes" ] || _probes="208.67.222.222 94.140.14.14"
+		if command -v curl >/dev/null 2>&1; then
 			for _p in $_probes; do
 				curl --interface "$_dev" --connect-timeout 2 -m 3 -s -o /dev/null "http://${_p}:53/" >/dev/null 2>&1
 				case "$?" in
@@ -2703,7 +2938,7 @@ check_dev() {
 	case "$_cd_pr" in
 		openvpn|tun|pptp|l2tp|xray)
 			_probes=$(vpn_probes "$_dev")
-			[ -n "$_probes" ] || return 1
+			[ -n "$_probes" ] || _probes="208.67.222.222 94.140.14.14"
 			_kdev=$(vpn_dev "$_dev" 2>/dev/null || echo "$_dev")
 			for _p in $_probes; do
 				ping -I "$_kdev" -c 1 -W 3 "$_p" >/dev/null 2>&1 && return 0
@@ -2861,11 +3096,15 @@ ensure_vpn_scripts() {
 	ensure_tunnel_routes_sh || return 1
 	ensure_hotplugs || return 1
 	ensure_watchdog || return 1
+	if [ -e /etc/hotplug.d/iface/30-pc-bypass ]; then
+		ensure_bypass_hook || return 1
+	fi
 }
 
 ensure_bypass_hook() {
-	write_if_missing /etc/hotplug.d/iface/30-pc-bypass 755 << 'EOF'
+	write_versioned_script /etc/hotplug.d/iface/30-pc-bypass 755 2 bypass "77d527e941a5a3f0ba37674a5584913d 9fade3f37c3032103540bca86207fda4 4dbb019c17d2a051364bf8ffab22312a" << 'EOF'
 #!/bin/sh
+# pilot-script-ver: 2
 # Bypass VPN (direct via WAN) for selected LAN devices.
 # To add/remove a device, edit the BYPASS_IPS list below (space-separated).
 BYPASS_IPS=""
@@ -2906,16 +3145,16 @@ BYPASS_IPS=""
 	WAN_DEV=${_ml%%|*}
 	WAN_GW=${_ml#*|}
 	if [ -n "$WAN_DEV" ] && [ -n "$WAN_GW" ] && [ "$WAN_GW" != "0.0.0.0" ]; then
-		ip route replace table 200 default via "$WAN_GW" dev "$WAN_DEV" 2>/dev/null || true
+		ip route replace table 200 default via "$WAN_GW" dev "$WAN_DEV" 2>/dev/null || exit 1
 	elif [ -n "$WAN_DEV" ]; then
 		case "$WAN_DEV" in
-			pppoe-*|ppp[0-9]*) ip route replace table 200 default dev "$WAN_DEV" 2>/dev/null || true ;;
+			pppoe-*|ppp[0-9]*) ip route replace table 200 default dev "$WAN_DEV" 2>/dev/null || exit 1 ;;
 		esac
 	fi
 	if [ -n "$WAN_DEV" ]; then
 		for ip in $BYPASS_IPS; do
 			ip rule del from "$ip/32" table 200 2>/dev/null || true
-			ip rule add from "$ip/32" table 200 priority 100 2>/dev/null || true
+			ip rule add from "$ip/32" table 200 priority 100 2>/dev/null || exit 1
 		done
 	fi
 
@@ -2979,7 +3218,7 @@ vpn_has_fresh_handshake() {
 	case "$_vh_pr" in
 		openvpn|tun|pptp|l2tp|xray)
 			_vh_probes=$(vpn_dns_candidates "$_vh_if" 2>/dev/null || true)
-			[ -n "$_vh_probes" ] || return 1
+			[ -n "$_vh_probes" ] || _vh_probes="208.67.222.222 94.140.14.14"
 			for _vh_p in $_vh_probes; do
 				ping -c 1 -W 3 -I "$_vh_kdev" "$_vh_p" >/dev/null 2>&1 && return 0
 			done
@@ -3175,10 +3414,10 @@ vpn_dns_candidates() {
 	fi
 	set -f
 
-	# 2b) Runtime DNS assigned by peer for PPTP/L2TP (ifstatus/ubus dns-server)
+	# 2b) Runtime DNS assigned by peer for PPTP/L2TP/tun/xray (ifstatus/ubus dns-server)
 	_tdc_pr=$(uci -q get "network.${_if}.proto" 2>/dev/null)
 	case "$_tdc_pr" in
-		pptp|l2tp)
+		pptp|l2tp|openvpn|tun|xray)
 			_tdc_json=""
 			if command -v ubus >/dev/null 2>&1; then
 				_tdc_json=$(ubus call "network.interface.$_if" status 2>/dev/null)
@@ -7439,6 +7678,8 @@ health)
 	else
 		echo "probe_age=-1"
 	fi
+	_cs=$(current_custom_scripts)
+	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
 	;;
 
 probe)
@@ -7629,6 +7870,8 @@ probe_${d}_ok=${p_ok}
 	echo "probe_age=0"
 	echo "probe_mtime=$now"
 	cat "$PROBE_FILE"
+	_cs=$(current_custom_scripts)
+	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
 	# An empty active path file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
@@ -8905,66 +9148,68 @@ dnsmasq-install)
 		swap)
 			[ "$_di_mgr" != none ] || { echo "step=swap: package manager not found" >&2; exit 1; }
 			[ -d "$DM_DL_DIR" ] || { echo "step=swap: missing downloaded package" >&2; exit 1; }
-			if [ -d "$SAFE_DIR" ]; then
-				: > "$SAFE_DIR/dnsmasq-rollback"
-				chmod 600 "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
-			fi
 			_di_noglob=0
 			case "$-" in *f*) _di_noglob=1 ;; esac
 			set +f
 			case "$_di_mgr" in
 				opkg)
-					if ! ls "$DM_DL_DIR"/*dnsmasq-full*.ipk >/dev/null 2>&1; then
+					if ! dnsmasq_has_pkg_file "$DM_DL_DIR" "*dnsmasq-full*.ipk"; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing downloaded dnsmasq-full ipk" >&2
 						exit 1
 					fi
-					if ! ls "$DM_BAK_DIR/pkg"/*.ipk >/dev/null 2>&1; then
+					if ! dnsmasq_has_pkg_file "$DM_BAK_DIR/pkg" "*.ipk"; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing dnsmasq rollback package" >&2
 						exit 1
 					fi
+					dnsmasq_mark_rollback
 					if opkg status dnsmasq 2>/dev/null | grep -q '^Status: install ok installed'; then
 						if ! opkg remove dnsmasq >/dev/null 2>&1; then
 							[ "$_di_noglob" = 1 ] && set -f || set +f
-							dnsmasq_install_restore
-							rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+							if dnsmasq_install_restore; then
+								rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+							fi
 							echo "step=swap: failed to remove dnsmasq" >&2
 							exit 1
 						fi
 					fi
 					if ! opkg install --cache "$DM_DL_DIR" dnsmasq-full >/dev/null 2>&1 && ! opkg install "$DM_DL_DIR"/*.ipk >/dev/null 2>&1; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
-						dnsmasq_install_restore
-						rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+						if dnsmasq_install_restore; then
+							rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+						fi
 						echo "step=swap: failed to install dnsmasq-full" >&2
 						exit 1
 					fi
 					;;
 				apk)
-					if ! ls "$DM_DL_DIR"/*dnsmasq-full*.apk >/dev/null 2>&1; then
+					if ! dnsmasq_has_pkg_file "$DM_DL_DIR" "*dnsmasq-full*.apk"; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing downloaded dnsmasq-full apk" >&2
 						exit 1
 					fi
-					if ! ls "$DM_BAK_DIR/pkg"/*.apk >/dev/null 2>&1; then
+					if ! dnsmasq_has_pkg_file "$DM_BAK_DIR/pkg" "*.apk"; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
 						echo "step=swap: missing dnsmasq rollback package" >&2
 						exit 1
 					fi
+					dnsmasq_mark_rollback
 					if apk info -e dnsmasq >/dev/null 2>&1; then
 						if ! apk del dnsmasq >/dev/null 2>&1; then
 							[ "$_di_noglob" = 1 ] && set -f || set +f
-							dnsmasq_install_restore
-							rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+							if dnsmasq_install_restore; then
+								rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+							fi
 							echo "step=swap: failed to remove dnsmasq" >&2
 							exit 1
 						fi
 					fi
 					if ! apk add --no-network "$DM_DL_DIR"/*.apk >/dev/null 2>&1 && ! apk add --allow-untrusted "$DM_DL_DIR"/*.apk >/dev/null 2>&1 && ! apk add dnsmasq-full >/dev/null 2>&1; then
 						[ "$_di_noglob" = 1 ] && set -f || set +f
-						dnsmasq_install_restore
-						rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+						if dnsmasq_install_restore; then
+							rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+						fi
 						echo "step=swap: failed to install dnsmasq-full" >&2
 						exit 1
 					fi
@@ -8974,14 +9219,16 @@ dnsmasq-install)
 			dnsmasq_restore_config_files
 			if [ -x "$DM_INIT" ]; then
 				if ! "$DM_INIT" enable >/dev/null 2>&1; then
-					dnsmasq_install_restore
-					rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+					if dnsmasq_install_restore; then
+						rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+					fi
 					echo "step=swap: dnsmasq enable failed" >&2
 					exit 1
 				fi
 				if ! "$DM_INIT" restart >/dev/null 2>&1; then
-					dnsmasq_install_restore
-					rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+					if dnsmasq_install_restore; then
+						rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+					fi
 					echo "step=swap: dnsmasq restart failed" >&2
 					exit 1
 				fi
@@ -8990,24 +9237,29 @@ dnsmasq-install)
 			;;
 		verify)
 			if [ -x "$DM_INIT" ] && ! dnsmasq_wait_running; then
-				dnsmasq_install_restore
-				rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				if dnsmasq_install_restore; then
+					rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				fi
 				echo "step=verify: dnsmasq is not running after install" >&2
 				exit 1
 			fi
 			if [ -x "$DM_INIT" ] && ! "$DM_INIT" enabled >/dev/null 2>&1; then
-				dnsmasq_install_restore
-				rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				if dnsmasq_install_restore; then
+					rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				fi
 				echo "step=verify: dnsmasq autostart is not enabled" >&2
 				exit 1
 			fi
 			if ! dnsmasq_supports_nftset; then
-				dnsmasq_install_restore
-				rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				if dnsmasq_install_restore; then
+					rm -f "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+				fi
 				echo "step=verify: installed dnsmasq does not support nftset" >&2
 				exit 1
 			fi
-			rm -rf "$DM_DL_DIR"
+			if [ ! -f "$SAFE_DIR/dnsmasq-rollback" ]; then
+				rm -rf "$DM_DL_DIR"
+			fi
 			echo "ok step=verify running=1 enabled=1 nftset=1"
 			;;
 		rollback)
@@ -11145,9 +11397,22 @@ safe-rollback)
 	fi
 	_dnsmasq_restore_err=0
 	if [ -f "$R/dnsmasq-rollback" ]; then
-		dnsmasq_install_restore || _dnsmasq_restore_err=1
-		rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
+		if dnsmasq_install_restore; then
+			rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
+			rm -f "$R/dnsmasq-rollback" 2>/dev/null || true
+		else
+			_dnsmasq_restore_err=1
+		fi
 		changed="$changed dhcp"
+	fi
+	if [ "${_dnsmasq_restore_err:-0}" = 1 ]; then
+		_rb_um=$(umask)
+		umask 077
+		mkdir -p "$SAFE_DIR" 2>/dev/null || true
+		mv -f "$R/dnsmasq-rollback" "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || : > "$SAFE_DIR/dnsmasq-rollback"
+		chmod 700 "$SAFE_DIR" 2>/dev/null || true
+		chmod 600 "$SAFE_DIR/dnsmasq-rollback" 2>/dev/null || true
+		umask "$_rb_um"
 	fi
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null

@@ -12,6 +12,7 @@ struct DesktopOverview: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode }, openRules: { page = .rules })
+                    CustomScriptsBanner()
                     OverviewSpeedCard(openTraffic: { page = .traffic })
                     LoadCard { page = .traffic }
                     AdaptiveStack {

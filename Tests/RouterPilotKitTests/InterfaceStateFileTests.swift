@@ -647,6 +647,50 @@ final class InterfaceStateFileTests: XCTestCase {
     }
 
     @MainActor
+    func testConfirmPendingAllowedWithWarningAfterInterfaceWatchFails() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus()
+        service.interfaceApplyProgressHold = 0
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\ntitle=Настройка интерфейса pptp0\n", err: "")
+            }
+            if command.contains("iface-live") {
+                return SSHResult(code: 0, out: self.line("pptp0", 0, "pptp", zone: "vpn") + "\tnetifd_present=0\tnetifd_up=0\tnetifd_device=\n", err: "")
+            }
+            if command.contains("iface-state") && !command.contains("192.168.1.1") {
+                return SSHResult(code: 0, out: self.line("pptp0", 0, "pptp", zone: "vpn") + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let applied = await service.ifaceSet("pptp0", params: ["proto": "pptp", "enabled": "1", "server": "10.64.0.1"])
+        XCTAssertTrue(applied)
+        XCTAssertEqual(service.interfaceApplyMark(for: "pptp0"), .spinning)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
+
+        // When interface watch finishes with .failed (e.g. slow/unresponsive PPTP),
+        // «Продолжить» must become enabled with an explicit warning rather than deadlocking.
+        service.interfaceApplyWatch?.mark = .failed(RouterService.interfaceWaitError)
+        let dialog = service.commandDialog()
+        XCTAssertEqual(dialog?.kind, .confirm)
+        XCTAssertEqual(dialog?.allowsConfirm, true, "«Продолжить» must be enabled with a warning after interface watch fails")
+        XCTAssertTrue(
+            dialog?.message.contains("pptp0") == true,
+            "Dialog must explicitly warn that pptp0 could not be confirmed"
+        )
+
+        commands.removeAll()
+        await service.confirmPending(id: service.pendingConfirm?.id)
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+    }
+
+    @MainActor
     func testCreateInterfaceCallsLoadInterfaces() async {
         let service = RouterService()
         service.host = "192.168.1.1"
