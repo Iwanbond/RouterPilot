@@ -694,14 +694,14 @@ public struct InterfaceEditView: View {
                 } else if proto == "pppoe" {
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Имя пользователя"))
-                        TextField(L("Имя пользователя"), text: $usernameValue)
+                        TextField("", text: $usernameValue)
                             .inputField(.name)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Пароль"))
                         SecretField(
-                            prompt: L("Пароль"),
+                            prompt: "",
                             text: $passwordValue,
                             kind: .password,
                             revealed: $passwordRevealed,

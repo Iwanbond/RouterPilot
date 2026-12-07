@@ -501,6 +501,7 @@ public struct InterfaceCreateView: View {
                 TextField(L("Имя пользователя"), text: $username)
                     .autocorrectionDisabled()
                 SecureField(L("Пароль"), text: $password)
+                    .privacySensitive()
             }
         case "pptp", "l2tp":
             Section {
@@ -515,6 +516,7 @@ public struct InterfaceCreateView: View {
                     .textInputAutocapitalization(.never)
                     #endif
                 SecureField(L("Пароль"), text: $password)
+                    .privacySensitive()
                 let uplinks = VPNUplinkOption.available(from: service.status?.interfaces ?? [])
                 Picker(L("Подключение (аплинк)"), selection: $uplink) {
                     Text(L("Автоматически (основной маршрут)")).tag("")
@@ -716,6 +718,7 @@ public struct InterfaceCreateView: View {
                     TextEditor(text: $pastedConfText)
                         .font(.system(.caption, design: .monospaced))
                         .frame(minHeight: 110, maxHeight: 160)
+                        .privacySensitive()
                         .onChange(of: pastedConfText) { _, newText in
                             let trimmed = newText.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else {
@@ -739,8 +742,10 @@ public struct InterfaceCreateView: View {
                 if let parsedConf, parsedConf.isComplete {
                     LabeledContent(L("Сервер"), value: parsedConf.endpoint)
                         .font(.caption)
+                        .privacySensitive()
                     LabeledContent(L("Адрес в VPN"), value: parsedConf.address)
                         .font(.caption)
+                        .privacySensitive()
                     if !parsedConf.mtu.isEmpty {
                         LabeledContent(L("MTU"), value: parsedConf.mtu)
                             .font(.caption)
@@ -752,6 +757,7 @@ public struct InterfaceCreateView: View {
                     if !parsedConf.dns.isEmpty {
                         LabeledContent(L("DNS"), value: parsedConf.dns)
                             .font(.caption)
+                            .privacySensitive()
                     }
                 }
 
@@ -769,6 +775,7 @@ public struct InterfaceCreateView: View {
                     if let selectedSavedKey {
                         LabeledContent(L("Адрес в VPN"), value: selectedSavedKey.address)
                             .font(.caption)
+                            .privacySensitive()
                     }
                 }
 
@@ -786,6 +793,7 @@ public struct InterfaceCreateView: View {
     private var xraySection: some View {
         Section {
             TextField(L("Ссылка подписки (https://…)"), text: $xrayURLText)
+                .privacySensitive()
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)

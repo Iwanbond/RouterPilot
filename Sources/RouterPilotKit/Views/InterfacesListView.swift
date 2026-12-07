@@ -174,6 +174,7 @@ public struct InterfacesListView: View {
                 }
             }
         }
+        .reservedIconWidth()
     }
 
     @ViewBuilder
