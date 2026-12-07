@@ -76,6 +76,7 @@ struct DeviceUsageView: View, Equatable {
 
     private var directionMenu: some View {
         Menu {
+            LabeledContent(L("Направление"), value: direction.title)
             Picker(L("Направление"), selection: $direction) {
                 ForEach(DeviceUsageDirection.allCases) { dir in
                     Text(dir.title).tag(dir)

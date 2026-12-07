@@ -141,11 +141,14 @@ enum PageGroup: String, CaseIterable, Identifiable {
 }
 
 public struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
     public init() {}
 
     public var body: some View {
         #if os(iOS)
         MobileRoot()
+            .redacted(reason: scenePhase == .active ? [] : .privacy)
         #else
         DesktopRoot()
         #endif

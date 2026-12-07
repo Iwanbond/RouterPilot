@@ -381,6 +381,7 @@ private struct HostKeyVerificationCard: View {
                                     .font(.system(.subheadline, design: .monospaced))
                                     .foregroundStyle(presentedFingerprint != nil || status == .verified ? .primary : .secondary)
                                     .textSelection(.enabled)
+                                    .privacySensitive()
                                     .accessibilityIdentifier("connect.hostKeyFingerprint")
                             }
                         } label: {

@@ -94,6 +94,7 @@ struct InternetRootView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {
             async let settings: Void = service.loadSettings()
@@ -167,6 +168,9 @@ struct InternetRootView: View {
         let zapretInstalled = service.settings?.zapretInstalled ?? service.status?.zapretInstalled
         let modes = PathMode.availableModes(vpns: service.status?.vpns ?? [], zapretInstalled: zapretInstalled, current: current)
         return Menu {
+            if let current {
+                LabeledContent(L("Режим"), value: current.title)
+            }
             ForEach(modes) { m in
                 let checking = (m == .wan && zapretInstalled == nil)
                 Button {

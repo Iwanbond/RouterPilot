@@ -55,19 +55,23 @@ struct StatusWidgetView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .privacySensitive()
                 }
                 Text("\(s.vpnHeadline) · \(s.country)")
                     .font(.subheadline)
                     .lineLimit(2)
+                    .privacySensitive()
                 Text(onlineLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .privacySensitive()
                 if let busy = s.busyWiFi, !busy.isEmpty {
                     Text(busy)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                        .privacySensitive()
                 }
             }
             Spacer(minLength: 0)

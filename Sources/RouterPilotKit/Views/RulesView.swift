@@ -858,23 +858,39 @@ struct RulesView: View {
             .navigationTitle(L("Файл списка"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Отмена")) { zoneEditor = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Сохранить")) {
-                        let savedName = editor.name
-                        let savedTarget = editor.target
-                        let savedLines = zoneLines
-                        let service = self.service
-                        pendingSheetAction = {
-                            _ = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                let savedName = editor.name
+                                let savedTarget = editor.target
+                                let savedLines = zoneLines
+                                let service = self.service
+                                pendingSheetAction = {
+                                    _ = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
+                                }
+                                zoneEditor = nil
+                            }
+                        } else {
+                            Button(L("Сохранить")) {
+                                let savedName = editor.name
+                                let savedTarget = editor.target
+                                let savedLines = zoneLines
+                                let service = self.service
+                                pendingSheetAction = {
+                                    _ = await service.saveRouteList(name: savedName, target: savedTarget, lines: savedLines)
+                                }
+                                zoneEditor = nil
+                            }
+                            .primaryActionButtonStyle()
                         }
-                        zoneEditor = nil
                     }
-                    .primaryActionButtonStyle()
                     .disabled(zoneLines.isEmpty || service.isBusy)
                 }
             }

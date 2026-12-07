@@ -244,6 +244,7 @@ struct XraySubscriptionCard: View {
             Form {
                 Section {
                     TextField(L("Ссылка подписки (https://…)"), text: $newURLText)
+                        .privacySensitive()
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -266,18 +267,29 @@ struct XraySubscriptionCard: View {
             .navigationTitle(L("Добавить подписку"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(L("Отмена")) { showingAddSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Загрузить")) {
-                        Task {
-                            await fetchNewURL()
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                Task {
+                                    await fetchNewURL()
+                                }
+                            }
+                        } else {
+                            Button(L("Загрузить")) {
+                                Task {
+                                    await fetchNewURL()
+                                }
+                            }
+                            .primaryActionButtonStyle()
                         }
                     }
-                    .primaryActionButtonStyle()
                     .disabled(newURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isLoading)
                 }
             }

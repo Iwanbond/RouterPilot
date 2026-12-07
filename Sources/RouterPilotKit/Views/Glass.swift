@@ -164,7 +164,11 @@ private struct PagePadding: ViewModifier {
     @Environment(\.isCompactWidth) private var compact
 
     func body(content: Content) -> some View {
-        content.padding(PageMetrics.inset(compact: compact))
+        if #available(iOS 27.1, macOS 27.1, *) {
+            content.contentMargins(for: .container)
+        } else {
+            content.padding(PageMetrics.inset(compact: compact))
+        }
     }
 }
 

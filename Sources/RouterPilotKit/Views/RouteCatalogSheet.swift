@@ -61,9 +61,11 @@ struct RouteCatalogSheet: View {
                     }
                 }
             }
+            .reservedIconWidth()
             .navigationTitle(L("Добавить список"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .navigationDestination(for: Step.self) { step in
                 switch step {
@@ -150,9 +152,11 @@ struct RouteCatalogSheet: View {
                 }
             }
         }
+        .reservedIconWidth()
         .navigationTitle(group.sourceName)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .inlineToolbarTitleAlignment()
         #endif
     }
 
@@ -165,9 +169,11 @@ struct RouteCatalogSheet: View {
                 pickRow(item)
             }
         }
+        .reservedIconWidth()
         .navigationTitle(letter)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .inlineToolbarTitleAlignment()
         #endif
     }
 

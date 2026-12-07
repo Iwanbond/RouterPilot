@@ -83,6 +83,7 @@ public struct XrayParameterFixSheet: View {
             .navigationTitle(L("Параметры Xray"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -91,10 +92,16 @@ public struct XrayParameterFixSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Применить")) {
-                        onApply(audit.proposed)
+                    if #available(iOS 26.0, macOS 26.0, *) {
+                        Button(role: .confirm) {
+                            onApply(audit.proposed)
+                        }
+                    } else {
+                        Button(L("Применить")) {
+                            onApply(audit.proposed)
+                        }
+                        .primaryActionButtonStyle()
                     }
-                    .primaryActionButtonStyle()
                 }
             }
         }

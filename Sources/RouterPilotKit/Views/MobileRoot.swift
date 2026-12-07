@@ -551,6 +551,7 @@ private struct NetworkHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {
             await service.loadSettings()
@@ -635,6 +636,7 @@ private struct RouterHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }

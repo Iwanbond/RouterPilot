@@ -228,6 +228,7 @@ struct KeysView: View {
             row(L("Сервис"), t.handshakeText)
             if let hwid = service.xrayHWIDMasked, !hwid.isEmpty {
                 row("HWID", hwid)
+                    .privacySensitive()
             }
             HStack {
                 Button {
@@ -369,6 +370,7 @@ struct KeysView: View {
                 }
             }
             .font(.caption.monospaced()).foregroundStyle(.secondary)
+            .privacySensitive()
         }
     }
 
@@ -510,6 +512,7 @@ private struct ConfirmDeleteAssignedKeySheet: View {
             .navigationTitle(L("Удалить конфигурацию?"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -669,6 +672,7 @@ private struct TunnelVPNCard: View {
 
                     SecureField(L("Новый пароль (пусто — оставить прежний)"), text: $password)
                         .textFieldStyle(.roundedBorder)
+                        .privacySensitive()
 
                     Picker(L("Подключение (аплинк)"), selection: $uplink) {
                         Text(L("Автоматически (основной маршрут)")).tag("")
@@ -719,9 +723,11 @@ private struct TunnelVPNCard: View {
                 }
                 if let srv = iface.server, !srv.isEmpty {
                     rowView(L("Сервер"), srv)
+                        .privacySensitive()
                 }
                 if let usr = iface.username, !usr.isEmpty {
                     rowView(L("Логин"), usr)
+                        .privacySensitive()
                 }
                 let uplinkLabel = uplinks.first(where: { $0.name == iface.uplink })?.title
                     ?? (iface.uplink?.isEmpty == false ? iface.uplink! : L("Автоматически (основной маршрут)"))

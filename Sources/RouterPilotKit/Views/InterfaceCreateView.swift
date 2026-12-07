@@ -299,6 +299,7 @@ public struct InterfaceCreateView: View {
             .navigationTitle(L("Новый интерфейс"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            .inlineToolbarTitleAlignment()
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -306,10 +307,18 @@ public struct InterfaceCreateView: View {
                         .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Создать")) {
-                        create()
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                create()
+                            }
+                        } else {
+                            Button(L("Создать")) {
+                                create()
+                            }
+                            .primaryActionButtonStyle()
+                        }
                     }
-                    .primaryActionButtonStyle()
                     .disabled(validationError != nil || isSaving || isClosing || service.isBusy)
                 }
             }

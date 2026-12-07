@@ -192,6 +192,9 @@ struct RouterIdentityCard: View {
         // The menu picker's own label wraps a long name but keeps the height
         // of one line, so the second line ran over the hint below.
         Menu {
+            if let title = zoneDraft?.title {
+                LabeledContent(L("Часовой пояс"), value: title)
+            }
             picker.pickerStyle(.inline)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 4) {

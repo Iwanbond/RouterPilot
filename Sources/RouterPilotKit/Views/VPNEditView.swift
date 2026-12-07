@@ -122,10 +122,18 @@ public struct VPNEditView: View {
                     .disabled(isSaving || isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Применить")) {
-                        Task { await apply() }
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                Task { await apply() }
+                            }
+                        } else {
+                            Button(L("Применить")) {
+                                Task { await apply() }
+                            }
+                            .primaryActionButtonStyle()
+                        }
                     }
-                    .primaryActionButtonStyle()
                     .disabled(isSaving || isClosing)
                 }
             }
@@ -192,6 +200,7 @@ public struct VPNEditView: View {
                     FieldLabel(L("Сервер VPN (Endpoint)"))
                     TextField("", text: $endpointValue)
                         .inputField(.address)
+                        .privacySensitive()
                 }
             }
         }
@@ -220,6 +229,7 @@ public struct VPNEditView: View {
                     FieldLabel(L("Публичный ключ сервера"))
                     TextField("", text: $peerPublicKeyValue)
                         .inputField(.address)
+                        .privacySensitive()
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
@@ -252,6 +262,7 @@ public struct VPNEditView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
+                        .privacySensitive()
 
                     Spacer()
 

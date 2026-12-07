@@ -399,10 +399,18 @@ public struct InterfaceEditView: View {
                     .disabled(isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Применить")) {
-                        Task { await save() }
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                Task { await save() }
+                            }
+                        } else {
+                            Button(L("Применить")) {
+                                Task { await save() }
+                            }
+                            .primaryActionButtonStyle()
+                        }
                     }
-                    .primaryActionButtonStyle()
                     .disabled(!canSubmit)
                 }
             }

@@ -123,6 +123,7 @@ struct ConfirmKeySheet: View {
                         .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
+                        .privacySensitive()
                         .multilineTextAlignment(.trailing)
                         .lineLimit(2)
                         .truncationMode(.middle)
