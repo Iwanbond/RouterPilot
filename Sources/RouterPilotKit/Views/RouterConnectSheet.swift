@@ -92,6 +92,7 @@ struct RouterConnectSheet: View {
     @State private var isOrbExiting = false
     @State private var isFirstConnectionSession: Bool?
     @State private var didConfigureRememberPassword = false
+    @State private var alertScopeID = UUID()
     @FocusState private var isPasswordFocused: Bool
 
     private var hostStatus: HostKeyState {
@@ -251,6 +252,7 @@ struct RouterConnectSheet: View {
             handleOutOfBandHostStatusChange(newStatus)
         }
         .onAppear {
+            service.pushAlertScope(alertScopeID)
             if isFirstConnectionSession == nil {
                 isFirstConnectionSession = service.isFirstConnection(for: host)
             }
@@ -267,6 +269,7 @@ struct RouterConnectSheet: View {
             }
         }
         .onDisappear {
+            service.popAlertScope(alertScopeID)
             service.isConnectingInSheet = false
             connectTask?.cancel()
             connectTask = nil
@@ -358,10 +361,10 @@ struct RouterConnectSheet: View {
     private func transitionFromOrb(to next: RouterConnectStep) async {
         guard next != step else { return }
         if !reduceMotion && !RouterConnectFlow.isRunningTests && (step == .checking || step == .connecting) {
-            withAnimation(.easeIn(duration: 0.24)) {
+            withAnimation(.easeIn(duration: OrbSheetMotion.dismissEaseDuration)) {
                 isOrbExiting = true
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: OrbSheetMotion.dismissSettle)
             guard !Task.isCancelled else { return }
         }
         isOrbExiting = false
@@ -578,42 +581,6 @@ private struct SuccessFloodBackground: View {
                 }
             }
         }
-    }
-}
-
-private struct AnimatedOrbView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let state: OrbState
-    let label: String
-    let isExiting: Bool
-    @State private var appeared = false
-
-    private var currentScale: CGFloat {
-        if isExiting { return 0.55 }
-        return (appeared || reduceMotion) ? 1.0 : 0.35
-    }
-
-    private var currentOpacity: Double {
-        if isExiting { return 0.0 }
-        return (appeared || reduceMotion) ? 1.0 : 0.0
-    }
-
-    var body: some View {
-        ThinkingOrb(state: state, size: .px64, displaySize: 204, hdr: true)
-            .accessibilityLabel(label)
-            .scaleEffect(currentScale)
-            .opacity(currentOpacity)
-            .task {
-                if reduceMotion {
-                    appeared = true
-                    return
-                }
-                try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled, !isExiting else { return }
-                withAnimation(.spring(duration: 0.42, bounce: 0.08)) {
-                    appeared = true
-                }
-            }
     }
 }
 

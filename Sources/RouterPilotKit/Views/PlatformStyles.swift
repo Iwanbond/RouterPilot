@@ -81,17 +81,46 @@ extension View {
         #endif
     }
 
-    /// Red cancel action style so "Отменить" / "Отмена" buttons are consistently red instead of accent blue.
+    /// Red cancel action style matching `primaryActionButtonStyle` dimensions at the same `controlSize`.
     @ViewBuilder
-    func cancelActionButtonStyle() -> some View {
+    func cancelActionButtonStyle(controlSize: ControlSize = .regular) -> some View {
         #if os(iOS)
         self
-            .font(.subheadline.weight(.semibold))
+            .font(controlSize == .large ? .headline : .subheadline.weight(.semibold))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .controlSize(controlSize)
             .tint(.red)
         #else
         self
+            .buttonStyle(.bordered)
+            .controlSize(controlSize)
             .tint(.red)
         #endif
+    }
+
+    /// Aligns inline navigation bar titles with system style on iOS 27.2+.
+    @ViewBuilder
+    func inlineToolbarTitleAlignment() -> some View {
+        #if os(iOS)
+        if #available(iOS 27.2, *) {
+            self.toolbarTitleAlignment(.center)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    /// Reserves consistent icon width for `Label` rows in lists/forms on iOS 26+ / macOS 26+.
+    @ViewBuilder
+    func reservedIconWidth(_ width: CGFloat = 24) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.labelReservedIconWidth(width)
+        } else {
+            self
+        }
     }
 
     /// Enables Apple's recommended UI HDR dynamic range (`.constrainedHigh`) on HDR-capable

@@ -8,15 +8,15 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
 
     func title(for mode: ChartSeriesMode) -> String {
         switch self {
-        case .vpn: return L("Туннель")
-        case .direct: return mode == .noTunnel ? L("Приём") : L("Напрямую")
+        case .vpn: return L("VPN")
+        case .direct: return mode == .noVPN ? L("Приём") : L("Напрямую")
         case .upload: return L("Отдача")
         case .all: return L("Все")
         }
     }
 
     /// Caption above the reception graph. The estimate mark stays only while
-    /// direct traffic is still a remainder beside the tunnel.
+    /// direct traffic is still a remainder beside the vpn.
     func receptionTitle(for mode: ChartSeriesMode) -> String {
         if self == .direct && mode == .split { return L("Приём (оценка)") }
         return L("Приём")
@@ -40,27 +40,27 @@ enum SpeedFilter: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Reception beside the «Все» legend and in «сейчас». «Только туннель»
-    /// is the tunnel download. Direct traffic is not added.
+    /// Reception beside the «Все» legend and in «сейчас». «Только VPN»
+    /// is the vpn download. Direct traffic is not added.
     func allReception(_ p: RatePoint, mode: ChartSeriesMode) -> Double {
-        mode == .tunnelOnly ? p.vpnDown : p.wanDown
+        mode == .vpnOnly ? p.vpnDown : p.wanDown
     }
 
-    func nowText(_ p: RatePoint?, mode: ChartSeriesMode = .split) -> String {
+    func nowText(_ p: RatePoint?, mode: ChartSeriesMode = .split, unit: SpeedDisplayUnit = SpeedDisplayUnit.current) -> String {
         guard let p else { return "—" }
         switch self {
-        case .vpn: return "↓ \(Format.mbit(p.vpnDown))"
-        case .direct: return "↓ \(Format.mbit(p.displayedDirectDown(for: mode)))"
-        case .upload: return "↑ \(Format.mbit(p.displayedUpload(for: mode)))"
-        case .all: return "↓ \(Format.mbit(allReception(p, mode: mode)))  ↑ \(Format.mbit(p.displayedUpload(for: mode)))"
+        case .vpn: return "↓ \(Format.speedFromMbit(p.vpnDown, unit: unit))"
+        case .direct: return "↓ \(Format.speedFromMbit(p.displayedDirectDown(for: mode), unit: unit))"
+        case .upload: return "↑ \(Format.speedFromMbit(p.displayedUpload(for: mode), unit: unit))"
+        case .all: return "↓ \(Format.speedFromMbit(allReception(p, mode: mode), unit: unit))  ↑ \(Format.speedFromMbit(p.displayedUpload(for: mode), unit: unit))"
         }
     }
 
     /// Segments for one chart state, in picker order.
     static func segments(for mode: ChartSeriesMode) -> [SpeedFilter] {
         switch mode {
-        case .noTunnel: return [.direct, .upload, .all]
-        case .tunnelOnly: return [.vpn, .upload, .all]
+        case .noVPN: return [.direct, .upload, .all]
+        case .vpnOnly: return [.vpn, .upload, .all]
         case .split: return [.vpn, .direct, .upload, .all]
         }
     }
@@ -179,19 +179,24 @@ struct SpeedFilterPicker: View {
 /// Mini live totals for the overview card: ↓ / ↑ only (VPN + direct), no chart.
 struct OverviewSpeedMini: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     var body: some View {
         let last = service.isStatsDelayed() ? nil : service.rates.last(where: \.speedKnown)
         HStack(spacing: 20) {
             Label {
-                Text(last.map { Format.mbit($0.wanDown) } ?? "—")
+                Text(last.map { Format.speedFromMbit($0.wanDown, unit: speedUnit) } ?? "—")
                     .font(.callout.monospacedDigit().weight(.semibold))
             } icon: {
                 Image(systemName: "arrow.down")
                     .foregroundStyle(.secondary)
             }
             Label {
-                Text(last.map { Format.mbit($0.wanUp) } ?? "—")
+                Text(last.map { Format.speedFromMbit($0.wanUp, unit: speedUnit) } ?? "—")
                     .font(.callout.monospacedDigit().weight(.semibold))
             } icon: {
                 Image(systemName: "arrow.up")
@@ -203,7 +208,7 @@ struct OverviewSpeedMini: View {
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("overview.speed")
         .accessibilityLabel(last.map {
-            L("Приём \(Format.mbit($0.wanDown)), отдача \(Format.mbit($0.wanUp))")
+            L("Приём \(Format.speedFromMbit($0.wanDown, unit: speedUnit)), отдача \(Format.speedFromMbit($0.wanUp, unit: speedUnit))")
         } ?? L("Скорость ещё не измерена"))
     }
 }

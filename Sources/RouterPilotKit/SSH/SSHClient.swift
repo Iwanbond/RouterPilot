@@ -69,7 +69,7 @@ struct SSHClient {
     /// iface-live is intentionally absent: a full iface-list on this lane can take 20 s
     /// and would starve the short live-port read used after Apply.
     private static let pollLaneSubcommands: Set<String> = [
-        "health", "status", "safe-status", "probe", "stats", "client-rates", "iface-list",
+        "health", "status", "safe-status", "probe", "stats", "client-rates", "client-usage", "iface-list", "iface-create-options",
     ]
     /// Running these twice after a channel-open timeout or exit 255 is not safe.
     /// Includes all state-changing helper subcommands so a mid-execution timeout
@@ -79,12 +79,15 @@ struct SSHClient {
         "safe-confirm", "safe-rollback", "safe-timer",
         "iface-up", "iface-down", "iface-delete", "iface-set",
         "set-domains", "set-dns", "set-self-model", "set-vendor-hook",
+        "zone-put", "zone-del", "name-put", "name-del", "pkg-add", "dnsmasq-install",
         "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
         "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
-        "export-key", "delete-key", "restart-tunnel",
+        "export-key", "delete-key", "detach-key", "restart-vpn",
+        "xray-apply", "xray-setup", "xray-stop", "xray-ua-set",
         "delete-lease", "set-dhcp", "set-upnp",
         "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
-        "set-hostname", "set-timezone", "restart-wifi", "reboot",
+        "set-hostname", "set-timezone", "restart-wifi", "network-restart", "reboot",
+        "upgrade-scripts",
         "probe",
     ]
 

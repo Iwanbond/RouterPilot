@@ -372,7 +372,8 @@ struct DesktopDeviceDetail: View {
                 header
                 nameCard
                 connectionCard
-                trafficCard
+                speedCard
+                usageCard
                 internetCard
                 if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsCard }
                 if !d.mac.isEmpty { limitsCard }
@@ -543,10 +544,19 @@ struct DesktopDeviceDetail: View {
         }
     }
 
-    private var trafficCard: some View {
-        Card(title: L("Трафик")) {
+    private var speedCard: some View {
+        let rate = service.rate(for: d)
+        return Card(title: L("Скорость")) {
             DeviceTrafficView(device: d)
+            Text(ClientTrafficAccuracy.speedFooter(scope: rate?.scope, source: rate?.source))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    private var usageCard: some View {
+        DeviceUsageView(deviceID: d.id, mac: d.mac)
+            .equatable()
     }
 
     private func monoRow(_ key: String, _ value: String) -> some View {
@@ -578,16 +588,12 @@ struct DesktopDeviceDetail: View {
 
     private var internetCard: some View {
         Card(title: L("Интернет")) {
-            switchRow(L("Всегда напрямую"), L("Исключение устройства: мимо туннеля, даже если дом в режиме «Всё через туннель»."), tint: .orange, id: "device.bypass",
+            switchRow(L("Всегда напрямую"), L("Исключение устройства: мимо VPN, даже если дом в режиме «Всё через VPN»."), tint: .orange, id: "device.bypass",
                       isOn: Binding(get: { d.bypass }, set: { on in service.requestApply(description: service.bypassQuestion(d, on: on)) { await service.setBypass(d, on: on) } }))
             switchRow(L("Доступ в интернет"), L("Без него остаётся только домашняя сеть."), tint: .green, id: "device.internet",
                       isOn: Binding(get: { !d.blocked }, set: { on in service.requestApply(description: service.internetQuestion(d, on: on)) { await service.setBlocked(d, on: !on) } }))
             Text(L("Оба переключателя действуют сразу: открытые соединения сбрасываются, на устройстве достаточно обновить страницу."))
                 .font(.caption).foregroundStyle(.secondary)
-            if !d.blocked {
-                Text(L("Расход этого устройства Wi‑Fi роутер по дням не ведёт. График на странице трафика — весь дом."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if d.blocked, d.blockedBy == "ip" {
                 Text(L("Интернет выключен по IP-адресу и включится сам, если Wi‑Fi роутер выдаст устройству другой адрес. Перевести блокировку на MAC можно кнопкой над списком устройств."))
                     .font(.caption).foregroundStyle(.orange)
@@ -661,7 +667,12 @@ struct DesktopDeviceDetail: View {
 
 private struct DesktopDeviceRow: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     let device: LANDevice
+
+    private var speedUnit: SpeedDisplayUnit {
+        SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
 
     var body: some View {
         let id = service.identity(for: device)
@@ -686,11 +697,11 @@ private struct DesktopDeviceRow: View {
             Spacer(minLength: 6)
             if let rate = service.rate(for: device), device.online {
                 if rate.hasActiveTraffic {
-                    Text("↓ \(rate.formattedRxRate)  ↑ \(rate.formattedTxRate)")
+                    Text("↓ \(rate.formattedRxRate(unit: speedUnit))  ↑ \(rate.formattedTxRate(unit: speedUnit))")
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if rate.isZeroTraffic {
-                    Text(L("0 Б/с"))
+                    Text(Format.speed(bytesPerSecond: 0, unit: speedUnit))
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }

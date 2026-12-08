@@ -469,4 +469,357 @@ final class InterfaceStateFileTests: XCTestCase {
         XCTAssertTrue(log.commands.contains { $0.contains("set-dhcp") })
         XCTAssertTrue(log.commands.contains { $0.contains("safe-rollback") }, "Failure of follow-up setDHCP must revert earlier ifaceSet changes")
     }
+
+    @MainActor
+    func testInterfaceApplyScriptUsesUbusConfigChangeWithoutStartStopDaemon() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var applyCommand = ""
+        service.commandRunner = { _, command, _ in
+            if command.contains("iface-set") {
+                applyCommand = command
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=0\n", err: "")
+            }
+            if command.contains("iface-live") || command.contains("iface-state") {
+                return SSHResult(code: 0, out: self.line("guest", 1, "static", zone: "lan") + "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=eth2\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.ifaceSet("guest", params: ["proto": "static", "enabled": "1"])
+        XCTAssertTrue(ok)
+        XCTAssertFalse(applyCommand.contains("start-stop-daemon"), "Must never use BusyBox start-stop-daemon -x /bin/sh")
+        XCTAssertTrue(applyCommand.contains("ubus call service event '{\"type\":\"config.change\",\"data\":{\"package\":\"network\"}}'"))
+        XCTAssertTrue(applyCommand.contains("ubus call service event '{\"type\":\"config.change\",\"data\":{\"package\":\"firewall\"}}'"))
+    }
+
+    @MainActor
+    func testPollInterfaceApplyRequiresNetifdUpAndAdoptsLiveDevice() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var netifdReady = false
+        service.commandRunner = { _, command, _ in
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=2\ntitle=Настройка интерфейса guest\n", err: "")
+            }
+            if command.contains("iface-live") {
+                let tail = netifdReady
+                    ? "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=br-guest"
+                    : "\tnetifd_present=0\tnetifd_up=0\tnetifd_device="
+                return SSHResult(code: 0, out: self.line("guest", 1, "static", zone: "lan") + tail + "\n", err: "")
+            }
+            if command.contains("iface-state") && !command.contains("192.168.1.1") {
+                return SSHResult(code: 0, out: self.line("guest", 1, "static", zone: "lan") + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        // 1. UCI matches, but netifd_present=0: must NOT become .ready; must fail on timeout.
+        let ok1 = await service.ifaceSet("guest", params: ["proto": "static", "enabled": "1"])
+        XCTAssertTrue(ok1)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .spinning, "UCI match alone without netifd must stay spinning")
+        try? await Task.sleep(for: .milliseconds(2500))
+        if case .failed(let msg) = service.interfaceApplyMark(for: "guest") {
+            XCTAssertFalse(msg.isEmpty)
+        } else {
+            XCTFail("Expected explicit failure when interface never appears in netifd, got \(String(describing: service.interfaceApplyMark(for: "guest")))")
+        }
+
+        // 2. When netifd reports present=1, up=1, l3_device=br-guest, row becomes .ready and adopts device.
+        netifdReady = true
+        let ok2 = await service.ifaceSet("guest", params: ["proto": "static", "enabled": "1"])
+        XCTAssertTrue(ok2)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .ready)
+        let guest = service.status?.interfaces.first { $0.name == "guest" }
+        XCTAssertEqual(guest?.device, "br-guest")
+        XCTAssertEqual(guest?.isUp, true)
+    }
+
+    @MainActor
+    func testConfirmPendingStaysBlockedUntilSentFieldsMatchNetifd() async throws {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        let staleUp = """
+        [{"name":"wan","device":"eth1","isUp":true,"proto":"dhcp","ipAddress":"10.0.0.2","netmask":"255.255.255.0","gateway":"10.0.0.1","broadcast":null,"dnsServers":[],"zone":"wan","isVPN":false,"rxBytes":0,"txBytes":0,"uptime":30,"protection":{"isActiveSession":false,"isDefaultGateway":true,"isSystemCore":false,"canDown":true,"canDelete":false,"reasons":[]}}]
+        """
+        var commands: [String] = []
+        var liveMatches = false
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\ntitle=Настройка интерфейса wan\n", err: "")
+            }
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("192.168.1.1")) {
+                let proto = liveMatches ? "pptp" : "dhcp"
+                let tail = liveMatches
+                    ? "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=pptp-wan"
+                    : "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=eth1"
+                return SSHResult(code: 0, out: self.line("wan", 1, proto, zone: "wan") + tail + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let applied = await service.ifaceSet("wan", params: ["proto": "pptp", "enabled": "1", "server": "10.64.0.1"])
+        XCTAssertTrue(applied)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .spinning)
+        service.status = RouterStatus()
+        service.status?.interfaces = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(staleUp.utf8))
+        XCTAssertEqual(service.status?.interfaces.first?.isUp, true)
+
+        let pendingID = service.pendingConfirm?.id
+        XCTAssertNotNil(pendingID)
+        XCTAssertEqual(service.commandDialog()?.kind, .confirm)
+        XCTAssertEqual(
+            service.commandDialog()?.allowsConfirm,
+            false,
+            "«Продолжить» must stay disabled until the live port matches the sent fields and netifd"
+        )
+
+        commands.removeAll()
+        await service.confirmPending(id: pendingID)
+        XCTAssertFalse(commands.contains { $0.contains("safe-confirm") }, "safe-confirm must not run while the watch is still spinning")
+        XCTAssertEqual(service.pendingConfirm?.id, pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .spinning, "A stale isUp snapshot must not mark the port ready")
+
+        liveMatches = true
+        let matched = await service.ifaceSet("wan", params: ["proto": "pptp", "enabled": "1"])
+        XCTAssertTrue(matched)
+        XCTAssertEqual(service.interfaceApplyMark(for: "wan"), .ready)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, true)
+
+        commands.removeAll()
+        await service.confirmPending(id: service.pendingConfirm?.id)
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+    }
+
+    @MainActor
+    func testConfirmPendingDoesNotConfirmWhileNetifdIsDown() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus()
+        service.interfaceApplyProgressHold = 0
+        var commands: [String] = []
+        let liveListJSON = """
+        [{"name":"guest","device":"eth2","isUp":false,"proto":"static","ipAddress":"192.168.50.1","netmask":"255.255.255.0","gateway":null,"broadcast":null,"dnsServers":[],"zone":"lan","isVPN":false,"rxBytes":0,"txBytes":0,"uptime":0,"protection":{"isActiveSession":false,"isDefaultGateway":false,"isSystemCore":false,"canDown":true,"canDelete":true,"reasons":[]}}]
+        """
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=5\ntitle=Настройка интерфейса guest\n", err: "")
+            }
+            if command.contains("iface-live") {
+                return SSHResult(code: 0, out: self.line("guest", 1, "static", zone: "lan") + "\tnetifd_present=0\tnetifd_up=0\tnetifd_device=\n", err: "")
+            }
+            if command.contains("iface-state") && !command.contains("192.168.1.1") {
+                return SSHResult(code: 0, out: self.line("guest", 1, "static", zone: "lan") + "\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: liveListJSON, err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.ifaceSet("guest", params: ["proto": "static", "enabled": "1"])
+        XCTAssertTrue(ok)
+        let pendingID = service.pendingConfirm?.id
+        XCTAssertNotNil(pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .spinning)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
+
+        commands.removeAll()
+        await service.confirmPending(id: pendingID)
+
+        XCTAssertFalse(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertFalse(commands.contains { $0.contains("iface-list") }, "A netifd miss must not confirm or reload the port as success")
+        XCTAssertEqual(service.pendingConfirm?.id, pendingID)
+        XCTAssertEqual(service.interfaceApplyMark(for: "guest"), .spinning)
+    }
+
+    @MainActor
+    func testConfirmPendingAllowedWithWarningAfterInterfaceWatchFails() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus()
+        service.interfaceApplyProgressHold = 0
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\ntitle=Настройка интерфейса pptp0\n", err: "")
+            }
+            if command.contains("iface-live") {
+                return SSHResult(code: 0, out: self.line("pptp0", 0, "pptp", zone: "vpn") + "\tnetifd_present=0\tnetifd_up=0\tnetifd_device=\n", err: "")
+            }
+            if command.contains("iface-state") && !command.contains("192.168.1.1") {
+                return SSHResult(code: 0, out: self.line("pptp0", 0, "pptp", zone: "vpn") + "\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let applied = await service.ifaceSet("pptp0", params: ["proto": "pptp", "enabled": "1", "server": "10.64.0.1"])
+        XCTAssertTrue(applied)
+        XCTAssertEqual(service.interfaceApplyMark(for: "pptp0"), .spinning)
+        XCTAssertEqual(service.commandDialog()?.allowsConfirm, false)
+
+        // When interface watch finishes with .failed (e.g. slow/unresponsive PPTP),
+        // «Продолжить» must become enabled with an explicit warning rather than deadlocking.
+        service.interfaceApplyWatch?.mark = .failed(RouterService.interfaceWaitError)
+        let dialog = service.commandDialog()
+        XCTAssertEqual(dialog?.kind, .confirm)
+        XCTAssertEqual(dialog?.allowsConfirm, true, "«Продолжить» must be enabled with a warning after interface watch fails")
+        XCTAssertTrue(
+            dialog?.message.contains("pptp0") == true,
+            "Dialog must explicitly warn that pptp0 could not be confirmed"
+        )
+
+        commands.removeAll()
+        await service.confirmPending(id: service.pendingConfirm?.id)
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+    }
+
+    @MainActor
+    func testCreateInterfaceCallsLoadInterfaces() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+        var commands: [String] = []
+        let liveListJSON = """
+        [{"name":"iot","device":"eth3","isUp":true,"proto":"dhcp","ipAddress":"10.10.0.5","netmask":"255.255.255.0","gateway":null,"broadcast":null,"dnsServers":[],"zone":"lan","isVPN":false,"rxBytes":0,"txBytes":0,"uptime":1,"protection":{"isActiveSession":false,"isDefaultGateway":false,"isSystemCore":false,"canDown":true,"canDelete":true,"reasons":[]}}]
+        """
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Настройка интерфейса iot\n", err: "")
+            }
+            if command.contains("iface-live") || (command.contains("iface-state") && !command.contains("192.168.1.1")) {
+                return SSHResult(code: 0, out: self.line("iot", 1, "dhcp", zone: "lan") + "\tnetifd_present=1\tnetifd_up=1\tnetifd_device=eth3\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: liveListJSON, err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.createInterface(name: "iot", params: ["proto": "dhcp", "enabled": "1", "zone": "lan"])
+        XCTAssertTrue(ok)
+        XCTAssertTrue(commands.contains { $0.contains("iface-list") }, "createInterface must call loadInterfaces() after a successful apply")
+        let iot = service.status?.interfaces.first { $0.name == "iot" }
+        XCTAssertEqual(iot?.device, "eth3")
+        XCTAssertEqual(iot?.isUp, true)
+    }
+
+    @MainActor
+    func testCreateAmneziaWGInterfaceArmsSafeApplyBeforeApplyKey() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            await MainActor.run { commands.append(command) }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Создание VPN awg2\n", err: "")
+            }
+            if command.contains("apply-key") {
+                return SSHResult(code: 0, out: "applied=1\nhandshake=1\nendpoint=1.2.3.4:51820\naddress=10.8.0.2/32\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let cfg = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 1.2.3.4:51820
+        """)
+        let ok = await service.createAmneziaWGInterface(
+            name: "awg2",
+            config: cfg,
+            originalName: "awg2.conf",
+            zone: "vpn"
+        )
+        XCTAssertTrue(ok)
+        guard let armIdx = commands.firstIndex(where: { $0.contains("safe-arm") }),
+              let applyIdx = commands.firstIndex(where: { $0.contains("apply-key") }) else {
+            return XCTFail("Expected both safe-arm and apply-key commands, got \(commands)")
+        }
+        XCTAssertLessThan(armIdx, applyIdx, "safe-arm must run BEFORE apply-key for new AmneziaWG interfaces")
+        XCTAssertTrue(commands[armIdx].contains("network") && commands[armIdx].contains("firewall"))
+        XCTAssertFalse(commands.contains { $0.contains("export-key") }, "New AWG interface must not call export-key backup")
+        XCTAssertTrue(commands.contains { $0.contains("iface-list") }, "AWG create must reload interfaces")
+    }
+
+    @MainActor
+    func testCreateAmneziaWGInterfacePassesFormMTUAndRejectsInvalidMTU() async {
+        let suite = "awg-mtu-\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            return XCTFail("Failed to create isolated UserDefaults")
+        }
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "awg-mtu-\(UUID().uuidString).invalid"
+        service.connection = .connected
+
+        var commands: [String] = []
+        service.commandRunner = { _, command, _ in
+            commands.append(command)
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=80\n", err: "")
+            }
+            if command.contains("iface-list") {
+                return SSHResult(code: 0, out: "[]", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let cfg = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:51820
+        """)
+
+        let badOk = await service.createAmneziaWGInterface(
+            name: "awg2",
+            config: cfg,
+            originalName: "awg2.conf",
+            zone: "wan",
+            mtu: "100"
+        )
+        XCTAssertFalse(badOk)
+        XCTAssertTrue(commands.isEmpty)
+
+        let ok = await service.createAmneziaWGInterface(
+            name: "awg2",
+            config: cfg,
+            originalName: "awg2.conf",
+            zone: "wan",
+            mtu: "1420"
+        )
+        XCTAssertTrue(ok)
+        XCTAssertTrue(commands.contains { $0.contains("apply-key") && $0.contains("1420") })
+    }
 }

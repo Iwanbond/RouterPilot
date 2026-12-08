@@ -8,6 +8,9 @@ public struct GetConnectedDevicesCountIntent: AppIntent {
     public static let title: LocalizedStringResource = "Сколько устройств подключено"
     public static let description = IntentDescription("Показывает количество активных устройств, подключённых к сети Wi‑Fi роутера")
 
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
+
     public init() {}
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int?> {
@@ -27,6 +30,9 @@ public struct GetTodayTrafficIntent: AppIntent {
     public static let title: LocalizedStringResource = "Расход трафика за сегодня"
     public static let description = IntentDescription("Показывает суммарный объём трафика, прошедшего через Wi‑Fi роутер за сегодня")
 
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
+
     public init() {}
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
@@ -42,10 +48,13 @@ public struct GetTodayTrafficIntent: AppIntent {
     }
 }
 
-/// Returns the active VPN tunnel status and exit country.
-public struct GetTunnelStatusIntent: AppIntent {
-    public static let title: LocalizedStringResource = "Состояние туннеля"
-    public static let description = IntentDescription("Показывает текущее состояние туннеля и страну выхода")
+/// Returns the active VPN vpn status and exit country.
+public struct GetVPNStatusIntent: AppIntent {
+    public static let title: LocalizedStringResource = "Состояние VPN"
+    public static let description = IntentDescription("Показывает текущее состояние VPN и страну выхода")
+
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
 
     public init() {}
 
@@ -55,15 +64,18 @@ public struct GetTunnelStatusIntent: AppIntent {
         let unknownCountry = snap.country.isEmpty || snap.country == "страна неизвестна" || snap.country == L("страна неизвестна")
         let country = unknownCountry ? "" : " (\(L("страна: \(snap.country)")))"
         let combined = "\(status)\(country)"
-        let dialog = LocalizedStringResource("Состояние туннеля: \(combined).", bundle: .atURL(Bundle.module.bundleURL))
+        let dialog = LocalizedStringResource("Состояние VPN: \(combined).", bundle: .atURL(Bundle.module.bundleURL))
         return .result(value: combined, dialog: IntentDialog(dialog))
     }
 }
 
-/// Returns general router status (model, firmware, tunnel state).
+/// Returns general router status (model, firmware, vpn state).
 public struct GetRouterStatusIntent: AppIntent {
     public static let title: LocalizedStringResource = "Состояние Wi‑Fi роутера"
     public static let description = IntentDescription("Показывает модель, версию прошивки и статус Wi‑Fi роутера")
+
+    @available(iOS 26.0, macOS 26.0, *)
+    public static var supportedModes: IntentModes { .background }
 
     public init() {}
 
@@ -108,7 +120,7 @@ public struct RebootRouterIntent: AppIntent {
     public func perform() async throws -> some IntentResult & ProvidesDialog {
         // Enforce explicit confirmation before executing destructive/disruptive work.
         try await requestConfirmation(
-            dialog: IntentDialog(LocalizedStringResource("Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и туннели будут временно недоступны.", bundle: .atURL(Bundle.module.bundleURL)))
+            dialog: IntentDialog(LocalizedStringResource("Вы действительно хотите перезагрузить Wi‑Fi роутер? Домашний интернет и VPN будут временно недоступны.", bundle: .atURL(Bundle.module.bundleURL)))
         )
 
         try await Self.performReboot()
@@ -141,13 +153,13 @@ public struct RouterPilotShortcuts: AppShortcutsProvider {
             systemImageName: "chart.bar.fill"
         )
         AppShortcut(
-            intent: GetTunnelStatusIntent(),
+            intent: GetVPNStatusIntent(),
             phrases: [
-                "Какое состояние туннеля в \(.applicationName)",
-                "Статус туннеля в \(.applicationName)",
-                "Работает ли туннель в \(.applicationName)"
+                "Какое состояние VPN в \(.applicationName)",
+                "Статус VPN в \(.applicationName)",
+                "Работает ли VPN в \(.applicationName)"
             ],
-            shortTitle: "Статус туннеля",
+            shortTitle: "Статус VPN",
             systemImageName: "shield.checkerboard"
         )
         AppShortcut(

@@ -46,7 +46,7 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>CFBundleDisplayName</key><string>RouterPilot</string>
 	<key>CFBundleIdentifier</key><string>local.vanya.routerpilot</string>
 	<key>CFBundleVersion</key><string>1</string>
-	<key>CFBundleShortVersionString</key><string>0.1</string>
+	<key>CFBundleShortVersionString</key><string>2.0.1</string>
 	<!-- The interface is Russian: without this, dates and times follow
 	     the system language and come out in English. -->
 	<key>CFBundleDevelopmentRegion</key><string>ru</string>
@@ -68,6 +68,15 @@ if [ -f Resources/AppIcon.icns ]; then
 	cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 
+SIGN_IDENTITY="${RP_SIGN_IDENTITY:-}"
+if [ -n "$SIGN_IDENTITY" ]; then
+	echo "signing with identity: $SIGN_IDENTITY"
+else
+	SIGN_IDENTITY="-"
+	echo "WARNING: RP_SIGN_IDENTITY is not set; falling back to ad-hoc signing (-)." >&2
+	echo "WARNING: Keychain password prompts will repeat on every rebuild. See README.md to configure a local signing certificate." >&2
+fi
+
 # Home Screen / desktop WidgetKit extension (same sources as iOS).
 WIDGET_DD=.build/mac-widget
 WIDGET_LOG=$(mktemp -t routerpilot-widget-build)
@@ -76,8 +85,13 @@ if xcodebuild -project Mac/RouterPilotWidget.xcodeproj -scheme RouterPilotWidget
 	-destination 'platform=macOS' build >"$WIDGET_LOG" 2>&1; then
 	mkdir -p "$APP/Contents/PlugIns"
 	cp -R "$WIDGET_DD/Build/Products/Release/RouterPilotWidget.appex" "$APP/Contents/PlugIns/"
-	codesign --force --sign - --options runtime --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
-		"$APP/Contents/PlugIns/RouterPilotWidget.appex" >/dev/null 2>&1 || true
+	if [ "$SIGN_IDENTITY" = "-" ]; then
+		codesign --force --sign "$SIGN_IDENTITY" --options runtime --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
+			"$APP/Contents/PlugIns/RouterPilotWidget.appex" >/dev/null 2>&1 || true
+	else
+		codesign --force --sign "$SIGN_IDENTITY" --options runtime --entitlements Mac/RouterPilotWidget/RouterPilotWidget.entitlements \
+			"$APP/Contents/PlugIns/RouterPilotWidget.appex"
+	fi
 else
 	grep -E "error:" "$WIDGET_LOG" | cut -c1-300 | head -20 >&2 || true
 	echo "warning: Mac widget extension failed to build; app packaged without it" >&2
@@ -86,8 +100,8 @@ rm -f "$WIDGET_LOG"
 
 # App Group so the Mac app shares the widget snapshot with the extension.
 if [ -f Resources/RouterPilot.entitlements ]; then
-	codesign --force --sign - --options runtime --entitlements Resources/RouterPilot.entitlements "$APP"
+	codesign --force --sign "$SIGN_IDENTITY" --options runtime --entitlements Resources/RouterPilot.entitlements "$APP"
 else
-	codesign --force --sign - --options runtime "$APP"
+	codesign --force --sign "$SIGN_IDENTITY" --options runtime "$APP"
 fi
 echo "built: $APP"

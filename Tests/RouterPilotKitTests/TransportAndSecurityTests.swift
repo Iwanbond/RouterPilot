@@ -29,7 +29,7 @@ final class TransportAndSecurityTests: XCTestCase {
             commandMayHaveStarted: true
         )
         let prefix = SSHClient.helperCommand
-        for sub in ["set-dns", "set-domains", "iface-set", "ctl-set", "delete-key", "restart-tunnel", "reboot", "safe-confirm", "safe-rollback", "update-zapret"] {
+        for sub in ["set-dns", "set-domains", "iface-set", "ctl-set", "delete-key", "restart-vpn", "reboot", "safe-confirm", "safe-rollback", "update-zapret"] {
             XCTAssertFalse(
                 SSHClient.shouldRetry(command: "\(prefix) \(sub)", result: startedTimeout, retry: true),
                 "Expected \(sub) not to retry when commandMayHaveStarted is true"
@@ -192,7 +192,7 @@ final class TransportAndSecurityTests: XCTestCase {
         let snap = WidgetSnapshot(
             updatedAt: Date(),
             hostname: "router.invalid",
-            vpnHeadline: "туннель работает",
+            vpnHeadline: "VPN работает",
             model: "AX6000",
             firmware: "OpenWrt",
             country: "Нидерланды",

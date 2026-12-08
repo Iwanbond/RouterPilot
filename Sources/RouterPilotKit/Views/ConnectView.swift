@@ -66,7 +66,7 @@ public struct ConnectView: View {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
                         GridRow {
                             Text(L("Адрес")).foregroundStyle(.secondary)
-                            TextField("192.168.1.1", text: $hostField)
+                            TextField("", text: $hostField)
                                 .inputField(.address)
                                 #if os(iOS)
                                 .textContentType(.username)
@@ -141,7 +141,7 @@ public struct ConnectView: View {
                 hostField = service.host
             }
             if hostStatus == .verified && service.rememberPassword {
-                passwordField = Keychain.password(for: currentHost) ?? ""
+                passwordField = service.savedPassword(for: currentHost) ?? ""
             } else {
                 passwordField = ""
             }
@@ -202,7 +202,7 @@ public struct ConnectView: View {
         .onChange(of: hostStatus) { _, newStatus in
             if newStatus == .verified {
                 if passwordField.isEmpty && service.rememberPassword {
-                    passwordField = Keychain.password(for: currentHost) ?? ""
+                    passwordField = service.savedPassword(for: currentHost) ?? ""
                 }
             } else {
                 passwordField = ""
@@ -381,6 +381,7 @@ private struct HostKeyVerificationCard: View {
                                     .font(.system(.subheadline, design: .monospaced))
                                     .foregroundStyle(presentedFingerprint != nil || status == .verified ? .primary : .secondary)
                                     .textSelection(.enabled)
+                                    .privacySensitive()
                                     .accessibilityIdentifier("connect.hostKeyFingerprint")
                             }
                         } label: {
@@ -473,7 +474,6 @@ private struct HostKeyVerificationCard: View {
                 service.forgetHostKey(for: host)
                 passwordField = ""
                 service.password = nil
-                Keychain.delete(for: host)
                 Task {
                     await service.probeHostKey(for: host, force: true)
                 }

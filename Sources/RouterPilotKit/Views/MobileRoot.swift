@@ -45,7 +45,7 @@ extension Page {
         switch self {
         case .interfaces: return L("Интерфейсы")
         case .traffic: return L("Нагрузка и потребление")
-        case .tunnels: return L("Туннели")
+        case .vpns: return L("VPN")
         case .rules: return L("Маршруты")
         case .devices: return DeviceGroup.all.title
         case .lan: return "DHCP"
@@ -57,9 +57,9 @@ extension Page {
     var mobileTab: MobileTab {
         switch self {
         case .status, .traffic: return .overview
-        case .interfaces, .mode, .tunnels, .rules, .dns, .lan: return .internet
+        case .interfaces, .mode, .vpns, .rules, .dns, .lan: return .internet
         case .devices, .wifi: return .network
-        case .system, .diagnostics, .journal, .connection: return .router
+        case .packages, .system, .diagnostics, .journal, .connection: return .router
         }
     }
 
@@ -114,7 +114,6 @@ enum RouterRootPhase: Equatable, Sendable {
 #if os(iOS)
 struct MobileRoot: View {
     @Environment(RouterService.self) private var service
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
@@ -149,6 +148,10 @@ struct MobileRoot: View {
 
     private var isSheetBackdropBlurred: Bool {
         connectSheetTarget != nil && rootPhase != .workspace
+    }
+
+    private var backdropBlurred: Bool {
+        isSheetBackdropBlurred || service.commandDialog()?.usesCommandOverlaySheet == true
     }
 
     private func openConnectSheet(for host: String) {
@@ -212,6 +215,8 @@ struct MobileRoot: View {
                 }
                 .tabViewStyle(.sidebarAdaptable)
                 .tabBarMinimizeBehavior(.onScrollDown)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(1)
                 .transition(
                     reduceMotion
@@ -231,16 +236,16 @@ struct MobileRoot: View {
                     message: autoConnectFailureMessage,
                     onOpenConnectSheet: { openConnectSheet(for: $0) }
                 )
-                .blur(radius: isSheetBackdropBlurred ? 4.5 : 0)
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: isSheetBackdropBlurred)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             case .routerSelection:
                 NavigationStack {
                     RouterSelectionView(onSelectRouter: { openConnectSheet(for: $0) })
                 }
-                .blur(radius: isSheetBackdropBlurred ? 4.5 : 0)
-                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: isSheetBackdropBlurred)
+                .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
+                .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
             }
@@ -291,13 +296,6 @@ struct MobileRoot: View {
             }
         }
         .commandStatusAlerts()
-        .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background: service.didEnterBackground()
-            case .active: Task { await service.didBecomeActive() }
-            default: break
-            }
-        }
         .onChange(of: rootPhase == .workspace) { _, _ in
             tab = .overview
             paths.removeAll()
@@ -418,8 +416,9 @@ private struct MobileDestination: View {
         case .status: StatusView(page: Binding(get: { .status }, set: { open($0) }))
         case .traffic: TrafficView()
         case .interfaces: InterfacesListView()
-        case .mode: ModeView()
-        case .tunnels: KeysView()
+        case .mode: ModeView(openRules: { open(.rules) })
+        case .vpns: KeysView()
+        case .packages: PackagesView()
         case .rules: RulesView()
         case .dns: DNSView()
         case .devices: DevicesView()
@@ -552,6 +551,7 @@ private struct NetworkHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {
             await service.loadSettings()
@@ -573,11 +573,13 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
 
     var body: some View {
         let s = service.settings
         List {
             Section {
+                HomeLink(route: .page(.packages), id: "router.packages", title: L("Приложения"), icon: Page.packages.icon)
                 HomeLink(route: .page(.system), id: "router.system", title: L("Система"), icon: Page.system.icon,
                          detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? L("Имя, часовой пояс, сведения"))
                 HomeLink(route: .password, id: "router.password", title: L("Пароль"), icon: "key",
@@ -594,6 +596,16 @@ private struct RouterHome: View {
                          icon: Page.diagnostics.icon, detail: L("Куда идёт сайт, ping, трассировка"))
                 HomeLink(route: .page(.journal), id: "router.journal", title: L("Журнал"), icon: Page.journal.icon,
                          detail: L("Команды Wi‑Fi роутера и приложения"))
+            }
+            Section(L("Отображение")) {
+                Picker(selection: $speedUnitRaw) {
+                    ForEach(SpeedDisplayUnit.allCases) { unit in
+                        Text(unit.title).tag(unit.rawValue)
+                    }
+                } label: {
+                    Label(L("Единицы скорости"), systemImage: "speedometer")
+                }
+                .accessibilityIdentifier("router.speedUnit")
             }
             Section {
                 Button(role: .destructive) {
@@ -624,6 +636,7 @@ private struct RouterHome: View {
             }
         }
         .listStyle(.insetGrouped)
+        .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }
     }

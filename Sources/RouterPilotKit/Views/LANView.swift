@@ -262,7 +262,7 @@ private struct LeasesCard: View {
     }
 
     private var nameField: some View {
-        TextField("iPhone-Vanya", text: $name).inputField(.hostname)
+        TextField("", text: $name).inputField(.hostname)
     }
 
     private var ipField: some View {

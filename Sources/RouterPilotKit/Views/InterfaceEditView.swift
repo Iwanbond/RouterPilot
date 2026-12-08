@@ -10,6 +10,7 @@ public struct InterfaceEditView: View {
 
     public let interface: NetworkInterfaceInfo
     private let onDismiss: () -> Void
+    private let onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)?
 
     @State private var protoValue: String
     @State private var ipaddrValue: String
@@ -69,6 +70,11 @@ public struct InterfaceEditView: View {
     @State private var isSaving = false
     @State private var isClosing = false
     @State private var liveLoaded: Bool
+    @State private var showProviderRequirements = false
+    @State private var showOpenWrtAdvanced = false
+    @State private var xrayFixAudit: XrayParameterAudit?
+    @State private var pendingXrayFixAction: (@MainActor () async -> Void)?
+    @State private var dangerousEditWarning: InterfaceEditWarningReport?
 
     public static let supportedProtocols: Set<String> = ["dhcp", "dhcpv6", "static", "pppoe"]
     /// Shown when this port carries the current SSH session. Apply does not send.
@@ -133,7 +139,8 @@ public struct InterfaceEditView: View {
     internal init(
         interface: NetworkInterfaceInfo,
         liveSeed: InterfaceEditorSeed,
-        onDismiss: @escaping () -> Void = {}
+        onDismiss: @escaping () -> Void = {},
+        onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)? = nil
     ) {
         let seedProto = liveSeed.proto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let seedDNS = Self.splitDNSList(liveSeed.dns)
@@ -161,6 +168,7 @@ public struct InterfaceEditView: View {
 
         self.interface = interface
         self.onDismiss = onDismiss
+        self.onSaveAction = onSaveAction
         _liveLoaded = State(initialValue: true)
         _protoValue = State(initialValue: seedProto)
         _reqprefixValue = State(initialValue: resolvedReqprefix)
@@ -235,10 +243,12 @@ public struct InterfaceEditView: View {
         ip6addr: String? = nil,
         ip6gw: String? = nil,
         ip6prefix: String? = nil,
-        onDismiss: @escaping () -> Void = {}
+        onDismiss: @escaping () -> Void = {},
+        onSaveAction: ((@escaping @MainActor () async -> Void) -> Void)? = nil
     ) {
         self.interface = interface
         self.onDismiss = onDismiss
+        self.onSaveAction = onSaveAction
         _liveLoaded = State(initialValue: false)
         let rawProto = (proto ?? interface.proto).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         _protoValue = State(initialValue: rawProto)
@@ -367,11 +377,8 @@ public struct InterfaceEditView: View {
                     }
 
                     generalSection
-                    advancedSection
-                    if proto != "dhcpv6" {
-                        ipv6Section
-                    }
-                    firewallSection
+                    providerRequirementsCard
+                    openWrtAdvancedCard
 
                     if isLAN {
                         dhcpSection
@@ -389,12 +396,21 @@ public struct InterfaceEditView: View {
                         closeEditor()
                     }
                     .tint(.red)
+                    .disabled(isClosing)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("Применить")) {
-                        Task { await save() }
+                    Group {
+                        if #available(iOS 26.0, macOS 26.0, *) {
+                            Button(role: .confirm) {
+                                Task { await save() }
+                            }
+                        } else {
+                            Button(L("Применить")) {
+                                Task { await save() }
+                            }
+                            .primaryActionButtonStyle()
+                        }
                     }
-                    .primaryActionButtonStyle()
                     .disabled(!canSubmit)
                 }
             }
@@ -420,6 +436,12 @@ public struct InterfaceEditView: View {
                 }
             }
         }
+        .onAppear {
+            updateDisclosureDefaults()
+        }
+        .onChange(of: protoValue) { oldProto, newProto in
+            applyProtocolSwitchCleanup(from: oldProto, to: newProto)
+        }
         #if os(iOS)
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active {
@@ -432,14 +454,85 @@ public struct InterfaceEditView: View {
             if case .connected = newValue { return }
             closeEditor()
         }
-        .commandStatusAlerts(inSheet: true, deferConfirm: isSaving || isClosing)
+        .sheet(item: $xrayFixAudit, onDismiss: {
+            guard let action = pendingXrayFixAction else { return }
+            pendingXrayFixAction = nil
+            Task { await action() }
+        }) { audit in
+            XrayParameterFixSheet(
+                audit: audit,
+                onCancel: {
+                    xrayFixAudit = nil
+                },
+                onApply: { proposed in
+                    if let onSaveAction {
+                        xrayFixAudit = nil
+                        isClosing = true
+                        onSaveAction { [interfaceName = interface.name, dev = proposed.device, ip = proposed.ipaddr, service] in
+                            _ = await service.repairXrayInterface(
+                                name: interfaceName,
+                                device: dev,
+                                ipAddress: ip
+                            )
+                        }
+                        return
+                    }
+                    pendingXrayFixAction = {
+                        isSaving = true
+                        let ok = await service.repairXrayInterface(
+                            name: interface.name,
+                            device: proposed.device,
+                            ipAddress: proposed.ipaddr
+                        )
+                        let sessionLost: Bool = {
+                            if case .connected = service.connection { return false }
+                            return true
+                        }()
+                        if Self.shouldCloseEditor(applySucceeded: ok, sessionConnected: !sessionLost) {
+                            closeEditor()
+                        } else {
+                            isSaving = false
+                            validationError = service.lastError ?? L("Не удалось применить настройки интерфейса")
+                        }
+                    }
+                    xrayFixAudit = nil
+                }
+            )
+        }
+        .alert(
+            L("Предупреждение перед применением"),
+            isPresented: Binding(
+                get: { dangerousEditWarning != nil },
+                set: { if !$0 { dangerousEditWarning = nil } }
+            ),
+            presenting: dangerousEditWarning
+        ) { _ in
+            Button(L("Отмена"), role: .cancel) {
+                dangerousEditWarning = nil
+            }
+            Button(L("Всё равно применить"), role: .destructive) {
+                dangerousEditWarning = nil
+                Task { await commitSave() }
+            }
+        } message: { report in
+            Text(report.message)
+        }
+        .interactiveDismissDisabled(isSaving || isClosing)
+        .commandStatusAlerts(
+            inSheet: true,
+            deferConfirm: isSaving || isClosing,
+            isClosing: isClosing,
+            onReadyToDismiss: {
+                onDismiss()
+                dismiss()
+            }
+        )
     }
 
     private func closeEditor() {
-        isClosing = true
+        guard !isClosing else { return }
         isSaving = false
-        onDismiss()
-        dismiss()
+        isClosing = true
     }
 
     /// Shows this port's live config, so the protocol tab matches the router (dhcp, static, …).
@@ -449,7 +542,7 @@ public struct InterfaceEditView: View {
         let (ip, mask) = Self.splitIPv4AndMask(
             ip: seed.ipaddr,
             explicitMask: seed.netmask.isEmpty ? nil : seed.netmask,
-            fallbackMask: protoValue == "static" ? netmaskValue : netmaskValue
+            fallbackMask: netmaskValue
         )
         ipaddrValue = ip
         if !seed.netmask.isEmpty || seed.ipaddr.contains("/") || protoValue == "static" {
@@ -493,6 +586,17 @@ public struct InterfaceEditView: View {
         baseline.ip6gw = ip6gwValue
         baseline.ip6prefix = ip6prefixValue
         baseline.mtu = mtuValue
+        updateDisclosureDefaults()
+    }
+
+    private func updateDisclosureDefaults() {
+        let defaultMtu = interface.kind == .vpn ? "1280" : "1500"
+        if !dnsAddresses.isEmpty || !macaddrValue.isEmpty || mtuValue != defaultMtu {
+            showProviderRequirements = true
+        }
+        if !broadcastValue.isEmpty || !metricValue.isEmpty || !ip6addrValue.isEmpty || !ip6gwValue.isEmpty || !ip6prefixValue.isEmpty || mssfixValue {
+            showOpenWrtAdvanced = true
+        }
     }
 
     private func seedDHCP(from s: RouterSettings) {
@@ -513,7 +617,7 @@ public struct InterfaceEditView: View {
     // MARK: - Sections
 
     private var generalSection: some View {
-        Card(title: L("Общие настройки")) {
+        Card(title: L("Основное")) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L("Имя интерфейса"))
@@ -525,12 +629,37 @@ public struct InterfaceEditView: View {
 
                 if isSupportedProto {
                     Picker(L("Протокол"), selection: $protoValue) {
-                        Text(L("DHCP-клиент")).tag("dhcp")
+                        Text(L("Автоматически (DHCP)")).tag("dhcp")
                         Text(L("DHCPv6-клиент")).tag("dhcpv6")
                         Text(L("Статический IP")).tag("static")
                         Text("PPPoE").tag("pppoe")
                     }
                     .pickerStyle(.segmented)
+                    if NetworkInterfaceInfo.isIPv6NamedInterface(interface.name) && proto == "dhcp" {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(L("Для интерфейса \(interface.name) рекомендуется протокол DHCPv6 вместо DHCP (IPv4)."), systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                            Button(L("Выбрать DHCPv6")) {
+                                protoValue = "dhcpv6"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    if interface.hasMissingRuntimeAddress {
+                        Label(
+                            !(interface.uciIpAddress ?? "").isEmpty
+                                ? L("В конфигурации роутера остался адрес \(interface.uciIpAddress!), но фактически адрес не получен.")
+                                : L("Адрес не получен"),
+                            systemImage: "exclamationmark.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    }
                 } else {
                     HStack {
                         Text(L("Протокол"))
@@ -547,32 +676,32 @@ public struct InterfaceEditView: View {
                 if proto == "static" {
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("IPv4-адрес"))
-                        TextField("192.168.1.100", text: $ipaddrValue)
+                        TextField("", text: $ipaddrValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Маска подсети"))
-                        TextField("255.255.255.0", text: $netmaskValue)
+                        TextField("", text: $netmaskValue)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Шлюз"))
-                        TextField("192.168.1.1", text: $gatewayValue)
+                        TextField("", text: $gatewayValue)
                             .inputField(.address)
                     }
                 } else if proto == "pppoe" {
                     VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel(L("Имя пользователя (логин)"))
-                        TextField(L("Логин провайдера"), text: $usernameValue)
+                        FieldLabel(L("Имя пользователя"))
+                        TextField("", text: $usernameValue)
                             .inputField(.name)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Пароль"))
                         SecretField(
-                            prompt: L("Пароль провайдера"),
+                            prompt: "",
                             text: $passwordValue,
                             kind: .password,
                             revealed: $passwordRevealed,
@@ -597,12 +726,6 @@ public struct InterfaceEditView: View {
                         }
                         .pickerStyle(.menu)
                     }
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("MTU (576–9200)"))
-                    TextField("1500", text: $mtuValue)
-                        .inputField(.address)
                 }
 
                 Toggle(L("Включен"), isOn: $enabledValue)
@@ -654,7 +777,7 @@ public struct InterfaceEditView: View {
     }
 
     private func dnsDraftField(ipv6: Bool) -> some View {
-        TextField(ipv6 ? L("адрес, например 2001:4860:4860::8888") : L("адрес, например 1.1.1.1"), text: $dnsDraft)
+        TextField("", text: $dnsDraft)
             .inputField(.address)
             .onSubmit { commitDNSDraft() }
     }
@@ -676,10 +799,82 @@ public struct InterfaceEditView: View {
         }
     }
 
-    private var advancedSection: some View {
-        Card(title: L("Расширенные настройки")) {
+    private var providerSummary: String {
+        var parts: [String] = []
+        if !dnsAddresses.isEmpty { parts.append(L("DNS: \(dnsAddresses.count)")) }
+        parts.append("MTU \(mtuValue)")
+        if !macaddrValue.isEmpty { parts.append(L("свой MAC")) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var openWrtSummary: String {
+        let z = zoneValue.isEmpty ? L("не назначена") : zoneValue.uppercased()
+        return L("Зона: \(z)")
+    }
+
+    private var providerRequirementsCard: some View {
+        DisclosureGroup(isExpanded: $showProviderRequirements) {
             VStack(alignment: .leading, spacing: 12) {
                 dnsEditor
+                Text(L("Используются вместо или вместе с DNS провайдера."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel(L("MTU (576–9200)"))
+                    TextField("", text: $mtuValue)
+                        .inputField(.address)
+                    Text(L("Обычно 1500 для Ethernet и 1492 для PPPoE. Меняйте только по требованию провайдера."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldLabel(L("Клонирование MAC-адреса"))
+                    TextField("", text: $macaddrValue)
+                        .inputField(.address)
+                    Text(L("Нужно, если провайдер привязывает доступ к MAC-адресу старого роутера."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Требования провайдера"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                if !showProviderRequirements {
+                    Text(providerSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .cardPadding()
+        .glassCard()
+    }
+
+    private var openWrtAdvancedCard: some View {
+        DisclosureGroup(isExpanded: $showOpenWrtAdvanced) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(L("Зона файрвола"))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $zoneValue) {
+                        Text(L("Не назначена")).tag("")
+                        Text("WAN").tag("wan")
+                        Text("LAN").tag("lan")
+                        Text(L("VPN")).tag("vpn")
+                    }
+                    .pickerStyle(.menu)
+                }
+                Text(L("Определяет правила доступа и NAT (обычно WAN для интернета, LAN для домашней сети)."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle(L("MSS Clamping (mssfix)"), isOn: $mssfixValue)
 
                 if proto != "dhcpv6" {
                     VStack(alignment: .leading, spacing: 4) {
@@ -690,63 +885,50 @@ public struct InterfaceEditView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Клонирование MAC-адреса"))
-                    TextField("AA:BB:CC:DD:EE:FF", text: $macaddrValue)
-                        .inputField(.address)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
                     FieldLabel(L("Метрика шлюза (0–65535)"))
-                    TextField("10", text: $metricValue)
-                        .inputField(.address)
-                }
-            }
-        }
-    }
-
-    private var ipv6Section: some View {
-        Card(title: L("Статический IPv6")) {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("IPv6-адрес (с префиксом)"))
-                    TextField("2001:db8::1/64", text: $ip6addrValue)
+                    TextField("", text: $metricValue)
                         .inputField(.address)
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("IPv6-шлюз"))
-                    TextField("2001:db8::ffff", text: $ip6gwValue)
-                        .inputField(.address)
-                }
+                if proto != "dhcpv6" {
+                    Divider()
+                    Text(L("Статический IPv6"))
+                        .font(.subheadline.weight(.medium))
 
-                VStack(alignment: .leading, spacing: 4) {
-                    FieldLabel(L("Пользовательский IPv6-префикс"))
-                    TextField("2001:db8:1::/48", text: $ip6prefixValue)
-                        .inputField(.address)
-                }
-            }
-        }
-    }
-
-    private var firewallSection: some View {
-        Card(title: L("Брандмауэр")) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(L("Зона"))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("", selection: $zoneValue) {
-                        Text(L("Не назначено")).tag("")
-                        Text("WAN").tag("wan")
-                        Text("LAN").tag("lan")
-                        Text(L("Туннель")).tag("vpn")
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("IPv6-адрес (с префиксом)"))
+                        TextField("", text: $ip6addrValue)
+                            .inputField(.address)
                     }
-                    .pickerStyle(.menu)
-                }
 
-                Toggle(L("MSS Clamping (mssfix)"), isOn: $mssfixValue)
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("IPv6-шлюз"))
+                        TextField("", text: $ip6gwValue)
+                            .inputField(.address)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        FieldLabel(L("Пользовательский IPv6-префикс"))
+                        TextField("", text: $ip6prefixValue)
+                            .inputField(.address)
+                    }
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L("Параметры OpenWrt"))
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                if !showOpenWrtAdvanced {
+                    Text(openWrtSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
+        .cardPadding()
+        .glassCard()
     }
 
     private var dhcpSection: some View {
@@ -757,13 +939,13 @@ public struct InterfaceEditView: View {
                 if dhcpEnabled {
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Начало пула адресов (2–254)"))
-                        TextField("100", value: $dhcpStartValue, format: .number)
+                        TextField("", value: $dhcpStartValue, format: .number)
                             .inputField(.address)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
                         FieldLabel(L("Лимит адресов (1–253)"))
-                        TextField("150", value: $dhcpLimitValue, format: .number)
+                        TextField("", value: $dhcpLimitValue, format: .number)
                             .inputField(.address)
                     }
 
@@ -890,6 +1072,9 @@ public struct InterfaceEditView: View {
 
         if protoValue != baseline.proto {
             params["proto"] = protoValue
+            for key in InterfaceProtocolFields.extraneousKeys(for: protoValue) {
+                params[key] = ""
+            }
         }
 
         if enabledValue != baseline.enabled {
@@ -956,6 +1141,8 @@ public struct InterfaceEditView: View {
         let curDNS = dns.trimmingCharacters(in: .whitespacesAndNewlines)
         if curDNS != baseline.dns {
             params["dns"] = curDNS
+        } else if protoValue != baseline.proto && !curDNS.isEmpty {
+            params["dns"] = ""
         }
 
         let curMac = macaddr.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1042,10 +1229,97 @@ public struct InterfaceEditView: View {
         }
         validationError = nil
 
-        isSaving = true
+        if interface.resolvedVPNType == .xray {
+            let audit = XrayParameterGuard.evaluate(
+                interfaceName: interface.name,
+                proto: proto,
+                device: interface.device ?? XrayCorrectParameters.defaultDevice,
+                ipAddress: ipaddr,
+                netmask: netmask,
+                gateway: gateway,
+                zone: zone.isEmpty ? nil : zone,
+                existingInterfaces: service.status?.interfaces ?? []
+            )
+            if audit.needsCorrection {
+                xrayFixAudit = audit
+                return
+            }
+        }
 
+        let changed = buildChangedParams()
+        let wanKeys: Set<String> = ["proto", "enabled", "ipaddr", "netmask", "gateway", "device", "zone", "dns", "macaddr", "mtu", "username", "password"]
+        let wanChanged = changed.keys.contains(where: { wanKeys.contains($0) })
+        let warningReport = InterfaceEditWarningGuard.evaluate(
+            interface: interface,
+            originalProto: baseline.proto,
+            newProto: proto,
+            originalZone: baseline.zone,
+            newZone: zone,
+            ipAddress: ipaddr,
+            netmask: netmask,
+            existingInterfaces: service.status?.interfaces ?? [],
+            device: interface.device,
+            isDisabling: !enabledValue && baseline.enabled,
+            wanParametersChanged: wanChanged,
+            warnOnWANDisruption: true,
+            ip6Address: ip6addr
+        )
+        if warningReport.hasWarnings {
+            dangerousEditWarning = warningReport
+            return
+        }
+
+        await commitSave()
+    }
+
+    private func applyProtocolSwitchCleanup(from oldProto: String, to newProto: String) {
+        let oldNorm = oldProto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let newNorm = newProto.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard oldNorm != newNorm else { return }
+        for key in InterfaceProtocolFields.keysToClearOnSwitch(from: oldNorm, to: newNorm) {
+            switch key {
+            case "ipaddr": ipaddrValue = ""
+            case "netmask": netmaskValue = ""
+            case "gateway": gatewayValue = ""
+            case "broadcast": broadcastValue = ""
+            case "username": usernameValue = ""
+            case "password": passwordValue = ""
+            case "reqprefix": reqprefixValue = "auto"
+            case "ip6addr": ip6addrValue = ""
+            case "ip6gw": ip6gwValue = ""
+            case "ip6prefix": ip6prefixValue = ""
+            case "dns": dnsAddresses = []
+            default: break
+            }
+        }
+        if newNorm == "static" && netmaskValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            netmaskValue = "255.255.255.0"
+        }
+    }
+
+    private func commitSave() async {
         let changedParams = buildChangedParams()
         let withDHCP = isLAN && dhcpEnabled && hasDHCPChanges
+        if let onSaveAction {
+            isClosing = true
+            onSaveAction { [interfaceName = interface.name, hasChanges, liveLoaded, carriesSession, dhcpStart, dhcpLimit, dhcpLease, service] in
+                _ = await Self.performSave(
+                    interfaceName: interfaceName,
+                    hasChanges: hasChanges,
+                    liveLoaded: liveLoaded,
+                    carriesSession: carriesSession,
+                    changedParams: changedParams,
+                    withDHCP: withDHCP,
+                    dhcpStart: dhcpStart,
+                    dhcpLimit: dhcpLimit,
+                    dhcpLease: dhcpLease,
+                    service: service
+                )
+            }
+            return
+        }
+        isSaving = true
+
         let outcome = await Self.performSave(
             interfaceName: interface.name,
             hasChanges: hasChanges,

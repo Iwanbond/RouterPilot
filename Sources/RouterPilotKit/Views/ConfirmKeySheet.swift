@@ -7,7 +7,7 @@ struct ConfirmKeySheet: View {
     let title: String
     let rows: [(String, String)]
     let isPrimary: Bool
-    let tunnelName: String?
+    let vpnName: String?
     let warning: String?
     let action: String
     let confirm: () -> Void
@@ -18,7 +18,7 @@ struct ConfirmKeySheet: View {
         title: String,
         rows: [(String, String)],
         isPrimary: Bool = false,
-        tunnelName: String? = nil,
+        vpnName: String? = nil,
         warning: String? = nil,
         action: String,
         confirm: @escaping () -> Void,
@@ -28,7 +28,7 @@ struct ConfirmKeySheet: View {
         self.title = title
         self.rows = rows
         self.isPrimary = isPrimary
-        self.tunnelName = tunnelName
+        self.vpnName = vpnName
         self.warning = warning
         self.action = action
         self.confirm = confirm
@@ -123,6 +123,7 @@ struct ConfirmKeySheet: View {
                         .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
                         .foregroundStyle(.primary)
                         .textSelection(.enabled)
+                        .privacySensitive()
                         .multilineTextAlignment(.trailing)
                         .lineLimit(2)
                         .truncationMode(.middle)
@@ -147,19 +148,19 @@ struct ConfirmKeySheet: View {
     }
 
     private func isMonospace(_ label: String) -> Bool {
-        label == L("Сервер") || label == L("Адрес") || label == L("Адрес в туннеле") || label == L("Параметры AWG")
+        label == L("Сервер") || label == L("Адрес") || label == L("Адрес в VPN") || label == L("Параметры AWG")
     }
 
     // MARK: - Warning Block
 
     private var warningMessage: String? {
         if let warning { return warning }
-        if let tunnelName, !tunnelName.isEmpty {
-            let cap = tunnelName.prefix(1).uppercased() + tunnelName.dropFirst()
+        if let vpnName, !vpnName.isEmpty {
+            let cap = vpnName.prefix(1).uppercased() + vpnName.dropFirst()
             return L("\(cap) перезапустится, интернет пропадёт на несколько секунд.")
         }
         if isPrimary {
-            return L("Основной туннель перезапустится, интернет пропадёт на несколько секунд.")
+            return L("Основной VPN перезапустится, интернет пропадёт на несколько секунд.")
         }
         return nil
     }

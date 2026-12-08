@@ -34,6 +34,9 @@ public enum RouterPilotLocalization {
     public static var effectiveLocale: Locale {
         if let localeOverride { return localeOverride }
         if isTestProcess { return Locale(identifier: "ru") }
+        if let preferred = Bundle.module.preferredLocalizations.first {
+            return Locale(identifier: preferred)
+        }
         return .current
     }
 
