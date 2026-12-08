@@ -10,10 +10,10 @@ struct StatusView: View {
             if let s = service.status {
                 VStack(alignment: .leading, spacing: 16) {
                     pathCard(s)
-                    if s.hasUpTunnels {
+                    if s.hasUpVPNs {
                         AdaptiveStack {
-                            ForEach(s.tunnels.filter { $0.present }) { t in
-                                tunnelCard(t, active: s.shownTunnel?.id == t.id)
+                            ForEach(s.vpns.filter { $0.present }) { t in
+                                vpnCard(t, active: s.shownVPN?.id == t.id)
                             }
                         }
                     }
@@ -50,6 +50,9 @@ struct StatusView: View {
                     if service.modeApply == .none {
                         Text(Self.pathDetail(s)).foregroundStyle(.secondary)
                             .font(compact ? .callout : .body)
+                    }
+                    if let vpnName = service.unconfiguredSplitRoutesVPNName {
+                        UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: { page = .rules })
                     }
                     if service.statusFromCache {
                         Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил")).font(.caption).foregroundStyle(.orange)
@@ -91,7 +94,7 @@ struct StatusView: View {
 
     static func pathDetail(_ s: RouterStatus) -> String {
         if case .unknown = s.reading.shown {
-            return L("Активный туннель не определён и маршрут по умолчанию не называет путь.")
+            return L("Активный VPN не определён и маршрут по умолчанию не называет путь.")
         }
         let shown = s.reading.shown.name
         if !s.forcedMode.isEmpty {
@@ -100,30 +103,30 @@ struct StatusView: View {
                 return s.zapretRunning
                     ? L("Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret.")
                     : L("Режим «Только zapret»: всё идёт напрямую через провайдера, заблокированные сайты пробивает zapret (zapret ещё запускается).")
-            case "direct": return L("Режим «Без туннеля»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются.")
-            case "awg1": return L("Запасной туннель закреплён вручную.")
-            default: return L("Основной туннель закреплён вручную.")
+            case "direct": return L("Режим «Без VPN»: всё идёт напрямую через провайдера, zapret выключен. Заблокированные сайты не откроются.")
+            case "awg1": return L("Запасной VPN закреплён вручную.")
+            default: return L("Основной VPN закреплён вручную.")
             }
         }
         switch shown {
         case "direct":
-            return L("Всё идёт напрямую через провайдера, без туннеля и без zapret.")
+            return L("Всё идёт напрямую через провайдера, без VPN и без zapret.")
         case "wan":
             return s.zapretRunning
-                ? L("Оба туннеля молчат. Включён zapret, заблокированные сайты пробиваются напрямую.")
-                : L("Оба туннеля молчат, zapret не запущен.")
+                ? L("Оба VPN молчат. Включён zapret, заблокированные сайты пробиваются напрямую.")
+                : L("Оба VPN молчат, zapret не запущен.")
         case "awg1":
-            return L("Основной туннель недоступен, активен запасной туннель.")
+            return L("Основной VPN недоступен, активен запасной VPN.")
         default:
-            return s.fullTunnel
-                ? L("Всё через туннель, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств.")
-                : L("Раздельное туннелирование: прямой доступ через провайдера, остальное через туннель. Почта напрямую.")
+            return s.fullVPN
+                ? L("Всё через VPN, в том числе прямой доступ и список «Напрямую». Список сохранён и снова включится в «Автоматически». Напрямую только почта и исключения устройств.")
+                : L("Разделение через VPN: прямой доступ через провайдера, остальное через VPN. Почта напрямую.")
         }
     }
 
-    private func tunnelCard(_ t: TunnelStatus, active: Bool) -> some View {
-        let alive = service.status?.tunnelAlive(t.id) ?? t.alive
-        let pending = service.status?.tunnelProbePending(t.id) == true
+    private func vpnCard(_ t: VPNStatus, active: Bool) -> some View {
+        let alive = service.status?.vpnAlive(t.id) ?? t.alive
+        let pending = service.status?.vpnProbePending(t.id) == true
         let trailing: String? = {
             guard active else { return nil }
             if alive { return L("активен") }
@@ -140,8 +143,12 @@ struct StatusView: View {
                     Spacer()
                 }
                 row(L("Сервер"), t.endpoint)
-                row(L("Адрес в туннеле"), t.address)
-                row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
+                row(L("Адрес в VPN"), t.address)
+                if t.type.isAWGOrWireGuard {
+                    row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
+                } else if t.type == .xray {
+                    row(L("Сервис"), t.handshakeText)
+                }
                 row(L("Зонд"), probeText(t))
                 row(L("Трафик"), "↓ \(Int(t.rx).map(Format.bytes) ?? t.rx)  ↑ \(Int(t.tx).map(Format.bytes) ?? t.tx)")
             }
@@ -170,8 +177,8 @@ struct StatusView: View {
         }
     }
 
-    private func probeText(_ t: TunnelStatus) -> String {
-        if service.status?.tunnelProbePending(t.id) == true || !t.probeAnswered { return L("зонд ещё не обновлён") }
+    private func probeText(_ t: VPNStatus) -> String {
+        if service.status?.vpnProbePending(t.id) == true || !t.probeAnswered { return L("зонд ещё не обновлён") }
         return t.probeOK ? L("отвечает") : L("молчит")
     }
 

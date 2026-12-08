@@ -1,5 +1,6 @@
 import XCTest
 @testable import RouterPilotKit
+@testable import RouterPilotSSH
 
 final class InterfacesAndNavigationTests: XCTestCase {
     // 1. Test JSON parsing of interfaces_json in RouterStatus.parse
@@ -82,14 +83,14 @@ final class InterfacesAndNavigationTests: XCTestCase {
             wan_gw=10.0.0.1
             wan_state=ok
             dns=1.1.1.1 8.8.8.8
-            tunnels=awg0
+            vpns=awg0
             awg0_present=1
             awg0_addr=10.8.0.2/24
             awg0_hs_age=10
             awg0_probe=1
             probe_age=5
-            probe_tunnel=awg0
-            probe_tunnel_ok=1
+            probe_vpn=awg0
+            probe_vpn_ok=1
             """,
             """
             hostname=openwrt
@@ -111,8 +112,8 @@ final class InterfacesAndNavigationTests: XCTestCase {
             let status = RouterStatus.parse(text)
             XCTAssertTrue(status.interfaces.isEmpty, "No interface may be invented without iface-list")
         }
-        // Tunnels are still parsed; they just are not turned into interfaces.
-        XCTAssertNotNil(RouterStatus.parse(texts[0]).tunnel(named: "awg0"))
+        // VPNs are still parsed; they just are not turned into interfaces.
+        XCTAssertNotNil(RouterStatus.parse(texts[0]).vpn(named: "awg0"))
     }
 
     // 3. Test Page.interfaces properties (mobileTab == .internet, icon)
@@ -134,18 +135,19 @@ final class InterfacesAndNavigationTests: XCTestCase {
     func testPageGroupInternetContainsInterfaces() {
         XCTAssertTrue(PageGroup.internet.pages.contains(.interfaces))
         XCTAssertTrue(PageGroup.internet.pages.contains(.lan))
-        XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .tunnels, .rules, .dns, .lan])
+        XCTAssertEqual(PageGroup.internet.pages, [.interfaces, .mode, .vpns, .rules, .dns, .lan])
+        XCTAssertEqual(PageGroup.router.pages, [.packages, .system, .diagnostics, .journal])
         XCTAssertEqual(Page.lan.mobileTab, .internet)
     }
 
-    // 6. Test InterfaceOperationalState and tunnel reachability differentiation
-    func testInterfaceOperationalStateAndTunnelReachability() {
+    // 6. Test InterfaceOperationalState and vpn reachability differentiation
+    func testInterfaceOperationalStateAndVPNReachability() {
         let text = """
         hostname=openwrt
         wan_dev=eth0
         wan_gw=192.168.1.1
         wan_state=ok
-        tunnels=awg0 awg1 awg2
+        vpns=awg0 awg1 awg2
         awg0_present=1
         awg0_hs_age=15
         awg0_probe=1
@@ -161,24 +163,24 @@ final class InterfacesAndNavigationTests: XCTestCase {
         """
         let status = RouterStatus.parse(text)
 
-        // Tunnel lookup
-        let tunnel0 = status.tunnel(named: "awg0")
-        XCTAssertNotNil(tunnel0)
-        XCTAssertTrue(tunnel0!.answering)
-        XCTAssertTrue(tunnel0!.alive)
+        // VPN lookup
+        let vpn0 = status.vpn(named: "awg0")
+        XCTAssertNotNil(vpn0)
+        XCTAssertTrue(vpn0!.answering)
+        XCTAssertTrue(vpn0!.alive)
 
-        let tunnel1 = status.tunnel(named: "awg1")
-        XCTAssertNotNil(tunnel1)
-        XCTAssertFalse(tunnel1!.answering)
-        XCTAssertFalse(tunnel1!.alive)
+        let vpn1 = status.vpn(named: "awg1")
+        XCTAssertNotNil(vpn1)
+        XCTAssertFalse(vpn1!.answering)
+        XCTAssertFalse(vpn1!.alive)
 
-        let tunnel2 = status.tunnel(named: "awg2")
-        XCTAssertNotNil(tunnel2)
-        XCTAssertFalse(tunnel2!.alive)
+        let vpn2 = status.vpn(named: "awg2")
+        XCTAssertNotNil(vpn2)
+        XCTAssertFalse(vpn2!.alive)
 
-        XCTAssertNil(status.tunnel(named: "nonexistent"))
+        XCTAssertNil(status.vpn(named: "nonexistent"))
 
-        // Interface 1: VPN interface that is Up, and tunnel is alive/answering -> .working
+        // Interface 1: VPN interface that is Up, and vpn is alive/answering -> .working
         let upVPNWorking = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
         let state0 = status.interfaceState(for: upVPNWorking)
         XCTAssertEqual(state0, .working)
@@ -186,7 +188,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertTrue(state0.isOk)
         XCTAssertFalse(state0.isNeutral)
 
-        // Interface 2: VPN interface that is Up, but tunnel probe fails (probeAnswered == true, probeOK == false) -> .notAnswering
+        // Interface 2: VPN interface that is Up, but vpn probe fails (probeAnswered == true, probeOK == false) -> .notAnswering
         let upVPNBrokenProbe = NetworkInterfaceInfo(name: "awg1", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
         let state1 = status.interfaceState(for: upVPNBrokenProbe)
         XCTAssertEqual(state1, .notAnswering)
@@ -194,7 +196,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(state1.isOk)
         XCTAssertFalse(state1.isNeutral)
 
-        // Interface 3: VPN interface that is Up, but tunnel handshake is stale/dead -> .notAnswering
+        // Interface 3: VPN interface that is Up, but vpn handshake is stale/dead -> .notAnswering
         let upVPNStaleHandshake = NetworkInterfaceInfo(name: "awg2", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
         let state2 = status.interfaceState(for: upVPNStaleHandshake)
         XCTAssertEqual(state2, .notAnswering)
@@ -202,7 +204,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(state2.isOk)
         XCTAssertFalse(state2.isNeutral)
 
-        // Interface 4: VPN interface that is stopped (!isUp) -> .stopped (neutral gray dot, regardless of tunnel state)
+        // Interface 4: VPN interface that is stopped (!isUp) -> .stopped (neutral gray dot, regardless of vpn state)
         let downVPN = NetworkInterfaceInfo(name: "awg0", isUp: false, proto: "amneziawg", zone: "vpn", isVPN: true)
         let stateStopped = status.interfaceState(for: downVPN)
         XCTAssertEqual(stateStopped, .stopped)
@@ -210,7 +212,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(stateStopped.isOk)
         XCTAssertTrue(stateStopped.isNeutral)
 
-        // Interface 5: VPN interface that is Up, but tunnel is not found in router status -> .unknown
+        // Interface 5: VPN interface that is Up, but vpn is not found in router status -> .unknown
         let upVPNAbsent = NetworkInterfaceInfo(name: "awg99", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
         let stateUnknown = status.interfaceState(for: upVPNAbsent)
         XCTAssertEqual(stateUnknown, .unknown)
@@ -235,16 +237,16 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertTrue(stateDownWAN.isNeutral)
     }
 
-    // 7. Test pending probe state for tunnel interface
+    // 7. Test pending probe state for vpn interface
     func testInterfaceOperationalStatePendingProbe() {
         let text = """
         hostname=openwrt
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_hs_age=10
         """
         let status = RouterStatus.parse(text)
-        XCTAssertTrue(status.tunnelProbePending("awg0"))
+        XCTAssertTrue(status.vpnProbePending("awg0"))
 
         let upVPNPending = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", zone: "vpn", isVPN: true)
         let state = status.interfaceState(for: upVPNPending)
@@ -270,7 +272,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(stoppedActions.contains(.stop))
         XCTAssertFalse(stoppedActions.contains(.restart))
         XCTAssertTrue(stoppedActions.contains(.editInterface))
-        XCTAssertTrue(stoppedActions.contains(.editTunnel))
+        XCTAssertTrue(stoppedActions.contains(.editVPN))
         XCTAssertTrue(stoppedActions.contains(.delete), "Stopped interface can be deleted")
 
         // Running VPN interface: cannot start, can restart, can stop, cannot delete while active
@@ -287,7 +289,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertTrue(runningActions.contains(.restart))
         XCTAssertTrue(runningActions.contains(.stop))
         XCTAssertTrue(runningActions.contains(.editInterface))
-        XCTAssertTrue(runningActions.contains(.editTunnel))
+        XCTAssertTrue(runningActions.contains(.editVPN))
         XCTAssertFalse(runningActions.contains(.delete), "Active interface cannot be deleted")
 
         // Active SSH session interface: cannot stop, cannot delete even if stopped
@@ -302,7 +304,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         let sessionActions = activeSession.availableActions()
         XCTAssertFalse(sessionActions.contains(.stop))
         XCTAssertFalse(sessionActions.contains(.delete))
-        XCTAssertFalse(sessionActions.contains(.editTunnel))
+        XCTAssertFalse(sessionActions.contains(.editVPN))
     }
 
     func testExpandedInterfaceActionsMatchMenuProtectionRules() {
@@ -356,14 +358,14 @@ final class InterfacesAndNavigationTests: XCTestCase {
         wan_dev=wan
         wan_gw=192.168.1.1
         wan_state=ok
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_addr=10.8.0.2/24
         awg0_hs_age=10
         awg0_probe=1
         probe_age=5
-        probe_tunnel=awg0
-        probe_tunnel_ok=1
+        probe_vpn=awg0
+        probe_vpn_ok=1
         """
         let statusWithExisting = RouterStatus.parse(partialPollText, existingInterfaces: fullMerged)
         XCTAssertEqual(statusWithExisting.interfaces.count, 3, "Missing lan interface must not be silently dropped")
@@ -425,8 +427,8 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertNil(InterfaceCache.load(fingerprint: fp2))
     }
 
-    // 10. Test Tunnel Address Labels and CIDR Standardization (Issue #21)
-    func testTunnelAddressLabelsAndCIDRFormat() {
+    // 10. Test VPN Address Labels and CIDR Standardization (Issue #21)
+    func testVPNAddressLabelsAndCIDRFormat() {
         // Test CIDR standardization across formats
         XCTAssertEqual(InterfacesListView.formatCIDR(ip: "192.168.1.100", netmask: "255.255.255.0"), "192.168.1.100/24")
         XCTAssertEqual(InterfacesListView.formatCIDR(ip: "10.0.0.1", netmask: "255.0.0.0"), "10.0.0.1/8")
@@ -437,15 +439,15 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertEqual(InterfacesListView.formatCIDR(ip: "192.168.1.1", netmask: nil), "192.168.1.1")
         XCTAssertEqual(InterfacesListView.formatCIDR(ip: "", netmask: nil), "")
 
-        // Verify tunnel interface kind uses "Адрес в туннеле"
-        let tunnelIface = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", ipAddress: "10.8.0.2/24", zone: "vpn", isVPN: true)
-        XCTAssertEqual(tunnelIface.kind, .vpn)
+        // Verify vpn interface kind uses "Адрес в VPN"
+        let vpnIface = NetworkInterfaceInfo(name: "awg0", isUp: true, proto: "amneziawg", ipAddress: "10.8.0.2/24", zone: "vpn", isVPN: true)
+        XCTAssertEqual(vpnIface.kind, .vpn)
         let lanIface = NetworkInterfaceInfo(name: "br-lan", isUp: true, proto: "static", ipAddress: "192.168.1.1", netmask: "255.255.255.0", zone: "lan", isVPN: false)
         XCTAssertEqual(lanIface.kind, .lan)
     }
 
-    // 11. Test Gateway Tunnel Stop Confirmation Notes Consequences (Issue #21)
-    func testGatewayTunnelStopConfirmationNotesConsequences() {
+    // 11. Test Gateway VPN Stop Confirmation Notes Consequences (Issue #21)
+    func testGatewayVPNStopConfirmationNotesConsequences() {
         let vpnGateway = NetworkInterfaceInfo(
             name: "awg0",
             isUp: true,
@@ -454,8 +456,8 @@ final class InterfacesAndNavigationTests: XCTestCase {
             isVPN: true,
             protection: InterfaceProtection(isDefaultGateway: true, canDown: true, canDelete: false)
         )
-        let isRoutingTunnel = vpnGateway.kind == .vpn && vpnGateway.protection.isDefaultGateway
-        XCTAssertTrue(isRoutingTunnel)
+        let isRoutingVPN = vpnGateway.kind == .vpn && vpnGateway.protection.isDefaultGateway
+        XCTAssertTrue(isRoutingVPN)
         let consequenceMessage = "Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано."
         XCTAssertTrue(consequenceMessage.contains("Трафик будет переключён на провайдера"))
 
@@ -472,23 +474,23 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertFalse(standardMessage.contains("Трафик будет переключён на провайдера"))
     }
 
-    // 12. Test HasUpTunnels and Mode Navigation When Tunnels Stopped (Issue #21)
-    func testInternetTabVisibilityAndLinksWhenNoTunnelsUp() {
-        var statusWithoutTunnels = RouterStatus()
-        statusWithoutTunnels.tunnels = []
-        XCTAssertFalse(statusWithoutTunnels.hasUpTunnels)
+    // 12. Test HasUpVPNs and Mode Navigation When VPNs Stopped (Issue #21)
+    func testInternetTabVisibilityAndLinksWhenNoVPNsUp() {
+        var statusWithoutVPNs = RouterStatus()
+        statusWithoutVPNs.vpns = []
+        XCTAssertFalse(statusWithoutVPNs.hasUpVPNs)
 
-        var statusWithStoppedTunnels = RouterStatus()
-        statusWithStoppedTunnels.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
+        var statusWithStoppedVPNs = RouterStatus()
+        statusWithStoppedVPNs.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertFalse(statusWithStoppedTunnels.hasUpTunnels)
+        XCTAssertFalse(statusWithStoppedVPNs.hasUpVPNs)
 
-        var statusWithUpTunnel = RouterStatus()
-        statusWithUpTunnel.tunnels = [
-            TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
+        var statusWithUpVPN = RouterStatus()
+        statusWithUpVPN.vpns = [
+            VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "", address: "", handshakeAge: 10, probeOK: true, probeAnswered: true, pingMs: nil, rx: "", tx: "")
         ]
-        XCTAssertTrue(statusWithUpTunnel.hasUpTunnels)
+        XCTAssertTrue(statusWithUpVPN.hasUpVPNs)
     }
 
     /// Both the status text and iface-list are already on disk. Restoring them
@@ -502,7 +504,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
         wan_dev=wan
         wan_gw=192.168.1.1
         wan_state=ok
-        tunnels=awg0
+        vpns=awg0
         awg0_present=1
         awg0_addr=10.8.0.2/24
         """
@@ -580,7 +582,7 @@ final class InterfacesAndNavigationTests: XCTestCase {
           "devices": [
             {"name": "eth0", "kind": "ethernet", "usedBy": ["wan"]},
             {"name": "br-lan", "kind": "bridge", "usedBy": ["lan"]},
-            {"name": "awg0", "kind": "tunnel", "usedBy": ["awg0"]},
+            {"name": "awg0", "kind": "vpn", "usedBy": ["awg0"]},
             {"name": "@wan", "kind": "alias", "usedBy": ["wan"]}
           ],
           "zones": ["lan", "wan"]
@@ -611,15 +613,607 @@ final class InterfacesAndNavigationTests: XCTestCase {
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "loopback", proto: "dhcp", device: "eth0", existingNames: existing))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "wan", proto: "dhcp", device: "eth0", existingNames: existing))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "eth0", existingNames: existing))
-        XCTAssertNotNil(InterfaceCreateRule.validate(name: "bad", proto: "pptp", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "bad", proto: "gre", device: "eth0", existingNames: existing))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "eth0", existingNames: existing, username: "u", server: "vpn.example.com"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "", existingNames: existing, username: "u", server: ""))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "u", server: "-bad"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "", server: "10.0.0.1", password: "p"))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "pptp", device: "", existingNames: existing, username: "u", server: "vpn.example.com", password: ""))
+        XCTAssertNotNil(InterfaceCreateRule.validate(name: "vpn0", proto: "l2tp", device: "", existingNames: existing, username: "u", server: "10.0.0.1", password: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "@wan", existingNames: existing, username: "u"))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: ""))
         XCTAssertNotNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "bad"))
 
         XCTAssertNil(InterfaceCreateRule.validate(name: "dmz", proto: "static", device: "eth0", existingNames: existing, ipaddr: "192.168.10.1", netmask: "255.255.255.0"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "isp2", proto: "pppoe", device: "eth0", existingNames: existing, username: "user1"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "pptp0", proto: "pptp", device: "", existingNames: existing, username: "user1", server: "vpn.example.com", password: "secret"))
+        XCTAssertNil(InterfaceCreateRule.validate(name: "l2tp0", proto: "l2tp", device: "", existingNames: existing, username: "user1", server: "203.0.113.10", password: "secret"))
         XCTAssertNil(InterfaceCreateRule.validate(name: "awg1", proto: "amneziawg", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "wg1", proto: "wireguard", device: "", existingNames: existing))
         XCTAssertNil(InterfaceCreateRule.validate(name: "portmon", proto: "none", device: "eth0", existingNames: existing))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("amneziawg"))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("pptp"))
+        XCTAssertFalse(InterfaceCreateRule.availableProtocols(from: nil).contains("l2tp"))
+        XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "pptp"))
+        XCTAssertFalse(InterfaceCreateRule.usesDevice(proto: "l2tp"))
+    }
+
+    func testInterfaceCreatePresetsDeviceOptionLabelsAndSectionTitles() throws {
+        let json = """
+        {
+          "protocols": ["static", "none", "dhcp", "dhcpv6", "pppoe", "amneziawg", "wireguard", "pptp", "l2tp"],
+          "devices": [
+            {"name": "wan", "kind": "ethernet", "usedBy": ["wan", "wan6"]},
+            {"name": "br-lan", "kind": "bridge", "usedBy": ["lan"]},
+            {"name": "lan1", "kind": "ethernet", "usedBy": []},
+            {"name": "eth0", "kind": "ethernet", "usedBy": []},
+            {"name": "phy0-ap0", "kind": "wireless", "usedBy": ["lan"], "label": "Vision 2.4g"},
+            {"name": "lan1.10", "kind": "vlan", "usedBy": []},
+            {"name": "@wan", "kind": "alias", "usedBy": ["wan"]}
+          ],
+          "zones": ["lan", "wan"]
+        }
+        """
+        let opts = try XCTUnwrap(InterfaceCreateOptions.parse(json))
+        let byName = Dictionary(uniqueKeysWithValues: opts.devices.map { ($0.name, $0) })
+
+        XCTAssertEqual(byName["phy0-ap0"]?.label, "Vision 2.4g")
+        XCTAssertEqual(byName["phy0-ap0"]?.displayTitle, "Vision 2.4g (phy0-ap0) · Wi‑Fi (lan)")
+        XCTAssertEqual(byName["phy0-ap0"]?.isAdvanced, false)
+        XCTAssertEqual(byName["wan"]?.displayTitle, "wan · Ethernet (wan, wan6)")
+        XCTAssertEqual(byName["wan"]?.isAdvanced, false)
+        XCTAssertEqual(byName["eth0"]?.isAdvanced, true)
+        XCTAssertEqual(byName["lan1.10"]?.isAdvanced, true)
+        XCTAssertEqual(byName["@wan"]?.isAdvanced, true)
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.allowedProtocols(from: opts.protocols), ["dhcp", "dhcpv6", "pppoe", "static"])
+        XCTAssertEqual(InterfaceCreatePreset.vpn.allowedProtocols(from: opts.protocols), ["amneziawg", "wireguard", "pptp", "l2tp", "pppoe"])
+        XCTAssertEqual(InterfaceCreatePreset.local.allowedProtocols(from: opts.protocols), ["static", "none"])
+        XCTAssertEqual(InterfaceCreatePreset.allCases, [.internet, .vpn, .local])
+
+        let allSupportedCovered = Set(InterfaceCreatePreset.allCases.flatMap {
+            $0.allowedProtocols(from: InterfaceCreateRule.supportedProtocols)
+        })
+        XCTAssertEqual(allSupportedCovered, Set(InterfaceCreateRule.supportedProtocols))
+
+        let noAwg = InterfaceCreatePreset.vpn.allowedProtocols(from: ["dhcp", "pppoe", "pptp", "l2tp"])
+        XCTAssertEqual(noAwg, ["pptp", "l2tp", "pppoe"])
+
+        let internetDevs = InterfaceCreatePreset.internet.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "dhcp"),
+            proto: "dhcp"
+        ).map(\.name)
+        XCTAssertEqual(internetDevs, ["wan"])
+
+        let pppoeVPNDevs = InterfaceCreatePreset.vpn.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(pppoeVPNDevs, ["wan"])
+
+        let localDevs = InterfaceCreatePreset.local.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: opts.devices, proto: "static"),
+            proto: "static"
+        ).map(\.name)
+        XCTAssertEqual(localDevs, ["br-lan", "lan1", "phy0-ap0"])
+
+        XCTAssertEqual(
+            InterfaceCreatePreset.vpn.recommendedDevices(from: opts.devices, proto: "pptp"),
+            []
+        )
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.defaultZone(from: opts.zones), "wan")
+        XCTAssertEqual(InterfaceCreatePreset.local.defaultZone(from: opts.zones), "lan")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.defaultZone(from: opts.zones), "wan")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.defaultZone(from: ["lan", "wan", "vpn"]), "vpn")
+
+        XCTAssertEqual(InterfaceCreatePreset.internet.suggestedName(existing: ["lan", "wan"], proto: "dhcp"), "wan2")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.suggestedName(existing: ["lan", "wan", "awg0"], proto: "amneziawg"), "awg1")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.suggestedName(existing: ["lan"], proto: "wireguard"), "wg0")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.suggestedName(existing: ["lan", "pptp"], proto: "pptp"), "pptp0")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.suggestedName(existing: ["lan"], proto: "l2tp"), "l2tp")
+        XCTAssertEqual(InterfaceCreatePreset.vpn.suggestedName(existing: ["lan"], proto: "pppoe"), "pppoe")
+        XCTAssertEqual(InterfaceCreatePreset.local.suggestedName(existing: ["lan", "lan2"], proto: "static"), "lan3")
+
+        XCTAssertEqual(InterfaceKind.wan.sectionTitle, "Интернет (WAN)")
+        XCTAssertEqual(InterfaceKind.lan.sectionTitle, "Домашняя сеть (LAN)")
+        XCTAssertEqual(InterfaceKind.vpn.sectionTitle, "VPN")
+        XCTAssertEqual(InterfaceKind.other.sectionTitle, "Прочие интерфейсы")
+    }
+
+    func testRecommendedDevicesIncludesFreeWiredPortsForInternetAndPPPoEVPN() {
+        let devices: [InterfaceCreateOptions.DeviceOption] = [
+            .init(name: "eth1", kind: "ethernet", usedBy: ["wan", "wan6"], label: ""),
+            .init(name: "eth2", kind: "ethernet", usedBy: [], label: ""),
+            .init(name: "br-lan", kind: "bridge", usedBy: ["lan"], label: ""),
+            .init(name: "lan1", kind: "ethernet", usedBy: ["lan"], label: ""),
+            .init(name: "phy0-ap0", kind: "wireless", usedBy: [], label: "Wi-Fi"),
+        ]
+
+        let internetDevs = InterfaceCreatePreset.internet.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(internetDevs, ["eth1", "eth2"])
+
+        let vpnPPPoEDevs = InterfaceCreatePreset.vpn.recommendedDevices(
+            from: InterfaceCreateRule.compatibleDevices(from: devices, proto: "pppoe"),
+            proto: "pppoe"
+        ).map(\.name)
+        XCTAssertEqual(vpnPPPoEDevs, ["eth1", "eth2"])
+    }
+
+    func testInternetConnectionSummaryOrderingLabelsAndPPPoEPort() {
+        var status = RouterStatus()
+        status.internetState = .ok
+        status.wanDevice = "pppoe-wan"
+        status.wanGateway = "10.0.0.1"
+
+        let interfaces: [NetworkInterfaceInfo] = [
+            NetworkInterfaceInfo(name: "wan6", device: "@wan", isUp: true, proto: "dhcpv6", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan2", device: "eth2", isUp: true, proto: "pppoe", ipAddress: "198.51.100.2", gateway: "198.51.100.1", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan", device: "eth1", isUp: true, proto: "pppoe", ipAddress: "203.0.113.5", gateway: "10.0.0.1", zone: "wan"),
+            NetworkInterfaceInfo(name: "lan", device: "br-lan", isUp: true, proto: "static", zone: "lan"),
+        ]
+
+        let connections = InternetConnectionSummary.build(interfaces: interfaces, status: status)
+        XCTAssertEqual(connections.count, 2)
+        XCTAssertEqual(connections[0].name, "wan")
+        XCTAssertTrue(connections[0].isPrimary)
+        XCTAssertEqual(connections[0].title, "wan · PPPoE · eth1")
+        XCTAssertEqual(connections[0].detailAddress, "шлюз 10.0.0.1")
+
+        XCTAssertEqual(connections[1].name, "wan2")
+        XCTAssertFalse(connections[1].isPrimary)
+        XCTAssertEqual(connections[1].title, "wan2 · PPPoE · eth2")
+        XCTAssertEqual(connections[1].statusText, "поднят")
+        XCTAssertEqual(connections[1].detailAddress, "шлюз 198.51.100.1")
+    }
+
+    func testPPTPEncryptionOptionsAndAuthEncryptionErrorDisplay() {
+        XCTAssertEqual(PPTPEncryptionMode.required128.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(PPTPEncryptionMode.optional.pppdOptions, "")
+        XCTAssertEqual(PPTPEncryptionMode.none.pppdOptions, "nomppe")
+        XCTAssertEqual(PPTPEncryptionMode.requiredPackages, ["ppp-mod-pptp", "kmod-gre", "kmod-nf-nathelper-pptp"])
+
+        let authFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "AUTH_FAILED")
+        XCTAssertEqual(authFail.errorDisplayText, "Ошибка входа: неверный логин или пароль (AUTH_FAILED)")
+
+        let mppeFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "MPPE_FAILED")
+        XCTAssertEqual(mppeFail.errorDisplayText, "Ошибка шифрования MPPE: сервер не принял выбранный режим (MPPE_FAILED)")
+
+        let timeoutFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "CONNECT_TIMEOUT")
+        XCTAssertEqual(timeoutFail.errorDisplayText, "Сервер не отвечает — проверьте адрес и GRE (CONNECT_TIMEOUT)")
+
+        let connectFail = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "CONNECT_FAILED")
+        XCTAssertEqual(connectFail.errorDisplayText, "Не удалось подключиться к серверу (CONNECT_FAILED)")
+
+        let peerDead = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true, error: "PEER_DEAD")
+        XCTAssertEqual(peerDead.errorDisplayText, "Сервер разорвал соединение (PEER_DEAD)")
+
+        var status = RouterStatus()
+        status.internetState = .ok
+        let wanPPPoEAuth = NetworkInterfaceInfo(name: "wan", device: "eth1", isUp: false, proto: "pppoe", zone: "wan", error: "AUTH_FAILED")
+        let summary = InternetConnectionSummary.build(interfaces: [wanPPPoEAuth], status: status)
+        XCTAssertEqual(summary.first?.statusText, "ошибка входа")
+    }
+
+    func testVPNUplinkOptionsAndPPTPL2TPMetadataDecoding() throws {
+        let interfaces: [NetworkInterfaceInfo] = [
+            NetworkInterfaceInfo(name: "loopback", device: "lo", isUp: true, proto: "static"),
+            NetworkInterfaceInfo(name: "wan", device: "pppoe-wan", isUp: true, proto: "pppoe", ipAddress: "203.0.113.5", zone: "wan"),
+            NetworkInterfaceInfo(name: "wan2", device: "eth2", isUp: true, proto: "static", ipAddress: "10.64.0.200", zone: "wan2"),
+            NetworkInterfaceInfo(name: "wan3", device: "eth3", isUp: false, proto: "dhcp", ipAddress: "192.0.2.2", zone: "wan"),
+            NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", zone: "wan", isVPN: true),
+        ]
+        let uplinks = VPNUplinkOption.available(from: interfaces, excluding: "pptp0")
+        XCTAssertEqual(uplinks.map(\.name), ["wan", "wan2"])
+        XCTAssertEqual(uplinks[1].title, "wan2 · eth2 · 10.64.0.200")
+
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: "require-mppe-128"), .required128)
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: ""), .optional)
+        XCTAssertEqual(PPTPEncryptionMode.from(pppdOptions: "nomppe"), .none)
+
+        let greErr = NetworkInterfaceInfo(name: "pptp0", isUp: false, proto: "pptp", isVPN: true, error: "GRE_BLOCKED")
+        XCTAssertEqual(greErr.errorDisplayText, "GRE заблокирован файрволом — включите авто-GRE или разрешите GRE в правилах (GRE_BLOCKED)")
+        let refusedErr = NetworkInterfaceInfo(name: "l2tp0", isUp: false, proto: "l2tp", isVPN: true, error: "CONNECT_REFUSED")
+        XCTAssertEqual(refusedErr.errorDisplayText, "Сервер не отвечает или отклонил соединение (CONNECT_REFUSED)")
+
+        let json = """
+        [{"name":"pptp0","device":"pptp-pptp0","isUp":false,"proto":"pptp","vpnType":"pptp","dnsServers":[],"zone":"wan","isVPN":true,"server":"10.64.0.1","username":"alice","uplink":"wan2","pppdOptions":"require-mppe-128","autoGre":false,"error":"GRE_BLOCKED"}]
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: json)
+        XCTAssertEqual(decoded.first?.server, "10.64.0.1")
+        XCTAssertEqual(decoded.first?.username, "alice")
+        XCTAssertEqual(decoded.first?.uplink, "wan2")
+        XCTAssertEqual(decoded.first?.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(decoded.first?.autoGre, false)
+        XCTAssertEqual(decoded.first?.error, "GRE_BLOCKED")
+    }
+
+    @MainActor
+    func testPPTPAndL2TPOperationalStatesAndVPNCardMode() {
+        // 1. Up & answering -> .working, vpnCardMode == .visible, default_dev=pptp-pptp resolves cleanly
+        let upWorkingText = """
+        hostname=openwrt
+        state=pptp
+        force=
+        full=0
+        default_dev=pptp-pptp
+        wan_dev=eth1
+        wan_gw=10.0.2.2
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp work
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        pptp_endpoint=10.64.0.1
+        pptp_addr=10.65.0.10
+        pptp_probe=1
+        pptp_ping_ms=2.4
+        probe_pptp=1
+        probe_pptp_ok=1
+        work_type=l2tp
+        work_iface=work
+        work_dev=l2tp-work
+        work_present=1
+        work_endpoint=10.64.0.1
+        work_addr=10.66.0.10
+        """
+        let upStatus = RouterStatus.parse(upWorkingText)
+        let pptpVPN = upStatus.vpn(named: "pptp")
+        XCTAssertNotNil(pptpVPN)
+        XCTAssertEqual(pptpVPN?.type, .pptp)
+        XCTAssertEqual(pptpVPN?.device, "pptp-pptp")
+        XCTAssertTrue(pptpVPN?.alive == true)
+        XCTAssertEqual(upStatus.vpnCardMode, .visible)
+        XCTAssertEqual(upStatus.actualPathSummary, "Раздельно через VPN")
+        XCTAssertEqual(upStatus.reading.shown, .vpn("pptp"))
+        XCTAssertNil(upStatus.reading.mismatchNote)
+        XCTAssertEqual(upStatus.glanceHeadline, "VPN работает")
+
+        let pptpIface = NetworkInterfaceInfo(
+            name: "pptp",
+            device: "pptp-pptp",
+            isUp: true,
+            proto: "pptp",
+            vpnType: "pptp",
+            ipAddress: "10.65.0.10",
+            gateway: "10.65.0.1",
+            zone: "vpn",
+            isVPN: true,
+            server: "10.64.0.1",
+            username: "rptest",
+            uplink: "wan2",
+            pppdOptions: "require-mppe-128",
+            autoGre: true
+        )
+        XCTAssertEqual(upStatus.interfaceState(for: pptpIface), .working)
+
+        // 2. Up & bringing up (probe not answered yet) -> .checking, vpnCardMode == .visible
+        let workIface = NetworkInterfaceInfo(
+            name: "work",
+            device: "l2tp-work",
+            isUp: true,
+            proto: "l2tp",
+            vpnType: "l2tp",
+            ipAddress: "10.66.0.10",
+            zone: "vpn",
+            isVPN: true
+        )
+        XCTAssertTrue(upStatus.vpnProbePending("work"))
+        XCTAssertEqual(upStatus.interfaceState(for: workIface), .checking)
+
+        // 3. Up & probe failed -> .notAnswering (never collapsed to .stopped), vpnCardMode == .visible
+        let failStatus = RouterStatus.parse("""
+        hostname=openwrt
+        state=pptp
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        pptp_probe=0
+        probe_pptp=0
+        probe_pptp_ok=0
+        """)
+        XCTAssertEqual(failStatus.vpnCardMode, .visible)
+        XCTAssertEqual(failStatus.interfaceState(for: pptpIface), .notAnswering)
+        XCTAssertEqual(failStatus.glanceHeadline, "VPN не отвечает")
+
+        // 4. Down -> .stopped, vpnCardMode == .hidden
+        let downStatus = RouterStatus.parse("""
+        hostname=openwrt
+        state=direct
+        wan_state=ok
+        probe_age=5
+        probe_ru=1
+        probe_gw=1
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_present=0
+        """)
+        let downPPTPIface = NetworkInterfaceInfo(
+            name: "pptp",
+            device: nil,
+            isUp: false,
+            proto: "pptp",
+            vpnType: "pptp",
+            zone: "vpn",
+            isVPN: true
+        )
+        XCTAssertEqual(downStatus.vpnCardMode, .hidden)
+        XCTAssertEqual(downStatus.interfaceState(for: downPPTPIface), .stopped)
+        XCTAssertEqual(downStatus.actualPathSummary, "Через провайдера (VPN остановлены)")
+
+        // 5. mergeHealth preserves isUp=true and PPTP metadata while checking or not answering
+        let service = RouterService(defaults: UserDefaults(suiteName: "pptp-l2tp-merge-test-\(UUID().uuidString)")!)
+        var initial = failStatus
+        initial.interfaces = [pptpIface]
+        service.status = initial
+        service.mergeHealth("""
+        state=pptp
+        vpns=pptp
+        pptp_type=pptp
+        pptp_iface=pptp
+        pptp_dev=pptp-pptp
+        pptp_present=1
+        probe_age=5
+        probe_pptp=0
+        probe_pptp_ok=0
+        """)
+        let mergedPPTP = service.status?.interfaces.first(where: { $0.name == "pptp" })
+        XCTAssertEqual(mergedPPTP?.isUp, true)
+        XCTAssertEqual(mergedPPTP?.server, "10.64.0.1")
+        XCTAssertEqual(mergedPPTP?.uplink, "wan2")
+        XCTAssertEqual(mergedPPTP?.pppdOptions, "require-mppe-128")
+        XCTAssertEqual(service.status?.interfaceState(for: mergedPPTP!), .notAnswering)
+
+        // 6. UsageReport recognizes pptp-* and l2tp-* devices
+        let usage = UsageReport()
+        XCTAssertTrue(usage.isVPNInterface("pptp-pptp"))
+        XCTAssertTrue(usage.isVPNInterface("l2tp-work"))
+    }
+
+    @MainActor
+    func testUnconfiguredSplitRoutesHintVisibility() {
+        func makeStatus(vpnID: String = "pptp", type: String = "pptp", present: Bool = true, full: Bool = false, forced: String = "") -> RouterStatus {
+            RouterStatus.parse("""
+            hostname=openwrt
+            state=\(present ? vpnID : "direct")
+            wan_state=ok
+            full=\(full ? "1" : "0")
+            force=\(forced)
+            default_dev=\(full && present ? "\(type)-\(vpnID)" : "eth0")
+            probe_age=5
+            probe_ru=1
+            probe_gw=1
+            vpns=\(vpnID)
+            \(vpnID)_type=\(type)
+            \(vpnID)_iface=\(vpnID)
+            \(vpnID)_dev=\(type)-\(vpnID)
+            \(vpnID)_present=\(present ? "1" : "0")
+            \(vpnID)_probe=1
+            probe_\(vpnID)=1
+            probe_\(vpnID)_ok=1
+            """)
+        }
+
+        // 1. Split (auto) + active VPN + no lists -> shown with active VPN name (works for pptp, l2tp, awg, etc.)
+        for (vpnID, type) in [("pptp", "pptp"), ("l2tp", "l2tp"), ("awg0", "awg")] {
+            let status = makeStatus(vpnID: vpnID, type: type, present: true)
+            let name = RouterService.unconfiguredSplitRoutesVPNName(
+                status: status,
+                mode: .auto,
+                hasAnyRouteList: false,
+                domainsLoaded: true
+            )
+            XCTAssertEqual(name, vpnID)
+            XCTAssertTrue(UnconfiguredSplitRoutesHint.message(for: vpnID).contains("весь трафик идёт через \(vpnID)"))
+        }
+
+        // 2. Hidden when domains have not been loaded yet
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: false
+        ))
+
+        // 3. Hidden when any route list exists (direct, vpn, builtin, zone/name files, or imported sources)
+        let service = RouterService(defaults: UserDefaults(suiteName: "split-hint-test-\(UUID().uuidString)")!)
+        service.status = makeStatus(vpnID: "l2tp", type: "l2tp")
+        service.settings = RouterSettings(mode: .auto)
+        service.applyDomains("")
+        XCTAssertEqual(service.unconfiguredSplitRoutesVPNName, "l2tp")
+
+        service.applyDomains("direct:example.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("vpn:youtube.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("builtin:ru")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("zone_file:custom|direct|12|1")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("name_file:custom|vpn|8|1")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        service.applyDomains("source_meta:s1|vpn|geosite|Video|1700000000\nsource_entry:s1|youtube.com")
+        XCTAssertNil(service.unconfiguredSplitRoutesVPNName)
+
+        // 4. Hidden when mode is not split (.full, .direct, .wan, pinned VPN, or status full/forced)
+        service.applyDomains("")
+        for nonSplitMode in [PathMode.full, .direct, .wan, .awg0] {
+            XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+                status: makeStatus(),
+                mode: nonSplitMode,
+                hasAnyRouteList: false,
+                domainsLoaded: true
+            ))
+        }
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(full: true),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(forced: "direct"),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+
+        // 5. Hidden when VPN is not active (down or unknown)
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: makeStatus(present: false),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+        XCTAssertNil(RouterService.unconfiguredSplitRoutesVPNName(
+            status: RouterStatus(),
+            mode: .auto,
+            hasAnyRouteList: false,
+            domainsLoaded: true
+        ))
+    }
+
+    @MainActor
+    func testVPNRowExpandsAndExposesActions() {
+        let protection = InterfaceProtection(
+            isActiveSession: false,
+            isDefaultGateway: false,
+            isSystemCore: false,
+            canDown: true,
+            canDelete: true
+        )
+
+        let runningPPTP = NetworkInterfaceInfo(
+            name: "pptp",
+            device: "pptp-pptp",
+            isUp: true,
+            proto: "pptp",
+            vpnType: "pptp",
+            zone: "vpn",
+            isVPN: true,
+            protection: protection
+        )
+        XCTAssertTrue(InterfacesListView.isExpandableRow(runningPPTP))
+        XCTAssertEqual(
+            InterfacesListView.expandedActions(for: runningPPTP),
+            [.restart, .stop, .editInterface, .editVPN]
+        )
+
+        let stoppedL2TP = NetworkInterfaceInfo(
+            name: "l2tp",
+            device: nil,
+            isUp: false,
+            proto: "l2tp",
+            vpnType: "l2tp",
+            zone: "vpn",
+            isVPN: true,
+            protection: protection
+        )
+        XCTAssertTrue(InterfacesListView.isExpandableRow(stoppedL2TP))
+        XCTAssertEqual(
+            InterfacesListView.expandedActions(for: stoppedL2TP),
+            [.start, .editInterface, .editVPN, .delete]
+        )
+    }
+
+    @MainActor
+    func testIfaceSetPPTPAndL2TPSafeApplyTitlesAndKeychainPasswordStorage() async {
+        var keychainStore: [String: Data] = [:]
+        Keychain.secItemAddOverride = { attrs in
+            let dict = attrs as NSDictionary
+            let svc = dict[kSecAttrService as String] as? String ?? ""
+            let acc = dict[kSecAttrAccount as String] as? String ?? ""
+            let data = dict[kSecValueData as String] as? Data ?? Data()
+            keychainStore["\(svc)|\(acc)"] = data
+            return errSecSuccess
+        }
+        Keychain.secItemCopyMatchingOverride = { query, result in
+            let dict = query as NSDictionary
+            let svc = dict[kSecAttrService as String] as? String ?? ""
+            let acc = dict[kSecAttrAccount as String] as? String ?? ""
+            guard let data = keychainStore["\(svc)|\(acc)"] else { return errSecItemNotFound }
+            result?.pointee = data as CFData
+            return errSecSuccess
+        }
+        Keychain.secItemDeleteOverride = { query in
+            let dict = query as NSDictionary
+            let svc = dict[kSecAttrService as String] as? String ?? ""
+            let acc = dict[kSecAttrAccount as String] as? String ?? ""
+            keychainStore.removeValue(forKey: "\(svc)|\(acc)")
+            return errSecSuccess
+        }
+        defer { Keychain.resetTestingOverrides() }
+
+        let suite = "pptp-iface-set-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.10"
+        service.connection = .connected
+        service.interfaceApplyProgressHold = 0
+
+        var safeArmTitles: [String] = []
+        service.commandRunner = { _, command, stdin in
+            if command.contains("safe-arm"), let stdin, let title = String(data: stdin, encoding: .utf8) {
+                safeArmTitles.append(title)
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=90\ntitle=Настройка\n", err: "")
+            }
+            if command.contains("iface-live") || command.contains("iface-state") {
+                return SSHResult(
+                    code: 0,
+                    out: "name=pptp0\tts=1\tproto=pptp\tenabled=1\tipaddr=\tnetmask=\tgateway=\tbroadcast=\tdns=\tzone=wan\tmtu=\tmetric=\tmacaddr=\tmssfix=\treqprefix=\tip6addr=\tip6gw=\tip6prefix=\tusername=alice\n",
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let pptpOK = await service.ifaceSet("pptp0", params: [
+            "create": "1",
+            "proto": "pptp",
+            "server": "vpn.example.com",
+            "username": "alice",
+            "password": "pptp-secret-value",
+            "auto_gre": "1",
+            "uplink": "wan",
+        ])
+        XCTAssertTrue(pptpOK)
+        XCTAssertTrue(safeArmTitles.contains { $0.contains("правила GRE") })
+        XCTAssertEqual(service.interfacePassword(interface: "pptp0"), "pptp-secret-value")
+
+        safeArmTitles.removeAll()
+        let l2tpOK = await service.ifaceSet("l2tp0", params: [
+            "create": "1",
+            "proto": "l2tp",
+            "server": "203.0.113.10",
+            "username": "bob",
+            "password": "l2tp-secret-value",
+            "uplink": "wan2",
+        ])
+        XCTAssertTrue(l2tpOK)
+        XCTAssertTrue(safeArmTitles.contains { $0.contains("маршрута через wan2") })
+        XCTAssertEqual(service.interfacePassword(interface: "l2tp0"), "l2tp-secret-value")
     }
 }

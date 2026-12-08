@@ -92,6 +92,7 @@ struct RouterConnectSheet: View {
     @State private var isOrbExiting = false
     @State private var isFirstConnectionSession: Bool?
     @State private var didConfigureRememberPassword = false
+    @State private var alertScopeID = UUID()
     @FocusState private var isPasswordFocused: Bool
 
     private var hostStatus: HostKeyState {
@@ -251,6 +252,7 @@ struct RouterConnectSheet: View {
             handleOutOfBandHostStatusChange(newStatus)
         }
         .onAppear {
+            service.pushAlertScope(alertScopeID)
             if isFirstConnectionSession == nil {
                 isFirstConnectionSession = service.isFirstConnection(for: host)
             }
@@ -267,6 +269,7 @@ struct RouterConnectSheet: View {
             }
         }
         .onDisappear {
+            service.popAlertScope(alertScopeID)
             service.isConnectingInSheet = false
             connectTask?.cancel()
             connectTask = nil

@@ -1,7 +1,7 @@
 import XCTest
 @testable import RouterPilotKit
 
-final class InterfaceAndTunnelEditTests: XCTestCase {
+final class InterfaceAndVPNEditTests: XCTestCase {
 
     // MARK: - InterfaceEditView Validations
 
@@ -166,32 +166,32 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertEqual(pppoeParams["mtu"], "1492")
     }
 
-    // MARK: - TunnelEditView Tests
+    // MARK: - VPNEditView Tests
 
-    func testTunnelEditViewCurve25519DerivationAndCopy() {
+    func testVPNEditViewCurve25519DerivationAndCopy() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let expectedPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        let viewEmpty = TunnelEditView(tunnel: "awg0")
+        let viewEmpty = VPNEditView(vpn: "awg0")
         XCTAssertNil(viewEmpty.derivedPublicKey)
         XCTAssertFalse(viewEmpty.copyDerivedPublicKey())
 
-        let viewValid = TunnelEditView(tunnel: "awg0", privateKey: privBase64)
+        let viewValid = VPNEditView(vpn: "awg0", privateKey: privBase64)
         XCTAssertEqual(viewValid.derivedPublicKey, expectedPubBase64)
         XCTAssertTrue(viewValid.copyDerivedPublicKey())
 
         // Test invalid base64 / length
-        let viewInvalid = TunnelEditView(tunnel: "awg0", privateKey: "invalid-base-64")
+        let viewInvalid = VPNEditView(vpn: "awg0", privateKey: "invalid-base-64")
         XCTAssertNil(viewInvalid.derivedPublicKey)
         XCTAssertFalse(viewInvalid.copyDerivedPublicKey())
     }
 
-    func testTunnelEditViewBuildConfigAndAWGParse() {
+    func testVPNEditViewBuildConfigAndAWGParse() {
         let privBase64 = "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg="
         let serverPubBase64 = "QcUxExQ8jRIHXFBYuU+5EUSOhZBrey1i3kZyn2C+gQs="
 
-        let view = TunnelEditView(
-            tunnel: "awg0",
+        let view = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: privBase64,
@@ -256,9 +256,9 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(viewCustomLan.isLAN)
     }
 
-    func testTunnelEditViewPeerPublicKeyValidation() {
-        let viewEmpty = TunnelEditView(
-            tunnel: "awg0",
+    func testVPNEditViewPeerPublicKeyValidation() {
+        let viewEmpty = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -266,8 +266,8 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         )
         XCTAssertEqual(viewEmpty.validate(), "Укажите публичный ключ сервера")
 
-        let viewInvalid = TunnelEditView(
-            tunnel: "awg0",
+        let viewInvalid = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -275,8 +275,8 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         )
         XCTAssertEqual(viewInvalid.validate(), "Некорректный публичный ключ сервера (ожидается 32 байта Base64)")
 
-        let viewValid = TunnelEditView(
-            tunnel: "awg0",
+        let viewValid = VPNEditView(
+            vpn: "awg0",
             address: "10.0.0.2/32",
             endpoint: "198.51.100.1:51820",
             privateKey: "cFm2u39Lg2wyBSlFoj0Vxu1Ha+1K070N/S9KrbLpbXg=",
@@ -287,17 +287,17 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
 
     // MARK: - Terminology: No "VPN" in UI strings
 
-    func testNoVPNInInterfaceAndTunnelEditUIStrings() throws {
-        // Read the source of InterfaceEditView.swift and TunnelEditView.swift
+    func testInterfaceAndVPNEditUIStringsUseVPN() throws {
+        // Read the source of InterfaceEditView.swift and VPNEditView.swift
         let currentFile = URL(fileURLWithPath: #file)
         let viewsDir = currentFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/RouterPilotKit/Views")
 
         let interfaceEditPath = viewsDir.appendingPathComponent("InterfaceEditView.swift").path
-        let tunnelEditPath = viewsDir.appendingPathComponent("TunnelEditView.swift").path
+        let vpnEditPath = viewsDir.appendingPathComponent("VPNEditView.swift").path
 
         let interfaceEditSrc = try String(contentsOfFile: interfaceEditPath, encoding: .utf8)
-        let tunnelEditSrc = try String(contentsOfFile: tunnelEditPath, encoding: .utf8)
+        let vpnEditSrc = try String(contentsOfFile: vpnEditPath, encoding: .utf8)
 
         // Find all string literals in both files
         func extractStringLiterals(from source: String) -> [String] {
@@ -313,27 +313,12 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         }
 
         let interfaceLiterals = extractStringLiterals(from: interfaceEditSrc)
-        let tunnelLiterals = extractStringLiterals(from: tunnelEditSrc)
+        let vpnLiterals = extractStringLiterals(from: vpnEditSrc)
 
-        // Only technical values like zone identifier "vpn" are allowed as internal tags.
-        // Visible UI strings must not contain "VPN" or "vpn".
-        let allowedTechnicalLiterals: Set<String> = ["vpn"]
-
-        for lit in interfaceLiterals {
-            if allowedTechnicalLiterals.contains(lit) { continue }
-            XCTAssertFalse(
-                lit.localizedCaseInsensitiveContains("vpn"),
-                "InterfaceEditView contains 'VPN' in string literal: \"\(lit)\""
-            )
+        for lit in interfaceLiterals + vpnLiterals {
+            XCTAssertFalse(lit.contains("туннел"), "UI string still says туннель: \"\(lit)\"")
         }
-
-        for lit in tunnelLiterals {
-            if allowedTechnicalLiterals.contains(lit) { continue }
-            XCTAssertFalse(
-                lit.localizedCaseInsensitiveContains("vpn"),
-                "TunnelEditView contains 'VPN' in string literal: \"\(lit)\""
-            )
-        }
+        XCTAssertTrue(vpnLiterals.contains("Адрес в VPN"))
     }
 
     func testSecretFieldAndAutoFillIntegrity() throws {
@@ -699,9 +684,239 @@ final class InterfaceAndTunnelEditTests: XCTestCase {
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "awg2", proto: "amneziawg", zone: "vpn", existingNames: ["wan", "lan"]))
         XCTAssertTrue(InterfaceCreateView.canCreate(name: "wg0", proto: "wireguard", zone: "", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "pptp0", proto: "pptp", zone: "wan", existingNames: ["wan", "lan"]))
+        XCTAssertTrue(InterfaceCreateView.canCreate(name: "l2tp0", proto: "l2tp", zone: "wan", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "wan", proto: "static", zone: "lan", existingNames: ["wan", "lan"]))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "-bad", proto: "static", zone: "lan", existingNames: []))
         XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "static", zone: "bad-zone!", existingNames: []))
-        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "pptp", zone: "lan", existingNames: []))
+        XCTAssertFalse(InterfaceCreateView.canCreate(name: "guest", proto: "gre", zone: "lan", existingNames: []))
+    }
+
+    func testAWGConfigParsesAndValidatesMTUListenPortAndDNS() {
+        let valid = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        MTU = 1380
+        ListenPort = 51820
+        DNS = 198.51.100.53
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:443
+        """)
+        XCTAssertTrue(valid.isComplete, "Unexpected errors: \(valid.problems)")
+        XCTAssertEqual(valid.mtu, "1380")
+        XCTAssertEqual(valid.listenPort, "51820")
+        XCTAssertEqual(valid.dns, "198.51.100.53")
+
+        let badMTU = AWGConfig.parse("""
+        [Interface]
+        PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=
+        Address = 10.8.0.2/32
+        MTU = 120
+        Jc = 4
+        [Peer]
+        PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=
+        Endpoint = 198.51.100.10:443
+        """)
+        XCTAssertFalse(badMTU.isComplete)
+    }
+
+    func testInterfaceCreateRuleZoneAndMTUValidation() {
+        XCTAssertNil(InterfaceCreateRule.isValidMTU(""))
+        XCTAssertNil(InterfaceCreateRule.isValidMTU("1280"))
+        XCTAssertNotNil(InterfaceCreateRule.isValidMTU("100"))
+        XCTAssertNotNil(InterfaceCreateRule.isValidMTU("abc"))
+
+        // Missing selected zone on router is blocked once options are loaded
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "vpn",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "wan",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        // Empty zone requires explicit opt-in for routed/VPN protocols, not for proto=none
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true,
+                allowWithoutZone: false
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "amneziawg",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true,
+                allowWithoutZone: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneValidationError(
+                zone: "",
+                proto: "none",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNotNil(
+            InterfaceCreateRule.zoneFallbackNotice(
+                preset: .vpn,
+                zone: "wan",
+                availableZones: ["lan", "wan"],
+                optionsLoaded: true
+            )
+        )
+        XCTAssertNil(
+            InterfaceCreateRule.zoneFallbackNotice(
+                preset: .vpn,
+                zone: "vpn",
+                availableZones: ["lan", "wan", "vpn"],
+                optionsLoaded: true
+            )
+        )
+    }
+
+    func testProtocolSwitchToDHCPRemovesStaticAndPPPoEFields() {
+        let staticWan = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "static",
+            ipAddress: "10.0.0.2",
+            netmask: "255.255.255.0",
+            gateway: "10.0.0.1",
+            broadcast: "10.0.0.255",
+            dnsServers: ["1.1.1.1"],
+            zone: "wan"
+        )
+        let toDHCP = InterfaceEditView(interface: staticWan, proto: "dhcp")
+        let changed = toDHCP.buildChangedParams()
+        XCTAssertEqual(changed["proto"], "dhcp")
+        XCTAssertEqual(changed["ipaddr"], "")
+        XCTAssertEqual(changed["netmask"], "")
+        XCTAssertEqual(changed["gateway"], "")
+        XCTAssertEqual(changed["broadcast"], "")
+        XCTAssertEqual(changed["dns"], "")
+
+        // Explicit DNS supplied after switching to DHCP is preserved.
+        let toDHCPCustomDNS = InterfaceEditView(interface: staticWan, proto: "dhcp", dns: "8.8.8.8")
+        XCTAssertEqual(toDHCPCustomDNS.buildChangedParams()["dns"], "8.8.8.8")
+        XCTAssertEqual(toDHCPCustomDNS.buildChangedParams()["ipaddr"], "")
+
+        // Switching away from PPPoE clears username, password, and pppd_options.
+        let pppoeWan = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "pppoe",
+            dnsServers: ["9.9.9.9"],
+            zone: "wan",
+            username: "isp-user"
+        )
+        let fromPPPoE = InterfaceEditView(interface: pppoeWan, proto: "dhcp")
+        let pppoeCleared = fromPPPoE.buildChangedParams()
+        XCTAssertEqual(pppoeCleared["proto"], "dhcp")
+        XCTAssertEqual(pppoeCleared["username"], "")
+        XCTAssertEqual(pppoeCleared["password"], "")
+        XCTAssertEqual(pppoeCleared["pppd_options"], "")
+        XCTAssertEqual(pppoeCleared["dns"], "")
+
+        // Switching static <-> dhcpv6 clears incompatible IPv6 / IPv4 / reqprefix fields.
+        let staticWithV6 = NetworkInterfaceInfo(
+            name: "wan",
+            device: "eth1",
+            isUp: true,
+            proto: "static",
+            ipAddress: "10.0.0.2",
+            netmask: "255.255.255.0",
+            zone: "wan",
+            ip6Address: "2001:db8::2/64",
+            ip6Gateway: "2001:db8::1",
+            ip6Prefix: "2001:db8:1::/48"
+        )
+        let staticToV6 = InterfaceEditView(interface: staticWithV6, proto: "dhcpv6")
+        let toV6Params = staticToV6.buildChangedParams()
+        XCTAssertEqual(toV6Params["proto"], "dhcpv6")
+        XCTAssertEqual(toV6Params["ipaddr"], "")
+        XCTAssertEqual(toV6Params["netmask"], "")
+        XCTAssertEqual(toV6Params["ip6addr"], "")
+        XCTAssertEqual(toV6Params["ip6gw"], "")
+        XCTAssertEqual(toV6Params["ip6prefix"], "")
+
+        let dhcpv6Wan = NetworkInterfaceInfo(
+            name: "wan6",
+            device: "eth1",
+            isUp: true,
+            proto: "dhcpv6",
+            zone: "wan",
+            reqprefix: "56"
+        )
+        let v6ToStatic = InterfaceEditView(interface: dhcpv6Wan, proto: "static", ipaddr: "10.0.0.2", netmask: "255.255.255.0")
+        let toStaticParams = v6ToStatic.buildChangedParams()
+        XCTAssertEqual(toStaticParams["proto"], "static")
+        XCTAssertEqual(toStaticParams["reqprefix"], "")
+
+        // InterfaceProtocolFields.keysToClearOnSwitch for pptp, l2tp, and none.
+        let pptpToStatic = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "pptp", to: "static"))
+        XCTAssertTrue(["username", "password", "pppd_options", "server", "uplink", "dns"].allSatisfy { pptpToStatic.contains($0) })
+        let l2tpToDHCP = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "l2tp", to: "dhcp"))
+        XCTAssertTrue(["username", "password", "pppd_options", "server", "uplink", "dns"].allSatisfy { l2tpToDHCP.contains($0) })
+        let staticToNone = Set(InterfaceProtocolFields.keysToClearOnSwitch(from: "static", to: "none"))
+        XCTAssertEqual(staticToNone, Set(InterfaceProtocolFields.allProtocolSpecificKeys))
+    }
+
+    func testMissingRuntimeAddressWithStaleUCIIsFlagged() throws {
+        let json = """
+        [
+          {
+            "name": "wan",
+            "device": "eth1",
+            "isUp": true,
+            "proto": "dhcp",
+            "ipAddress": null,
+            "uciIpAddress": "10.0.0.2",
+            "netmask": null,
+            "gateway": null,
+            "dnsServers": [],
+            "zone": "wan",
+            "isVPN": false
+          },
+          {
+            "name": "lan",
+            "device": "br-lan",
+            "isUp": true,
+            "proto": "static",
+            "ipAddress": "192.168.1.1",
+            "uciIpAddress": "192.168.1.1",
+            "netmask": "255.255.255.0",
+            "gateway": null,
+            "dnsServers": [],
+            "zone": "lan",
+            "isVPN": false
+          }
+        ]
+        """
+        let decoded = try JSONDecoder().decode([NetworkInterfaceInfo].self, from: Data(json.utf8))
+        let wan = try XCTUnwrap(decoded.first { $0.name == "wan" })
+        let lan = try XCTUnwrap(decoded.first { $0.name == "lan" })
+        XCTAssertNil(wan.ipAddress)
+        XCTAssertEqual(wan.uciIpAddress, "10.0.0.2")
+        XCTAssertTrue(wan.hasMissingRuntimeAddress)
+        XCTAssertFalse(lan.hasMissingRuntimeAddress)
     }
 }

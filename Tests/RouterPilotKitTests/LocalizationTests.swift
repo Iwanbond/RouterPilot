@@ -85,7 +85,7 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(MobileTab.router.title, "Settings")
 
             XCTAssertEqual(Page.status.title, "Status")
-            XCTAssertEqual(Page.tunnels.title, "Tunnels")
+            XCTAssertEqual(Page.vpns.title, "VPNs")
             XCTAssertEqual(Page.rules.title, "Sites & Rules")
             XCTAssertEqual(Page.dns.title, "DNS & Ad Blocking")
 
@@ -99,10 +99,8 @@ final class LocalizationTests: XCTestCase {
             XCTAssertEqual(ConnectionState.failed("timeout").title, "Unreachable")
 
             XCTAssertEqual(PathMode.auto.title, "Automatic")
-            XCTAssertEqual(PathMode.full.title, "All via Tunnel")
-            XCTAssertEqual(PathMode.direct.title, "No Tunnel")
-            XCTAssertFalse(PathMode.auto.title.localizedCaseInsensitiveContains("VPN"))
-            XCTAssertFalse(PathMode.full.title.localizedCaseInsensitiveContains("VPN"))
+            XCTAssertEqual(PathMode.full.title, "All via VPN")
+            XCTAssertEqual(PathMode.direct.title, "No VPN")
 
             XCTAssertEqual(Format.age(45), "45 s")
             XCTAssertEqual(Format.age(120), "2 min")
@@ -120,12 +118,21 @@ final class LocalizationTests: XCTestCase {
             // AGENTS.md DNS labels in English
             XCTAssertEqual(L("DNS-серверы"), "DNS Servers")
             XCTAssertEqual(L("Провайдерские / Локальные DNS"), "ISP / Local DNS")
-            XCTAssertEqual(L("Резолверы через туннель"), "Tunnel Resolvers")
+            XCTAssertEqual(L("Резолверы через VPN"), "VPN Resolvers")
             XCTAssertEqual(L("Перехват DNS-запросов (Port 53 redirect)"), "Intercept DNS Requests (Port 53 Redirect)")
 
             // App Intents LocalizedStringResource via Bundle.module
             let res = LR("Сколько устройств подключено")
             XCTAssertEqual(String(localized: res), "Connected Devices Count")
+
+            // Unconfigured split routes hint and VPN row actions (#62)
+            XCTAssertEqual(
+                L("Списки маршрутов не настроены — весь трафик идёт через \("pptp"). Добавьте списки, чтобы часть сайтов шла напрямую через провайдера."),
+                "No route lists are configured — all traffic goes through pptp. Add lists to route selected sites directly through your ISP."
+            )
+            XCTAssertEqual(L("Настроить маршруты"), "Configure Routes")
+            XCTAssertEqual(L("Изменить VPN"), "Edit VPN")
+            XCTAssertEqual(L("VPN поднят"), "VPN is up")
         }
     }
 
@@ -185,5 +192,101 @@ final class LocalizationTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testAllSourceLocalizationKeysExistInCatalog() throws {
+        let root = Self.repoRoot()
+        let xcURL = root.appendingPathComponent("Sources/RouterPilotKit/Resources/Localizable.xcstrings")
+        let data = try Data(contentsOf: xcURL)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let catalog = try XCTUnwrap(json["strings"] as? [String: Any])
+        let catalogKeys = Set(catalog.keys)
+
+        let kitRoot = root.appendingPathComponent("Sources/RouterPilotKit")
+        let fm = FileManager.default
+        let enumerator = fm.enumerator(at: kitRoot, includingPropertiesForKeys: nil)!
+        var swiftFiles: [URL] = []
+        for case let fileURL as URL in enumerator {
+            if fileURL.pathExtension == "swift" {
+                let name = fileURL.lastPathComponent
+                if name != "RouterHelperScript.swift" && name != "Localization.swift" {
+                    swiftFiles.append(fileURL)
+                }
+            }
+        }
+
+        let callRegex = try NSRegularExpression(pattern: #"\bL(?:R)?\(\s*""#)
+        var missing: [String] = []
+
+        for fileURL in swiftFiles {
+            let text = try String(contentsOf: fileURL, encoding: .utf8)
+            let nsText = text as NSString
+            let matches = callRegex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+            for m in matches {
+                var j = m.range.upperBound
+                var out = ""
+                var hasInterp = false
+                var closed = false
+                while j < nsText.length {
+                    let ch = nsText.character(at: j)
+                    if ch == 0x5C /* \ */ && j + 1 < nsText.length {
+                        let nxt = nsText.character(at: j + 1)
+                        if nxt == 0x28 /* ( */ {
+                            hasInterp = true
+                            var k = j + 2
+                            var depth = 1
+                            while k < nsText.length && depth > 0 {
+                                let c2 = nsText.character(at: k)
+                                if c2 == 0x28 { depth += 1 }
+                                else if c2 == 0x29 { depth -= 1 }
+                                k += 1
+                            }
+                            out.append("__ARG__")
+                            j = k
+                            continue
+                        } else if nxt == 0x6E /* n */ {
+                            out.append("\n")
+                            j += 2
+                            continue
+                        } else if nxt == 0x22 /* " */ {
+                            out.append("\"")
+                            j += 2
+                            continue
+                        } else if let scalar = UnicodeScalar(nxt) {
+                            out.append(Character(scalar))
+                            j += 2
+                            continue
+                        }
+                    } else if ch == 0x22 /* " */ {
+                        closed = true
+                        break
+                    } else if let scalar = UnicodeScalar(ch) {
+                        out.append(Character(scalar))
+                        j += 1
+                    } else {
+                        j += 1
+                    }
+                }
+                guard closed else { continue }
+                if !hasInterp {
+                    if !catalogKeys.contains(out) {
+                        missing.append("\(fileURL.lastPathComponent): \(out)")
+                    }
+                } else {
+                    let escaped = out.replacingOccurrences(of: "%", with: "%%")
+                    let parts = escaped.components(separatedBy: "__ARG__").map { NSRegularExpression.escapedPattern(for: $0) }
+                    let pattern = "^" + parts.joined(separator: #"(?:%@|%lld|%d|%ld|%\.\d+f|%[0-9]+\$@|%[0-9]+\$lld)"#) + "$"
+                    let rx = try NSRegularExpression(pattern: pattern)
+                    let found = catalogKeys.contains { key in
+                        let r = NSRange(key.startIndex..<key.endIndex, in: key)
+                        return rx.firstMatch(in: key, range: r) != nil
+                    }
+                    if !found {
+                        missing.append("\(fileURL.lastPathComponent): \(out)")
+                    }
+                }
+            }
+        }
+        XCTAssertTrue(missing.isEmpty, "Missing Localizable.xcstrings keys: \(missing)")
     }
 }

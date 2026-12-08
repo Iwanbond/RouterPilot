@@ -32,6 +32,12 @@ enum RoutingRuleEntry {
         return L("Введите домен вида example.com, адрес IPv4 или подсеть (без пути и протокола).")
     }
 
+    /// IPv4 address or IPv4/CIDR. A file of these lines is stored as one prefix file.
+    static func isPrefix(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && isIPv4OrCIDR(trimmed)
+    }
+
     private static func isIPv4OrCIDR(_ s: String) -> Bool {
         if let slash = s.firstIndex(of: "/") {
             let ipPart = String(s[..<slash])

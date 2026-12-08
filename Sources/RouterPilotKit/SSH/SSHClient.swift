@@ -79,12 +79,15 @@ struct SSHClient {
         "safe-confirm", "safe-rollback", "safe-timer",
         "iface-up", "iface-down", "iface-delete", "iface-set",
         "set-domains", "set-dns", "set-self-model", "set-vendor-hook",
+        "zone-put", "zone-del", "name-put", "name-del", "pkg-add", "dnsmasq-install",
         "cmdlog-clear", "ctl-set", "ctl-tick", "ctl-clear",
         "set-block", "migrate-block", "set-name", "set-alias", "forget-device", "set-bypass",
-        "export-key", "delete-key", "restart-tunnel",
+        "export-key", "delete-key", "detach-key", "restart-vpn",
+        "xray-apply", "xray-setup", "xray-stop", "xray-ua-set",
         "delete-lease", "set-dhcp", "set-upnp",
         "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
-        "set-hostname", "set-timezone", "restart-wifi", "reboot",
+        "set-hostname", "set-timezone", "restart-wifi", "network-restart", "reboot",
+        "upgrade-scripts",
         "probe",
     ]
 

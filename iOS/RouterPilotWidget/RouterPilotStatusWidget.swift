@@ -9,7 +9,7 @@ struct RouterPilotStatusWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName(L("Статус Wi‑Fi роутера"))
-        .description(L("Модель, туннель и страна, устройства в сети."))
+        .description(L("Модель, VPN и страна, устройства в сети."))
         .supportedFamilies([.systemMedium])
     }
 }
@@ -55,19 +55,23 @@ struct StatusWidgetView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .privacySensitive()
                 }
                 Text("\(s.vpnHeadline) · \(s.country)")
                     .font(.subheadline)
                     .lineLimit(2)
+                    .privacySensitive()
                 Text(onlineLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .privacySensitive()
                 if let busy = s.busyWiFi, !busy.isEmpty {
                     Text(busy)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                        .privacySensitive()
                 }
             }
             Spacer(minLength: 0)

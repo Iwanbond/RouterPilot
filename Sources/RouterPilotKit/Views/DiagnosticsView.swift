@@ -24,12 +24,18 @@ private struct PathCheckCard: View {
     @State private var result: PathCheck?
     @State private var running = false
 
+    private var hasAnyVPN: Bool {
+        !(service.status?.vpns ?? []).isEmpty
+    }
+
     var body: some View {
         Card(title: L("Как открывается сайт")) {
-            Text(L("Покажет, пойдёт ли сайт через туннель или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера."))
+            Text(hasAnyVPN
+                ? L("Покажет, пойдёт ли сайт через VPN или напрямую, и почему. Проверка делается правилами самого Wi‑Fi роутера.")
+                : L("Покажет, по какому пути и на какие IP-адреса открывается сайт на Wi‑Fi роутере."))
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
-                TextField(L("например, youtube.com"), text: $host)
+                TextField("", text: $host)
                     .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
@@ -41,38 +47,72 @@ private struct PathCheckCard: View {
             if let r = result {
                 Divider()
                 if !r.resolved {
-                    Label(L("Имя «\(r.host)» не нашлось в DNS. Проверьте написание."), systemImage: "questionmark.circle")
-                        .foregroundStyle(.orange)
+                    Label(
+                        r.noResolveMessage(hasVPN: hasAnyVPN),
+                        systemImage: r.resolveFailure == .nxdomain ? "questionmark.circle" : "exclamationmark.triangle"
+                    )
+                    .foregroundStyle(.orange)
                 } else {
-                    let direct = r.hits.allSatisfy(\.direct)
-                    let mixed = !direct && r.hits.contains(where: \.direct)
+                    let vpns = service.status?.vpns ?? []
+                    let pres = r.presentation(vpns: vpns)
                     HStack(spacing: 10) {
-                        Image(systemName: direct ? "arrow.up.right" : "lock.shield")
+                        Image(systemName: pres.iconName)
                             .font(.title2)
-                            .foregroundStyle(direct ? .orange : .green)
+                            .foregroundStyle(pres.isDirect ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(direct ? L("\(r.host) идёт напрямую через провайдера") : (mixed ? L("\(r.host): часть адресов напрямую, часть через туннель") : L("\(r.host) идёт через туннель")))
+                            Text(pres.title)
                                 .fontWeight(.medium)
-                            if !direct {
-                                Text(tunnelNote(r.active)).font(.caption).foregroundStyle(.secondary)
+                            if let subtitle = pres.subtitle {
+                                Text(subtitle).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
-                    ForEach(r.hits) { h in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
-                            Text(h.title).font(.callout).foregroundStyle(.secondary)
+                    if hasAnyVPN {
+                        let reasons = r.hits.map { h in
+                            h.reason(listName: r.matchedListName(
+                                for: h.verdict,
+                                builtinDomains: service.builtinDomains
+                            ))
                         }
+                        if let commonReason = reasons.first, Set(reasons).count == 1 {
+                            Text(commonReason)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(r.hits) { h in
+                                    Text(h.ip)
+                                        .font(.callout.monospaced())
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        } else {
+                            ForEach(Array(zip(r.hits, reasons)), id: \.0.id) { h, reason in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
+                                    Text(reason).font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо VPN целиком, независимо от сайта."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(r.hits) { h in
+                                Text(h.ip)
+                                    .font(.callout.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)»."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)». Устройства с переключателем «Напрямую» идут мимо туннеля целиком, независимо от сайта."))
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
     }
 
     #if os(iOS)
-    private var rulesPlace: String { L("Туннели → Маршруты") }
+    private var rulesPlace: String { L("VPN → Маршруты") }
     #else
     private var rulesPlace: String { L("Сайты и правила") }
     #endif
@@ -83,18 +123,6 @@ private struct PathCheckCard: View {
             .replacingOccurrences(of: "http://", with: "")
         h = h.split(separator: "/").first.map(String.init) ?? ""
         return h
-    }
-
-    private func tunnelNote(_ active: String) -> String {
-        if let tunnel = service.status?.tunnels.first(where: { $0.id == active }) {
-            return L("Сейчас работает \(tunnel.role.lowercased()) туннель (\(tunnel.id)).")
-        }
-        switch active {
-        case "wan": return L("Сейчас туннели молчат: такой трафик идёт напрямую через zapret.")
-        case "direct": return L("Сейчас включён режим «Без туннеля»: на деле трафик идёт напрямую.")
-        case "": return L("Сейчас путь неизвестен.")
-        default: return L("Сейчас работает туннель \(active).")
-        }
     }
 
     private func run() async {
@@ -139,7 +167,7 @@ private struct NetToolsCard: View {
                 }
             }
             HStack {
-                TextField(tool == "lookup" ? L("например, google.com") : L("например, 1.1.1.1"), text: $host)
+                TextField("", text: $host)
                     .inputField(.domain)
                     .frame(maxWidth: 300)
                     .onSubmit { Task { await run() } }
@@ -189,16 +217,18 @@ private struct NetToolsCard: View {
         .pickerStyle(.segmented).labelsHidden()
     }
 
+    private var raisedVPNs: [VPNStatus] {
+        guard RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache) == .raised else {
+            return []
+        }
+        return (service.status?.vpns ?? []).filter(\.present)
+    }
+
     private var viaPicker: some View {
         Picker(L("Через"), selection: $via) {
-            Text(L("Как обычно")).tag("")
-            let tunnels = service.status?.tunnels ?? []
-            if tunnels.isEmpty {
-                Text(service.status?.tunnelsMissingTitle ?? L("туннели не найдены")).tag("")
-            } else {
-                ForEach(tunnels) { tunnel in
-                    Text("\(tunnel.role) (\(tunnel.id))").tag(tunnel.id)
-                }
+            Text(L("Автоматически")).tag("")
+            ForEach(raisedVPNs) { vpn in
+                Text("\(vpn.role) VPN (\(vpn.id))").tag(vpn.id)
             }
             Text(L("Напрямую")).tag("wan")
         }
@@ -211,7 +241,11 @@ private struct NetToolsCard: View {
 
     private var hint: String {
         switch tool {
-        case "ping": return L("Есть ли связь и какая задержка. «Через основной туннель» быстро покажет, отвечает ли туннель, независимо от текущего режима.")
+        case "ping":
+            if let primary = raisedVPNs.first {
+                return L("Есть ли связь и какая задержка. Выбор «\(primary.role) VPN (\(primary.id))» быстро покажет, отвечает ли VPN, независимо от текущего режима.")
+            }
+            return L("Есть ли связь и какая задержка.")
         case "trace": return L("Через какие узлы идут пакеты. Помогает понять, где именно обрывается связь.")
         default: return L("Какие адреса Wi‑Fi роутер отдаёт устройствам для этого имени (с учётом блокировки рекламы).")
         }

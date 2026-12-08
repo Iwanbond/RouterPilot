@@ -27,7 +27,7 @@ struct DNSView: View {
 }
 
 /// Upstream resolvers: direct zones go to the provider list through the ISP,
-/// everything else to the global list through the tunnel.
+/// everything else to the global list through the vpn.
 private struct DNSCard: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
@@ -44,7 +44,7 @@ private struct DNSCard: View {
     @State private var hasAdopted = false
 
     var body: some View {
-        Card(title: L("DNS-серверы"), trailing: service.dns?.currentPathBadge(tunnelUp: tunnelUp)) {
+        Card(title: L("DNS-серверы"), trailing: service.dns?.currentPathBadge(vpnUp: vpnUp, routingPolicy: service.status?.routingPolicy)) {
             if service.dns == nil {
                 HStack { ProgressView().controlSize(.small); Text(L("Загружаю…")).foregroundStyle(.secondary) }
             } else {
@@ -52,23 +52,28 @@ private struct DNSCard: View {
                     list(title: L("Провайдерские / Локальные DNS"),
                          subtitle: L("Местные доменные зоны — прямые резолверы"),
                          items: $ru, field: $newRU, presets: DNSSettings.ruPresets)
-                    list(title: L("Резолверы через туннель"),
+                    Divider()
+                    list(title: L("Резолверы через VPN"),
                          subtitle: L("Глобальные резолверы"),
                          items: $global, field: $newGlobal, presets: DNSSettings.globalPresets)
                 }
-                Text(L("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда туннели недоступны, все имена временно идут через серверы провайдера."))
+                Text(L("Несколько адресов в каждом списке — страховка: если один резолвер не отвечает, остальные сработают. Когда VPN недоступны, все имена временно идут через серверы провайдера."))
                     .font(.caption).foregroundStyle(.secondary)
 
-                Divider().padding(.vertical, 4)
+                Divider().padding(.vertical, 6)
 
-                Toggle(isOn: $redirect53) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L("Перехват DNS-запросов (Port 53 redirect)"))
-                        Text(L("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер Wi‑Fi роутера, исключая утечки DNS мимо настроенных серверов."))
-                            .font(.caption).foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: $redirect53) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L("Перехват DNS-запросов (Port 53 redirect)"))
+                            Text(L("Заворачивать сторонние DNS-запросы устройств локальной сети на локальный резолвер Wi‑Fi роутера, исключая утечки DNS мимо настроенных серверов."))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
+                    .toggleStyle(.switch)
                 }
-                .toggleStyle(.switch)
+                .padding(12)
+                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 ApplyBar(note: applyNote) {
                     Button(L("Отменить")) { seed() }
@@ -76,11 +81,11 @@ private struct DNSCard: View {
                         .disabled(!dirty)
                     Button(L("Применить")) {
                         let provider = ru
-                        let tunnel = global
+                        let vpn = global
                         let redirect = redirect53
                         Task {
                             guard await service.askToApply(description: L("Wi‑Fi Роутер применит новые DNS-серверы и перезапустит dnsmasq.")) else { return }
-                            await service.saveDNS(ru: provider, global: tunnel, redirect53: redirect)
+                            await service.saveDNS(ru: provider, global: vpn, redirect53: redirect)
                             if service.lastError == nil {
                                 adopt(service.dns)
                             }
@@ -102,18 +107,18 @@ private struct DNSCard: View {
         return d.ru.joined(separator: " ") + "\n" + d.global.joined(separator: " ") + "\n" + (d.redirect53 ? "1" : "0") + "\n" + d.mode
     }
 
-    /// Nil until a fresh status says whether a tunnel is up. A cached status is not that.
-    private var tunnelUp: Bool? {
+    /// Nil until a fresh status says whether a vpn is up. A cached status is not that.
+    private var vpnUp: Bool? {
         guard let status = service.status, !service.statusFromCache else { return nil }
-        return status.confirmedTunnelUp
+        return status.confirmedVPNUp
     }
 
     private var listsIncomplete: Bool {
-        DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) != nil
+        DNSSettings.applyUnavailableReason(provider: ru, vpn: global) != nil
     }
 
     private var applyNote: String? {
-        if let reason = DNSSettings.applyUnavailableReason(provider: ru, tunnel: global) {
+        if let reason = DNSSettings.applyUnavailableReason(provider: ru, vpn: global) {
             return reason
         }
         return dirty ? L("Есть несохранённые изменения") : nil
@@ -123,10 +128,10 @@ private struct DNSCard: View {
         guard hasAdopted else { return false }
         return !DNSSettings.shouldReplaceEditor(
             localProvider: ru,
-            localTunnel: global,
+            localVPN: global,
             localRedirect: redirect53,
             adoptedProvider: adoptedRU,
-            adoptedTunnel: adoptedGlobal,
+            adoptedVPN: adoptedGlobal,
             adoptedRedirect: adoptedRedirect,
             hasAdopted: hasAdopted
         )
@@ -196,7 +201,7 @@ private struct DNSCard: View {
     }
 
     private func addressField(_ field: Binding<String>, _ items: Binding<[String]>) -> some View {
-        TextField(L("адрес, например 1.1.1.1"), text: field)
+        TextField("", text: field)
             .inputField(.address)
             .onSubmit { add(field, items) }
     }

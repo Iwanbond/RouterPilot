@@ -160,6 +160,7 @@ struct SecretField: View {
                 SecureField(prompt, text: $text)
             }
         }
+        .privacySensitive()
         .accessibilityIdentifier(id ?? "")
     }
 

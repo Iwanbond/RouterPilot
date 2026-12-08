@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import time
 import unittest
+import zlib
 import zoneinfo
 
 MAC = "aa:bb:cc:dd:ee:ff"
@@ -138,6 +139,14 @@ elif name=='pidof':
         sys.exit(0)
     sys.exit(0 if proc in alive else 1)
 elif name=='dnsmasq':
+    if '--version' in args:
+        if os.environ.get('DNSMASQ_NO_NFTSET'):
+            print('Dnsmasq version 2.90')
+            print('Compile time options: IPv6 GNU-getopt no-DBus UBus no-ipset no-nftset')
+        else:
+            print('Dnsmasq version 2.90')
+            print('Compile time options: IPv6 GNU-getopt no-DBus UBus no-ipset nftset')
+        sys.exit(0)
     if '--test' in args:
         if os.environ.get('DNSMASQ_TEST_FAIL'):
             sys.stderr.write('dnsmasq: mock syntax check failed\n')
@@ -186,6 +195,20 @@ elif name=='conntrack':
         sys.exit(0)
     sys.exit(1)
 elif name=='nft':
+    if args[:4]==['list','table','inet','fw4']:
+        fw4 = root / 'nft_fw4.txt'
+        if fw4.exists():
+            sys.stdout.write(fw4.read_text())
+        sys.exit(0)
+    if args[:2]==['get','element'] and len(args) >= 6 and args[2:4]==['inet','fw4']:
+        blob = (root / 'nft_elements.txt').read_text() if (root / 'nft_elements.txt').exists() else ''
+        set_name = args[4]
+        elem = args[5].strip('{} ').strip()
+        for line in blob.splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2 and parts[0] == set_name and parts[1] == elem:
+                sys.exit(0)
+        sys.exit(1)
     if args[:2]==['list','flowtables']:
         ft_file = root / 'nft_flowtables.txt'
         if os.environ.get('PILOT_NFT_FLOWTABLES'):
@@ -315,7 +338,22 @@ elif name=='ip':
             neigh=root/'ip-neigh'
             if neigh.exists(): sys.stdout.write(neigh.read_text())
         sys.exit(0)
-    if args[:2] in (['rule','del'],['route','flush'],['route','replace']):
+    if args[:2]==['rule','del']:
+        if 'fwmark' in args or ('priority' in args and 'from' not in args):
+            rules_f=root/'ip-rules'
+            lines=rules_f.read_text().splitlines() if rules_f.exists() else []
+            key = args[args.index('fwmark')+1] if 'fwmark' in args else args[args.index('priority')+1]
+            idx = next((i for i, l in enumerate(lines) if key in l.split()), None)
+            if idx is None:
+                sys.exit(2)
+            del lines[idx]
+            rules_f.write_text('\n'.join(lines)+('\n' if lines else ''))
+        sys.exit(0)
+    if args[:2] in (['route','flush'],['route','replace']):
+        fail_sub=os.environ.get('IP_ROUTE_REPLACE_FAIL','')
+        if fail_sub and args[:2]==['route','replace'] and fail_sub in ' '.join(args):
+            sys.stderr.write('ip route replace failed\n')
+            sys.exit(1)
         sys.exit(0)
 elif name=='sysupgrade':
     if '-b' in args:
@@ -374,7 +412,7 @@ class HelperTests(unittest.TestCase):
         self.router = self.root/'vpnsplit'
         (self.router/'secrets').mkdir(parents=True)
         self.bin = self.root/'bin'; self.bin.mkdir()
-        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
+        for name in ('uci','nft','ip','ifup','ifdown','sleep','awg','wg','logger','date','sysupgrade','ifstatus','ping','pidof','ps','iw','fw4','iwinfo','dnsmasq','brctl','bridge','flock','conntrack'):
             path=self.bin/name; path.write_text(MOCK); path.chmod(0o755)
         (self.root/'TZ').write_text('UTC0\n')
         (self.root/'uci.json').write_text('{}')
@@ -385,6 +423,21 @@ class HelperTests(unittest.TestCase):
         (self.root/'sys-net').mkdir(parents=True, exist_ok=True)
         (self.root/'sys-net'/'phy0-ap0').mkdir(parents=True, exist_ok=True)
         (self.root/'backups').mkdir(parents=True, exist_ok=True)
+        rc_common = self.root/'rc.common'
+        rc_common.write_text(
+            f'#!/bin/sh\n'
+            f'svc="$(basename "$1")"\n'
+            f'act="$2"\n'
+            f'echo "[\\"rc.common\\", [\\"$svc\\", \\"$act\\"]]" >> "{self.root}/commands.jsonl"\n'
+            f'case "$act" in\n'
+            f'  enable) touch "{self.root}/$svc-enabled" ;;\n'
+            f'  disable) rm -f "{self.root}/$svc-enabled" ;;\n'
+            f'  enabled) [ -f "{self.root}/$svc-enabled" ] ;;\n'
+            f'  start|restart|reload) touch "{self.root}/$svc-started" ;;\n'
+            f'  stop) rm -f "{self.root}/$svc-started" ;;\n'
+            f'esac\n'
+        )
+        rc_common.chmod(0o755)
         self.routes=self.router/'tunnel-routes.sh'
         self.routes.write_text("#!/bin/sh\nPRIMARY_EP=192.0.2.10\nBACKUP_EP=192.0.2.11\n")
         self.routes.chmod(0o755)
@@ -408,11 +461,13 @@ class HelperTests(unittest.TestCase):
         replacements={'/etc/vpnsplit':str(self.router),'/root/pilot-backups':str(self.root/'backups'),
                       '/opt/zapret2':str(self.root/'zapret'),'/etc/nftables.d':str(self.root/'nftables'),
                       '/usr/share/nftables.d':str(self.root/'nftshare'),'/etc/crontabs/root':str(self.root/'cron'),
-                      '/etc/init.d':str(services),'/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
+                      '/etc/init.d':str(services),'/etc/rc.common':str(rc_common),
+                      '/etc/TZ':str(self.root/'TZ'),'/tmp/TZ':str(self.root/'TZ'),
                       '/tmp/pilot':str(self.root/'pilot'),'/tmp/vpnsplit.active':str(self.root/'active'),
+                      '/tmp/vpnsplit.dns-mode':str(self.root/'dns-mode'),
                       '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
                       '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
-                      '/proc/uptime':str(self.root/'proc'/'uptime')}
+                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -443,7 +498,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(config.exists())
         self.assertEqual((self.router/'force').read_text(),'direct\n')
 
-    def test_set_mode_pins_discovered_tunnel_not_only_awg0(self):
+    def test_set_mode_pins_discovered_vpn_not_only_awg0(self):
         self.env['TEST_FULL'] = '1'
         self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
         (self.root/'nftables').mkdir(exist_ok=True)
@@ -454,7 +509,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('state=wg0\n', result.stdout)
         self.assertEqual((self.router/'force').read_text().strip(), 'wg0')
 
-    def test_set_mode_rejects_unknown_tunnel_name(self):
+    def test_set_mode_rejects_unknown_vpn_name(self):
         result = self.run_helper('set-mode', 'awg0;echo', ok=False)
         self.assertNotIn('mode=', result.stdout)
         self.assertFalse((self.router/'force').exists())
@@ -465,19 +520,19 @@ class HelperTests(unittest.TestCase):
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=awg0 awg1\n', out)
-        self.assertNotIn('tunnels_missing=1', out)
+        self.assertIn('vpns=awg0 awg1\n', out)
+        self.assertNotIn('vpns_missing=1', out)
         self.assertIn('awg0_present=1\n', out)
         self.assertIn('awg1_present=1\n', out)
 
-    def test_empty_tunnel_list_is_explicit(self):
+    def test_empty_vpn_list_is_explicit(self):
         (self.root/'uci.json').write_text('{}')
         (self.root/'active').write_text('')
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=\n', out)
-        self.assertIn('tunnels_missing=1\n', out)
+        self.assertIn('vpns=\n', out)
+        self.assertIn('vpns_missing=1\n', out)
 
-    def test_shell_metacharacters_in_tunnel_names_are_skipped(self):
+    def test_shell_metacharacters_in_vpn_names_are_skipped(self):
         bad_names = ['awg0;echo PWN', '$(id)', 'awg0)', 'awg 0']
         for name in bad_names:
             with self.subTest(name=name):
@@ -492,11 +547,11 @@ class HelperTests(unittest.TestCase):
                 result = self.run_helper('health')
                 self.assertNotIn('PWN', result.stdout)
                 self.assertNotIn('PWN', result.stderr)
-                tunnels = next(line for line in result.stdout.splitlines() if line.startswith('tunnels='))
-                self.assertEqual(tunnels, 'tunnels=')
+                vpns = next(line for line in result.stdout.splitlines() if line.startswith('vpns='))
+                self.assertEqual(vpns, 'vpns=')
                 self.assertFalse(marker.exists())
                 logged = self.logged_commands('logger')
-                self.assertTrue(any('skip invalid tunnel name' in ' '.join(args) for args in logged), logged)
+                self.assertTrue(any('skip invalid vpn name' in ' '.join(args) for args in logged), logged)
                 (self.root/'commands.jsonl').unlink(missing_ok=True)
         for via in ['wan;echo PWN', '$(echo PWN)', 'wan)', 'wa n']:
             with self.subTest(via=via):
@@ -507,12 +562,12 @@ class HelperTests(unittest.TestCase):
                 pings = self.logged_commands('ping')
                 self.assertEqual(pings, [])
 
-    def test_full_without_tunnels_fails_before_changing_policy(self):
+    def test_full_without_vpns_fails_before_changing_policy(self):
         config=self.setup_full()
         (self.root/'active').write_text('')
         (self.router/'force').write_text('direct\n')
         result=self.run_helper('set-mode','full',ok=False)
-        self.assertIn('туннелей нет', result.stderr)
+        self.assertIn('VPN нет', result.stderr)
         self.assertNotIn('mode=full', result.stdout)
         self.assertFalse(config.exists())
         self.assertFalse((self.root/'full-chain').exists())
@@ -545,7 +600,7 @@ class HelperTests(unittest.TestCase):
         self.assertFalse((self.router/'force').exists())
 
     def test_full_mode_preserves_usable_dns_when_no_global_dns(self):
-        # 1. When dns.conf and tunnel configs have no DNS, verify fallback to wan_dns.
+        # 1. When dns.conf and vpn configs have no DNS, verify fallback to wan_dns.
         self.setup_full()
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.router / 'dns.conf').unlink(missing_ok=True)
@@ -689,9 +744,20 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('handshake=1', text)
 
     def test_missing_bypass_file_is_not_success(self):
-        result=self.run_helper('set-bypass','192.0.2.50','on',ok=False)
-        self.assert_no_success(result)
-        self.assertIn('bypass file missing', result.stderr)
+        off_res=self.run_helper('set-bypass','192.0.2.50','off',ok=False)
+        self.assert_no_success(off_res)
+        self.assertIn('bypass file missing', off_res.stderr)
+
+        on_res=self.run_helper('set-bypass','192.0.2.50','on')
+        self.assertIn('bypass=on', on_res.stdout)
+        hook = self.root/'hotplug'/'iface'/'30-pc-bypass'
+        self.assertTrue(hook.exists())
+        self.assertIn('BYPASS_IPS="192.0.2.50', hook.read_text())
+
+        hook.write_text('# broken without BYPASS_IPS\n')
+        bad_res=self.run_helper('set-bypass','192.0.2.51','on',ok=False)
+        self.assert_no_success(bad_res)
+        self.assertIn('BYPASS_IPS', bad_res.stderr)
 
     def bypass_file(self):
         path=self.root/'hotplug'/'iface'
@@ -728,8 +794,8 @@ class HelperTests(unittest.TestCase):
             result = self.run_helper(cmd, 'on', ok=False)
             self.assertNotIn('watchdog=', result.stdout)
 
-    def test_probe_failover_to_provider_when_all_tunnels_stop(self):
-        # Issue #15: In auto mode, when all tunnels are inactive or fail probe,
+    def test_probe_failover_to_provider_when_all_vpns_stop(self):
+        # Issue #15: In auto mode, when all vpns are inactive or fail probe,
         # probe automatically fails over to provider (direct).
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
@@ -741,14 +807,14 @@ class HelperTests(unittest.TestCase):
         (self.bin / 'awg').chmod(0o755)
         (self.root / 'active').write_text('awg0\n')
         (self.router / 'force').unlink(missing_ok=True)
-        # Tunnels do not answer (only WAN answers)
+        # VPNs do not answer (only WAN answers)
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
         self.run_helper('probe')
         self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
 
     def test_ifup_nonzero_is_not_success(self):
         self.env['IFUP_FAIL']='1'
-        result=self.run_helper('restart-tunnel','awg0',ok=False)
+        result=self.run_helper('restart-vpn','awg0',ok=False)
         self.assert_no_success(result)
         self.assertIn('ifup', result.stderr)
 
@@ -1140,7 +1206,22 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('wan_state=ok\n', out)
         self.assertEqual(self.logged_commands('ping'), [])
 
-    def test_dynamic_tunnel_discovery_in_health_and_status(self):
+    def test_pptp_and_l2tp_are_discovered_vpns(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan.proto': 'dhcp',
+            'network.office.proto': 'pptp',
+            'network.work.proto': 'l2tp',
+            'network.dial.proto': 'pppoe',
+        }))
+        out = self.run_helper('health').stdout
+        names = next(line.split('=', 1)[1] for line in out.splitlines() if line.startswith('vpns=')).split()
+        self.assertCountEqual(names, ['office', 'work'])
+        self.env['TEST_FULL'] = '1'
+        pinned = self.run_helper('set-mode', 'office')
+        self.assertIn('mode=office\n', pinned.stdout)
+        self.assertEqual((self.router / 'force').read_text().strip(), 'office')
+
+    def test_dynamic_vpn_discovery_in_health_and_status(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         self.env['PING_OK'] = '100.64.0.1 195.208.4.1'
         (self.root / 'uci.json').write_text(json.dumps({
@@ -1155,7 +1236,7 @@ class HelperTests(unittest.TestCase):
         (wg0_stats / 'rx_bytes').write_text('123456\n')
         (wg0_stats / 'tx_bytes').write_text('654321\n')
         out = self.run_helper('health').stdout
-        self.assertIn('tunnels=wg0 awg2\n', out)
+        self.assertIn('vpns=wg0 awg2\n', out)
         self.assertIn('wg0_present=1\n', out)
         self.assertIn('awg2_present=0\n', out)
 
@@ -1249,7 +1330,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('wan_state=down', text)
         self.assertEqual(self.logged_commands('ping'), [])
 
-    def test_each_tunnel_is_probed_through_its_own_dns(self):
+    def test_each_vpn_is_probed_through_its_own_dns(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
@@ -1277,7 +1358,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn(('awg1', '1.1.1.1'), pairs)
         self.assertFalse(any(target in ('1.1.1.1', '9.9.9.9', '8.8.8.8') for _, target in pairs))
 
-    def test_tunnel_probe_skips_local_and_router_own_addresses(self):
+    def test_vpn_probe_skips_local_and_router_own_addresses(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root/'sys-net'/'awg0').mkdir(parents=True)
         db = json.loads((self.root/'uci.json').read_text())
@@ -1294,7 +1375,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(targets, ['10.8.0.1'])
         self.assertIn('probe_awg0_ok=0\n', (self.root/'pilot-probe').read_text())
 
-    def test_tunnel_probe_with_only_local_addresses_reports_unknown(self):
+    def test_vpn_probe_with_only_local_addresses_reports_unknown(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         (self.root/'sys-net'/'awg0').mkdir(parents=True)
         db = json.loads((self.root/'uci.json').read_text())
@@ -1311,7 +1392,7 @@ class HelperTests(unittest.TestCase):
         self.assertNotIn('probe_awg0_ok=0\n', text)
         self.assertEqual([a for a in self.logged_commands('ping') if '-I' in a and 'awg0' in a], [])
 
-    def test_idle_tunnel_without_handshake_is_still_probed(self):
+    def test_idle_vpn_without_handshake_is_still_probed(self):
         self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1', dns=['195.208.4.1'])
         for name in ('awg0', 'awg1'):
             (self.root/'sys-net'/name).mkdir(parents=True)
@@ -1405,7 +1486,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn('probe_awg0_ok=unknown\n', probe_text)
         self.assertIn('awg0_probe=unknown\n', probe_text)
 
-    def test_arbitrary_tunnel_name_settings_export_and_delete(self):
+    def test_arbitrary_vpn_name_settings_export_and_delete(self):
         # Discover wg0 via sysfs and uci
         (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
         priv_key = 'd2cwLXByaXZhdGUta2V5LTEyMzQ1Njc4OTAxMjM0NTY='
@@ -1448,13 +1529,13 @@ class HelperTests(unittest.TestCase):
         self.assertIn(f'PrivateKey = {priv_key}', exported_file.read_text())
         self.assertIn('Endpoint = wg.example.com:51820', exported_file.read_text())
 
-        # 5. export-key rejects unknown or invalid tunnel names
+        # 5. export-key rejects unknown or invalid vpn names
         res_unknown = self.run_helper('export-key', 'nonexistent_tun', 'test', ok=False)
-        self.assertIn('unknown tunnel interface: nonexistent_tun', res_unknown.stderr)
+        self.assertIn('unknown vpn interface: nonexistent_tun', res_unknown.stderr)
         res_invalid = self.run_helper('export-key', 'bad/name;echo', 'test', ok=False)
-        self.assertIn('unknown tunnel interface: bad/name;echo', res_invalid.stderr)
+        self.assertIn('unknown vpn interface: bad/name;echo', res_invalid.stderr)
 
-        # 6. delete-key for a config in use on active wg0 is rejected
+        # 6. delete-key for a config assigned to active wg0 detaches wg0 slot and deletes the file (#66)
         in_use_conf = self.router / 'secrets' / 'in_use.conf'
         in_use_conf.write_text(
             f'PrivateKey = {priv_key}\n'
@@ -1462,11 +1543,15 @@ class HelperTests(unittest.TestCase):
             'Address = 10.10.0.2/32\n'
             'Endpoint = wg.example.com:51820\n'
         )
-        del_in_use = self.run_helper('delete-key', 'in_use.conf', ok=False)
-        self.assertIn('this config is in use on wg0', del_in_use.stderr)
-        self.assertTrue(in_use_conf.exists())
+        del_in_use = self.run_helper('delete-key', 'in_use.conf')
+        self.assertIn('detached=wg0', del_in_use.stdout)
+        self.assertIn('ok', del_in_use.stdout)
+        self.assertFalse(in_use_conf.exists())
+        db_detached = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.wg0.private_key', db_detached)
+        self.assertNotIn('network.wg0_peer', db_detached)
 
-        # 7. delete-key for a config NOT in use succeeds
+        # 7. delete-key for a config NOT in use succeeds without detaching anything
         not_in_use_conf = self.router / 'secrets' / 'not_in_use.conf'
         not_in_use_conf.write_text(
             'PrivateKey = b3RoZXItcHJpdmF0ZS1rZXktMTIzNDU2Nzg5MDEyMzQ1Ng==\n'
@@ -1476,9 +1561,10 @@ class HelperTests(unittest.TestCase):
         )
         del_ok = self.run_helper('delete-key', 'not_in_use.conf')
         self.assertIn('ok', del_ok.stdout)
+        self.assertNotIn('detached=', del_ok.stdout)
         self.assertFalse(not_in_use_conf.exists())
 
-        # 8. apply-key for dynamic tunnel wg0 succeeds and records WG0_EP in routes
+        # 8. apply-key for dynamic vpn wg0 succeeds and records WG0_EP in routes
         wg_apply_conf = self.router / 'secrets' / 'wg-apply.conf'
         wg_apply_conf.write_text(
             f'PrivateKey = {priv_key}\n'
@@ -1490,11 +1576,11 @@ class HelperTests(unittest.TestCase):
         self.run_helper('apply-key', 'wg0', str(wg_apply_conf))
         self.assertIn("WG0_EP='wg2.example.com'", self.routes.read_text())
 
-        # 9. apply-key rejects invalid tunnel name
+        # 9. apply-key rejects invalid vpn name
         res_bad_if = self.run_helper('apply-key', 'bad/name;echo', str(wg_apply_conf), ok=False)
         self.assertIn('bad interface name', res_bad_if.stderr)
 
-    def test_hyphenated_tunnel_names_accepted_in_helper(self):
+    def test_hyphenated_vpn_names_accepted_in_helper(self):
         self.env['TEST_FULL'] = '1'
         self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
         (self.root / 'nftables').mkdir(exist_ok=True)
@@ -1515,10 +1601,10 @@ class HelperTests(unittest.TestCase):
         }
         (self.root / 'uci.json').write_text(json.dumps(db))
 
-        # Run health: verify wg-home is listed in tunnels= and wg-home_present=1
+        # Run health: verify wg-home is listed in vpns= and wg-home_present=1
         health_out = self.run_helper('health').stdout
-        tunnels_line = next(line for line in health_out.splitlines() if line.startswith('tunnels='))
-        self.assertIn('wg-home', tunnels_line.split('=')[1].split())
+        vpns_line = next(line for line in health_out.splitlines() if line.startswith('vpns='))
+        self.assertIn('wg-home', vpns_line.split('=')[1].split())
         self.assertIn('wg-home_present=1\n', health_out)
 
         # Run set-mode wg-home: verify success, mode=wg-home\n, and /etc/vpnsplit/force contains wg-home
@@ -1540,17 +1626,17 @@ class HelperTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 (self.router / 'force').write_text('wg-home\n')
                 res_mode = self.run_helper('set-mode', bad, ok=False)
-                self.assertIn('mode must be auto, full, a tunnel, wan or direct', res_mode.stderr)
+                self.assertIn('mode must be auto, full, a vpn, wan or direct', res_mode.stderr)
                 self.assertNotIn('mode=', res_mode.stdout)
                 self.assertEqual((self.router / 'force').read_text().strip(), 'wg-home')
 
                 res_export = self.run_helper('export-key', bad, 'home-backup', ok=False)
-                self.assertIn(f'unknown tunnel interface: {bad}', res_export.stderr)
+                self.assertIn(f'unknown vpn interface: {bad}', res_export.stderr)
 
                 (self.root / 'active').write_text(bad + '\n')
                 (self.router / 'force').write_text(bad + '\n')
                 h_out = self.run_helper('health').stdout
-                t_line = next(line for line in h_out.splitlines() if line.startswith('tunnels='))
+                t_line = next(line for line in h_out.splitlines() if line.startswith('vpns='))
                 self.assertNotIn(bad, t_line)
 
     def test_no_hardcoded_public_resolvers_in_helper(self):
@@ -1872,7 +1958,7 @@ class HelperTests(unittest.TestCase):
             self.assertIn('Всегда напрямую', text)
             self.assertIn('setBypass(d, on: on)', text)
             self.assertNotIn('setBypass(d, on: !on)', text)
-            self.assertNotIn('VPN', text)
+            self.assertNotIn('туннел', text)
 
     def test_iface_list_json_output(self):
         (self.root / 'sys-net' / 'br-lan' / 'statistics').mkdir(parents=True, exist_ok=True)
@@ -1991,7 +2077,7 @@ class HelperTests(unittest.TestCase):
         res_down = self.run_helper('iface-down', '-a', ok=False)
         self.assertEqual(res_down.returncode, 1)
         self.assertIn('bad interface name', res_down.stderr)
-        res_restart = self.run_helper('restart-tunnel', '-a', ok=False)
+        res_restart = self.run_helper('restart-vpn', '-a', ok=False)
         self.assertEqual(res_restart.returncode, 1)
         self.assertIn('bad interface', res_restart.stderr)
         self.assertFalse((self.root / 'sys-net' / '-a').exists())
@@ -3103,7 +3189,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(len(ext), 2)
         self.assertTrue(all(a[a.index('-c') + 1] == '1' for a in gw + ext))
 
-    def test_tunnel_cache_tracks_luci_changes_and_revalidates_names(self):
+    def test_vpn_cache_tracks_luci_changes_and_revalidates_names(self):
         (self.root / 'sys-net' / 'awg0' / 'statistics').mkdir(parents=True)
         (self.root / 'sys-net' / 'awg0' / 'statistics' / 'rx_bytes').write_text('10\n')
         (self.root / 'sys-net' / 'awg0' / 'statistics' / 'tx_bytes').write_text('11\n')
@@ -3119,7 +3205,7 @@ class HelperTests(unittest.TestCase):
         (self.root / 'commands.jsonl').unlink(missing_ok=True)
         second = self.run_helper('stats').stdout
         self.assertIn('if_awg0_rx=10\n', second)
-        self.assertEqual(self.logged_commands('uci'), [], 'unchanged tunnel set must reuse the cache')
+        self.assertEqual(self.logged_commands('uci'), [], 'unchanged vpn set must reuse the cache')
 
         (self.root / 'sys-net' / 'awg1' / 'statistics').mkdir(parents=True)
         (self.root / 'sys-net' / 'awg1' / 'statistics' / 'rx_bytes').write_text('20\n')
@@ -3131,7 +3217,7 @@ class HelperTests(unittest.TestCase):
         (self.root / 'commands.jsonl').unlink(missing_ok=True)
         added = self.run_helper('stats').stdout
         self.assertIn('if_awg1_rx=20\n', added)
-        self.assertTrue(self.logged_commands('uci'), 'a new tunnel must bypass the cache on the next poll')
+        self.assertTrue(self.logged_commands('uci'), 'a new vpn must bypass the cache on the next poll')
         cached_names = cache.read_text().strip().split('|')[-1].split()
         self.assertIn('awg0', cached_names)
         self.assertIn('awg1', cached_names)
@@ -3182,7 +3268,7 @@ class HelperTests(unittest.TestCase):
         self.run_helper('health')
         self.assertEqual(int(cron.stat().st_mtime), old_mtime, 'health must not touch crontab when probe lines already exist')
 
-    def test_probe_does_not_failover_to_direct_when_tunnel_targets_are_unknown(self):
+    def test_probe_does_not_failover_to_direct_when_vpn_targets_are_unknown(self):
         (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
         (self.root / 'uci.json').write_text(json.dumps({
             'network.awg0': 'interface',
@@ -3202,7 +3288,7 @@ class HelperTests(unittest.TestCase):
         self.env['PING_OK'] = '10.0.0.1 10.0.0.53'
         res = self.run_helper('probe')
         self.assertIn('probe_awg0=unknown\n', res.stdout)
-        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0', 'unknown tunnel targets must not trigger failover to direct')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0', 'unknown vpn targets must not trigger failover to direct')
 
     def test_probe_wan_skips_zero_gateway_on_pppoe(self):
         (self.root / 'uci.json').write_text(json.dumps({
@@ -3375,7 +3461,7 @@ done
         self.assertEqual(bypass.read_text(), 'BYPASS_IPS="192.0.2.50 "\n')
         self.assertIn('rule add from 192.0.2.50/32 table 200', (self.root / 'ip-rules').read_text())
 
-    def test_wan_if_name_and_tunnel_dns_do_not_expand_globs_in_uci(self):
+    def test_wan_if_name_and_vpn_dns_do_not_expand_globs_in_uci(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.wan': 'interface',
             'network.wan.proto': 'pppoe',
@@ -3399,12 +3485,12 @@ cd "{decoy_dir}"
 set -f
 w=$(wan_if_name)
 wan_if_name >/dev/null
-tunnel_dns_candidates awg0 >/dev/null
+vpn_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "noglob_preserved=1" ;; *) echo "noglob_preserved=0" ;; esac
 echo "wan=$w"
 set +f
-cands=$(tunnel_dns_candidates awg0)
-tunnel_dns_candidates awg0 >/dev/null
+cands=$(vpn_dns_candidates awg0)
+vpn_dns_candidates awg0 >/dev/null
 case "$-" in *f*) echo "glob_restored=0" ;; *) echo "glob_restored=1" ;; esac
 echo "cands=$cands"
 '''
@@ -3502,6 +3588,293 @@ echo "wan=$w"
         self.assertIn('direct:yandex.ru', res_get.stdout)
         self.assertIn('direct:vk.com', res_get.stdout)
         self.assertIn('vpn:netflix.com', res_get.stdout)
+
+    def test_domains_reports_prefix_files_without_a_fixed_name(self):
+        (self.router / 'ru.zone').write_text('2.56.24.0/22\n2.57.0.0/24\n\n')
+        (self.router / 'blocks.zone').write_text('203.0.113.0/24\n')
+        (self.router / 'readme.txt').write_text('not a prefix list\n')
+        out = self.run_helper('domains').stdout.splitlines()
+        self.assertIn('zone_file:ru.zone|direct|2|0', out)
+        self.assertIn('zone_file:blocks.zone|direct|1|0', out)
+        self.assertFalse(any('readme.txt' in line for line in out))
+        self.assertFalse(any(line.startswith('direct:2.') or line.startswith('direct:203.') for line in out))
+
+    def test_zone_put_and_delete_roundtrip_any_name(self):
+        created = self.run_helper(
+            'zone-put', 'blocks.zone', 'direct',
+            stdin='203.0.113.0/24\n198.51.100.0/25\n#pilot-end 2\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        stored = self.router / 'prefix-files' / 'blocks.zone'
+        self.assertTrue(stored.is_file())
+        self.assertEqual(stored.read_text().splitlines(), ['203.0.113.0/24', '198.51.100.0/25'])
+        meta = (self.router / 'prefix-files' / 'blocks.zone.meta').read_text()
+        self.assertIn('target=direct', meta)
+        self.assertNotIn('ru4', meta)
+        lines = self.run_helper('zone-lines', 'blocks.zone').stdout.splitlines()
+        self.assertEqual(lines, ['203.0.113.0/24', '198.51.100.0/25'])
+        listed = self.run_helper('domains').stdout
+        self.assertIn('zone_file:blocks.zone|direct|2|0', listed)
+        removed = self.run_helper('zone-del', 'blocks.zone')
+        self.assertIn('ok ', removed.stdout)
+        self.assertFalse(stored.exists())
+        self.assertNotIn('blocks.zone', self.run_helper('domains').stdout)
+
+    def test_zone_put_keeps_the_old_file_when_the_upload_is_cut(self):
+        self.run_helper('zone-put', 'blocks.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        rejected = self.run_helper(
+            'zone-put', 'blocks.zone', 'direct',
+            stdin='198.51.100.0/25\n203.0.113.5/32\n',
+            ok=False,
+        )
+        self.assertIn('incomplete list', rejected.stderr)
+        stored = self.router / 'prefix-files' / 'blocks.zone'
+        self.assertEqual(stored.read_text().splitlines(), ['203.0.113.0/24'])
+
+    def test_safe_rollback_removes_a_list_added_after_arm(self):
+        self.run_helper('zone-put', 'keep.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        self.run_helper('name-put', 'keep-names', 'direct', stdin='keep.example\n#pilot-end 1\n')
+        self.run_helper('safe-arm', '60', 'rules', stdin='Add a list\n')
+        self.run_helper('zone-put', 'extra.zone', 'vpn', stdin='198.51.100.0/25\n#pilot-end 1\n')
+        self.run_helper('name-put', 'extra-names', 'vpn', stdin='extra.example\n#pilot-end 1\n')
+        self.assertTrue((self.router / 'prefix-files' / 'extra.zone').is_file())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-extra-names.conf').is_file())
+        self.run_helper('safe-rollback')
+        self.assertTrue((self.router / 'prefix-files' / 'keep.zone').is_file())
+        self.assertTrue((self.router / 'name-files' / 'keep-names').is_file())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-keep-names.conf').is_file())
+        self.assertFalse((self.router / 'prefix-files' / 'extra.zone').exists())
+        self.assertFalse((self.router / 'prefix-files' / 'extra.zone.meta').exists())
+        self.assertFalse((self.router / 'name-files' / 'extra-names').exists())
+        self.assertFalse((self.root / 'dnsmasq.d' / 'pilot-name-extra-names.conf').exists())
+        rejected = self.run_helper('zone-put', '../etc/passwd', 'direct', stdin='203.0.113.0/24\n', ok=False)
+        self.assertIn('bad name', rejected.stderr)
+
+    def test_padded_direct_mark_keeps_prefix_file_on_direct_list(self):
+        (self.router / 'ru.zone').write_text('2.56.24.0/22\n2.57.0.0/24\n')
+        (self.root / 'nft_fw4.txt').write_text(
+            'table inet fw4 {\n'
+            '\tchain vpnsplit_mark {\n'
+            '\t\tiifname "br-lan" ip daddr @ru4 meta mark set 0x00000200\n'
+            '\t}\n'
+            '}\n'
+        )
+        (self.root / 'nft_elements.txt').write_text('ru4 2.56.24.0/22\n')
+        out = self.run_helper('domains').stdout
+        self.assertIn('zone_file:ru.zone|direct|2|1', out)
+
+        (self.root / 'nft_fw4.txt').write_text(
+            'table inet fw4 {\n'
+            '\tchain other {\n'
+            '\t\tiifname "br-lan" ip daddr @ru4 meta mark set 0x00000100\n'
+            '\t}\n'
+            '}\n'
+        )
+        moved = self.run_helper('domains').stdout
+        self.assertIn('zone_file:ru.zone|vpn|2|1', moved)
+
+    def test_name_put_reports_a_file_without_expanding_names(self):
+        created = self.run_helper(
+            'name-put', 'svc-telegram', 'vpn',
+            stdin='telegram.org\n# skip\ncdn-telegram.org\n#pilot-end 2\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        stored = self.router / 'name-files' / 'svc-telegram'
+        self.assertEqual(stored.read_text().splitlines(), ['telegram.org', 'cdn-telegram.org'])
+        meta = (self.router / 'name-files' / 'svc-telegram.meta').read_text()
+        self.assertIn('target=vpn', meta)
+        conf = (self.root / 'dnsmasq.d' / 'pilot-name-svc-telegram.conf').read_text()
+        self.assertIn('nftset=/telegram.org/cdn-telegram.org/inet#fw4#vpn4', conf)
+        lines = self.run_helper('name-lines', 'svc-telegram').stdout.splitlines()
+        self.assertEqual(lines, ['telegram.org', 'cdn-telegram.org'])
+        listed = self.run_helper('domains').stdout
+        self.assertIn('name_file:svc-telegram|vpn|2|1', listed)
+        self.assertNotIn('vpn:telegram.org', listed)
+        removed = self.run_helper('name-del', 'svc-telegram')
+        self.assertIn('ok ', removed.stdout)
+        self.assertFalse(stored.exists())
+        self.assertFalse((self.root / 'dnsmasq.d' / 'pilot-name-svc-telegram.conf').exists())
+        rejected = self.run_helper('name-put', '../etc/passwd', 'direct', stdin='example.org\n', ok=False)
+        self.assertIn('bad name', rejected.stderr)
+
+    def test_name_put_creates_confdir_on_demand_and_other_commands_do_not(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.assertFalse(dnsmasq_dir.exists())
+
+        for cmd in (('status',), ('domains',), ('caps',), ('pkg-status',)):
+            self.run_helper(*cmd)
+            self.assertFalse(dnsmasq_dir.exists(), f'{cmd} must not create dnsmasq.d')
+            uci_state = json.loads((self.root / 'uci.json').read_text())
+            self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state, f'{cmd} must not set confdir')
+
+        first = self.run_helper(
+            'name-put', 'svc-first', 'vpn',
+            stdin='example.org\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', first.stdout)
+        self.assertTrue(dnsmasq_dir.is_dir())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc-first.conf').is_file())
+
+        # Second name-put is idempotent and keeps the same confdir.
+        second = self.run_helper(
+            'name-put', 'svc-second', 'direct',
+            stdin='direct.example\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', second.stdout)
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc-second.conf').is_file())
+
+        # Deleting all lists removes the conf files but keeps dnsmasq.d and confdir.
+        self.run_helper('name-del', 'svc-first')
+        self.run_helper('name-del', 'svc-second')
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc-first.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc-second.conf').exists())
+        self.assertTrue(dnsmasq_dir.is_dir())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+
+    def test_name_put_preserves_custom_confdir(self):
+        import shutil
+        default_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(default_dir)
+        custom_dir = self.root / 'custom-dnsmasq.d'
+        uci_path = self.root / 'uci.json'
+        uci_path.write_text(json.dumps({'dhcp.@dnsmasq[0].confdir': str(custom_dir)}))
+
+        created = self.run_helper(
+            'name-put', 'svc-custom', 'vpn',
+            stdin='custom.example\n#pilot-end 1\n'
+        )
+        self.assertIn('ok ', created.stdout)
+        self.assertFalse(default_dir.exists())
+        self.assertTrue((custom_dir / 'pilot-name-svc-custom.conf').is_file())
+        uci_state = json.loads(uci_path.read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+
+        listed = self.run_helper('domains').stdout
+        self.assertIn('name_file:svc-custom|vpn|1|1', listed)
+
+        self.run_helper('name-del', 'svc-custom')
+        self.assertFalse((custom_dir / 'pilot-name-svc-custom.conf').exists())
+        self.assertTrue(custom_dir.is_dir())
+        uci_state = json.loads(uci_path.read_text())
+        self.assertEqual(uci_state.get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+
+    def test_name_put_rejects_dnsmasq_without_nftset_and_leaves_confdir_untouched(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+
+        rejected = self.run_helper(
+            'name-put', 'svc-nonft', 'vpn',
+            stdin='example.org\n#pilot-end 1\n',
+            ok=False
+        )
+        self.assertIn('nftset', rejected.stderr.lower())
+        self.assertIn('dnsmasq-full', rejected.stderr.lower())
+        self.assertFalse(dnsmasq_dir.exists())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state)
+
+    def test_name_put_rolls_back_newly_set_confdir_on_dnsmasq_test_failure(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+
+        failed = self.run_helper(
+            'name-put', 'svc-fail', 'vpn',
+            stdin='example.org\n#pilot-end 1\n',
+            ok=False
+        )
+        self.assertIn('dnsmasq rejected', failed.stderr)
+        self.assertFalse(dnsmasq_dir.exists())
+        uci_state = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', uci_state)
+
+    def test_set_domains_creates_confdir_on_demand_and_preserves_custom_confdir(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        uci_path = self.root / 'uci.json'
+
+        ok = self.run_helper('set-domains', stdin='direct=example.com\nvpn=blocked.example\n')
+        self.assertIn('ok', ok.stdout)
+        self.assertTrue((dnsmasq_dir / 'user-direct.conf').is_file())
+        self.assertTrue((dnsmasq_dir / 'user-vpn.conf').is_file())
+        self.assertEqual(json.loads(uci_path.read_text()).get('dhcp.@dnsmasq[0].confdir'), str(dnsmasq_dir))
+
+        shutil.rmtree(dnsmasq_dir)
+        custom_dir = self.root / 'custom-dnsmasq.d'
+        uci_path.write_text(json.dumps({'dhcp.@dnsmasq[0].confdir': str(custom_dir)}))
+
+        ok_custom = self.run_helper('set-domains', stdin='direct=custom.example\n')
+        self.assertIn('ok', ok_custom.stdout)
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertTrue((custom_dir / 'user-direct.conf').is_file())
+        self.assertEqual(json.loads(uci_path.read_text()).get('dhcp.@dnsmasq[0].confdir'), str(custom_dir))
+        listed = self.run_helper('domains').stdout
+        self.assertIn('direct:custom.example\n', listed)
+
+    def test_set_domains_rejects_dnsmasq_without_nftset_and_rolls_back_confdir_on_failure(self):
+        import shutil
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        shutil.rmtree(dnsmasq_dir)
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        rejected = self.run_helper('set-domains', stdin='direct=example.org\n', ok=False)
+        self.assertIn('nftset', rejected.stderr.lower())
+        self.assertIn('dnsmasq-full', rejected.stderr.lower())
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', json.loads((self.root / 'uci.json').read_text()))
+
+        del self.env['DNSMASQ_NO_NFTSET']
+        self.env['DNSMASQ_TEST_FAIL'] = '1'
+        failed = self.run_helper('set-domains', stdin='vpn=example.org\n', ok=False)
+        self.assertIn('dnsmasq config check failed', failed.stderr)
+        self.assertFalse(dnsmasq_dir.exists())
+        self.assertNotIn('dhcp.@dnsmasq[0].confdir', json.loads((self.root / 'uci.json').read_text()))
+
+    def test_pkg_status_and_add_stay_on_the_allowlist(self):
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'args = sys.argv[1:]\n'
+            'root = os.environ["FIXTURE_ROOT"]\n'
+            'if args[:1] == ["status"] and len(args) > 1 and args[1] == "amneziawg-tools":\n'
+            '    print("Status: install ok installed")\n'
+            '    print("Version: 1.0.4")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["status"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    open(os.path.join(root, "installed.txt"), "a").write(" ".join(args[1:]) + "\\n")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        status = self.run_helper('pkg-status').stdout
+        self.assertIn('manager=opkg', status)
+        self.assertIn('pkg:amneziawg-tools|1|1.0.4', status)
+        self.assertIn('pkg:kmod-amneziawg|0|-', status)
+        self.assertIn('pkg:xray-core|0|-', status)
+        self.assertIn('pkg:adblock-fast|0|-', status)
+        self.assertIn('pkg:banip|0|-', status)
+        self.assertIn('pkg:https-dns-proxy|0|-', status)
+        refused = self.run_helper('pkg-add', 'busybox', ok=False)
+        self.assertIn('package not allowed', refused.stderr)
+        self.assertFalse((self.root / 'installed.txt').exists())
+        added = self.run_helper('pkg-add', 'kmod-amneziawg', 'amneziawg-tools')
+        self.assertIn('ok ', added.stdout)
+        self.assertEqual((self.root / 'installed.txt').read_text().strip(), 'kmod-amneziawg amneziawg-tools')
 
     def test_set_domains_routes_ipv4_and_cidr_in_nft_and_roundtrips(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
@@ -3625,9 +3998,73 @@ echo "wan=$w"
         self.assertEqual(devs['eth0']['kind'], 'ethernet')
         self.assertEqual(devs['eth0']['usedBy'], ['wan'])
         self.assertEqual(devs['br-lan']['kind'], 'bridge')
-        self.assertEqual(devs['awg0']['kind'], 'tunnel')
+        self.assertEqual(devs['awg0']['kind'], 'vpn')
         self.assertEqual(devs['@wan']['kind'], 'alias')
         self.assertEqual(devs['@lan']['kind'], 'alias')
+
+    def test_iface_create_options_ppp_plugins_and_l2tp(self):
+        proto_dir = self.root / 'proto_ppp'
+        proto_dir.mkdir()
+        pppd_dir = self.root / 'pppd_plugins'
+        pppd_ver = pppd_dir / '2.5.0'
+        pppd_ver.mkdir(parents=True)
+        self.env['PILOT_NETIFD_PROTO_DIR'] = str(proto_dir)
+        self.env['PILOT_PPPD_PLUGIN_DIR'] = str(pppd_dir)
+
+        (proto_dir / 'dhcp.sh').write_text('#!/bin/sh\n')
+        (pppd_ver / 'pppoe.so').write_text('')
+
+        # Without ppp.sh, pppoe.so alone must not expose pppoe or ppp
+        opts_no_ppp = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertNotIn('ppp', opts_no_ppp['protocols'])
+        self.assertNotIn('pppoe', opts_no_ppp['protocols'])
+        self.assertNotIn('pptp', opts_no_ppp['protocols'])
+
+        # With ppp.sh and pppoe.so, pppoe is exposed but ppp and pptp are not
+        (proto_dir / 'ppp.sh').write_text('#!/bin/sh\n')
+        opts_pppoe = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertIn('pppoe', opts_pppoe['protocols'])
+        self.assertNotIn('ppp', opts_pppoe['protocols'])
+        self.assertNotIn('pptp', opts_pppoe['protocols'])
+
+        # Adding pptp.so and l2tp.sh exposes pptp and l2tp as well, still omitting ppp
+        (pppd_ver / 'pptp.so').write_text('')
+        (proto_dir / 'l2tp.sh').write_text('#!/bin/sh\n')
+        opts_all = json.loads(self.run_helper('iface-create-options').stdout)
+        self.assertIn('pppoe', opts_all['protocols'])
+        self.assertIn('pptp', opts_all['protocols'])
+        self.assertIn('l2tp', opts_all['protocols'])
+        self.assertNotIn('ppp', opts_all['protocols'])
+
+    def test_iface_create_options_wifi_ssid_labels_and_bridge_binding(self):
+        for d in ('phy0-ap0', 'phy1-ap0', 'br-lan'):
+            (self.root / 'sys-net' / d).mkdir(parents=True, exist_ok=True)
+        brif = self.root / 'sys-net' / 'br-lan' / 'brif'
+        brif.mkdir(parents=True, exist_ok=True)
+        (brif / 'phy1-ap0').mkdir(exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.device': 'br-lan',
+            'wireless.ap0': 'wifi-iface',
+            'wireless.ap0.ifname': 'phy0-ap0',
+            'wireless.ap0.network': 'lan',
+            'wireless.ap0.mode': 'ap',
+            'wireless.ap0.ssid': 'Vision "2.4g"\\Guest',
+            'wireless.ap1': 'wifi-iface',
+            'wireless.ap1.device': 'radio1',
+            'wireless.ap1.network': 'lan',
+            'wireless.ap1.mode': 'ap',
+            'wireless.ap1.ssid': 'Vision 5g',
+        }))
+        opts = json.loads(self.run_helper('iface-create-options').stdout)
+        devs = {d['name']: d for d in opts['devices']}
+        self.assertEqual(devs['phy0-ap0']['kind'], 'wireless')
+        self.assertEqual(devs['phy0-ap0']['label'], 'Vision "2.4g"\\Guest')
+        self.assertEqual(devs['phy0-ap0']['usedBy'], ['lan'])
+        self.assertEqual(devs['phy1-ap0']['kind'], 'wireless')
+        self.assertEqual(devs['phy1-ap0']['label'], 'Vision 5g')
+        self.assertEqual(devs['phy1-ap0']['usedBy'], ['lan'])
 
         # Impossible combinations must fail cleanly before touching UCI
         res_reserved = self.run_helper('iface-set', 'loopback', stdin='create=1\nproto=static\n', ok=False)
@@ -3669,6 +4106,175 @@ echo "wan=$w"
         self.assertEqual(db['network.portmon.device'], 'eth0')
         self.assertEqual(db['network.awg1.proto'], 'amneziawg')
 
+    def test_iface_set_pptp_and_l2tp_validation_and_creation(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'wan',
+        }))
+
+        # Reject physical device, missing server, bad server, and missing username
+        res_dev = self.run_helper(
+            'iface-set', 'pptp0',
+            stdin='create=1\nproto=pptp\ndevice=eth0\nserver=vpn.example.com\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('virtual device', res_dev.stderr)
+
+        res_nosrv = self.run_helper(
+            'iface-set', 'pptp0',
+            stdin='create=1\nproto=pptp\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('server', res_nosrv.stderr)
+
+        res_badsrv = self.run_helper(
+            'iface-set', 'l2tp0',
+            stdin='create=1\nproto=l2tp\nserver=-evil\nusername=user1\n',
+            ok=False
+        )
+        self.assertIn('bad server', res_badsrv.stderr)
+
+        res_nouser = self.run_helper(
+            'iface-set', 'l2tp0',
+            stdin='create=1\nproto=l2tp\nserver=vpn.example.com\n',
+            ok=False
+        )
+        self.assertIn('username', res_nouser.stderr)
+
+        # Missing password on create must fail for PPTP and L2TP
+        res_no_pw_pptp = self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\n',
+            ok=False
+        )
+        self.assertIn('requires password', res_no_pw_pptp.stderr)
+        res_no_pw_l2tp = self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\n',
+            ok=False
+        )
+        self.assertIn('requires password', res_no_pw_l2tp.stderr)
+
+        # Create valid PPTP and L2TP interfaces with uplink
+        self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=alice\npassword=s3cr3t\npppd_options=require-mppe-128\nuplink=wan\nauto_gre=1\nzone=wan\n'
+        )
+        self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='create=1\nproto=l2tp\nserver=203.0.113.10\nusername=bob\npassword=p4ss!\nuplink=wan\n'
+        )
+        uci = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci['network.pptp0.proto'], 'pptp')
+        self.assertEqual(uci['network.pptp0.defaultroute'], '0')
+        self.assertEqual(uci['network.pptp0.server'], 'vpn.example.com')
+        self.assertEqual(uci['network.pptp0.username'], 'alice')
+        self.assertEqual(uci['network.pptp0.password'], 's3cr3t')
+        self.assertEqual(uci['network.pptp0.pppd_options'], 'require-mppe-128')
+        self.assertEqual(uci['network.pptp0.interface'], 'wan')
+        self.assertEqual(uci['network.pptp0.pilot_uplink'], 'wan')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0'], 'rule')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.proto'], 'gre')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.src'], 'wan')
+        self.assertEqual(uci['firewall.pilot_gre_pptp0.target'], 'ACCEPT')
+        self.assertEqual(uci['network.l2tp0.proto'], 'l2tp')
+        self.assertEqual(uci['network.l2tp0.defaultroute'], '0')
+        self.assertEqual(uci['network.l2tp0.server'], '203.0.113.10')
+        self.assertEqual(uci['network.l2tp0.username'], 'bob')
+        self.assertEqual(uci['network.l2tp0.pilot_uplink'], 'wan')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0'], 'route')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.interface'], 'wan')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.target'], '203.0.113.10/32')
+        self.assertEqual(uci['network.pilot_uplink_l2tp0.table'], '201')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0'], 'rule')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.dest'], '203.0.113.10/32')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.lookup'], '201')
+        self.assertEqual(uci['network.pilot_uplink_rule_l2tp0.priority'], '50')
+
+        # Switching to optional MPPE clears pppd_options; auto_gre=0 removes GRE rule; clearing l2tp0 uplink removes route
+        self.run_helper(
+            'iface-set', 'pptp0', 'skip-reload',
+            stdin='pppd_options=\nauto_gre=0\n'
+        )
+        self.run_helper(
+            'iface-set', 'l2tp0', 'skip-reload',
+            stdin='uplink=\n'
+        )
+        uci_after_opt = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.pptp0.pppd_options', uci_after_opt)
+        self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_opt)
+        self.assertNotIn('network.l2tp0.pilot_uplink', uci_after_opt)
+        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_opt)
+
+        # Re-enable auto_gre and uplink on l2tp0; test PPTP route with gateway-less uplink and with gateway uplink
+        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='auto_gre=1\nserver=10.64.0.1\nuplink=wan_nogw\n')
+        uci_pptp_nogw = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0'], 'route')
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0.interface'], 'wan_nogw')
+        self.assertEqual(uci_pptp_nogw['network.pilot_uplink_pptp0.target'], '10.64.0.1/32')
+        self.assertNotIn('network.pilot_uplink_pptp0.gateway', uci_pptp_nogw)
+
+        uci_pptp_nogw['network.wan_gw'] = 'interface'
+        uci_pptp_nogw['network.wan_gw.proto'] = 'static'
+        uci_pptp_nogw['network.wan_gw.gateway'] = '192.0.2.1'
+        (self.root / 'uci.json').write_text(json.dumps(uci_pptp_nogw))
+        self.run_helper('iface-set', 'pptp0', 'skip-reload', stdin='uplink=wan_gw\n')
+        uci_pptp_gw = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_pptp_gw['network.pilot_uplink_pptp0.gateway'], '192.0.2.1')
+
+        # Existing pptp/l2tp without defaultroute gets defaultroute=0 on save
+        db_exist = json.loads((self.root / 'uci.json').read_text())
+        db_exist['network.legacy_pptp'] = 'interface'
+        db_exist['network.legacy_pptp.proto'] = 'pptp'
+        db_exist['network.legacy_pptp.server'] = '10.64.0.1'
+        db_exist['network.legacy_pptp.username'] = 'u'
+        (self.root / 'uci.json').write_text(json.dumps(db_exist))
+        self.run_helper('iface-set', 'legacy_pptp', 'skip-reload', stdin='server=10.64.0.2\n')
+        uci_legacy = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_legacy['network.legacy_pptp.defaultroute'], '0')
+
+        self.run_helper('iface-set', 'l2tp0', 'skip-reload', stdin='uplink=wan\n')
+        self.run_helper('iface-delete', 'pptp0')
+        self.run_helper('iface-delete', 'l2tp0')
+        uci_after_del = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('firewall.pilot_gre_pptp0', uci_after_del)
+        self.assertNotIn('firewall.pilot_gre_pptp0.proto', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_pptp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_rule_pptp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_rule_l2tp0', uci_after_del)
+        self.assertNotIn('network.pilot_uplink_l2tp0.target', uci_after_del)
+
+    def test_pptp_uplink_nslookup_handles_old_and_new_busybox_formats(self):
+        nslookup = self.bin / 'nslookup'
+        # Old BusyBox format: server IP on Address 1 before Name:, answer on Address 1 after Name:
+        nslookup.write_text(
+            '#!/bin/sh\n'
+            'printf "Server:    127.0.0.1\\nAddress 1: 127.0.0.1 localhost\\n\\nName:      vpn.example.com\\nAddress 1: 203.0.113.55 vpn.example.com\\n"\n'
+        )
+        nslookup.chmod(0o755)
+        self.run_helper(
+            'iface-set', 'pptp_old', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn.example.com\nusername=u\npassword=p\nuplink=wan\n'
+        )
+        uci_old = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_old['network.pilot_uplink_pptp_old.target'], '203.0.113.55/32')
+
+        # New BusyBox format: plain server Address before Non-authoritative answer + AAAA before A
+        nslookup.write_text(
+            '#!/bin/sh\n'
+            'printf "Server:\\t192.168.1.1\\nAddress:\\t192.168.1.1\\n\\nNon-authoritative answer:\\nName:\\tvpn2.example.com\\nAddress: 2001:db8::1\\nAddress: 198.51.100.77\\n"\n'
+        )
+        nslookup.chmod(0o755)
+        self.run_helper(
+            'iface-set', 'pptp_new', 'skip-reload',
+            stdin='create=1\nproto=pptp\nserver=vpn2.example.com\nusername=u\npassword=p\nuplink=wan\n'
+        )
+        uci_new = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_new['network.pilot_uplink_pptp_new.target'], '198.51.100.77/32')
+
     def test_set_domains_persists_and_deletes_rule_sources_with_legacy_compat(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         res = self.run_helper(
@@ -3707,7 +4313,7 @@ echo "wan=$w"
     def test_set_domains_chunks_3000_domains_under_1000_chars_and_roundtrips(self):
         (self.router / 'dns.conf').write_text('RU_DNS="192.168.1.1"\nGLOBAL_DNS="10.2.0.1"\n')
         direct_domains = [f'direct-site-{i}.example.org' for i in range(1500)]
-        vpn_domains = [f'tunnel-site-{i}.example.net' for i in range(1500)]
+        vpn_domains = [f'vpn-site-{i}.example.net' for i in range(1500)]
         lines = (
             [f'direct={d}' for d in direct_domains]
             + [f'vpn={d}' for d in vpn_domains]
@@ -3771,7 +4377,7 @@ echo "wan=$w"
         self.assertEqual((self.root / 'dnsmasq.d' / 'user-direct.conf').read_text(), orig_direct)
         self.assertEqual((self.router / 'rule-sources' / 's1.src').read_text(), orig_src)
 
-    def test_iface_delete_removes_peer_sections_and_list_tunnels_ignores_orphan_peers(self):
+    def test_iface_delete_removes_peer_sections_and_list_vpns_ignores_orphan_peers(self):
         (self.root / 'uci.json').write_text(json.dumps({
             'network.lan': 'interface',
             'network.lan.proto': 'static',
@@ -3793,7 +4399,7 @@ echo "wan=$w"
             'firewall.@zone[1].device': ['eth1', 'awg1'],
         }))
 
-        # Orphan ghost_peer must NOT show up as a phantom tunnel.
+        # Orphan ghost_peer must NOT show up as a phantom vpn.
         st_before = self.run_helper('status').stdout
         self.assertIn('awg1', st_before)
         self.assertNotIn('ghost', st_before)
@@ -3886,6 +4492,9 @@ echo "wan=$w"
             "    if fail_events:\n"
             "        sys.stderr.write('ubus event failed\\n')\n"
             "        sys.exit(1)\n"
+            "    sys.exit(0)\n"
+            "if args[:3] == ['call', 'network.interface', 'dump']:\n"
+            "    print(json.dumps({'interface': [{'interface': k, **v} for k, v in status_map.items()]}))\n"
             "    sys.exit(0)\n"
             "if len(args) >= 3 and args[0] == 'call' and args[1].startswith('network.interface.') and args[2] == 'status':\n"
             "    iface = args[1][len('network.interface.'):]\n"
@@ -4789,6 +5398,2557 @@ echo "wan=$w"
         self.assertEqual(u_new['rx_total'], 3200)
         self.assertEqual(u_new['tx_total'], 350)
 
+    def test_clean_router_readonly_polls_and_non_vpn_iface_do_not_deploy_scripts(self):
+        self.routes.unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+            'firewall.@zone[1]': 'zone',
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': 'wan',
+        }))
+        for cmd in ('health', 'status', 'settings', 'caps', 'devices', 'domains', 'dns'):
+            self.run_helper(cmd)
+        self.run_helper('iface-set', 'eth9', stdin='create=1\nproto=dhcp\n')
+
+        forbidden = [
+            self.router / 'route.sh',
+            self.router / 'tunnel-routes.sh',
+            self.router / 'dns-mode.sh',
+            self.router / 'failover.sh',
+            self.root / 'services' / 'vpnfailover',
+            self.root / 'hotplug' / 'iface' / '30-pc-bypass',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes',
+            self.root / 'nftables' / '31-vpnsplit-direct.nft',
+            self.root / 'nftables' / '34-pilot-vpn.nft',
+        ]
+        for path in forbidden:
+            self.assertFalse(path.exists(), f'{path} must not be deployed by read-only polls or non-VPN iface-set')
+
+    def test_clean_router_vpn_creation_and_routing_deploys_on_demand_and_canonical_calls(self):
+        self.routes.unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+            'firewall.cfg02': 'zone',
+            'firewall.cfg02.name': 'wan',
+            'firewall.cfg02.network': ['wan'],
+            'dhcp.cfg01': 'dnsmasq',
+            'dhcp.cfg01.noresolv': '0',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        (self.root / 'ifstatus.json').write_text(json.dumps({
+            'up': True,
+            'l3_device': 'eth0',
+            'device': 'eth0',
+            'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '192.0.2.1'}],
+            'dns-server': ['192.0.2.53'],
+        }))
+
+        # 1) Create VPN interface on clean router -> deploys route.sh, tunnel-routes.sh, hotplugs, watchdog
+        res_iface = self.run_helper(
+            'iface-set', 'wg0',
+            stdin='create=1\nproto=wireguard\n',
+        )
+        self.assertIn('ok', res_iface.stdout)
+        for path in [
+            self.router / 'route.sh',
+            self.router / 'tunnel-routes.sh',
+            self.router / 'failover.sh',
+            self.root / 'services' / 'vpnfailover',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes',
+        ]:
+            self.assertTrue(path.exists(), f'Expected on-demand file {path} after VPN creation')
+        self.assertTrue((self.root / 'vpnfailover-enabled').exists())
+        self.assertTrue((self.root / 'vpnfailover-started').exists())
+        self.assertTrue((self.root / 'active').exists())
+
+        # 2) Add direct domain list and direct IP list -> nft split sets created, default route via VPN
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.run_helper('name-put', 'myru', 'direct', stdin='yandex.ru\n#pilot-end 1\n')
+        self.run_helper('zone-put', 'ruips', 'direct', stdin='198.51.100.0/24\n#pilot-end 1\n')
+        self.assertTrue((self.root / 'nftables' / '31-vpnsplit-direct.nft').exists())
+        self.assertTrue((self.root / 'nftables' / '34-pilot-vpn.nft').exists())
+        self.assertTrue((self.root / 'dnsmasq.d' / 'pilot-name-myru.conf').exists())
+        cmds_direct = (self.root / 'commands.jsonl').read_text()
+        self.assertIn('["ip", ["route", "replace", "default", "dev", "wg0", "metric", "1"]]', cmds_direct)
+
+        # 3) Reverse case: delete direct lists, add only VPN domain/prefix lists -> VPN-only split (fwmark 0x100 -> table 100, NO default dev wg0 metric 1)
+        self.run_helper('name-del', 'myru')
+        self.run_helper('zone-del', 'ruips')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.run_helper('name-put', 'yt', 'vpn', stdin='youtube.com\n#pilot-end 1\n')
+        self.run_helper('zone-put', 'vpnips', 'vpn', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        cmds_vpn_only = (self.root / 'commands.jsonl').read_text()
+        self.assertNotIn('["ip", ["route", "replace", "default", "dev", "wg0", "metric", "1"]]', cmds_vpn_only)
+        self.assertIn('["ip", ["route", "replace", "default", "dev", "wg0", "table", "100"]]', cmds_vpn_only)
+        self.assertIn('["ip", ["rule", "add", "fwmark", "0x100", "table", "100", "priority", "110"]]', cmds_vpn_only)
+
+        # 4) set-dns & set-mode deploy/run canonical dns-mode.sh (tunnel, never vpn) and never reference vpn-routes.sh
+        res_dns = self.run_helper('set-dns', stdin='ru=192.0.2.53\nglobal=198.51.100.53\nredirect53=1\n')
+        self.assertIn('ok', res_dns.stdout)
+        self.assertTrue((self.router / 'dns-mode.sh').exists())
+        self.assertEqual((self.root / 'dns-mode').read_text().strip(), 'tunnel')
+        self.assertNotIn('vpn-routes.sh', (self.router / 'tunnel-routes.sh').read_text())
+        self.assertNotIn('dns-mode.sh vpn', (self.router / 'failover.sh').read_text())
+
+    def test_existing_scripts_never_overwritten_on_demand_deploy(self):
+        self.bypass_file()
+        sentinels = {
+            self.router / 'tunnel-routes.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'route.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'dns-mode.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.router / 'failover.sh': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'services' / 'vpnfailover': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '30-pc-bypass': '# OWNER CUSTOM SENTINEL\nBYPASS_IPS=""\n',
+            self.root / 'hotplug' / 'iface' / '31-vpnsplit': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '40-vpnsplit-routes': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'iface' / '41-awg-restart': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes': '#!/bin/sh\n# OWNER CUSTOM SENTINEL\nexit 0\n',
+            self.root / 'nftables' / '31-vpnsplit-direct.nft': '# OWNER CUSTOM SENTINEL\nset direct4 { type ipv4_addr; }\n',
+            self.root / 'nftables' / '34-pilot-vpn.nft': '# OWNER CUSTOM SENTINEL\nset vpn4 { type ipv4_addr; }\n',
+        }
+        for path, body in sentinels.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            path.chmod(0o755)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+            'dhcp.cfg01': 'dnsmasq',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        self.run_helper('iface-set', 'wg0', stdin='create=1\nproto=wireguard\n')
+        self.run_helper('set-mode', 'auto')
+        self.run_helper('set-dns', stdin='ru=192.0.2.53\nglobal=198.51.100.53\nredirect53=0\n')
+        self.run_helper('name-put', 'ruzone', 'direct', stdin='example.ru\n#pilot-end 1\n')
+        self.run_helper('set-bypass', '192.0.2.50', 'on')
+
+        for path in sentinels:
+            self.assertIn('# OWNER CUSTOM SENTINEL', path.read_text(), f'Existing file {path} must not be overwritten')
+
+    def test_active_state_restored_when_missing_in_probe_and_set_mode(self):
+        self.routes.write_text('#!/bin/sh\nexit 0\n')
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.dns': '198.51.100.53',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.dns': '192.0.2.53',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.bin / 'wg').write_text('#!/bin/sh\n[ "$1" = show ] && [ "$3" = latest-handshakes ] && echo "peer 1792756790"\nexit 0\n')
+        (self.bin / 'wg').chmod(0o755)
+        self.env['PING_OK'] = '192.0.2.53 198.51.100.53'
+        (self.root / 'active').unlink(missing_ok=True)
+
+        # Missing active + live wg0 -> restored to wg0
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'wg0')
+
+        # Missing active + no live VPNs -> restored to direct
+        shutil.rmtree(self.root / 'sys-net' / 'wg0')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+
+        # Missing active + force=direct -> restored to direct even with live wg0
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.router / 'force').write_text('direct\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+
+    def test_script_or_dnsmasq_failures_propagate_without_ok_or_mode_output(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'dhcp.cfg01': 'dnsmasq',
+        }))
+        (self.router / 'dns.conf').write_text('RU_DNS="192.0.2.53"\nGLOBAL_DNS="198.51.100.53"\nREDIRECT_53=0\n')
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+
+        # 1) Failing tunnel-routes.sh stops set-mode without mode=/state=
+        self.routes.write_text('#!/bin/sh\necho "route broken" >&2\nexit 1\n')
+        self.routes.chmod(0o755)
+        res_rt = self.run_helper('set-mode', 'auto', ok=False)
+        self.assertNotIn('mode=', res_rt.stdout)
+        self.assertNotIn('state=', res_rt.stdout)
+
+        # 2) Failing dns-mode.sh stops set-mode and set-dns and restores dns.conf
+        self.routes.write_text('#!/bin/sh\nexit 0\n')
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\necho "dns script failed" >&2\nexit 1\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        res_dm = self.run_helper('set-mode', 'auto', ok=False)
+        self.assertNotIn('mode=', res_dm.stdout)
+        self.assertNotIn('state=', res_dm.stdout)
+
+        res_sdns = self.run_helper('set-dns', stdin='ru=203.0.113.53\nglobal=203.0.113.54\nredirect53=1\n', ok=False)
+        self.assert_no_success(res_sdns)
+        self.assertIn('192.0.2.53', (self.router / 'dns.conf').read_text())
+
+        # 3) dnsmasq restart failure in set-dns propagates non-zero and restores dns.conf
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+        self.env['DNSMASQ_RESTART_FAIL'] = '1'
+        res_dm_fail = self.run_helper('set-dns', stdin='ru=203.0.113.53\nglobal=203.0.113.54\nredirect53=1\n', ok=False)
+        self.assert_no_success(res_dm_fail)
+        self.assertIn('192.0.2.53', (self.router / 'dns.conf').read_text())
+
+    def test_apply_key_sets_defaultroute_zero_mtu_priority_and_listen_port(self):
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='100.64.0.10', nexthop='100.64.0.1')
+        (self.bin / 'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'awg').chmod(0o755)
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg2').mkdir(parents=True, exist_ok=True)
+
+        # 1) .conf MTU overrides form MTU and default 1280; ListenPort written; defaultroute=0
+        p0 = self.router / 'secrets' / 'mtu_conf.conf'
+        p0.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.0.2/32\n'
+            'MTU = 1380\n'
+            'ListenPort = 51820\n'
+            'Jc = 4\n'
+            'Endpoint = 198.51.100.10:443\n'
+        )
+        self.run_helper('apply-key', 'awg0', str(p0), '1420')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg0.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg0.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg0_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg0.mtu'), '1380')
+        self.assertEqual(db.get('network.awg0.listen_port'), '51820')
+
+        # 2) Without MTU in .conf, form MTU (3rd arg) is used; listen_port not set
+        p1 = self.router / 'secrets' / 'mtu_form.conf'
+        p1.write_text(
+            'PrivateKey = aGVsbG9wcml2YXRla2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM=\n'
+            'PublicKey = aGVsbG9wdWJsaWNrZXkxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ=\n'
+            'Address = 10.0.1.2/32\n'
+            'Jc = 4\n'
+            'Endpoint = 198.51.100.11:443\n'
+        )
+        self.run_helper('apply-key', 'awg1', str(p1), '1420')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg1.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg1.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg1_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg1.mtu'), '1420')
+        self.assertNotIn('network.awg1.listen_port', db)
+
+        # 3) Without MTU in .conf or form, defaults to 1280
+        self.run_helper('apply-key', 'awg2', str(p1))
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg2.defaultroute'), '0')
+        self.assertEqual(db.get('network.awg2.nohostroute'), '1')
+        self.assertEqual(db.get('network.awg2_peer.route_allowed_ips'), '0')
+        self.assertEqual(db.get('network.awg2.mtu'), '1280')
+
+        # 4) Invalid form MTU rejected before UCI write
+        bad_mtu = self.run_helper('apply-key', 'awg3', str(p1), '100', ok=False)
+        self.assertIn('bad mtu', bad_mtu.stderr)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg3', db)
+
+    def test_iface_set_create_later_and_missing_firewall_zone_behavior(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'firewall.z0': 'zone',
+            'firewall.z0.name': 'lan',
+            'firewall.z0.network': ['lan'],
+            'firewall.z1': 'zone',
+            'firewall.z1.name': 'wan',
+            'firewall.z1.network': ['wan'],
+        }))
+        self.env['PILOT_SKIP_RELOAD'] = '1'
+
+        # 1) "Later" (amneziawg) and wireguard get explicit defaultroute=0 on create=1
+        self.run_helper('iface-set', 'awg5', stdin='create=1\nproto=amneziawg\nzone=wan\n')
+        self.run_helper('iface-set', 'wg5', stdin='create=1\nproto=wireguard\nzone=wan\n')
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.awg5.defaultroute'), '0')
+        self.assertEqual(db.get('network.wg5.defaultroute'), '0')
+        self.assertIn('awg5', db.get('firewall.z1.network', []))
+        self.assertIn('wg5', db.get('firewall.z1.network', []))
+
+        # 2) Selecting a missing firewall zone fails cleanly BEFORE touching UCI
+        res_missing = self.run_helper(
+            'iface-set', 'awg9',
+            stdin='create=1\nproto=amneziawg\nzone=vpn\n',
+            ok=False,
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+        self.assertIn('not found', res_missing.stderr)
+        self.assertNotIn('ok', res_missing.stdout)
+        db_after = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg9', db_after)
+
+    def test_delete_key_detaches_spare_and_active_slots_and_clears_routing_refs(self):
+        priv_primary = 'cHJpbWFyeS1wcml2YXRlLWtleS0xMjM0NTY3ODkwMTIzNDU='
+        priv_spare = 'c3BhcmUtcHJpdmF0ZS1rZXktMTIzNDU2Nzg5MDEyMzQ1Njc='
+        pub_key = 'd2ctcHVibGljLWtleS0xMjM0NTY3ODkwMTIzNDU2Nzg5MDE='
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'awg1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'active').write_text('awg0\n')
+        (self.router / 'force').write_text('awg0\n')
+        self.routes.write_text("#!/bin/sh\nPRIMARY_EP='198.51.100.10'\nBACKUP_EP='198.51.100.11'\nexit 0\n")
+        self.routes.chmod(0o755)
+        (self.router / 'dns-mode.sh').write_text('#!/bin/sh\nexit 0\n')
+        (self.router / 'dns-mode.sh').chmod(0o755)
+
+        db = {
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'network.awg0.private_key': priv_primary,
+            'network.awg0.addresses': '10.0.0.2/32',
+            'network.awg0_peer': 'amneziawg_awg0',
+            'network.awg0_peer.public_key': pub_key,
+            'network.awg1': 'interface',
+            'network.awg1.proto': 'amneziawg',
+            'network.awg1.private_key': priv_spare,
+            'network.awg1.addresses': '10.0.1.2/32',
+            'network.awg1_peer': 'amneziawg_awg1',
+            'network.awg1_peer.public_key': pub_key,
+        }
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        primary_conf = self.router / 'secrets' / 'primary.conf'
+        primary_conf.write_text(
+            f'PrivateKey = {priv_primary}\nPublicKey = {pub_key}\nAddress = 10.0.0.2/32\nJc = 4\nEndpoint = 198.51.100.10:443\n'
+        )
+        spare_conf = self.router / 'secrets' / 'spare.conf'
+        spare_conf.write_text(
+            f'PrivateKey = {priv_spare}\nPublicKey = {pub_key}\nAddress = 10.0.1.2/32\nJc = 4\nEndpoint = 198.51.100.11:443\n'
+        )
+
+        # 1) Deleting spare config detaches awg1, clears BACKUP_EP, leaves active awg0 & force intact
+        res_spare = self.run_helper('delete-key', 'spare.conf')
+        self.assertIn('detached=awg1', res_spare.stdout)
+        self.assertFalse(spare_conf.exists())
+        db_after_spare = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg1.private_key', db_after_spare)
+        self.assertNotIn('network.awg1_peer', db_after_spare)
+        self.assertEqual(db_after_spare.get('network.awg0.private_key'), priv_primary)
+        self.assertEqual((self.root / 'active').read_text().strip(), 'awg0')
+        self.assertEqual((self.router / 'force').read_text().strip(), 'awg0')
+        self.assertIn("BACKUP_EP=''", self.routes.read_text())
+        self.assertIn("PRIMARY_EP='198.51.100.10'", self.routes.read_text())
+
+        # 2) Deleting active config detaches awg0, clears PRIMARY_EP & force, falls back active to direct
+        res_primary = self.run_helper('delete-key', 'primary.conf')
+        self.assertIn('detached=awg0', res_primary.stdout)
+        self.assertFalse(primary_conf.exists())
+        db_after_primary = json.loads((self.root / 'uci.json').read_text())
+        self.assertNotIn('network.awg0.private_key', db_after_primary)
+        self.assertNotIn('network.awg0_peer', db_after_primary)
+        self.assertFalse((self.router / 'force').exists())
+        self.assertEqual((self.root / 'active').read_text().strip(), 'direct')
+        self.assertIn("PRIMARY_EP=''", self.routes.read_text())
+
+    # --- Xray (#67): detection and status by fact -------------------------------
+
+    def xray_fixture(self, status='running', rx='1000'):
+        """Router with a working Xray: procd service, xray0 tun device, UCI interface."""
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.xray': 'interface',
+            'network.xray.proto': 'static',
+            'network.xray.device': 'xray0',
+            'network.xray.ipaddr': '172.19.0.1/30',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+        }))
+        dev = self.root / 'sys-net' / 'xray0'
+        (dev / 'statistics').mkdir(parents=True)
+        (dev / 'tun_flags').write_text('0x1001\n')
+        (dev / 'statistics' / 'rx_bytes').write_text(rx + '\n')
+        (dev / 'statistics' / 'tx_bytes').write_text('500\n')
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True)
+        (self.root / 'xray').mkdir()
+        (self.root / 'xray').mkdir(parents=True, exist_ok=True)
+        (self.root / 'xray' / 'config.json').write_text(json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'direct', 'protocol': 'freedom'}],
+        }, indent=2))
+        svc = self.root / 'services' / 'xray'
+        svc.write_text(f'#!/bin/sh\n[ "$1" = status ] && echo "{status}"\nexit 0\n')
+        svc.chmod(0o755)
+        # wg/awg show would claim any device; Xray must never be asked.
+        for tool in ('awg', 'wg'):
+            (self.bin / tool).write_text(
+                '#!/bin/sh\necho "$0 $*" >> "$FIXTURE_ROOT/wg-calls"\n'
+                '[ "$2" = awg0 ] && [ "$3" = latest-handshakes ] && echo "peer 1792756790"\n'
+                '[ "$2" = awg0 ] && exit 0\nexit 1\n')
+
+    def test_xray_health_reports_type_service_and_no_handshake(self):
+        self.xray_fixture()
+        out = self.run_helper('health').stdout
+        self.assertIn('xray0_type=xray\n', out)
+        self.assertIn('xray0_iface=xray\n', out)
+        self.assertIn('xray0_svc=running\n', out)
+        self.assertIn('xray0_present=1\n', out)
+        self.assertNotIn('xray0_hs_age', out)
+        self.assertIn('awg0_type=awg\n', out)
+        self.assertIn('awg0_hs_age=', out)
+        calls = (self.root / 'wg-calls').read_text() if (self.root / 'wg-calls').exists() else ''
+        self.assertNotIn('xray0', calls)
+
+    def test_xray_stopped_service_is_down_and_unknown_status_is_not_down(self):
+        self.xray_fixture(status='inactive')
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=stopped\n', out)
+        self.assertIn('xray0_probe=0\n', out)
+        self.xray_fixture_status('weird')
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=unknown\n', out)
+        self.assertNotIn('xray0_probe=0\n', out)
+
+    def xray_fixture_status(self, status):
+        svc = self.root / 'services' / 'xray'
+        svc.write_text(f'#!/bin/sh\n[ "$1" = status ] && echo "{status}"\nexit 0\n')
+
+    def test_xray_traffic_growth_means_alive_without_ping(self):
+        self.xray_fixture(rx='1000')
+        first = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=unknown\n', first)
+        (self.root / 'sys-net' / 'xray0' / 'statistics' / 'rx_bytes').write_text('5000\n')
+        second = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', second)
+        self.assertIn('xray0_rx=5000\n', second)
+        self.assertIn('xray0_addr=172.19.0.1/30\n', second)
+        self.assertNotIn('xray0_endpoint', second)
+        # Idle poll with unchanged rx_bytes stays 1 while service & device stay up
+        third = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', third)
+
+    def test_xray_interface_and_device_are_one_row(self):
+        self.xray_fixture()
+        out = self.run_helper('iface-list').stdout
+        rows = json.loads(out)
+        names = [r['name'] for r in rows]
+        self.assertIn('xray', names)
+        self.assertNotIn('xray0', names)
+        xray = next(r for r in rows if r['name'] == 'xray')
+        self.assertTrue(xray['isVPN'])
+        self.assertEqual(xray['vpnType'], 'xray')
+        self.assertEqual(xray['device'], 'xray0')
+        awg = next(r for r in rows if r['name'] == 'awg0')
+        self.assertEqual(awg['vpnType'], 'awg')
+        wan = next(r for r in rows if r['name'] == 'wan')
+        self.assertEqual(wan['vpnType'], '')
+
+    def test_plain_tun_device_without_xray_is_tun_not_xray(self):
+        (self.root / 'uci.json').write_text('{}')
+        dev = self.root / 'sys-net' / 'tun0'
+        dev.mkdir(parents=True)
+        (dev / 'tun_flags').write_text('0x1001\n')
+        out = self.run_helper('health').stdout
+        self.assertIn('tun0_type=tun\n', out)
+        self.assertNotIn('tun0_svc', out)
+
+    # --- Xray (#67): hwid, fetch, apply, stop, safe-rollback --------------------
+
+    def test_xray_hwid_generated_once_masked_and_reused(self):
+        res1 = self.run_helper('xray-hwid')
+        hwid_file = self.root / 'xray' / 'hwid'
+        self.assertTrue(hwid_file.exists())
+        self.assertEqual(hwid_file.stat().st_mode & 0o777, 0o600)
+        raw = hwid_file.read_text().strip()
+        self.assertEqual(len(raw), 32)
+        self.assertNotIn(raw, res1.stdout)
+        self.assertIn(f'hwid_masked={raw[:4]}****{raw[-4:]}', res1.stdout)
+        res2 = self.run_helper('xray-hwid')
+        self.assertEqual(hwid_file.read_text().strip(), raw)
+        self.assertEqual(res1.stdout, res2.stdout)
+        cmdlog = (self.root / 'pilot-cmdlog').read_text()
+        self.assertIn('cmd=xray-hwid | args=(hidden)', cmdlog)
+        self.assertNotIn(raw, cmdlog)
+
+    def test_xray_fetch_sends_hwid_via_stdin_url_and_hides_secrets(self):
+        (self.root / 'xray').mkdir(exist_ok=True)
+        (self.root / 'xray' / 'hwid').write_text('0123456789abcdef0123456789abcdef\n')
+        curl = self.bin / 'curl'
+        curl.write_text(
+            '#!/bin/sh\n'
+            'echo "$*" > "$FIXTURE_ROOT/curl-args"\n'
+            'hdr=""; out=""; write_fmt=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -D) hdr="$2"; shift 2 ;;\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -w) write_fmt="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'printf "HTTP/1.1 200 OK\\r\\nProfile-Title: base64:VGVzdA==\\r\\nProfile-Update-Interval: 2\\r\\n\\r\\n" > "$hdr"\n'
+            'printf \'[{"remarks":"Test","outbounds":[]}]\' > "$out"\n'
+            '[ -n "$write_fmt" ] && printf "200"\n'
+            'exit 0\n'
+        )
+        curl.chmod(0o755)
+        res = self.run_helper(
+            'xray-fetch', 'RouterPilot/9.9.9',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('http_status=200\n', res.stdout)
+        self.assertIn('header_profile_title=base64:VGVzdA==\n', res.stdout)
+        self.assertIn('header_profile_update_interval=2\n', res.stdout)
+        self.assertIn('---BODY---\n[{"remarks":"Test","outbounds":[]}]', res.stdout)
+        curl_args = (self.root / 'curl-args').read_text()
+        self.assertIn('-A RouterPilot/9.9.9 (OpenWrt; Linux)', curl_args)
+        beta = self.run_helper(
+            'xray-fetch', 'RouterPilot/1.2.3-beta',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('---BODY---', beta.stdout)
+        self.assertIn('-A RouterPilot/1.2.3-beta (OpenWrt; Linux)', (self.root / 'curl-args').read_text())
+        self.assertIn('-A RouterPilot/', curl_args)
+        self.assertIn('x-hwid: 0123456789abcdef0123456789abcdef', curl_args)
+        self.assertIn('x-device-os: OpenWrt', curl_args)
+        self.assertIn('x-ver-os: ', curl_args)
+        self.assertIn('x-device-model: ', curl_args)
+        cmdlog = (self.root / 'pilot-cmdlog').read_text()
+        self.assertIn('cmd=xray-fetch | args=(hidden)', cmdlog)
+        self.assertNotIn('secret-token', cmdlog)
+
+        # HTTP 403 with JSON hint must still pass status and body back instead of curl -f dropping body
+        curl.write_text(
+            '#!/bin/sh\n'
+            'echo "$*" > "$FIXTURE_ROOT/curl-args"\n'
+            'hdr=""; out=""; write_fmt=""\n'
+            'while [ $# -gt 0 ]; do\n'
+            '  case "$1" in\n'
+            '    -D) hdr="$2"; shift 2 ;;\n'
+            '    -o) out="$2"; shift 2 ;;\n'
+            '    -w) write_fmt="$2"; shift 2 ;;\n'
+            '    *) shift ;;\n'
+            '  esac\n'
+            'done\n'
+            'printf "HTTP/1.1 403 Forbidden\\r\\n\\r\\n" > "$hdr"\n'
+            'printf \'{"message":"Device limit reached"}\' > "$out"\n'
+            '[ -n "$write_fmt" ] && printf "403"\n'
+            'exit 0\n'
+        )
+        err_res = self.run_helper(
+            'xray-fetch', 'RouterPilot/9.9.9',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('http_status=403\n', err_res.stdout)
+        self.assertIn('Device limit reached', err_res.stdout)
+
+        (self.root / 'curl-args').unlink()
+        # Valid custom User-Agent via xray-ua-set/get and xray-fetch
+        self.run_helper('xray-ua-set', stdin='CustomClient/1.0\n')
+        ua_get = self.run_helper('xray-ua-get')
+        self.assertIn('ua=CustomClient/1.0\n', ua_get.stdout)
+        custom_res = self.run_helper(
+            'xray-fetch', '',
+            stdin='https://sub.example.invalid/secret-token\n',
+        )
+        self.assertIn('---BODY---', custom_res.stdout)
+        self.assertIn('-A CustomClient/1.0', (self.root / 'curl-args').read_text())
+
+        # Invalid UAs (quotes, non-ASCII, empty) must be rejected before curl
+        for bad_ua in ['Bad"Quote/1.0', "Bad'Quote/1.0", 'НеASCII/1.0', '']:
+            (self.root / 'curl-args').unlink(missing_ok=True)
+            denied = self.run_helper(
+                'xray-fetch', bad_ua,
+                stdin='https://sub.example.invalid/secret-token\n',
+                ok=False,
+            ) if bad_ua != '' else None
+            if bad_ua == '':
+                # Empty with no sub.ua after clearing
+                self.run_helper('xray-ua-set', stdin='\n')
+                self.assertFalse((self.root / 'xray' / 'sub.ua').exists())
+                denied = self.run_helper(
+                    'xray-fetch', '',
+                    stdin='https://sub.example.invalid/secret-token\n',
+                    ok=False,
+                )
+            self.assertIn('invalid user agent', denied.stderr)
+            self.assertFalse((self.root / 'curl-args').exists())
+            self.assertFalse((self.root / 'xray' / 'config.json').exists())
+
+        bad_set = self.run_helper('xray-ua-set', stdin='Bad"UA\n', ok=False)
+        self.assertIn('invalid user agent', bad_set.stderr)
+
+    def test_xray_apply_validates_config_creates_uci_reloads_and_stops(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'xray.enabled': 'xray',
+            'xray.enabled.enabled': '0',
+            'xray.config': 'xray',
+            'xray.config.confdir': '/etc/xray',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+        }))
+        (self.root / 'config' / 'xray').write_text('config xray enabled\n')
+        (self.root / 'config' / 'network').write_text('')
+        (self.root / 'config' / 'firewall').write_text('')
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "$XRAY_TEST_FAIL" ]; then exit 1; fi\n'
+            'exit 0\n'
+        )
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+
+        cfg = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'proxy', 'protocol': 'vless'}],
+        })
+
+        # 1) Invalid config fails before writing /etc/xray/config.json
+        self.env['XRAY_TEST_FAIL'] = '1'
+        self.run_helper('xray-apply', 'xray', stdin=cfg, ok=False)
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        del self.env['XRAY_TEST_FAIL']
+
+        # 2) First apply creates UCI interface, route, rule, vpn zone, forwarding
+        res1 = self.run_helper('xray-apply', 'xray', stdin=cfg)
+        self.assertIn('mode=create\n', res1.stdout)
+        self.assertTrue((self.root / 'xray' / 'config.json').exists())
+        self.assertEqual((self.root / 'xray' / 'config.json').stat().st_mode & 0o777, 0o600)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.device'), 'xray0')
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        self.assertEqual(db.get('xray.enabled.enabled'), '1')
+        self.assertNotIn('xray.config.confdir', db)
+
+        # 3) Second apply reloads xray without recreating UCI
+        (self.root / 'xray-svc-calls').unlink(missing_ok=True)
+        res2 = self.run_helper('xray-apply', 'xray', stdin=cfg)
+        self.assertIn('mode=reload\n', res2.stdout)
+        self.assertIn('reload', (self.root / 'xray-svc-calls').read_text())
+
+        # 4) Safe Apply rollback restores previous /etc/xray/config.json
+        (self.root / 'xray' / 'hwid').write_text('keep-hwid-value\n')
+        self.run_helper('safe-arm', '90', 'network', 'firewall', 'xray', stdin='Xray server switch\n')
+        cfg2 = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1400}}],
+            'outbounds': [{'tag': 'proxy2', 'protocol': 'vless'}],
+        })
+        self.run_helper('xray-apply', 'xray', stdin=cfg2)
+        self.assertIn('1400', (self.root / 'xray' / 'config.json').read_text())
+        self.run_helper('safe-rollback', 'app')
+        self.assertIn('1500', (self.root / 'xray' / 'config.json').read_text())
+
+        # 5) xray-stop removes config.json but keeps hwid
+        self.run_helper('xray-stop')
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        self.assertEqual((self.root / 'xray' / 'hwid').read_text().strip(), 'keep-hwid-value')
+
+    def test_xray_apply_detects_drift_and_repairs_on_consent(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'xray.enabled': 'xray',
+            'xray.enabled.enabled': '0',
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+            'firewall.@zone[1]': 'zone',
+            'firewall.@zone[1].name': 'wan',
+            'firewall.@zone[1].network': 'wan',
+        }))
+        (self.root / 'config' / 'xray').write_text('config xray enabled\n')
+        (self.root / 'config' / 'network').write_text('config interface lan\n')
+        (self.root / 'config' / 'firewall').write_text('config zone\n')
+        tun = self.root / 'fake-tun'
+        tun.write_text('')
+        self.env['PILOT_TUN_DEV'] = str(tun)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+        cfg = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1500}}],
+            'outbounds': [{'tag': 'proxy', 'protocol': 'vless'}],
+        })
+        self.run_helper('xray-apply', 'xray', stdin=cfg)
+
+        # Introduce drift: proto=dhcp, gateway set, moved to wan zone, missing table 100
+        db = json.loads((self.root / 'uci.json').read_text())
+        db['network.xray.proto'] = 'dhcp'
+        db['network.xray.gateway'] = '172.19.0.2'
+        db.pop('network.xray_rt.table', None)
+        db['firewall.@zone[1].network'] = 'wan xray'
+        (self.root / 'uci.json').write_text(json.dumps(db))
+
+        # Repeated xray-apply without repair must fail with drift and not rewrite UCI
+        cfg2 = json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0', 'MTU': 1420}}],
+            'outbounds': [{'tag': 'proxy2', 'protocol': 'vless'}],
+        })
+        drift_res = self.run_helper('xray-apply', 'xray', stdin=cfg2, ok=False)
+        self.assertIn('xray_drift=1', drift_res.stdout)
+        self.assertIn('proto', drift_res.stdout)
+        self.assertIn('gateway', drift_res.stdout)
+        self.assertIn('table100', drift_res.stdout)
+        self.assertIn('zone', drift_res.stdout)
+        self.assertIn('1500', (self.root / 'xray' / 'config.json').read_text())
+
+        # With repair consent, UCI is fixed and config is updated
+        rep_res = self.run_helper('xray-apply', 'xray', 'repair', stdin=cfg2)
+        self.assertIn('mode=repair', rep_res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.ipaddr'), '172.19.0.1')
+        self.assertEqual(db.get('network.xray.netmask'), '255.255.255.252')
+        self.assertNotIn('network.xray.gateway', db)
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray.peerdns'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        self.assertNotIn('xray', db.get('firewall.@zone[1].network', '').split())
+        self.assertIn('1420', (self.root / 'xray' / 'config.json').read_text())
+
+        # Subsequent xray-apply without repair now succeeds with mode=reload
+        res_ok = self.run_helper('xray-apply', 'xray', stdin=cfg2)
+        self.assertIn('mode=reload', res_ok.stdout)
+
+    def test_xray_setup_without_profile_matches_xray_apply_uci(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+        }))
+        res = self.run_helper('xray-setup', 'xray', 'xray0', '172.19.0.1')
+        self.assertIn('mode=setup', res.stdout)
+        db = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db.get('network.xray.proto'), 'static')
+        self.assertEqual(db.get('network.xray.device'), 'xray0')
+        self.assertEqual(db.get('network.xray.ipaddr'), '172.19.0.1')
+        self.assertEqual(db.get('network.xray.netmask'), '255.255.255.252')
+        self.assertEqual(db.get('network.xray.defaultroute'), '0')
+        self.assertEqual(db.get('network.xray.peerdns'), '0')
+        self.assertEqual(db.get('network.xray_rt.table'), '100')
+        self.assertEqual(db.get('network.xray_rule.lookup'), '100')
+        chk = self.run_helper('xray-check', 'xray', 'xray0')
+        self.assertIn('exists=1\n', chk.stdout)
+        self.assertIn('drift=\n', chk.stdout)
+
+    def test_xray_setup_none_creates_unmanaged_stub_and_xray_apply_upgrades_to_static(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'firewall.cfg01': 'zone',
+            'firewall.cfg01.name': 'lan',
+            'firewall.cfg01.network': ['lan'],
+        }))
+        (self.root / 'config' / 'network').write_text('')
+        (self.root / 'config' / 'firewall').write_text('')
+        res = self.run_helper('xray-setup', 'xray', 'xray0', 'none')
+        self.assertIn('proto=none\n', res.stdout)
+        uci = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci.get('network.xray.proto'), 'none')
+        self.assertEqual(uci.get('network.xray.device'), 'xray0')
+        self.assertNotIn('network.xray.ipaddr', uci)
+        self.assertNotIn('network.xray_rt', uci)
+
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+        applied = self.run_helper(
+            'xray-apply', 'xray',
+            stdin='{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0"}}],"outbounds":[{"protocol":"freedom"}]}',
+        )
+        self.assertIn('ok\n', applied.stdout)
+        uci_after = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(uci_after.get('network.xray.proto'), 'static')
+        self.assertEqual(uci_after.get('network.xray.ipaddr'), '172.19.0.1')
+
+    def test_iface_delete_xray_removes_subscription_files_and_preserves_hwid(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'xray' / 'sub.json').write_text('{"profiles":[]}\n')
+        (self.root / 'xray' / 'sub.url').write_text('https://sub.example.invalid/token\n')
+        (self.root / 'xray' / 'sub.ua').write_text('CustomClient/1.0\n')
+        (self.root / 'xray' / 'hwid').write_text('0123456789abcdef0123456789abcdef\n')
+        (self.root / 'pilot-xray-ok.xray0').write_text('')
+        (self.root / 'pilot-xray-rx.xray0').write_text('1000\n')
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+
+        res = self.run_helper('iface-delete', 'xray')
+        self.assertIn('ok\n', res.stdout)
+        self.assertFalse((self.root / 'xray' / 'config.json').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.json').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.url').exists())
+        self.assertFalse((self.root / 'xray' / 'sub.ua').exists())
+        self.assertFalse((self.root / 'pilot-xray-ok.xray0').exists())
+        self.assertFalse((self.root / 'pilot-xray-rx.xray0').exists())
+        # HWID stays so re-adding Xray does not register a duplicate device.
+        self.assertTrue((self.root / 'xray' / 'hwid').exists())
+
+    def test_xray_check_detects_slash30_overlap(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.lan.ipaddr': '192.168.1.1',
+            'network.lan.netmask': '255.255.255.0',
+            'network.other0': 'interface',
+            'network.other0.proto': 'static',
+            'network.other0.ipaddr': '172.19.0.2/30',
+            'firewall.@zone[0]': 'zone',
+            'firewall.@zone[0].name': 'lan',
+            'firewall.@zone[0].network': 'lan',
+        }))
+        self.run_helper('xray-setup', 'xray', 'xray0', '172.19.0.1')
+        chk = self.run_helper('xray-check', 'xray', 'xray0')
+        self.assertIn('drift=overlap\n', chk.stdout)
+        self.assertIn('overlap=other0|172.19.0.2/30\n', chk.stdout)
+
+    def test_xray_restart_and_iface_toggle_manage_xray_service(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.lan': 'interface',
+            'network.lan.proto': 'static',
+            'network.xray': 'interface',
+            'network.xray.proto': 'static',
+            'network.xray.device': 'xray0',
+        }))
+        (self.root / 'xray').mkdir(parents=True, exist_ok=True)
+        (self.root / 'xray' / 'config.json').write_text(json.dumps({
+            'inbounds': [{'tag': 'tun-in', 'protocol': 'tun', 'settings': {'name': 'xray0'}}],
+        }))
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\necho "$1" >> "$FIXTURE_ROOT/xray-svc-calls"\nexit 0\n')
+        svc.chmod(0o755)
+        for tool in ('awg', 'wg'):
+            p = self.bin / tool
+            p.write_text(f'#!/bin/sh\necho "{tool} $*" >> "$FIXTURE_ROOT/wg-calls"\nexit 0\n')
+            p.chmod(0o755)
+
+        res_restart = self.run_helper('restart-vpn', 'xray')
+        self.assertIn('ok\n', res_restart.stdout)
+
+        res_down = self.run_helper('iface-down', 'xray')
+        self.assertIn('ok\n', res_down.stdout)
+
+        res_up = self.run_helper('iface-up', 'xray')
+        self.assertIn('ok\n', res_up.stdout)
+
+        calls = (self.root / 'xray-svc-calls').read_text().splitlines()
+        self.assertEqual(calls, ['restart', 'stop', 'start'])
+        self.assertFalse((self.root / 'wg-calls').exists())
+
+    def test_kmod_tun_is_allowlisted(self):
+        opkg = self.bin / 'opkg'
+        opkg.write_text('#!/bin/sh\n[ "$1" = list-installed ] && echo "xray-core - 26.11.9"\nexit 0\n')
+        opkg.chmod(0o755)
+        out = self.run_helper('pkg-status').stdout
+        self.assertIn('pkg:kmod-tun|', out)
+
+    def test_xray_probe_ignores_icmp_echo_and_requires_real_tcp_response(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'vpnsplit' / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.53"\n')
+        ping_log = self.root / 'ping-calls'
+        ping_bin = self.bin / 'ping'
+        ping_bin.write_text(f'#!/bin/sh\necho "$*" >> "{ping_log}"\nexit 0\n')
+        ping_bin.chmod(0o755)
+        curl_bin = self.bin / 'curl'
+        # Remote server does not respond (curl timeout 28), while ping through tun succeeds locally
+        curl_bin.write_text('#!/bin/sh\nexit 28\n')
+        curl_bin.chmod(0o755)
+
+        out = self.run_helper('status').stdout
+        self.assertIn('xray0_svc=running\n', out)
+        self.assertIn('xray0_present=1\n', out)
+        self.assertIn('xray0_probe=0\n', out)
+        self.assertIn('probe_xray0=0\n', out)
+        self.assertIn('probe_xray0_ok=0\n', out)
+        if ping_log.exists():
+            self.assertNotIn('xray0', ping_log.read_text())
+
+        # Real remote response (e.g. TLS cert mismatch 60 from remote IP) -> alive
+        curl_bin.write_text('#!/bin/sh\nexit 60\n')
+        out_ok = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=1\n', out_ok)
+        self.assertIn('probe_xray0=1\n', out_ok)
+        self.assertIn('probe_xray0_ok=1\n', out_ok)
+
+        # TCP RST / Connection refused (exit 7) must NOT count as alive
+        curl_log = self.root / 'curl-calls'
+        curl_bin.write_text(f'#!/bin/sh\necho "$*" >> "{curl_log}"\nexit 7\n')
+        out_refused = self.run_helper('status').stdout
+        self.assertIn('xray0_probe=0\n', out_refused)
+        self.assertIn('probe_xray0=0\n', out_refused)
+        self.assertIn('probe_xray0_ok=0\n', out_refused)
+        self.assertIn('http://198.51.100.53:53/', curl_log.read_text())
+
+    def test_xray_failover_script_does_not_use_icmp_as_liveliness(self):
+        self.xray_fixture(rx='1000')
+        (self.root / 'vpnsplit' / 'dns.conf').write_text('GLOBAL_DNS="198.51.100.53"\n')
+        # Deploy failover.sh via restart-vpn
+        self.run_helper('restart-vpn', 'xray')
+        failover = self.root / 'vpnsplit' / 'failover.sh'
+        self.assertTrue(failover.exists())
+        body = failover.read_text()
+        self.assertIn('is_xray_dev', body)
+        self.assertIn('curl --interface', body)
+        # Extract functions from failover.sh (before set_active / main loop) and test check_dev xray0
+        funcs = body.split('\nset_active()')[0]
+        env = dict(os.environ)
+        env['PATH'] = f"{self.bin}:{env['PATH']}"
+        env['FIXTURE_ROOT'] = str(self.root)
+        env['UCI_DB'] = str(self.root / 'uci.db')
+        # ping succeeds, curl times out -> check_dev xray0 must fail
+        (self.bin / 'ping').write_text('#!/bin/sh\nexit 0\n')
+        (self.bin / 'ping').chmod(0o755)
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 28\n')
+        (self.bin / 'curl').chmod(0o755)
+        r_fail = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r_fail.returncode, 0)
+        # curl succeeds -> check_dev xray0 must succeed
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 0\n')
+        r_ok = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(r_ok.returncode, 0)
+        # curl connection refused (exit 7) -> check_dev xray0 must NOT treat refused as alive
+        (self.bin / 'curl').write_text('#!/bin/sh\nexit 7\n')
+        r_refused = subprocess.run(['sh', '-c', funcs + '\ncheck_dev xray0'], env=env, capture_output=True, text=True, timeout=5)
+        self.assertNotEqual(r_refused.returncode, 0)
+
+    def test_diag_path_distinguishes_nxdomain_from_dns_timeout(self):
+        nslookup = self.bin / 'nslookup'
+        # Timeout / unreachable DNS -> dns_error, NOT nxdomain
+        nslookup.write_text('#!/bin/sh\necho ";; connection timed out; no servers could be reached" >&2\nexit 1\n')
+        nslookup.chmod(0o755)
+        out_timeout = self.run_helper('diag', 'path', 'example.com').stdout
+        self.assertIn('noresolve=1\n', out_timeout)
+        self.assertIn('noresolve_reason=dns_error\n', out_timeout)
+        self.assertNotIn('noresolve_reason=nxdomain', out_timeout)
+
+        # NXDOMAIN -> nxdomain
+        nslookup.write_text('#!/bin/sh\necho "** server can\x27t find nope.invalid: NXDOMAIN" >&2\nexit 1\n')
+        out_nx = self.run_helper('diag', 'path', 'nope.invalid').stdout
+        self.assertIn('noresolve=1\n', out_nx)
+        self.assertIn('noresolve_reason=nxdomain\n', out_nx)
+
+        # AAAA-only host -> ipv6_only, NOT dns_error
+        nslookup.write_text('#!/bin/sh\nprintf "Name:\\tv6only.example\\nAddress: 2001:db8::1\\n"\nexit 0\n')
+        out_v6 = self.run_helper('diag', 'path', 'v6only.example').stdout
+        self.assertIn('noresolve=1\n', out_v6)
+        self.assertIn('noresolve_reason=ipv6_only\n', out_v6)
+        self.assertNotIn('noresolve_reason=dns_error', out_v6)
+
+    def test_xray_apply_fails_when_vpn_scripts_cannot_be_installed(self):
+        self.xray_fixture(rx='1000')
+        tun_dev = self.root / 'tun-dev'
+        tun_dev.write_text('tun\n')
+        self.env['PILOT_TUN_DEV'] = str(tun_dev)
+        xray_bin = self.bin / 'xray'
+        xray_bin.write_text('#!/bin/sh\nexit 0\n')
+        xray_bin.chmod(0o755)
+        svc = self.root / 'services' / 'xray'
+        svc.write_text('#!/bin/sh\nexit 0\n')
+        svc.chmod(0o755)
+        # Remove existing tunnel-routes.sh and block creating files in vpnsplit/
+        vpnsplit = self.root / 'vpnsplit'
+        for name in ('tunnel-routes.sh', 'route.sh'):
+            p = vpnsplit / name
+            if p.exists():
+                p.unlink()
+        vpnsplit.chmod(0o555)
+        try:
+            res = self.run_helper(
+                'xray-apply', 'xray', 'repair',
+                stdin='{"inbounds":[{"tag":"tun-in","protocol":"tun","settings":{"name":"xray0"}}],"outbounds":[{"protocol":"freedom"}]}',
+                ok=False,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('could not install vpn scripts', res.stderr)
+            self.assertNotIn('ok\n', res.stdout)
+        finally:
+            vpnsplit.chmod(0o755)
+
+    def test_pptp_and_l2tp_live_status_health_probe_iface_list_and_stats(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'network.pptp.username': 'rptest',
+            'network.pptp.pilot_uplink': 'wan',
+            'network.pptp.pppd_options': 'require-mppe-128',
+            'network.work': 'interface',
+            'network.work.proto': 'l2tp',
+            'network.work.server': '10.64.0.1',
+            'network.work.username': 'rptest',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': ['pptp', 'work'],
+        }))
+        (self.router / 'dns.conf').write_text('GLOBAL_DNS="8.8.8.8"\n')
+        for dev, rx, tx in (('eth1', '100', '200'), ('pptp-pptp', '14320', '10784'), ('l2tp-work', '2048', '1024')):
+            sdir = self.root / 'sys-net' / dev / 'statistics'
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / 'rx_bytes').write_text(rx + '\n')
+            (sdir / 'tx_bytes').write_text(tx + '\n')
+        (self.root / 'sys-net' / 'pptp-pptp' / 'operstate').write_text('unknown\n')
+        (self.root / 'sys-net' / 'l2tp-work' / 'operstate').write_text('unknown\n')
+        (self.root / 'ip_route.txt').write_text('default via 10.65.0.1 dev pptp-pptp\n')
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp', 'uptime': 500,
+                'ipv4-address': [{'address': '10.0.2.15', 'mask': 24}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}],
+                'dns-server': ['10.0.2.3'],
+            },
+            'pptp': {
+                'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp', 'uptime': 2800,
+                'ipv4-address': [{'address': '10.65.0.10', 'mask': 32, 'ptpaddress': '10.65.0.1'}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.65.0.1'}],
+                'dns-server': ['1.1.1.1', '8.8.8.8'],
+                'data': {'zone': 'vpn'},
+            },
+            'work': {
+                'up': True, 'l3_device': 'l2tp-work', 'proto': 'l2tp', 'uptime': 120,
+                'ipv4-address': [{'address': '10.66.0.10', 'mask': 32, 'ptpaddress': '10.66.0.1'}],
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.66.0.1'}],
+                'dns-server': ['1.1.1.1', '8.8.8.8'],
+                'data': {'zone': 'vpn'},
+            },
+        })
+        self.env['PING_OK'] = '10.0.2.2 10.0.2.3 8.8.8.8'
+
+        health_out = self.run_helper('health').stdout
+        self.assertIn('pptp_type=pptp\n', health_out)
+        self.assertIn('pptp_dev=pptp-pptp\n', health_out)
+        self.assertIn('pptp_present=1\n', health_out)
+        self.assertNotIn('pptp_hs_age', health_out)
+        self.assertIn('work_type=l2tp\n', health_out)
+        self.assertIn('work_dev=l2tp-work\n', health_out)
+        self.assertIn('work_present=1\n', health_out)
+        self.assertNotIn('work_hs_age', health_out)
+
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        status_out = self.run_helper('status').stdout
+        self.assertIn('pptp_type=pptp\n', status_out)
+        self.assertIn('pptp_dev=pptp-pptp\n', status_out)
+        self.assertIn('pptp_present=1\n', status_out)
+        self.assertIn('pptp_endpoint=10.64.0.1\n', status_out)
+        self.assertIn('pptp_addr=10.65.0.10\n', status_out)
+        self.assertIn('pptp_rx=14320\n', status_out)
+        self.assertIn('pptp_tx=10784\n', status_out)
+        self.assertIn('pptp_probe=1\n', status_out)
+        self.assertIn('probe_pptp_ok=1\n', status_out)
+        self.assertIn('work_present=1\n', status_out)
+        self.assertIn('work_probe=1\n', status_out)
+        self.assertIn('probe_work_ok=1\n', status_out)
+        ping_ifaces = [a[a.index('-I') + 1] for a in self.logged_commands('ping') if '-I' in a]
+        self.assertIn('pptp-pptp', ping_ifaces)
+        self.assertIn('l2tp-work', ping_ifaces)
+        self.assertNotIn('pptp', ping_ifaces)
+        self.assertNotIn('work', ping_ifaces)
+
+        self.run_helper('probe')
+        probe_text = (self.root / 'pilot-probe').read_text()
+        self.assertIn('probe_pptp_ok=1\n', probe_text)
+        self.assertIn('probe_work_ok=1\n', probe_text)
+
+        ifaces = json.loads(self.run_helper('iface-list').stdout)
+        by_name = {row['name']: row for row in ifaces}
+        pptp_row = by_name['pptp']
+        self.assertTrue(pptp_row['isUp'])
+        self.assertEqual(pptp_row['device'], 'pptp-pptp')
+        self.assertEqual(pptp_row['vpnType'], 'pptp')
+        self.assertEqual(pptp_row['rxBytes'], 14320)
+        self.assertEqual(pptp_row['txBytes'], 10784)
+        work_row = by_name['work']
+        self.assertTrue(work_row['isUp'])
+        self.assertEqual(work_row['device'], 'l2tp-work')
+        self.assertEqual(work_row['vpnType'], 'l2tp')
+        self.assertEqual(work_row['rxBytes'], 2048)
+
+        stats_out = self.run_helper('stats').stdout
+        self.assertIn('wan_dev=eth1\n', stats_out)
+        self.assertIn('if_pptp-pptp_rx=14320\n', stats_out)
+        self.assertIn('if_l2tp-work_rx=2048\n', stats_out)
+
+        # Down state: interface is really down when kernel device and ubus up are absent.
+        shutil.rmtree(self.root / 'sys-net' / 'pptp-pptp')
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp'},
+            'pptp': {'up': False, 'proto': 'pptp'},
+            'work': {'up': True, 'l3_device': 'l2tp-work', 'proto': 'l2tp'},
+        })
+        down_health = self.run_helper('health').stdout
+        self.assertIn('pptp_present=0\n', down_health)
+        down_ifaces = {row['name']: row for row in json.loads(self.run_helper('iface-list').stdout)}
+        self.assertFalse(down_ifaces['pptp']['isUp'])
+        self.assertIsNone(down_ifaces['pptp']['device'])
+        self.assertIsNone(down_ifaces['pptp']['rxBytes'])
+        self.assertTrue(down_ifaces['work']['isUp'])
+
+    def test_pptp_l2tp_tunnel_routes_splits_by_user_lists_only(self):
+        # Remove pre-seeded stub tunnel-routes.sh so set-mode deploys the real generated script
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.defaultroute': '0',
+            'network.pptp.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp', 'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp': {'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp'},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.router / 'dns.conf').write_text('RU_DNS="10.0.2.3"\nGLOBAL_DNS="8.8.8.8"\n')
+        self.env['PING_OK'] = '8.8.8.8'
+        self.env['TEST_FULL'] = '0'
+
+        # (1) No user lists -> default route goes via pptp-pptp (metric 1) and table 100 via pptp-pptp
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        res = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp\n', res.stdout)
+        self.assertEqual((self.root / 'active').read_text().strip(), 'pptp')
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds)
+
+        # (2) Only VPN lists -> default stays via WAN (del default dev pptp-pptp), VPN lists use table 100
+        (self.root / 'dnsmasq.d' / 'user-vpn.conf').write_text('nftset=/example.com/4#inet#fw4#vpn4\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        tr_res = subprocess.run(['/bin/sh', str(self.router / 'tunnel-routes.sh')], env=self.env, capture_output=True, text=True)
+        self.assertEqual(tr_res.returncode, 0, tr_res.stderr)
+        ip_cmds_vpn = self.logged_commands('ip')
+        self.assertNotIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_vpn)
+        self.assertIn(['route', 'del', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_vpn)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds_vpn)
+
+        # (3) Only direct list -> direct list uses table 200 (WAN eth1), default goes via pptp-pptp
+        (self.root / 'dnsmasq.d' / 'user-vpn.conf').unlink()
+        (self.root / 'dnsmasq.d' / 'user-direct.conf').write_text('nftset=/example.ru/4#inet#fw4#direct4\n')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        tr_res2 = subprocess.run(['/bin/sh', str(self.router / 'tunnel-routes.sh')], env=self.env, capture_output=True, text=True)
+        self.assertEqual(tr_res2.returncode, 0, tr_res2.stderr)
+        ip_cmds_dir = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds_dir)
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'via', '10.0.2.2', 'dev', 'eth1'], ip_cmds_dir)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'table', '100'], ip_cmds_dir)
+
+    def _install_fake_df(self, free_kb=4096):
+        df = self.bin / 'df'
+        df.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os\n'
+            f'kb = int(os.environ.get("TEST_DF_KB", "{free_kb}"))\n'
+            'print("Filesystem           1K-blocks      Used Available Use% Mounted on")\n'
+            'print(f"/dev/root                16384     {16384-kb}     {kb}  50% /overlay")\n'
+        )
+        df.chmod(0o755)
+
+    def _install_fake_dnsmasq_binary(self, nftset=False):
+        dm = self.bin / 'dnsmasq'
+        dm.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, sys\n'
+            'root = os.environ["FIXTURE_ROOT"]\n'
+            'flag = os.path.join(root, "dnsmasq_nftset")\n'
+            'has_nft = open(flag).read().strip() == "1" if os.path.exists(flag) else False\n'
+            'if "--version" in sys.argv:\n'
+            '    opts = "IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP DHCPv6 no-Lua TFTP conntrack ipset nftset auth" if has_nft else "IPv6 GNU-getopt no-DBus UBus no-i18n no-IDN DHCP DHCPv6 no-Lua TFTP conntrack ipset no-nftset auth"\n'
+            '    print("Dnsmasq version 2.90")\n'
+            '    print(f"Compile time options: {opts}")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(0)\n'
+        )
+        dm.chmod(0o755)
+        (self.root / 'dnsmasq_nftset').write_text('1' if nftset else '0')
+
+    def test_domains_reports_dnsmasq_nftset_flag(self):
+        self._install_fake_dnsmasq_binary(nftset=False)
+        res0 = self.run_helper('domains')
+        self.assertIn('dnsmasq_nftset=0', res0.stdout)
+
+        (self.root / 'dnsmasq_nftset').write_text('1')
+        res1 = self.run_helper('domains')
+        self.assertIn('dnsmasq_nftset=1', res1.stdout)
+
+    def test_dnsmasq_install_opkg_check_download_swap_verify_and_rollback(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_dl'
+        bak_dir = self.root / 'dm_bak'
+        etc_dhcp = self.root / 'etc_dhcp'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq'
+        init_dm.write_text(
+            '#!/bin/sh\n'
+            'echo "$1" >> "${FIXTURE_ROOT}/init_log.txt"\n'
+            'if [ "$1" = "enabled" ] && [ "${TEST_DM_DISABLED:-0}" = "1" ]; then exit 1; fi\n'
+            'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            '(root / "opkg_log.txt").open("a").write(" ".join(args) + "\\n")\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["status"]:\n'
+            '    pkg = args[1] if len(args) > 1 else ""\n'
+            '    if pkg == installed:\n'
+            '        print("Status: install ok installed")\n'
+            '        print("Version: 2.90")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"] and args[1:] == ["dnsmasq-full"]:\n'
+            '    if os.environ.get("TEST_MISSING_PKG") == "1": sys.exit(1)\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    if pkg == "dnsmasq-full" and os.environ.get("TEST_FAIL_DL") == "1": sys.exit(1)\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        if os.environ.get("TEST_FAIL_DL") == "1": sys.exit(1)\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        # Simulate package overwrite of /etc/config/dhcp unless helper restores it.\n'
+            '        pathlib.Path(os.environ["PILOT_DNSMASQ_ETC_DHCP"]).write_text("wiped")\n'
+            '        if os.environ.get("TEST_KEEP_NO_NFTSET") != "1":\n'
+            '            (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        # (1) Low space fails at check step.
+        self.env['TEST_DF_KB'] = '512'
+        low = self.run_helper('dnsmasq-install', 'check', ok=False)
+        self.env.pop('TEST_DF_KB', None)
+        self.assertIn('step=check: insufficient space', low.stderr)
+
+        # (2) Missing repo package fails at check step.
+        self.env['TEST_MISSING_PKG'] = '1'
+        miss = self.run_helper('dnsmasq-install', 'check', ok=False)
+        self.env.pop('TEST_MISSING_PKG', None)
+        self.assertIn('step=check: dnsmasq-full not found', miss.stderr)
+
+        # (3) Download failure fails at download step.
+        self.env['TEST_FAIL_DL'] = '1'
+        dl_fail = self.run_helper('dnsmasq-install', 'download', ok=False)
+        self.env.pop('TEST_FAIL_DL', None)
+        self.assertIn('step=download: failed to download dnsmasq-full', dl_fail.stderr)
+
+        # (4) Verify failure rolls back to dnsmasq and restores /etc/config/dhcp.
+        self.env['TEST_KEEP_NO_NFTSET'] = '1'
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver_fail = self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_KEEP_NO_NFTSET', None)
+        self.assertIn('step=verify: installed dnsmasq does not support nftset', ver_fail.stderr)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+        # (4b) Disabled autostart fails at verify and restores enabled+running dnsmasq.
+        self.env['TEST_DM_DISABLED'] = '1'
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        dis_fail = self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_DM_DISABLED', None)
+        self.assertIn('step=verify: dnsmasq autostart is not enabled', dis_fail.stderr)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertEqual(init_lines[-2:], ['enable', 'restart'])
+
+        # (5) Full success under Safe Apply + safe-rollback package revert.
+        (self.root / 'init_log.txt').unlink(missing_ok=True)
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'check').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver_ok = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver_ok.stdout)
+        self.assertIn('running=1', ver_ok.stdout)
+        self.assertIn('enabled=1', ver_ok.stdout)
+        init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertIn('enable', init_lines)
+        self.assertIn('restart', init_lines)
+        self.assertIn('enabled', init_lines)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+        # Rolling back Safe Apply restores standard dnsmasq enabled and running.
+        (self.root / 'init_log.txt').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        rb_init_lines = (self.root / 'init_log.txt').read_text().splitlines()
+        self.assertEqual(rb_init_lines[-2:], ['enable', 'restart'])
+
+    def test_dnsmasq_install_apk_success_and_rollback(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        # Hide opkg if present and install fake apk.
+        (self.bin / 'opkg').unlink(missing_ok=True)
+        dl_dir = self.root / 'dm_dl_apk'
+        bak_dir = self.root / 'dm_bak_apk'
+        etc_dhcp = self.root / 'etc_dhcp_apk'
+        etc_dhcp.write_text("config dnsmasq\n\toption local '/lan/'\n")
+        init_dm = self.root / 'init_dnsmasq_apk'
+        init_dm.write_text('#!/bin/sh\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 2222\n')
+        pidof.chmod(0o755)
+
+        apk = self.bin / 'apk'
+        apk.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_apk"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["update"]: sys.exit(0)\n'
+            'if args[:1] == ["search"]:\n'
+            '    print("dnsmasq-full-2.90-r1")\n'
+            '    sys.exit(0)\n'
+            'if args[:2] == ["info", "-e"]:\n'
+            '    sys.exit(0 if args[2] == installed else 1)\n'
+            'if args[:1] == ["fetch"]:\n'
+            '    out_dir = pathlib.Path(args[args.index("-o") + 1])\n'
+            '    pkg = args[-1]\n'
+            '    (out_dir / f"{pkg}-2.90.apk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["del"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["add"]:\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        apk.chmod(0o755)
+
+        self.env['PATH'] = f"{self.bin}:/usr/bin:/bin"
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        chk = self.run_helper('dnsmasq-install', 'check')
+        self.assertIn('manager=apk', chk.stdout)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver.stdout)
+        self.assertEqual((self.root / 'installed_apk').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option local '/lan/'", etc_dhcp.read_text())
+
+        rb = self.run_helper('dnsmasq-install', 'rollback')
+        self.assertIn('step=rollback', rb.stdout)
+        self.assertEqual((self.root / 'installed_apk').read_text().strip(), 'dnsmasq')
+
+    def test_iface_set_dhcp_static_dhcp_cleans_extraneous_fields(self):
+        uci_config = {
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth1",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+
+        # Switch dhcp -> static
+        self.run_helper('iface-set', 'wan', stdin="proto=static\nipaddr=10.0.0.2\nnetmask=255.255.255.0\ngateway=10.0.0.1\nbroadcast=10.0.0.255\ndns=1.1.1.1\n")
+        db_static = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_static['network.wan.proto'], 'static')
+        self.assertEqual(db_static['network.wan.ipaddr'], '10.0.0.2')
+        self.assertEqual(db_static['network.wan.netmask'], '255.255.255.0')
+
+        # Switch static -> dhcp (including explicit empty deletes): static fields and dns are deleted!
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nipaddr=\nnetmask=\ngateway=\nbroadcast=\ndns=\nmtu=\nmetric=\n")
+        db_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_dhcp['network.wan.proto'], 'dhcp')
+        for stale in ('network.wan.ipaddr', 'network.wan.netmask', 'network.wan.gateway', 'network.wan.broadcast', 'network.wan.dns'):
+            self.assertNotIn(stale, db_dhcp, f"Expected {stale} to be deleted when switching to dhcp")
+
+        # Switch dhcp -> dhcpv6
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcpv6\nreqprefix=auto\nip6addr=\nip6gw=\nip6prefix=\n")
+        db_dhcpv6 = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_dhcpv6['network.wan.proto'], 'dhcpv6')
+        self.assertEqual(db_dhcpv6['network.wan.reqprefix'], 'auto')
+
+        # Switch dhcpv6 -> dhcp (empty reqprefix= must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nreqprefix=\n")
+        db_back_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_back_dhcp['network.wan.proto'], 'dhcp')
+        self.assertNotIn('network.wan.reqprefix', db_back_dhcp)
+
+        # Switch dhcp -> dhcpv6 -> static (empty reqprefix= must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcpv6\nreqprefix=60\n")
+        self.run_helper('iface-set', 'wan', stdin="proto=static\nipaddr=10.0.0.2\nnetmask=255.255.255.0\nreqprefix=\n")
+        db_back_static = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_back_static['network.wan.proto'], 'static')
+        self.assertEqual(db_back_static['network.wan.ipaddr'], '10.0.0.2')
+        self.assertNotIn('network.wan.reqprefix', db_back_static)
+
+        # Switch pppoe -> dhcp (empty username/password/pppd_options must pass validation and delete from uci!)
+        self.run_helper('iface-set', 'wan', stdin="proto=pppoe\nusername=user1\npassword=secret123\nipaddr=\nnetmask=\ngateway=\nbroadcast=\n")
+        self.run_helper('iface-set', 'wan', stdin="proto=dhcp\nusername=\npassword=\npppd_options=\n")
+        db_pppoe_dhcp = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(db_pppoe_dhcp['network.wan.proto'], 'dhcp')
+        for stale in ('network.wan.username', 'network.wan.password', 'network.wan.pppd_options'):
+            self.assertNotIn(stale, db_pppoe_dhcp)
+
+    def test_iface_list_uses_ubus_over_stale_uci_and_exposes_uci_ip(self):
+        uci_config = {
+            "network.wan": "interface",
+            "network.wan.proto": "dhcp",
+            "network.wan.device": "eth1",
+            "network.wan.ipaddr": "10.0.0.2",
+            "network.wan.netmask": "255.255.255.0",
+            "network.wan.gateway": "10.0.0.1",
+            "network.wan6": "interface",
+            "network.wan6.proto": "dhcp",
+            "network.wan6.device": "eth1",
+            "firewall.@zone[0].name": "wan",
+            "firewall.@zone[0].network": ["wan", "wan6"],
+        }
+        (self.root / 'uci.json').write_text(json.dumps(uci_config))
+        # ubus reports wan6 grabbed the IPv4 lease while wan has NO IPv4 address!
+        self._install_fake_ubus(status_map={
+            'wan': {'up': False, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp'},
+            'wan6': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                     'ipv4-address': [{'address': '172.16.0.10', 'mask': 24}],
+                     'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '172.16.0.1'}]},
+        })
+        res = self.run_helper('iface-list')
+        data = json.loads(res.stdout)
+        by_name = {item['name']: item for item in data}
+        wan = by_name['wan']
+        self.assertIsNone(wan['ipAddress'], "Must never show stale UCI IP when ubus has no runtime address")
+        self.assertIsNone(wan['netmask'])
+        self.assertIsNone(wan['gateway'])
+        self.assertEqual(wan['uciIpAddress'], '10.0.0.2')
+
+        wan6 = by_name['wan6']
+        self.assertEqual(wan6['ipAddress'], '172.16.0.10')
+        self.assertEqual(wan6['gateway'], '172.16.0.1')
+
+    def test_pppoe_zero_nexthop_keeps_one_wan_pair_and_still_installs_fwmark(self):
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'tun0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'pppoe-wan').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'pppoe',
+            'network.wan.device': 'eth1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'pppoe-wan', 'device': 'eth1', 'proto': 'pppoe',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '0.0.0.0'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text(
+            'default via 9.9.9.9 dev tun0\n'
+            'default via 9.9.9.8 dev awg0\n'
+            'default via 0.0.0.0 dev pppoe-wan\n'
+        )
+        self.run_helper('iface-set', 'awg0', stdin='create=1\nproto=wireguard\n')
+        route_sh = self.router / 'route.sh'
+        self.assertTrue(route_sh.is_file(), 'VPN iface-set must deploy route.sh')
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ran = subprocess.run(['/bin/sh', str(route_sh)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'dev', 'pppoe-wan'], ip_cmds)
+        flat = [' '.join(cmd) for cmd in ip_cmds]
+        self.assertFalse(any('0.0.0.0' in cmd for cmd in flat), flat)
+        self.assertFalse(any('dev tun0' in cmd or 'dev awg0' in cmd for cmd in flat), flat)
+        self.assertTrue(any('fwmark 0x200 table 200' in cmd for cmd in flat), flat)
+        self.assertTrue(any('fwmark 0x100 table 100' in cmd for cmd in flat), flat)
+
+        # A partial ifstatus pair must not borrow the other half from a different route,
+        # and a tunnel default must not become table 200.
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'wireguard',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '0.0.0.0'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text(
+            'default via 9.9.9.9 dev awg0\n'
+            'default via 10.0.0.1 dev eth0\n'
+        )
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ran_mix = subprocess.run(['/bin/sh', str(route_sh)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(ran_mix.returncode, 0, ran_mix.stderr)
+        mixed = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', 'table', '200', 'default', 'via', '10.0.0.1', 'dev', 'eth0'], mixed)
+        replaced = [' '.join(cmd) for cmd in mixed if 'replace' in cmd]
+        self.assertFalse(any('dev eth1' in cmd or 'dev awg0' in cmd or '0.0.0.0' in cmd for cmd in replaced), replaced)
+
+    def test_tunnel_route_errors_for_pin_metric_and_table100_are_not_ignored(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'wg0' / 'tun_flags').write_text('0x100\n')
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0_peer.endpoint_host': '203.0.113.9',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+        }))
+        self._install_fake_ubus(status_map={
+            'wan': {
+                'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '192.0.2.1'}],
+            },
+        })
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.1 dev eth1\n')
+        self.run_helper('set-mode', 'auto')
+        script = self.router / 'tunnel-routes.sh'
+        self.assertIn('table 100', script.read_text())
+
+        def run_routes():
+            (self.root / 'commands.jsonl').unlink(missing_ok=True)
+            (self.root / 'active').write_text('wg0\n')
+            return subprocess.run(['/bin/sh', str(script)], env=self.env, capture_output=True, text=True)
+
+        self.env['IP_ROUTE_REPLACE_FAIL'] = '/32'
+        pin_fail = run_routes()
+        self.assertNotEqual(pin_fail.returncode, 0, pin_fail.stderr + pin_fail.stdout)
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'metric 100'
+        metric_fail = run_routes()
+        self.assertNotEqual(metric_fail.returncode, 0, metric_fail.stderr + metric_fail.stdout)
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'table 100'
+        table_fail = run_routes()
+        self.assertNotEqual(table_fail.returncode, 0, table_fail.stderr + table_fail.stdout)
+        self.env.pop('IP_ROUTE_REPLACE_FAIL', None)
+
+        # DHCP WAN with a real gateway still installs the via-route. A live wg stays on metric 1.
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        ok = run_routes()
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        ip_cmds = self.logged_commands('ip')
+        self.assertIn(['route', 'replace', '203.0.113.9/32', 'via', '192.0.2.1', 'dev', 'eth1'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'via', '192.0.2.1', 'dev', 'eth1', 'metric', '100'], ip_cmds)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'wg0', 'table', '100'], ip_cmds)
+
+    def test_dnsmasq_rollback_requires_saved_package_and_restore_failure_is_nonzero(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_need_bak'
+        bak_dir = self.root / 'dm_need_bak_pkg'
+        etc_dhcp = self.root / 'etc_dhcp_need_bak'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq_need_bak'
+        init_dm.write_text('#!/bin/sh\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            '(root / "opkg_calls.txt").open("a").write(" ".join(args) + "\\n")\n'
+            'if args[:1] == ["status"]:\n'
+            '    pkg = args[1] if len(args) > 1 else ""\n'
+            '    if pkg == installed:\n'
+            '        print("Status: install ok installed")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["update"]:\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"]:\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    if pkg == "dnsmasq" and os.environ.get("TEST_FAIL_BAK") == "1":\n'
+            '        sys.exit(1)\n'
+            '    if os.environ.get("TEST_FAIL_DL") == "1":\n'
+            '        sys.exit(1)\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    if os.environ.get("TEST_RESTORE_FAIL") == "1" and "dnsmasq-full" not in " ".join(args):\n'
+            '        sys.exit(1)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        if os.environ.get("TEST_FULL_INSTALL_FAIL") == "1":\n'
+            '            sys.exit(1)\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        self.env['TEST_FAIL_BAK'] = '1'
+        missing_bak = self.run_helper('dnsmasq-install', 'download', ok=False)
+        self.env.pop('TEST_FAIL_BAK', None)
+        self.assertIn('rollback', missing_bak.stderr.lower())
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+        # Swap must not remove dnsmasq when the rollback file was never saved.
+        full_ipk = dl_dir / 'dnsmasq-full_2.90.ipk'
+        full_ipk.parent.mkdir(parents=True, exist_ok=True)
+        full_ipk.write_text('fake')
+        (bak_dir / 'pkg').mkdir(parents=True, exist_ok=True)
+        refused = self.run_helper('dnsmasq-install', 'swap', ok=False)
+        self.assertIn('rollback', refused.stderr.lower())
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        calls = (self.root / 'opkg_calls.txt').read_text()
+        self.assertNotIn('remove dnsmasq', calls)
+
+        # A failed restore of the saved package is a non-zero result, including rollback.
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertTrue(any((bak_dir / 'pkg').glob('*.ipk')))
+        self.env['TEST_RESTORE_FAIL'] = '1'
+        restore_fail = self.run_helper('dnsmasq-install', 'rollback', ok=False)
+        self.env.pop('TEST_RESTORE_FAIL', None)
+        self.assertNotEqual(restore_fail.returncode, 0)
+        self.assertNotIn('ok step=rollback', restore_fail.stdout)
+
+        # Successful download, swap, and verify still install dnsmasq-full and keep dhcp config.
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        ver = self.run_helper('dnsmasq-install', 'verify')
+        self.assertIn('nftset=1', ver.stdout)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertIn("option domainneeded '1'", etc_dhcp.read_text())
+
+    def test_pptp_without_probe_is_not_alive_and_skips_metric_one(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.router / 'failover.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp': {'up': True, 'l3_device': 'pptp-pptp', 'proto': 'pptp'},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        self.env.pop('PING_OK', None)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        res = self.run_helper('set-mode', 'auto')
+        ip_cmds = self.logged_commands('ip')
+        self.assertNotIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], ip_cmds)
+        self.assertNotIn('state=pptp\n', res.stdout)
+
+        failover = (self.router / 'failover.sh').read_text()
+        once = failover.replace(
+            'while true; do',
+            'if [ "$PILOT_CHECK_ONCE" = 1 ]; then\n'
+            'check_dev "$1"\n'
+            'exit $?\n'
+            'fi\n'
+            'while true; do',
+            1,
+        )
+        once_path = self.root / 'failover-once.sh'
+        once_path.write_text(once)
+        once_path.chmod(0o755)
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        dead = subprocess.run(['/bin/sh', str(once_path), 'pptp'], env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(dead.returncode, 0, dead.stderr)
+
+        # A PPTP that answers a configured probe is still the live tunnel.
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp': 'interface',
+            'network.pptp.proto': 'pptp',
+            'network.pptp.server': '10.64.0.1',
+            'network.pptp.dns': '8.8.8.8',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp',
+        }))
+        (self.router / 'dns.conf').write_text('GLOBAL_DNS="8.8.8.8"\n')
+        self.env['PING_OK'] = '8.8.8.8'
+        self.env.pop('PILOT_CHECK_ONCE', None)
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        live = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp\n', live.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp', 'metric', '1'], self.logged_commands('ip'))
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        alive = subprocess.run(['/bin/sh', str(once_path), 'pptp'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(alive.returncode, 0, alive.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
+
+    def test_dnsmasq_rollback_marker_ordering_retry_preservation_and_restore_safety(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dl_dir = self.root / 'dm_dl_ord'
+        bak_dir = self.root / 'dm_bak_ord'
+        etc_dhcp = self.root / 'etc_dhcp_ord'
+        etc_dhcp.write_text("config dnsmasq\n\toption local '/lan/'\n")
+        init_dm = self.root / 'init_dnsmasq_ord'
+        init_dm.write_text(f'#!/bin/sh\necho "$1" >> "{self.root / "init_ord.txt"}"\nexit 0\n')
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'state_file = root / "installed_pkg"\n'
+            'with (root / "opkg_ord_calls.txt").open("a") as f: f.write(" ".join(sys.argv[1:]) + "\\n")\n'
+            'args = sys.argv[1:]\n'
+            'if args[:1] == ["update"]: sys.exit(0)\n'
+            'if args[:1] == ["info"] and args[1:] == ["dnsmasq-full"]:\n'
+            '    print("Package: dnsmasq-full"); sys.exit(0)\n'
+            'if args[:1] == ["status"]:\n'
+            '    cur = state_file.read_text().strip() if state_file.exists() else ""\n'
+            '    if cur == args[1]:\n'
+            '        print(f"Package: {cur}\\nStatus: install ok installed\\nVersion: 2.90")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pkg = args[1]\n'
+            '    pathlib.Path(f"{pkg}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["remove"]:\n'
+            '    state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if os.environ.get("TEST_RESTORE_FAIL") == "1" and "dnsmasq-full" not in joined:\n'
+            '        sys.exit(1)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        # (1) If swap fails validation (missing rollback pkg), dnsmasq-rollback marker must NOT be left behind.
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        for p in (bak_dir / 'pkg').glob('*.ipk'):
+            p.unlink()
+        self.run_helper('dnsmasq-install', 'swap', ok=False)
+        self.assertFalse((self.root / 'pilot-safe' / 'dnsmasq-rollback').exists())
+        (self.root / 'opkg_ord_calls.txt').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertNotIn('remove', (self.root / 'opkg_ord_calls.txt').read_text() if (self.root / 'opkg_ord_calls.txt').exists() else '')
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+        # (2) dnsmasq_install_restore checks old package exists+readable BEFORE removing dnsmasq-full.
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'verify').returncode, 0)
+        saved_ipks = list((bak_dir / 'pkg').glob('*.ipk'))
+        for p in saved_ipks:
+            p.unlink()
+        (self.root / 'opkg_ord_calls.txt').unlink(missing_ok=True)
+        rb_no_pkg = self.run_helper('dnsmasq-install', 'rollback', ok=False)
+        self.assertNotEqual(rb_no_pkg.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertNotIn('remove dnsmasq-full', (self.root / 'opkg_ord_calls.txt').read_text() if (self.root / 'opkg_ord_calls.txt').exists() else '')
+
+        # (3) When installing old dnsmasq fails during safe-rollback:
+        #     dnsmasq-full is restored from saved copy (router not left without dnsmasq),
+        #     marker & package dirs are preserved for retry, safe-rollback exits non-zero, and retry succeeds.
+        self.run_helper('safe-confirm')
+        (self.root / 'installed_pkg').write_text('dnsmasq')
+        (self.root / 'dnsmasq_nftset').unlink(missing_ok=True)
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.assertEqual(self.run_helper('dnsmasq-install', 'download').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'swap').returncode, 0)
+        self.assertEqual(self.run_helper('dnsmasq-install', 'verify').returncode, 0)
+        self.env['TEST_RESTORE_FAIL'] = '1'
+        fail_rb = self.run_helper('safe-rollback', ok=False)
+        self.env.pop('TEST_RESTORE_FAIL', None)
+        self.assertNotEqual(fail_rb.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq-full')
+        self.assertTrue((self.root / 'pilot-safe' / 'dnsmasq-rollback').exists())
+        self.assertTrue(bak_dir.exists())
+        self.assertTrue(dl_dir.exists())
+
+        retry_rb = self.run_helper('safe-rollback')
+        self.assertEqual(retry_rb.returncode, 0)
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+
+    def test_versioned_routing_scripts_upgrade_old_preserve_custom_and_30_pc_bypass_errors(self):
+        ROUTE_AB8A = 'eNq1GGtv20bys/QrJpQcibRJSnJ8QKNTewWSHPrFLdq7FjhFR9B8yAtRJEtSkmNT/e2d2QcfCmW7OJydmNzZ2Xm/loM39h2L7fy+P4CPcb7LAvBZFniFuXWzTeBDkblhyDwYhweCwORhNpnosE6CHPbMhd++v4Vx4d5FAdAGknFjH3796fY8gWmLgOsVbB/QCUWH9q3+3o2Y77BwrMNTv+e5eQDacKoBi0HTStMojeWb783/uObjxPzGscyVoUMWFLsshinM5xDkrtfvLfHQ02B61MAkyjew6h8l6f27btJIFylaK+RgWUZp0bOLdOucYcnfNmYFpPcuIk4yXQyfphcXlnGcg5Px1cCwjrQ1wwWCqk25VtvXfDlT28k7sRbbUjqEKvm62IdJhge54oiKqtBjJh7Xmjw/Bz/p92qKbUN1210a3kmk5a9hBWVZIUoEokW7sxt0DMy+tf1gb8e7KGrj+kkc9HtyPUEHHty4igwnTtZRcreYVDqbQuMQBVObDcnyoAAzxHOMjhzuGfJ3HmN3GyyG453HwPwd1oijhZgHBzeKrH88Iv/l0GEri9C0pqA6vH0LSzC5AR/F9krAEMBIvQKuZ7CSRmSh2JGoC9BQF422i/sgRgThkpg0eIU4QXFIsk1bIsmJ81JJRCxjrWYizS+sQ2JMhNRknMtQYATefSLOiXVlf1qEjB7CMWKB9hyOxw6DS5jqunKak7MwXwx/+PRLv4d/FqP+SEZdxOKgpWV+nxxAatSlkIo/OkgeJgEkOuZYmiVFsjB0Lp0TbykXCHOgUChFBDjeYspI/KPAT7MK31gQpgCk2eDzqLm8wCU/oYSJtzzYIjcuoyRJ71xvU6JH/6aDl8QFi3dBIyfqY2mmNEAj3ntpmaZpEpR54RbMK2NvW/6+ZeX2jm2FQl87c9vy5mv82eMOGHKPKEjl462mQC03K0fjz3zOXypV+FqshKufl6DB+9iXFXh9ECms6rGopq3UXwrYG0yUicV/NV7CvSSKsEs5+zR2MFByWQu8/fPloN7vqgjefvFiNEKJKvmg5fbIttcoLbiHDZifRktrsRoBRndveL1YaDy+NLLAePgO1+42Dh6Ze1hzBTnogBm93rmZX4OSNIhRpQZOA7/YNTbStEjrVTRrrh4y94uGBoE0Y3GB8XKRg3YFwxlg8I50mYBkC56A+CZTjGD+SRlU+YPxTyeOFlqCeSdVsD7LsXyZNk2QTB1VKwkkSyXZnUNAgiW19CVJpI07BEkl17QWpAJJQVQqEkglIxm1JFvqTaHEsaOp+GrwVeyrKFeG3ZBh7fxLbnuRm+c2im4f1sYpyO2AoZe/hrmpIV2E9lNibzTRVFWlEbq3pN4MBoZ91JSYqvtUaUCJOlXdB0QiYFpEaBqh0hyoAMg4Gl3kI3FcwxRMmbdxqBNnya4IRALyXNgD6pAvNBhOQeMZEe5inPISDLecMnbs768Af+IrYFfg8pO8wuEGLDDVNb05KaidP8D+7/iwLtFqJXIo0Sq6fR6zdqZ5ghWj1nkasWJMgqIEVyinpqvuO2ZklTkw+PsCYnxeXupAlN0lW/FSxPOar1Baf9+m3iigFGdoBFLJD0J3FxUiSQVIFjQbSxo3wPpA8wCNW3v+0inP7Scp0JPq8eMh4+RwmOZyIRpi4YRN5IZjdjnVT1ExXVqonGGNelSmrNyl61gLHwoFR9KVGeR7VZ0FiDywpOnw8rPV/RzaVYUi/lqp4TmMvQdWwPHEl7w7mjbZroZwMl8RaVCgYodxmgV5Eu0DHqqpyzLZKtyUGseCzEzv60P1irSpfbQ7Lt5znA8ff+X6qe4lwf/8re7FiqzClyCkLlH7vSDqplzRkJWJ4D/9/OO/fqyrE80IVVjzmcGlv1itTtjOQSkybRYrUQDMR0picaI1ejYYc1XlhCKsb5TK5sYr+CmGVD3o/7OMCRQ8eBHW+9O+rsvtLW1iQKZgvgNecESHrnIIxN1x62LhbTQETJa0id+NpWMbb5czKShJxQtDW/5t1LJbJWAXL7wVn8wPz3PiA5dgF59nx43/JDYvLkoxx6pIk/CBUapEetOMWYHWnB8bCSBX3JV9Nf8pL9Z9oOT/Psejpkcr0vINiVCj6FOQ/PAJ7SPube2GLSOImIsMUW889mlRG0MQahijxjs3KogjXbMCeqLIwMRZbkSGd/KCGwC5ecl2S18xsJPt7nY5NM7Mvn07reMWjyBfQvHwZlazRSsFWeh6gVWJTKM94rVnFbKpCqu8UOMQp4qDsjhRa90+2wgRfrSWKoxcolA7S7qJ0LjOo6un45KG1c+x+qWpsKdc0XGWaKphlzp6z9aia0eOgsvl+zxFbd+vVsZ7Gwsy3vgmc8h3d2PbMs4hNheajS0YR9Rcl8c0y2iAoutFLpqCrb2O5//I0N8rhh9vP1QdZhxdy773HYoE73nrJ6zKehi9LxnP1qiT3ifpSyp0ov0FHah/5nWfzlttum6bueqYcByJkMR/vFGiKqe9s05Xug4jQNQevM8GFLUCxuuOssaT2JN4nE6aVmCOqqZSuSln0rrRdnbJqtRmQRqhQRrVVo5a+Nw3u9nJ5yWu9LR/rhs/3+dfwZ2+bVbnXicLGT5eYAiIr1LEZIdPP4ig+fW1u7HQ/QDwOH2EicVHmLmwK94azXWB+MKod1ngbggbbwSKhev751hglCQZK77AN5MzYr8o87QiOP1/ydxmUck8nZ4T+ud/Ox9uf6GKj1U0BDsoPBuHDn4tsP04t/BWFQrm1pnds4rXJrv5S9redGgrPgfm/KIuZBYXwcY3E9wW03zDMEWiNro8eXNqlCLD6yPnx80z6f8JhaTgrw=='
+        TUNNEL_AB8A = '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'
+        BYPASS_AB8A = 'eNqNVW1vm0gQ/gy/Yrp2anCCF7v9cnKplN41VaXKFylVo5ObRGuzOCtj2OPFJA30t98sLIHk3BfZEuzsvD7zzDB4QVcioumtOYB395KlKXw5X4Dli4SvM9gLBpenCxuCOIGUhyjjPnw6XYDP92LN0wnafY6B+T5N+C7ec2D66gS4LzLIbjm8++f89OLi5uP5BYQizWDFw7gAK5VszZ2US5YwdGtPzE7RI8Q0l0CGp39+/vj3goAHRAS5JHAFL1/Cg2ncrPY3UbwJ45XnmsaapRy1HQIignEwtqF3P4X5HHjK1qaR8gycAK33Mkq9oZWvBTj/QnqLCUU8K+JkC7O3FEugUR6GUGLVPpCUjijdEDyyYgvO2Wg58a5GMDINY/jK84hM4iwmKjNr+BrPbBfxb4IVyqSEWlQgopucJX4niiWPMI+eTk8/y3sXUmayO4Wz/ukuYffEhgeQiYiyAMhRCuQEhjOoTGNkm4bqXY2GwmZYVz4HP8bcldTvUNggOESjMBk+1DbVpGkneQZLloCDwIwIBjCW4ESIfu1Od6gBmDThQF/pkPJXITWcP4mo+117Uz1HkaFAKhU29vPotV9ZOW0AgoRAi4YSfhzxhhjHQQfWVoFF0/uUrkOcCoo50mIzfi5iB2TYuf/LmBxr0BGsNvWtAgv7uI6jTEQ5V/gcyHw7GIxpRdpURQBL7aAhuJqOKVzN1bBF0FAcCR8iRE1ZcwgEcn4XIvBgCQnOa0jiPOMN8d1J/aMuZGwVctgxrL0H/hzQpKd/WMtup2MPiADWoLkGpJ4Teu3zgOVhVl67Xyftn7pUDbNhbAoceURoryYfz6oPlvCmGPuNtzjDx/Gx3agqAKyhQOrjeqqHTrxZnNmALoaWOJ7aT5Uwv54SBuiUKlMr+nvwcMPUQ4Xv34FeW8WmxO6WWEuJ3bNp/66jmkNtXBx3WetJRD6/sxQAJ1g4URb4sOEtuE8VNwW8qENiavpd96Eb5tq6JHiP7bzDbdpPWCUipYy5008NJUvX+eOKPnfS81CprYBr/eav9188pNguPDoqx1Uj+3DZiAbjstJcq4db6+vx7gk/XD7KOkG/nJaZGPmRRwmXIW5/TaWZ64JmR/3J6fxg8/qxn2wEtRLUzPDwUJaPMfWqeLxpl4VCbly2eOEX4zeS+3U6/c2ihu6nqSmSY1S1lrtPn14TNVY5xvd5CEES79CFkPTVjPTyOohHZ4qf5R+aIjfiRGT3MP2hn2bdYBVmZf4HfDZckw=='
+
+        def put(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+        route_sh = self.router / 'route.sh'
+        tunnel_sh = self.router / 'tunnel-routes.sh'
+        bypass_sh = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+        put(route_sh, zlib.decompress(base64.b64decode(ROUTE_AB8A)).decode())
+        t_old = zlib.decompress(base64.b64decode(TUNNEL_AB8A)).decode().replace("PRIMARY_EP=''", "PRIMARY_EP='wg0'")
+        put(tunnel_sh, t_old)
+        b_old = zlib.decompress(base64.b64decode(BYPASS_AB8A)).decode().replace('BYPASS_IPS=""', 'BYPASS_IPS="192.168.1.50"')
+        put(bypass_sh, b_old)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.dns': '198.51.100.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'wg0',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.bin / 'wg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'wg').chmod(0o755)
+        self.env['PING_OK'] = '198.51.100.1'
+
+        # (1) Unmodified older shipped scripts MUST upgrade while preserving PRIMARY_EP / BYPASS_IPS.
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('# pilot-script-ver:', route_sh.read_text())
+        self.assertIn('# pilot-script-ver:', tunnel_sh.read_text())
+        self.assertIn('# pilot-script-ver:', bypass_sh.read_text())
+        self.assertIn("PRIMARY_EP='wg0'", tunnel_sh.read_text())
+        self.assertIn('BYPASS_IPS="192.168.1.50"', bypass_sh.read_text())
+        self.assertNotIn('custom_scripts=', self.run_helper('status').stdout)
+
+        # (2) Manually modified script MUST NOT be overwritten and MUST be reported via status.
+        put(route_sh, route_sh.read_text() + '# user manual edit\n')
+        put(tunnel_sh, tunnel_sh.read_text() + '# user manual edit\n')
+        put(bypass_sh, bypass_sh.read_text() + '# user manual edit\n')
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('# user manual edit', route_sh.read_text())
+        self.assertIn('# user manual edit', tunnel_sh.read_text())
+        self.assertIn('# user manual edit', bypass_sh.read_text())
+        st_out = self.run_helper('status').stdout
+        self.assertIn('custom_scripts=', st_out)
+
+        # (3) 30-pc-bypass must NOT swallow ip route replace table 200 errors.
+        bypass_sh.unlink(missing_ok=True)
+        (self.root / 'pilot-custom-scripts').unlink(missing_ok=True)
+        self.run_helper('set-bypass', '192.168.1.50', 'on')
+        self.env['IP_ROUTE_REPLACE_FAIL'] = 'table 200'
+        bypass_env = dict(self.env, ACTION='ifup')
+        res = subprocess.run(['/bin/sh', str(bypass_sh)], env=bypass_env, capture_output=True, text=True)
+        self.env.pop('IP_ROUTE_REPLACE_FAIL', None)
+        self.assertNotEqual(res.returncode, 0, '30-pc-bypass must fail non-zero when ip route replace table 200 fails')
+
+    def test_upgrade_scripts_safe_apply_preserves_bypass_and_endpoints_and_rolls_back(self):
+        def put(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+        route_sh = self.router / 'route.sh'
+        tunnel_sh = self.router / 'tunnel-routes.sh'
+        bypass_sh = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+
+        old_route = '#!/bin/sh\n# legacy custom route\nexit 0\n'
+        old_tunnel = (
+            "#!/bin/sh\n"
+            "# legacy custom tunnel-routes\n"
+            "PRIMARY_EP=192.0.2.10\n"
+            "BACKUP_EP='198.51.100.20'\n"
+            "exit 0\n"
+        )
+        old_bypass = (
+            "#!/bin/sh\n"
+            "# legacy custom bypass\n"
+            'BYPASS_IPS="192.0.2.50 198.51.100.60 192.0.2.50 "\n'
+            "exit 0\n"
+        )
+        put(route_sh, old_route)
+        put(tunnel_sh, old_tunnel)
+        put(bypass_sh, old_bypass)
+
+        # UCI has awg0 endpoint (takes precedence) and no awg1 endpoint (falls back to tunnel-routes.sh).
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.lan': 'interface',
+            'network.lan.ipaddr': '192.0.2.1/24',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'network.awg0_peer': 'amneziawg_awg0',
+            'network.awg0_peer.endpoint_host': '192.0.2.99',
+            'network.awg0.dns': '198.51.100.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'awg0',
+        }))
+        (self.root / 'sys-net' / 'awg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='192.0.2.2', nexthop='192.0.2.254', dns=['192.0.2.3'])
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.254 dev eth1 metric 100\n')
+        (self.bin / 'awg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'awg').chmod(0o755)
+        self.env['PING_OK'] = '198.51.100.1'
+
+        # Detection keeps custom scripts untouched and reports custom_scripts + custom_scripts_sig.
+        self.run_helper('set-mode', 'auto')
+        st1 = self.run_helper('status').stdout
+        self.assertIn('custom_scripts=', st1)
+        self.assertIn('custom_scripts_sig=', st1)
+        self.assertEqual(route_sh.read_text(), old_route)
+
+        # (1) Safe Apply upgrade + rollback restores exact *.pre-pilot copies and custom_scripts.
+        self.run_helper('safe-arm', '90', 'scripts', stdin='Скрипты маршрутизации\n')
+        up_res = self.run_helper('upgrade-scripts').stdout
+        self.assertIn('custom_scripts=\n', up_res)
+        self.assertIn('primary_ep=192.0.2.99\n', up_res)
+        self.assertIn('backup_ep=198.51.100.20\n', up_res)
+        self.assertIn('bypass_ips=192.0.2.50 198.51.100.60\n', up_res)
+
+        self.assertEqual((self.router / 'route.sh.pre-pilot').read_text(), old_route)
+        self.assertEqual((self.router / 'tunnel-routes.sh.pre-pilot').read_text(), old_tunnel)
+        self.assertEqual((bypass_sh.parent / '30-pc-bypass.pre-pilot').read_text(), old_bypass)
+
+        self.assertIn('# pilot-script-ver:', route_sh.read_text())
+        self.assertIn("PRIMARY_EP='192.0.2.99'", tunnel_sh.read_text())
+        self.assertIn("BACKUP_EP='198.51.100.20'", tunnel_sh.read_text())
+        self.assertIn('BYPASS_IPS="192.0.2.50 198.51.100.60"\n', bypass_sh.read_text())
+        self.assertNotIn('custom_scripts=', self.run_helper('health').stdout)
+
+        # Rollback restores all three originals and removes *.pre-pilot.
+        self.run_helper('safe-rollback')
+        self.assertEqual(route_sh.read_text(), old_route)
+        self.assertEqual(tunnel_sh.read_text(), old_tunnel)
+        self.assertEqual(bypass_sh.read_text(), old_bypass)
+        self.assertFalse((self.router / 'route.sh.pre-pilot').exists())
+        self.assertFalse((self.router / 'tunnel-routes.sh.pre-pilot').exists())
+        self.assertFalse((bypass_sh.parent / '30-pc-bypass.pre-pilot').exists())
+        self.assertIn('custom_scripts=', self.run_helper('health').stdout)
+
+        # (2) Without UCI endpoints, falls back to unquoted PRIMARY_EP and single-quoted BACKUP_EP;
+        # BYPASS_IPS with single quotes, extra spaces, duplicates, and invalid tokens is cleaned and deduped.
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.lan': 'interface',
+            'network.lan.ipaddr': '192.0.2.1/24',
+            'network.awg0': 'interface',
+            'network.awg0.proto': 'amneziawg',
+            'dhcp.h1': 'host',
+            'dhcp.h1.ip': '192.0.2.50',
+            'dhcp.h1.mac': 'aa:bb:cc:dd:ee:01',
+            'dhcp.h1.name': 'laptop',
+            'dhcp.h2': 'host',
+            'dhcp.h2.ip': '192.0.2.60',
+            'dhcp.h2.mac': 'aa:bb:cc:dd:ee:02',
+            'dhcp.h2.name': 'phone',
+            'dhcp.h3': 'host',
+            'dhcp.h3.ip': '192.0.2.51',
+            'dhcp.h3.mac': 'aa:bb:cc:dd:ee:03',
+            'dhcp.h3.name': 'tablet',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'awg0',
+        }))
+        put(bypass_sh, "#!/bin/sh\nBYPASS_IPS=' 192.0.2.50   bad-token 999.0.0.1 192.0.2.60  192.0.2.50 '\n")
+        (self.root / 'ip-neigh').write_text(
+            '192.0.2.50 lladdr aa:bb:cc:dd:ee:01 REACHABLE\n'
+            '192.0.2.60 lladdr aa:bb:cc:dd:ee:02 REACHABLE\n'
+            '192.0.2.51 lladdr aa:bb:cc:dd:ee:03 REACHABLE\n'
+        )
+        (self.router / 'device-names').write_text(
+            'aa:bb:cc:dd:ee:01\tlaptop\n'
+            'aa:bb:cc:dd:ee:02\tphone\n'
+            'aa:bb:cc:dd:ee:03\ttablet\n'
+        )
+        self.run_helper('safe-arm', '90', 'scripts', stdin='Скрипты маршрутизации\n')
+        up2 = self.run_helper('upgrade-scripts').stdout
+        self.assertIn('primary_ep=192.0.2.10\n', up2)
+        self.assertIn('backup_ep=198.51.100.20\n', up2)
+        self.assertIn('bypass_ips=192.0.2.50 192.0.2.60\n', up2)
+        self.assertIn("PRIMARY_EP='192.0.2.10'", tunnel_sh.read_text())
+        self.assertIn("BACKUP_EP='198.51.100.20'", tunnel_sh.read_text())
+        self.assertIn('BYPASS_IPS="192.0.2.50 192.0.2.60"\n', bypass_sh.read_text())
+
+        # Devices output preserves bypass flag for those devices.
+        dev_out = self.run_helper('devices').stdout
+        self.assertIn('192.0.2.50|aa:bb:cc:dd:ee:01||1|0|1|laptop|', dev_out)
+        self.assertIn('192.0.2.60|aa:bb:cc:dd:ee:02||1|0|1|phone|', dev_out)
+        self.assertIn('192.0.2.51|aa:bb:cc:dd:ee:03||0|0|1|tablet|', dev_out)
+
+        # Confirm moves 30-pc-bypass.pre-pilot out of hotplug.d into backups.
+        self.run_helper('safe-confirm')
+        self.assertFalse((bypass_sh.parent / '30-pc-bypass.pre-pilot').exists())
+        self.assertTrue((self.root / 'backups' / '30-pc-bypass.pre-pilot').exists())
+        self.assertNotIn('custom_scripts=', self.run_helper('status').stdout)
+
+        # (3) Error during upgrade-scripts restores already-replaced files from *.pre-pilot.
+        put(route_sh, old_route)
+        put(bypass_sh, 'BYPASS_IPS=192.0.2.50\n')
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('custom_scripts=', self.run_helper('status').stdout)
+        bypass_sh.parent.chmod(0o555)
+        try:
+            err_res = self.run_helper('upgrade-scripts', ok=False)
+            self.assertNotEqual(err_res.returncode, 0)
+        finally:
+            bypass_sh.parent.chmod(0o755)
+        self.assertEqual(route_sh.read_text(), old_route)
+        self.assertFalse((self.router / 'route.sh.pre-pilot').exists())
+        self.assertIn(str(route_sh), self.run_helper('status').stdout)
+
+    def test_versioned_script_normal_upgrade_resilient_ep_and_bypass(self):
+        ROUTE_AB8A = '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'
+        TUNNEL_AB8A = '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'
+        BYPASS_AB8A = 'eNqNVW1vm0gQ/gy/Yrp2anCCF7v9cnKplN41VaXKFylVo5ObRGuzOCtj2OPFJA30t98sLIHk3BfZEuzsvD7zzDB4QVcioumtOYB395KlKXw5X4Dli4SvM9gLBpenCxuCOIGUhyjjPnw6XYDP92LN0wnafY6B+T5N+C7ec2D66gS4LzLIbjm8++f89OLi5uP5BYQizWDFw7gAK5VszZ2US5YwdGtPzE7RI8Q0l0CGp39+/vj3goAHRAS5JHAFL1/Cg2ncrPY3UbwJ45XnmsaapRy1HQIignEwtqF3P4X5HHjK1qaR8gycAK33Mkq9oZWvBTj/QnqLCUU8K+JkC7O3FEugUR6GUGLVPpCUjijdEDyyYgvO2Wg58a5GMDINY/jK84hM4iwmKjNr+BrPbBfxb4IVyqSEWlQgopucJX4niiWPMI+eTk8/y3sXUmayO4Wz/ukuYffEhgeQiYiyAMhRCuQEhjOoTGNkm4bqXY2GwmZYVz4HP8bcldTvUNggOESjMBk+1DbVpGkneQZLloCDwIwIBjCW4ESIfu1Od6gBmDThQF/pkPJXITWcP4mo+117Uz1HkaFAKhU29vPotV9ZOW0AgoRAi4YSfhzxhhjHQQfWVoFF0/uUrkOcCoo50mIzfi5iB2TYuf/LmBxr0BGsNvWtAgv7uI6jTEQ5V/gcyHw7GIxpRdpURQBL7aAhuJqOKVzN1bBF0FAcCR8iRE1ZcwgEcn4XIvBgCQnOa0jiPOMN8d1J/aMuZGwVctgxrL0H/hzQpKd/WMtup2MPiADWoLkGpJ4Teu3zgOVhVl67Xyftn7pUDbNhbAoceURoryYfz6oPlvCmGPuNtzjDx/Gx3agqAKyhQOrjeqqHTrxZnNmALoaWOJ7aT5Uwv54SBuiUKlMr+nvwcMPUQ4Xv34FeW8WmxO6WWEuJ3bNp/66jmkNtXBx3WetJRD6/sxQAJ1g4URb4sOEtuE8VNwW8qENiavpd96Eb5tq6JHiP7bzDbdpPWCUipYy5008NJUvX+eOKPnfS81CprYBr/eav9188pNguPDoqx1Uj+3DZiAbjstJcq4db6+vx7gk/XD7KOkG/nJaZGPmRRwmXIW5/TaWZ64JmR/3J6fxg8/qxn2wEtRLUzPDwUJaPMfWqeLxpl4VCbly2eOEX4zeS+3U6/c2ihu6nqSmSY1S1lrtPn14TNVY5xvd5CEES79CFkPTVjPTyOohHZ4qf5R+aIjfiRGT3MP2hn2bdYBVmZf4HfDZckw=='
+
+        def put(path, text):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            path.chmod(0o755)
+
+        route_sh = self.router / 'route.sh'
+        tunnel_sh = self.router / 'tunnel-routes.sh'
+        bypass_sh = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+        put(route_sh, zlib.decompress(base64.b64decode(ROUTE_AB8A)).decode())
+        t_old = (
+            zlib.decompress(base64.b64decode(TUNNEL_AB8A))
+            .decode()
+            .replace("PRIMARY_EP=''", "PRIMARY_EP=192.0.2.10")
+            .replace("BACKUP_EP=''", "BACKUP_EP='198.51.100.20'")
+        )
+        put(tunnel_sh, t_old)
+        b_old = (
+            zlib.decompress(base64.b64decode(BYPASS_AB8A))
+            .decode()
+            .replace('BYPASS_IPS=""', 'BYPASS_IPS="192.0.2.50 198.51.100.60 192.0.2.50 "')
+        )
+        put(bypass_sh, b_old)
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.wg0': 'interface',
+            'network.wg0.proto': 'wireguard',
+            'network.wg0.dns': '198.51.100.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'wg0',
+        }))
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='192.0.2.2', nexthop='192.0.2.254', dns=['192.0.2.3'])
+        (self.root / 'ip_route.txt').write_text('default via 192.0.2.254 dev eth1 metric 100\n')
+        (self.bin / 'wg').write_text('#!/bin/sh\necho "peer 1792756700"\n')
+        (self.bin / 'wg').chmod(0o755)
+        self.env['PING_OK'] = '198.51.100.1'
+
+        # Normal template upgrade (write_versioned_script via set-mode) preserves unquoted PRIMARY_EP,
+        # single-quoted BACKUP_EP, and BYPASS_IPS with trailing space & deduplicates.
+        self.run_helper('set-mode', 'auto')
+        self.assertIn('# pilot-script-ver:', route_sh.read_text())
+        self.assertIn('# pilot-script-ver:', tunnel_sh.read_text())
+        self.assertIn('# pilot-script-ver:', bypass_sh.read_text())
+        self.assertIn("PRIMARY_EP='192.0.2.10'", tunnel_sh.read_text())
+        self.assertIn("BACKUP_EP='198.51.100.20'", tunnel_sh.read_text())
+        self.assertIn('BYPASS_IPS="192.0.2.50 198.51.100.60"\n', bypass_sh.read_text())
+        self.assertNotIn('custom_scripts=', self.run_helper('status').stdout)
+
+    def test_pptp_runtime_ifstatus_dns_and_fallback_probe_prevent_false_dead_tunnel(self):
+        (self.router / 'tunnel-routes.sh').unlink(missing_ok=True)
+        (self.router / 'route.sh').unlink(missing_ok=True)
+        (self.router / 'failover.sh').unlink(missing_ok=True)
+        (self.root / 'uci.json').write_text(json.dumps({
+            'network.wan': 'interface',
+            'network.wan.proto': 'dhcp',
+            'network.wan.device': 'eth1',
+            'network.pptp0': 'interface',
+            'network.pptp0.proto': 'pptp',
+            'network.pptp0.server': '10.64.0.1',
+            'firewall.@zone[0].name': 'wan',
+            'firewall.@zone[0].network': 'wan',
+            'firewall.@zone[1].name': 'vpn',
+            'firewall.@zone[1].network': 'pptp0',
+        }))
+        (self.root / 'sys-net' / 'pptp-pptp0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'sys-net' / 'eth1').mkdir(parents=True, exist_ok=True)
+        self.write_wan_ifstatus(up=True, l3_device='eth1', address='10.0.2.15', nexthop='10.0.2.2', dns=['10.0.2.3'])
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp0': {'up': True, 'l3_device': 'pptp-pptp0', 'proto': 'pptp', 'dns-server': ['10.99.0.53']},
+        })
+        (self.root / 'ip_route.txt').write_text('default via 10.0.2.2 dev eth1 metric 100\n')
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['PING_OK'] = '10.99.0.53'
+
+        # (1) Peer-pushed runtime DNS from ifstatus/ubus makes PPTP alive in tunnel-routes & failover.
+        res_dns = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp0\n', res_dns.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp0', 'metric', '1'], self.logged_commands('ip'))
+        failover = (self.router / 'failover.sh').read_text()
+        once_path = self.root / 'failover-once-dns.sh'
+        once_path.write_text(failover.replace(
+            'while true; do',
+            'if [ "$PILOT_CHECK_ONCE" = 1 ]; then\ncheck_dev "$1"\nexit $?\nfi\nwhile true; do',
+            1,
+        ))
+        once_path.chmod(0o755)
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        fo_dns = subprocess.run(['/bin/sh', str(once_path), 'pptp0'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(fo_dns.returncode, 0, fo_dns.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
+
+        # (2) When no DNS candidates exist at all, tunnel-routes & failover probe public fallback via tunnel dev.
+        self._install_fake_ubus(status_map={
+            'wan': {'up': True, 'l3_device': 'eth1', 'device': 'eth1', 'proto': 'dhcp',
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '10.0.2.2'}]},
+            'pptp0': {'up': True, 'l3_device': 'pptp-pptp0', 'proto': 'pptp'},
+        })
+        (self.root / 'active').unlink(missing_ok=True)
+        (self.root / 'commands.jsonl').unlink(missing_ok=True)
+        self.env['PING_OK'] = '208.67.222.222'
+        res_pub = self.run_helper('set-mode', 'auto')
+        self.assertIn('state=pptp0\n', res_pub.stdout)
+        self.assertIn(['route', 'replace', 'default', 'dev', 'pptp-pptp0', 'metric', '1'], self.logged_commands('ip'))
+        self.env['PILOT_CHECK_ONCE'] = '1'
+        fo_pub = subprocess.run(['/bin/sh', str(once_path), 'pptp0'], env=self.env, capture_output=True, text=True)
+        self.assertEqual(fo_pub.returncode, 0, fo_pub.stderr)
+        self.env.pop('PILOT_CHECK_ONCE', None)
+
+    def _install_nftset_aware_dnsmasq_init(self):
+        init_dm = self.root / 'services' / 'dnsmasq'
+        init_dm.write_text(
+            f'#!/bin/sh\n'
+            f'[ -n "$DNSMASQ_RESTART_FAIL" ] && exit 1\n'
+            f'if [ -n "$DNSMASQ_NO_NFTSET" ] || [ "$(cat "{self.root}/dnsmasq_nftset" 2>/dev/null)" = "0" ]; then\n'
+            f'  if grep -qE "^(#fullvpn#)*nftset=" "{self.root}/dnsmasq.d"/*.conf 2>/dev/null; then\n'
+            f'    echo "dnsmasq: recompile with HAVE_NFTSET" >&2\n'
+            f'    rm -f "{self.root}/dnsmasq-restarted"\n'
+            f'    exit 1\n'
+            f'  fi\n'
+            f'fi\n'
+            f'[ -n "$DNSMASQ_DEAD" ] || touch "{self.root / "dnsmasq-restarted"}"\n'
+            f'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        return init_dm
+
+    def test_probe_stashes_pilot_nftset_files_keeps_ips_and_caches_without_rewrites(self):
+        self._install_nftset_aware_dnsmasq_init()
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        (dnsmasq_dir / 'user-direct.conf').write_text('server=/ya.ru/77.88.8.8\nnftset=/ya.ru/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'user-vpn.conf').write_text('server=/blocked.example/1.1.1.1\nnftset=/blocked.example/inet#fw4#vpn4\n')
+        (dnsmasq_dir / 'direct-psn.conf').write_text('nftset=/psn.net/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'pilot-name-telegram.conf').write_text('nftset=/telegram.org/inet#fw4#vpn4\n')
+        (dnsmasq_dir / 'custom-lan.conf').write_text('address=/nas.lan/192.168.1.50\n')
+
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'telegram').write_text('telegram.org\n')
+        (name_dir / 'telegram.meta').write_text('target=vpn\n')
+
+        (self.router / 'user-direct-ips').write_text('203.0.113.10\n')
+        (self.router / 'user-vpn-ips').write_text('198.51.100.20/30\n')
+        pfx_dir = self.router / 'prefix-files'
+        pfx_dir.mkdir(parents=True, exist_ok=True)
+        (pfx_dir / 'custom_zone').write_text('198.51.100.0/24\n')
+        (pfx_dir / 'custom_zone.meta').write_text('target=vpn\nset=pf_12345678\n')
+        bypass_dir = self.root / 'hotplug' / 'iface'
+        bypass_dir.mkdir(parents=True, exist_ok=True)
+        bypass_file = bypass_dir / '30-pc-bypass'
+        bypass_file.write_text('#!/bin/sh\nBYPASS_IPS="192.168.1.44"\n')
+
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('probe')
+
+        disabled_dir = self.router / 'disabled-dnsmasq'
+        for fname in ('user-direct.conf', 'user-vpn.conf', 'direct-psn.conf', 'pilot-name-telegram.conf'):
+            self.assertFalse((dnsmasq_dir / fname).exists(), f'{fname} must be moved out of dnsmasq.d')
+            self.assertTrue((disabled_dir / fname).is_file(), f'{fname} must be saved in disabled-dnsmasq')
+        self.assertEqual((dnsmasq_dir / 'custom-lan.conf').read_text(), 'address=/nas.lan/192.168.1.50\n')
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual((self.router / 'user-direct-ips').read_text(), '203.0.113.10\n')
+        self.assertEqual((self.router / 'user-vpn-ips').read_text(), '198.51.100.20/30\n')
+        self.assertEqual((pfx_dir / 'custom_zone').read_text(), '198.51.100.0/24\n')
+        self.assertIn('192.168.1.44', bypass_file.read_text())
+
+        health = self.run_helper('health').stdout
+        self.assertIn('domain_rules_disabled=1\n', health)
+        status = self.run_helper('status').stdout
+        self.assertIn('domain_rules_disabled=1\n', status)
+        domains = self.run_helper('domains').stdout
+        self.assertIn('direct:ya.ru\n', domains)
+        self.assertIn('vpn:blocked.example\n', domains)
+        self.assertIn('builtin:psn.net\n', domains)
+        self.assertIn('name_file:telegram|vpn|1|0\n', domains)
+        self.assertIn('dnsmasq_nftset=0\n', domains)
+
+        # Second probe must use /tmp cache and do zero restarts / flash writes.
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        flag_path = self.router / 'domain-rules-disabled'
+        self.assertTrue(flag_path.is_file())
+        flag_mtime = flag_path.stat().st_mtime_ns
+        disabled_mtime = disabled_dir.stat().st_mtime_ns
+        self.run_helper('probe')
+        self.assertFalse((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual(flag_path.stat().st_mtime_ns, flag_mtime)
+        self.assertEqual(disabled_dir.stat().st_mtime_ns, disabled_mtime)
+
+        # Simulated reboot (/tmp cache cleared while disabled files stay on flash): no extra restart or rewrite.
+        (self.root / 'pilot-dnsmasq-nftset').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertFalse((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual(flag_path.stat().st_mtime_ns, flag_mtime)
+
+        # Returning dnsmasq-full restores files back to dnsmasq.d, clears flag, and restarts dnsmasq.
+        del self.env['DNSMASQ_NO_NFTSET']
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('probe')
+        for fname in ('user-direct.conf', 'user-vpn.conf', 'direct-psn.conf', 'pilot-name-telegram.conf'):
+            self.assertTrue((dnsmasq_dir / fname).is_file(), f'{fname} must be restored to dnsmasq.d')
+            self.assertFalse((disabled_dir / fname).exists())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        health_after = self.run_helper('health').stdout
+        self.assertIn('domain_rules_disabled=0\n', health_after)
+        domains_after = self.run_helper('domains').stdout
+        self.assertIn('dnsmasq_nftset=1\n', domains_after)
+        self.assertIn('name_file:telegram|vpn|1|1\n', domains_after)
+
+    def test_failed_dnsmasq_install_rollback_stashes_nftset_files_immediately_without_cron(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        (dnsmasq_dir / 'user-direct.conf').write_text('nftset=/ya.ru/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'pilot-name-svc.conf').write_text('nftset=/svc.example/inet#fw4#vpn4\n')
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'svc').write_text('svc.example\n')
+        (name_dir / 'svc.meta').write_text('target=vpn\n')
+
+        dl_dir = self.root / 'dm_dl_rb'
+        bak_dir = self.root / 'dm_bak_rb'
+        etc_dhcp = self.root / 'etc_dhcp_rb'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq_rb'
+        init_dm.write_text(
+            f'#!/bin/sh\n'
+            f'if [ "$1" = "enabled" ] && [ "${{TEST_DM_DISABLED:-0}}" = "1" ]; then exit 1; fi\n'
+            f'if [ "$1" = "restart" ] || [ "$1" = "start" ]; then\n'
+            f'  if [ "$(cat "{self.root}/dnsmasq_nftset" 2>/dev/null)" = "0" ] && grep -qE "^(#fullvpn#)*nftset=" "{dnsmasq_dir}"/*.conf 2>/dev/null; then\n'
+            f'    echo "dnsmasq: recompile with HAVE_NFTSET" >&2\n'
+            f'    rm -f "{self.root}/dnsmasq-restarted"\n'
+            f'    exit 1\n'
+            f'  fi\n'
+            f'  touch "{self.root}/dnsmasq-restarted"\n'
+            f'fi\n'
+            f'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["status"]:\n'
+            '    if args[1:2] == [installed]: print("Status: install ok installed")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] in (["update"], ["remove"]):\n'
+            '    if args[:1] == ["remove"]: state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"]:\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pathlib.Path(f"{args[1]}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        self.run_helper('dnsmasq-install', 'check')
+        self.run_helper('dnsmasq-install', 'download')
+        self.run_helper('dnsmasq-install', 'swap')
+        self.env['TEST_DM_DISABLED'] = '1'
+        self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_DM_DISABLED', None)
+
+        # Without calling probe, rollback already stashed nftset confs and restarted dnsmasq cleanly.
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'user-direct.conf').is_file())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'pilot-name-svc.conf').is_file())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertIn('domain_rules_disabled=1\n', self.run_helper('health').stdout)
+
+        # Safe Apply confirm/rollback path also stashes immediately on safe-rollback.
+        self.run_helper('probe')  # cache 0
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.run_helper('dnsmasq-install', 'download')
+        self.run_helper('dnsmasq-install', 'swap')
+        self.run_helper('dnsmasq-install', 'verify')
+        self.assertTrue((dnsmasq_dir / 'user-direct.conf').is_file())
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc.conf').is_file())
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'user-direct.conf').is_file())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertIn('domain_rules_disabled=1\n', self.run_helper('health').stdout)
+
+    def test_no_new_nftset_files_written_when_dnsmasq_lacks_nftset(self):
+        self._install_nftset_aware_dnsmasq_init()
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        disabled_dir = self.router / 'disabled-dnsmasq'
+        disabled_dir.mkdir(parents=True, exist_ok=True)
+        (disabled_dir / 'user-direct.conf').write_text('server=/old.example/77.88.8.8\nnftset=/old.example/inet#fw4#direct4\n')
+        (disabled_dir / 'pilot-name-svc.conf').write_text('server=/svc.example/1.1.1.1\nnftset=/svc.example/inet#fw4#vpn4\n')
+        (self.router / 'domain-rules-disabled').write_text('')
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'svc').write_text('svc.example\n')
+        (name_dir / 'svc.meta').write_text('target=vpn\n')
+
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        self.run_helper('name-put', 'newsvc', 'vpn', stdin='new.example\n#pilot-end 1\n', ok=False)
+        self.assertFalse((dnsmasq_dir / 'pilot-name-newsvc.conf').exists())
+        self.assertFalse((disabled_dir / 'pilot-name-newsvc.conf').exists())
+        self.assertFalse((name_dir / 'newsvc').exists())
+
+        self.run_helper('set-domains', stdin='direct=newblocked.example\n', ok=False)
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertNotIn('newblocked.example', (disabled_dir / 'user-direct.conf').read_text())
+
+        # set-dns must not emit pilot-name-*.conf into dnsmasq.d when nftset is unsupported.
+        self.run_helper('set-dns', stdin='ru=77.88.8.8\nglobal=9.9.9.9\n')
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertIn('/9.9.9.9', (disabled_dir / 'pilot-name-svc.conf').read_text())
+
+        # safe-rollback of rules must not restore nftset files into dnsmasq.d when nftset is unsupported.
+        (self.router / 'safe-sim').mkdir(exist_ok=True)
+        self.run_helper('safe-arm', '90', 'rules', stdin='rules\n')
+        self.run_helper('safe-rollback')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

@@ -39,6 +39,8 @@ struct CommandDialog: Equatable {
     var allowsConfirm: Bool
     /// The question being answered, for `.ask`.
     var requestID: UUID? = nil
+    /// Non-blocking warning shown on `.confirm` when port verification timed out/failed.
+    var warning: String? = nil
 
     /// `.confirm` and `.routerWillRevert` use the compact `SafeApplyConfirmSheet`
     /// so `TimelineView` keeps ticking live every second (#9).
@@ -70,7 +72,9 @@ struct CommandDialog: Equatable {
         lastError: String?,
         hasFailureReport: Bool,
         ask: ApplyRequest? = nil,
-        now: Date = Date()
+        now: Date = Date(),
+        interfaceApplyReady: Bool = true,
+        interfaceConfirmWarning: String? = nil
     ) -> CommandDialog? {
         if let pending, !connected {
             return CommandDialog(
@@ -90,11 +94,14 @@ struct CommandDialog: Equatable {
             return CommandDialog(kind: .error, title: L("Не получилось"), message: lastError, allowsConfirm: false)
         }
         if let pending, !isBusy {
+            let base = revertMessage(pending, now: now, offline: false)
+            let message = interfaceConfirmWarning.map { "\(base)\n\($0)" } ?? base
             return CommandDialog(
                 kind: .confirm,
                 title: L("Подтвердите изменения"),
-                message: revertMessage(pending, now: now, offline: false),
-                allowsConfirm: true
+                message: message,
+                allowsConfirm: interfaceApplyReady,
+                warning: interfaceConfirmWarning
             )
         }
         // A fresh question wins over a stale result from the previous command.
@@ -148,19 +155,21 @@ struct CommandDialog: Equatable {
     /// which is how the progress alert got stuck and the confirm never showed.
     static let switchGap: Duration = .milliseconds(550)
     static let switchGapInterval: TimeInterval = 0.55
+    static let overlayExitSettleInterval: TimeInterval = 0.25
     static let minimumPresentDuration: TimeInterval = 0.35
 }
 
 enum PresentedAlertKind: Equatable {
     case command(CommandDialogKind)
     case failureReport(UUID)
+    case dnsmasqInstall(UUID)
 
     /// Whether this presentation uses the compact Safe Apply `.sheet` rather than `.alert`.
     var isSafeApplySheet: Bool {
         switch self {
         case .command(.confirm), .command(.routerWillRevert):
             return true
-        case .command(.ask), .command(.progress), .command(.success), .command(.error), .failureReport:
+        case .command(.ask), .command(.progress), .command(.success), .command(.error), .failureReport, .dnsmasqInstall:
             return false
         }
     }
@@ -176,7 +185,7 @@ enum PresentedAlertKind: Equatable {
         switch self {
         case .command(.progress), .command(.confirm), .command(.routerWillRevert):
             return true
-        case .command(.ask), .command(.success), .command(.error), .failureReport:
+        case .command(.ask), .command(.success), .command(.error), .failureReport, .dnsmasqInstall:
             return false
         }
     }
@@ -184,7 +193,7 @@ enum PresentedAlertKind: Equatable {
     /// Dialogs that must be re-presented if UIKit drops a colliding presentation.
     var retriesIfDropped: Bool {
         switch self {
-        case .command(.ask), .command(.confirm), .command(.progress), .failureReport:
+        case .command(.ask), .command(.confirm), .command(.progress), .failureReport, .dnsmasqInstall:
             return true
         case .command(.routerWillRevert), .command(.success), .command(.error):
             return false
@@ -194,7 +203,8 @@ enum PresentedAlertKind: Equatable {
 
 /// Pure transition scheduler for `CommandStatusAlerts`.
 /// Records closure timestamps across both direct switches and `nil` gaps,
-/// enforces `CommandDialog.switchGap`, and detects dropped UIKit presentations.
+/// enforces `CommandDialog.switchGap` (plus overlay orb exit settle), caps
+/// consecutive dropped-presentation retries, and computes safe sheet dismiss delays.
 struct CommandAlertCoordinator: Equatable {
     enum ScheduleDecision: Equatable {
         case noop
@@ -203,29 +213,53 @@ struct CommandAlertCoordinator: Equatable {
         case wait(Duration)
     }
 
+    static let maxDroppedRetries = 3
+
     var shown: PresentedAlertKind?
     var openedAt: Date?
     var closedAt: Date?
+    var droppedRetryCount: Int = 0
+    private var lastDroppedKind: PresentedAlertKind?
 
     mutating func reset() {
         shown = nil
         openedAt = nil
         closedAt = nil
+        droppedRetryCount = 0
+        lastDroppedKind = nil
+    }
+
+    mutating func recordExternalClose(at now: Date = Date()) {
+        closedAt = now
     }
 
     mutating func sync(
         to desired: PresentedAlertKind?,
         now: Date = Date(),
-        externalClosedAt: Date? = nil
+        externalClosedAt: Date? = nil,
+        overlayExitSettle: TimeInterval = 0,
+        isOverlayStillPresented: Bool = false
     ) -> ScheduleDecision {
         guard let kind = desired else {
             let didClose = shown != nil
+            let closeAt: Date?
             if didClose {
-                closedAt = now
+                let settle = (shown?.isCommandOverlaySheet == true) ? max(overlayExitSettle, 0) : 0
+                let recorded = now.addingTimeInterval(settle)
+                closedAt = recorded
+                closeAt = recorded
+            } else {
+                closeAt = nil
             }
             shown = nil
             openedAt = nil
-            return .cleared(recordedCloseAt: didClose ? now : nil)
+            droppedRetryCount = 0
+            lastDroppedKind = nil
+            return .cleared(recordedCloseAt: closeAt)
+        }
+        if lastDroppedKind != kind {
+            droppedRetryCount = 0
+            lastDroppedKind = nil
         }
         if shown == kind {
             return .noop
@@ -234,13 +268,21 @@ struct CommandAlertCoordinator: Equatable {
             shown = kind
             return .noop
         }
+        if isOverlayStillPresented && kind.isCommandOverlaySheet {
+            shown = kind
+            openedAt = openedAt ?? now
+            return .showNow
+        }
         let closingNow = shown != nil
+        let settle = (shown?.isCommandOverlaySheet == true && !kind.isCommandOverlaySheet)
+            ? max(overlayExitSettle, 0)
+            : 0
         if closingNow {
-            closedAt = now
+            closedAt = now.addingTimeInterval(settle)
         }
         let latestClosedAt = [closedAt, externalClosedAt].compactMap { $0 }.max()
         let gap = CommandDialog.switchGapInterval
-        var waitSeconds = closingNow ? gap : 0
+        var waitSeconds = closingNow ? (settle + gap) : 0
         if let latestClosedAt {
             let elapsed = now.timeIntervalSince(latestClosedAt)
             if elapsed < gap {
@@ -252,7 +294,7 @@ struct CommandAlertCoordinator: Equatable {
             // both the presentation and dismissal animations to settle.
             let sinceOpen = now.timeIntervalSince(openedAt)
             if sinceOpen < CommandDialog.minimumPresentDuration {
-                waitSeconds = max(waitSeconds, (CommandDialog.minimumPresentDuration - sinceOpen) + gap)
+                waitSeconds = max(waitSeconds, (CommandDialog.minimumPresentDuration - sinceOpen) + gap, settle + gap)
             }
         }
         shown = nil
@@ -275,30 +317,63 @@ struct CommandAlertCoordinator: Equatable {
         shown = nil
         openedAt = nil
         closedAt = now
-        return (kind, stillDesired == kind && kind.retriesIfDropped)
+        guard stillDesired == kind, kind.retriesIfDropped else {
+            droppedRetryCount = 0
+            lastDroppedKind = nil
+            return (kind, false)
+        }
+        if lastDroppedKind == kind {
+            droppedRetryCount += 1
+        } else {
+            lastDroppedKind = kind
+            droppedRetryCount = 1
+        }
+        return (kind, droppedRetryCount <= Self.maxDroppedRetries)
     }
 
-    /// Progress morphs into Safe Apply inside one `.sheet` — no UIKit swap or switch gap (#50).
+    /// Time a host sheet must wait before calling `dismiss()` so any active or
+    /// recently-dismissed alert/overlay finishes its UIKit transition first.
+    func dismissWaitDuration(
+        now: Date = Date(),
+        externalClosedAt: Date? = nil,
+        isExitingOverlay: Bool = false
+    ) -> Duration? {
+        if let shown {
+            let settle = (shown.isCommandOverlaySheet && isExitingOverlay) ? CommandDialog.overlayExitSettleInterval : 0
+            let total = settle + CommandDialog.switchGapInterval
+            return .milliseconds(Int((total * 1000).rounded(.up)))
+        }
+        let latestClosedAt = [closedAt, externalClosedAt].compactMap { $0 }.max()
+        if let latestClosedAt {
+            let elapsed = now.timeIntervalSince(latestClosedAt)
+            let remaining = CommandDialog.switchGapInterval - elapsed
+            if remaining > 0.005 {
+                return .milliseconds(Int((remaining * 1000).rounded(.up)))
+            }
+        }
+        if isExitingOverlay {
+            return .milliseconds(50)
+        }
+        return nil
+    }
+
+    /// Progress, Safe Apply, and offline pending share one `.sheet` — no UIKit swap or switch gap (#50).
     static func isInSheetContentTransition(from: PresentedAlertKind?, to: PresentedAlertKind?) -> Bool {
         guard let from, let to else { return false }
-        switch (from, to) {
-        case (.command(.progress), .command(.confirm)),
-             (.command(.progress), .command(.routerWillRevert)):
-            return true
-        default:
-            return false
-        }
+        return from.isCommandOverlaySheet && to.isCommandOverlaySheet
     }
 }
 
 private enum PresentedAlert {
     case command(CommandDialog)
     case failureReport(ActionFailure)
+    case dnsmasqInstall(DnsmasqInstallPrompt)
 
     var kind: PresentedAlertKind {
         switch self {
         case .command(let d): return .command(d.kind)
         case .failureReport(let f): return .failureReport(f.event.id)
+        case .dnsmasqInstall(let p): return .dnsmasqInstall(p.id)
         }
     }
 
@@ -306,6 +381,7 @@ private enum PresentedAlert {
         switch self {
         case .command(let d): return d.title
         case .failureReport(let f): return f.title.isEmpty ? L("Ошибка выполнения") : f.title
+        case .dnsmasqInstall: return L("Нужен пакет dnsmasq-full")
         }
     }
 }
@@ -317,8 +393,34 @@ private struct CommandOverlaySheet: Identifiable {
     var id: String { Self.stableID }
 }
 
+/// A filled track. `ProgressView` stays empty inside this sheet.
+private struct CommandFillBar: View {
+    var fraction: Double
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(8, geo.size.width * fraction)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: width)
+            }
+        }
+        .frame(height: 8)
+        .accessibilityIdentifier("command.progress.bar")
+    }
+}
+
+/// Login and command sheets blur the screen behind them by the same amount.
+enum CommandBackdrop {
+    static let blurRadius: CGFloat = 4.5
+}
+
 /// «Выполняю…» orb content (#49).
 private struct CommandProgressContent: View {
+    @Environment(RouterService.self) private var service
     let dialog: CommandDialog
     let isExiting: Bool
 
@@ -344,6 +446,20 @@ private struct CommandProgressContent: View {
             }
             .padding(.horizontal, 8)
 
+            if let fraction = service.downloadFraction {
+                CommandFillBar(fraction: min(max(fraction, 0), 1))
+            }
+            if service.canCancelCommand {
+                Button {
+                    service.cancelCommand()
+                } label: {
+                    Text(L("Отменить"))
+                        .frame(maxWidth: .infinity)
+                }
+                .cancelActionButtonStyle(controlSize: .large)
+                .accessibilityIdentifier("command.progress.cancel")
+            }
+
             Spacer(minLength: 8)
         }
     }
@@ -368,7 +484,7 @@ private struct CommandOverlaySheetHost: View {
     }
 
     var body: some View {
-        let current = service.commandDialog()
+        let current = isExiting ? nil : service.commandDialog()
         let live: CommandDialog = {
             if let current, current.usesCommandOverlaySheet {
                 return current
@@ -393,7 +509,7 @@ private struct CommandOverlaySheetHost: View {
             }
         }
         .onChange(of: current, initial: true) { _, next in
-            if let next, next.usesCommandOverlaySheet {
+            if let next, next.usesCommandOverlaySheet, next != lastOverlayDialog {
                 lastOverlayDialog = next
             }
         }
@@ -446,6 +562,16 @@ struct SafeApplyConfirmContent: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .monospacedDigit()
+
+                    if live.kind == .confirm, let warning = live.warning, !warning.isEmpty {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
                 }
 
                 Spacer(minLength: 4)
@@ -535,6 +661,9 @@ private struct CommandStatusAlerts: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let inSheet: Bool
     let deferConfirm: Bool
+    let isClosing: Bool
+    let onReadyToDismiss: (() -> Void)?
+    let onAfterDisappear: (() -> Void)?
     @State private var scopeID = UUID()
     @State private var coordinator = CommandAlertCoordinator()
     @State private var switchTask: Task<Void, Never>?
@@ -545,13 +674,15 @@ private struct CommandStatusAlerts: ViewModifier {
     @State private var showFailureReportSheet = false
     @State private var pendingReportEvent: ErrorJournalEvent?
     @State private var reportTask: Task<Void, Never>?
+    @State private var dismissTask: Task<Void, Never>?
+    @State private var didNotifyReadyToDismiss = false
 
     private var activeScopeID: UUID? {
         inSheet ? scopeID : nil
     }
 
     private var desiredAlert: PresentedAlert? {
-        guard service.isAlertScopeActive(activeScopeID) else { return nil }
+        guard !isClosing, service.isAlertScopeActive(activeScopeID) else { return nil }
         if let dialog = service.commandDialog() {
             if deferConfirm && dialog.kind == .confirm {
                 return nil
@@ -561,13 +692,16 @@ private struct CommandStatusAlerts: ViewModifier {
         if let failure = service.pendingActionFailure {
             return .failureReport(failure)
         }
+        if let prompt = service.dnsmasqInstallPrompt {
+            return .dnsmasqInstall(prompt)
+        }
         return nil
     }
 
     func body(content: Content) -> some View {
         let desired = desiredAlert
         let visible = desired.flatMap { $0.kind == coordinator.shown ? $0 : nil }
-        let visibleAlert: PresentedAlert? = visible.flatMap { alert -> PresentedAlert? in
+        let rawVisibleAlert: PresentedAlert? = visible.flatMap { alert -> PresentedAlert? in
             switch alert.kind {
             case .command(.progress), .command(.confirm), .command(.routerWillRevert):
                 return nil
@@ -581,6 +715,8 @@ private struct CommandStatusAlerts: ViewModifier {
         }
         let visibleOverlaySheet: CommandOverlaySheet? = activeOverlaySheet
             ?? exitingProgressDialog.map { CommandOverlaySheet(dialog: $0) }
+        // Guarantee at most one presentation is active at any render pass.
+        let visibleAlert: PresentedAlert? = visibleOverlaySheet == nil ? rawVisibleAlert : nil
         let isOverlayExiting = activeOverlaySheet == nil && exitingProgressDialog != nil
 
         content
@@ -628,6 +764,9 @@ private struct CommandStatusAlerts: ViewModifier {
                     .allowsHitTesting(false)
                     .sheet(isPresented: $showFailureReportSheet, onDismiss: {
                         failureReport = nil
+                        if isClosing {
+                            scheduleReadyToDismissIfClosing()
+                        }
                     }) {
                         if let report = failureReport {
                             DiagnosticReportSheet(report: report)
@@ -639,6 +778,16 @@ private struct CommandStatusAlerts: ViewModifier {
                     lastProgressDialog = d
                 }
                 show(kind)
+            }
+            .onChange(of: isClosing) { _, closing in
+                if closing {
+                    show(nil)
+                    scheduleReadyToDismissIfClosing()
+                } else {
+                    dismissTask?.cancel()
+                    dismissTask = nil
+                    didNotifyReadyToDismiss = false
+                }
             }
             .onChange(of: visibleAlert != nil) { _, isAlertVisible in
                 schedulePendingFailureReportIfReady(alertVisible: isAlertVisible)
@@ -655,23 +804,43 @@ private struct CommandStatusAlerts: ViewModifier {
                 exitTask = nil
                 reportTask?.cancel()
                 reportTask = nil
+                dismissTask?.cancel()
+                dismissTask = nil
                 pendingReportEvent = nil
                 exitingProgressDialog = nil
                 coordinator.reset()
                 if inSheet {
                     service.popAlertScope(scopeID)
                 }
+                onAfterDisappear?()
             }
     }
 
     private func handlePresentationDismissed() {
         let now = Date()
+        let wasExitingOverlay = exitingProgressDialog != nil
+        if wasExitingOverlay {
+            exitTask?.cancel()
+            exitTask = nil
+            exitingProgressDialog = nil
+        }
         let outcome = coordinator.systemDismissed(stillDesired: desiredAlert?.kind, now: now)
-        guard let kind = outcome.closedKind else { return }
-        service.lastAlertTransitionAt = now
-        closed(kind)
-        if outcome.shouldRetry {
-            show(desiredAlert?.kind)
+        if let kind = outcome.closedKind {
+            service.lastAlertTransitionAt = now
+            closed(kind)
+            if outcome.shouldRetry {
+                show(desiredAlert?.kind)
+            } else if isClosing {
+                scheduleReadyToDismissIfClosing()
+            }
+        } else if wasExitingOverlay {
+            coordinator.recordExternalClose(at: now)
+            service.lastAlertTransitionAt = now
+            if isClosing {
+                scheduleReadyToDismissIfClosing()
+            } else if let desiredKind = desiredAlert?.kind {
+                show(desiredKind)
+            }
         }
     }
 
@@ -687,6 +856,16 @@ private struct CommandStatusAlerts: ViewModifier {
             Button(L("Отмена"), role: .cancel) {
                 service.dismissPendingFailure()
             }
+        case .dnsmasqInstall(let prompt):
+            Button(L("Отмена"), role: .cancel) {
+                service.answerDnsmasqFullInstall(false, id: prompt.id)
+            }
+            .accessibilityIdentifier("dnsmasqInstall.cancel")
+            Button(L("Установить")) {
+                service.answerDnsmasqFullInstall(true, id: prompt.id)
+            }
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("dnsmasqInstall.install")
         case .command(let d):
             switch d.kind {
             case .ask:
@@ -720,33 +899,65 @@ private struct CommandStatusAlerts: ViewModifier {
         switch alert {
         case .failureReport(let failure):
             Text(failure.message)
+        case .dnsmasqInstall:
+            Text(L("Для списков доменов нужен пакет dnsmasq-full. Установить его на Wi‑Fi роутер?"))
         case .command(let d):
             Text(d.message)
         }
     }
 
     private func show(_ kind: PresentedAlertKind?) {
+        if kind == nil && coordinator.shown == nil && exitingProgressDialog != nil {
+            switchTask?.cancel()
+            switchTask = nil
+            if isClosing {
+                scheduleReadyToDismissIfClosing()
+            }
+            return
+        }
         switchTask?.cancel()
         switchTask = nil
-        exitTask?.cancel()
-        exitTask = nil
+        let wasExitingOverlay = exitingProgressDialog != nil
         let wasProgress = coordinator.shown == .command(.progress)
         let leavingProgressToNonOverlay = wasProgress && !(kind?.isCommandOverlaySheet ?? false)
-        if leavingProgressToNonOverlay && !reduceMotion, let prev = lastProgressDialog {
+        let overlaySettle = (!reduceMotion && lastProgressDialog != nil) ? CommandDialog.overlayExitSettleInterval : 0
+        let reusingExitingOverlay = wasExitingOverlay && (kind?.isCommandOverlaySheet == true)
+
+        if reusingExitingOverlay {
+            exitTask?.cancel()
+            exitTask = nil
+            exitingProgressDialog = nil
+        } else if leavingProgressToNonOverlay && !reduceMotion, let prev = lastProgressDialog {
+            exitTask?.cancel()
             exitingProgressDialog = prev
             exitTask = Task { @MainActor in
                 try? await Task.sleep(for: OrbSheetMotion.dismissSettle)
                 guard !Task.isCancelled else { return }
                 exitingProgressDialog = nil
+                exitTask = nil
+                if isClosing {
+                    scheduleReadyToDismissIfClosing()
+                }
             }
-        } else {
+        } else if !wasExitingOverlay {
+            exitTask?.cancel()
+            exitTask = nil
             exitingProgressDialog = nil
         }
         let now = Date()
         let previousClosedAt = coordinator.closedAt
-        let decision = coordinator.sync(to: kind, now: now, externalClosedAt: service.lastAlertTransitionAt)
+        let decision = coordinator.sync(
+            to: kind,
+            now: now,
+            externalClosedAt: service.lastAlertTransitionAt,
+            overlayExitSettle: leavingProgressToNonOverlay ? overlaySettle : 0,
+            isOverlayStillPresented: reusingExitingOverlay
+        )
         if let closedAt = coordinator.closedAt, closedAt != previousClosedAt {
             service.lastAlertTransitionAt = closedAt
+        }
+        if isClosing {
+            scheduleReadyToDismissIfClosing()
         }
         switch decision {
         case .noop, .cleared, .showNow:
@@ -756,9 +967,43 @@ private struct CommandStatusAlerts: ViewModifier {
             switchTask = Task { @MainActor in
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
+                if !kind.isCommandOverlaySheet, exitingProgressDialog != nil {
+                    exitTask?.cancel()
+                    exitTask = nil
+                    exitingProgressDialog = nil
+                    coordinator.recordExternalClose(at: Date())
+                    service.lastAlertTransitionAt = coordinator.closedAt
+                    try? await Task.sleep(for: CommandDialog.switchGap)
+                    guard !Task.isCancelled, desiredAlert?.kind == kind else { return }
+                }
                 coordinator.completeWait(for: kind)
             }
         }
+    }
+
+    private func scheduleReadyToDismissIfClosing() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        guard isClosing, !didNotifyReadyToDismiss else { return }
+        reportTask?.cancel()
+        reportTask = nil
+        pendingReportEvent = nil
+        guard !showFailureReportSheet else { return }
+        if let wait = coordinator.dismissWaitDuration(
+            now: Date(),
+            externalClosedAt: service.lastAlertTransitionAt,
+            isExitingOverlay: exitingProgressDialog != nil
+        ) {
+            dismissTask = Task { @MainActor in
+                try? await Task.sleep(for: wait)
+                guard !Task.isCancelled, isClosing else { return }
+                scheduleReadyToDismissIfClosing()
+            }
+            return
+        }
+        guard coordinator.shown == nil, exitingProgressDialog == nil, !showFailureReportSheet else { return }
+        didNotifyReadyToDismiss = true
+        onReadyToDismiss?()
     }
 
     /// The system closed the alert (button or swipe). Clears only results
@@ -774,7 +1019,7 @@ private struct CommandStatusAlerts: ViewModifier {
             service.pendingActionFailure = nil
         // The ask buttons answer themselves; the binding may be written
         // before the tapped action runs, so closing must not answer «no».
-        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress):
+        case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress), .dnsmasqInstall:
             break
         }
     }
@@ -797,13 +1042,13 @@ private struct CommandStatusAlerts: ViewModifier {
     }
 
     private func schedulePendingFailureReportIfReady(alertVisible: Bool) {
-        guard !alertVisible, pendingReportEvent != nil, reportTask == nil else { return }
+        guard !isClosing, !alertVisible, pendingReportEvent != nil, reportTask == nil else { return }
         reportTask = Task { @MainActor in
             let delayMs = Int((CommandDialog.switchGapInterval * 1000).rounded(.up))
             try? await Task.sleep(for: .milliseconds(delayMs))
             guard !Task.isCancelled else { return }
             reportTask = nil
-            guard let event = pendingReportEvent, desiredAlert == nil else { return }
+            guard !isClosing, let event = pendingReportEvent, desiredAlert == nil else { return }
             pendingReportEvent = nil
             failureReport = service.generateDiagnosticReport(for: event)
             showFailureReportSheet = true
@@ -815,7 +1060,19 @@ extension View {
     /// The system alert for a user command: ask, progress, Safe Apply, result.
     /// Attached at the window root so a dropped session does not take the dialog with it,
     /// and on modal edit sheets so UIKit never dismisses an open sheet behind an alert.
-    func commandStatusAlerts(inSheet: Bool = false, deferConfirm: Bool = false) -> some View {
-        modifier(CommandStatusAlerts(inSheet: inSheet, deferConfirm: deferConfirm))
+    func commandStatusAlerts(
+        inSheet: Bool = false,
+        deferConfirm: Bool = false,
+        isClosing: Bool = false,
+        onReadyToDismiss: (() -> Void)? = nil,
+        onAfterDisappear: (() -> Void)? = nil
+    ) -> some View {
+        modifier(CommandStatusAlerts(
+            inSheet: inSheet,
+            deferConfirm: deferConfirm,
+            isClosing: isClosing,
+            onReadyToDismiss: onReadyToDismiss,
+            onAfterDisappear: onAfterDisappear
+        ))
     }
 }

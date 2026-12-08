@@ -121,7 +121,7 @@ final class SessionRegressionTests: XCTestCase {
         try await super.tearDown()
     }
     @MainActor
-    func testFullModeRequiresPolicyConfirmationAndActiveTunnel() async {
+    func testFullModeRequiresPolicyConfirmationAndActiveVPN() async {
         for reply in ["state=awg0\n", "mode=auto\nstate=awg0\n"] {
             let service = RouterService()
             service.commandRunner = { _, _, _ in SSHResult(code: 0, out: reply, err: "") }
@@ -136,7 +136,7 @@ final class SessionRegressionTests: XCTestCase {
     @MainActor
     func testFullModeLaggingStateIsNotAnError() async {
         let service = RouterService()
-        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nstate=wan\ntunnels=awg0\nawg0_present=1\n", err: "") }
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nstate=wan\nvpns=awg0\nawg0_present=1\n", err: "") }
         await service.setMode(.full)
         XCTAssertNil(service.lastError)
         XCTAssertNil(service.lastSuccess)
@@ -144,23 +144,23 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testFullModeRefusedWhenNoTunnelsExist() async {
+    func testFullModeRefusedWhenNoVPNsExist() async {
         let service = RouterService()
-        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=1\ntunnels=\nstate=wan\n", err: "") }
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=full\nfull=1\nvpns=\nstate=wan\n", err: "") }
         await service.setMode(.full)
-        XCTAssertEqual(service.lastError, "Режим «Всё через туннель» не применён: туннелей нет.")
+        XCTAssertEqual(service.lastError, "Режим «Всё через VPN» не применён: VPN нет.")
         XCTAssertNil(service.lastSuccess)
-        XCTAssertEqual(service.modeApply, .noTunnels)
+        XCTAssertEqual(service.modeApply, .noVPNs)
     }
 
     @MainActor
-    func testPointTunnelModeRecordedTunnelIdleWhenTunnelsEmpty() async {
+    func testPointVPNModeRecordedVPNIdleWhenVPNsEmpty() async {
         let service = RouterService()
-        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=awg0\nfull=0\ntunnels=\nstate=wan\n", err: "") }
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "mode=awg0\nfull=0\nvpns=\nstate=wan\n", err: "") }
         await service.setMode(.awg0)
         XCTAssertNil(service.lastError)
         XCTAssertNil(service.lastSuccess)
-        XCTAssertEqual(service.modeApply, .recordedTunnelIdle)
+        XCTAssertEqual(service.modeApply, .recordedVPNIdle)
     }
 
     @MainActor
@@ -1133,7 +1133,7 @@ final class SessionRegressionTests: XCTestCase {
         // Poll 3: stale probe + known path (state=awg0). Do not announce recovery or a new outage.
         await service.pollHealth()
         XCTAssertEqual(service.status?.internetState, .unknown)
-        XCTAssertEqual(service.status?.reading.shown, .tunnel("awg0"))
+        XCTAssertEqual(service.status?.reading.shown, .vpn("awg0"))
         XCTAssertNil(service.linkNote, "Stale probe should clear linkNote")
         XCTAssertEqual(LocalAlerts.currentKind(for: service.host), "internet", "Stored outage must stay while the probe is unknown")
         XCTAssertEqual(postedAlerts, ["У Wi‑Fi роутера нет интернета"])
@@ -1339,7 +1339,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Туннель не отвечает"])
+        XCTAssertEqual(posted, ["VPN не отвечает"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn")
 
         // 2. While pathUnknown == true, even if internetDown/vpnDown/unreachable are false,
@@ -1353,7 +1353,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: true
         )
-        XCTAssertEqual(posted, ["Туннель не отвечает"], "Unknown route must not emit a false recovery notification")
+        XCTAssertEqual(posted, ["VPN не отвечает"], "Unknown route must not emit a false recovery notification")
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "vpn", "Stored incident kind must be preserved while path is unknown")
 
         // 3. Once pathUnknown == false with all-clear flags, recovery IS posted and kind resets to ok
@@ -1366,7 +1366,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
+        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
         XCTAssertEqual(LocalAlerts.currentKind(for: host), "ok")
     }
 
@@ -1390,7 +1390,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Туннель не отвечает"])
+        XCTAssertEqual(posted, ["VPN не отвечает"])
         XCTAssertFalse(posted.contains("У Wi‑Fi роутера нет интернета"))
 
         // 2. VPN recovers
@@ -1403,7 +1403,7 @@ final class SessionRegressionTests: XCTestCase {
             fromCache: false,
             pathUnknown: false
         )
-        XCTAssertEqual(posted, ["Туннель не отвечает", "Туннель снова отвечает"])
+        XCTAssertEqual(posted, ["VPN не отвечает", "VPN снова отвечает"])
         XCTAssertFalse(posted.contains("Интернет Wi‑Fi роутера снова есть"))
 
         // 3. Internet goes down independently
@@ -2022,6 +2022,14 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertEqual(service.friendly("Permission denied (publickey,password)."), "Неверный пароль администратора.")
         XCTAssertEqual(service.friendly("Connection refused"), "На 192.168.1.1 закрыт SSH (порт 22).")
+        XCTAssertEqual(
+            service.friendly("dnsmasq does not support nftset; install dnsmasq-full"),
+            "Установленный dnsmasq не поддерживает nftset. Установите пакет dnsmasq-full на Wi‑Fi роутере."
+        )
+        XCTAssertEqual(
+            service.friendly("could not install vpn scripts"),
+            "Не удалось установить скрипты маршрутизации VPN на роутере."
+        )
     }
 
     @MainActor
@@ -2949,7 +2957,7 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testSampleStatsIncludesDynamicTunnelsInSpeedTotals() async {
+    func testSampleStatsIncludesDynamicVPNsInSpeedTotals() async {
         let suiteName = "RouterPilotTests-dynstats-\(UUID().uuidString)"
         let customDefaults = UserDefaults(suiteName: suiteName)!
         defer { customDefaults.removePersistentDomain(forName: suiteName) }
@@ -2957,7 +2965,7 @@ final class SessionRegressionTests: XCTestCase {
         var sampleStep = 0
         let service = RouterService(defaults: customDefaults)
         service.status = RouterStatus.parse(
-            "hostname=openwrt\nstate=wg0\ndefault_dev=wg0\ntunnels=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=10\nprobe_age=5\nprobe_wg0_ok=1\n"
+            "hostname=openwrt\nstate=wg0\ndefault_dev=wg0\nvpns=awg0 awg1 wg0\nwg0_present=1\nwg0_hs_age=10\nprobe_age=5\nprobe_wg0_ok=1\n"
         )
         service.commandRunner = { _, command, _ in
             if command.contains("stats") {
@@ -5404,7 +5412,7 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
-    func testTunnelApplyResultUsesInternalAlertAndActivityLog() async {
+    func testVPNApplyResultUsesInternalAlertAndActivityLog() async {
         let service = RouterService()
         service.host = "192.168.1.1"
         service.connection = .connected
@@ -5416,7 +5424,7 @@ final class SessionRegressionTests: XCTestCase {
                     err: ""
                 )
             }
-            if command.contains(" restart-tunnel ") {
+            if command.contains(" restart-vpn ") {
                 return SSHResult(code: 0, out: "ok\n", err: "")
             }
             return SSHResult(code: 0, out: "", err: "")
@@ -5429,10 +5437,10 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertEqual(service.commandDialog()?.kind, .success)
         XCTAssertEqual(
             service.lastSuccess,
-            "Туннель awg1 поднялся.\nСервер 153.76.144.41:6373, адрес 100.104.57.194/32."
+            "VPN awg1 поднялся.\nСервер 153.76.144.41:6373, адрес 100.104.57.194/32."
         )
         let okEntry = service.activity.last { $0.kind == .ok }
-        XCTAssertEqual(okEntry?.title, "Туннель awg1 поднялся")
+        XCTAssertEqual(okEntry?.title, "VPN awg1 поднялся")
         XCTAssertTrue(okEntry?.detail.contains("153.76.144.41:6373") == true)
         XCTAssertTrue(okEntry?.detail.contains("100.104.57.194/32") == true)
 
@@ -5452,20 +5460,20 @@ final class SessionRegressionTests: XCTestCase {
 
         XCTAssertNil(service.lastError)
         XCTAssertEqual(service.commandDialog()?.kind, .success)
-        XCTAssertTrue(service.lastSuccess?.contains("Туннель awg1 не получил рукопожатие.") == true)
+        XCTAssertTrue(service.lastSuccess?.contains("VPN awg1 не получил рукопожатие.") == true)
         XCTAssertTrue(service.lastSuccess?.contains("78.17.26.32:6373") == true)
         let infoEntry = service.activity.last { $0.kind == .info }
-        XCTAssertEqual(infoEntry?.title, "Туннель awg1 не получил рукопожатие")
+        XCTAssertEqual(infoEntry?.title, "VPN awg1 не получил рукопожатие")
         XCTAssertTrue(infoEntry?.detail.contains("78.17.26.32:6373") == true)
 
-        // Restarting a tunnel must not reuse the previous apply's endpoint/address.
+        // Restarting a vpn must not reuse the previous apply's endpoint/address.
         service.commandRunner = { _, command, _ in
-            if command.contains(" restart-tunnel ") {
+            if command.contains(" restart-vpn ") {
                 return SSHResult(code: 0, out: "handshake=1\n", err: "")
             }
             return SSHResult(code: 0, out: "", err: "")
         }
-        await service.restartTunnel("awg0")
+        await service.restartVPN("awg0")
         XCTAssertEqual(service.lastSuccess, "Перезапуск awg0")
         XCTAssertEqual(service.activity.last?.title, "Перезапуск awg0")
     }
@@ -6125,6 +6133,54 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testApplyDomainsReadsZoneFileWithoutExpandingSubnets() {
+        let service = RouterService()
+        service.applyDomains("""
+        direct:example.org
+        zone_file:ru.zone|direct|8664|1
+        zone_file:../../etc/passwd|direct|1|1
+        zone_file:ru.zone|direct|nope|1
+        zone_file:ru.zone|sideways|3|1
+        """)
+        XCTAssertEqual(service.domains, ["example.org"])
+        XCTAssertEqual(service.routingZoneFiles.count, 1)
+        XCTAssertEqual(service.routingZoneFiles[0].name, "ru.zone")
+        XCTAssertEqual(service.routingZoneFiles[0].target, "direct")
+        XCTAssertEqual(service.routingZoneFiles[0].count, 8664)
+        XCTAssertTrue(service.routingZoneFiles[0].active)
+        let summary = service.routingZoneFiles[0].summary
+        XCTAssertEqual(summary.filter(\.isNumber), "8664", summary)
+        XCTAssertTrue(summary.hasSuffix(" подсетей · работает") || summary.hasSuffix(" подсети · работает"), summary)
+        XCTAssertFalse(summary.contains("напрямую"), summary)
+    }
+
+    @MainActor
+    func testApplyDomainsReadsNameFileWithoutExpandingNames() {
+        let service = RouterService()
+        service.applyDomains("""
+        direct:example.org
+        name_file:svc-telegram|vpn|12|1
+        name_file:../etc/passwd|vpn|1|1
+        name_file:svc-telegram|vpn|nope|1
+        zone_file:ru-aggregated.zone|direct|4|1
+        """)
+        XCTAssertEqual(service.domains, ["example.org"])
+        XCTAssertEqual(service.routingNameFiles.count, 1)
+        XCTAssertEqual(service.routingNameFiles[0].name, "svc-telegram")
+        XCTAssertEqual(service.routingNameFiles[0].target, "vpn")
+        XCTAssertEqual(service.routingNameFiles[0].count, 12)
+        XCTAssertTrue(service.routingNameFiles[0].active)
+        let merged = RouteListFile.merge(
+            zones: service.routingZoneFiles,
+            names: service.routingNameFiles,
+            target: "vpn"
+        )
+        XCTAssertEqual(merged.map(\.name), ["svc-telegram"])
+        XCTAssertEqual(merged[0].nameCount, 12)
+        XCTAssertEqual(merged[0].prefixCount, 0)
+    }
+
+    @MainActor
     func testSaveDomainListsAndApplyDomainsRoundtripImportedRuleSources() async {
         final class StdinCapture: @unchecked Sendable { var text: String? }
         let service = RouterService()
@@ -6215,12 +6271,12 @@ final class SessionRegressionTests: XCTestCase {
         XCTAssertTrue(created)
         XCTAssertFalse(log.commands.contains { $0.contains("export-key") }, "Create flow must never call export-key")
 
-        // Empty/unconfigured tunnel slot on Tunnels screen (`awg1`, `present == false`) also skips export-key
+        // Empty/unconfigured vpn slot on VPNs screen (`awg1`, `present == false`) also skips export-key
         log.commands.removeAll()
         service.status = RouterStatus(
-            tunnels: [
-                TunnelStatus(id: "awg0", role: "Основной", present: true, endpoint: "1.1.1.1:1", address: "10.0.0.1/32", handshakeAge: 5, probeOK: true, probeAnswered: true, pingMs: 5, rx: "0 B", tx: "0 B"),
-                TunnelStatus(id: "awg1", role: "Дополнительный", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0 B", tx: "0 B"),
+            vpns: [
+                VPNStatus(id: "awg0", role: "Основной", present: true, endpoint: "1.1.1.1:1", address: "10.0.0.1/32", handshakeAge: 5, probeOK: true, probeAnswered: true, pingMs: 5, rx: "0 B", tx: "0 B"),
+                VPNStatus(id: "awg1", role: "Дополнительный", present: false, endpoint: "", address: "", handshakeAge: nil, probeOK: false, probeAnswered: false, pingMs: nil, rx: "0 B", tx: "0 B"),
             ],
             interfaces: [NetworkInterfaceInfo(name: "lan", isUp: true, proto: "static")]
         )
@@ -6228,6 +6284,197 @@ final class SessionRegressionTests: XCTestCase {
         let switched = await service.useKey(saved, on: "awg1")
         XCTAssertTrue(switched)
         XCTAssertFalse(log.commands.contains { $0.contains("export-key") })
+    }
+
+    @MainActor
+    func testCustomRoutingScriptsParsedAndNotified() {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh\n")
+        XCTAssertEqual(
+            service.status?.customRoutingScripts,
+            ["/etc/vpnsplit/route.sh", "/etc/vpnsplit/tunnel-routes.sh"]
+        )
+        XCTAssertTrue(service.activity.contains {
+            $0.detail.contains("/etc/vpnsplit/route.sh")
+        })
+    }
+
+    @MainActor
+    func testDomainRulesDisabledFlagSyncsInHealthAndDomains() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
+
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ndomain_rules_disabled=1\n")
+        XCTAssertEqual(service.status?.domainRulesDisabled, true)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("domains") {
+                return SSHResult(
+                    code: 0,
+                    out: "direct:ya.ru\ndirect:203.0.113.10\nname_file:telegram|vpn|1|0\ndnsmasq_nftset=0\ndomain_rules_disabled=1\n",
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSplit(force: true)
+        XCTAssertEqual(service.domains, ["ya.ru", "203.0.113.10"])
+        XCTAssertEqual(service.routingNameFiles.first?.active, false)
+        XCTAssertEqual(service.status?.domainRulesDisabled, true)
+
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ndomain_rules_disabled=0\n")
+        XCTAssertEqual(service.status?.domainRulesDisabled, false)
+    }
+
+    @MainActor
+    func testCustomScriptsBannerDismissalPerRouterAndFileChangeReappearance() {
+        let suiteName = "test.custom.scripts.banner.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterA\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // "Keep Mine" hides the banner for this router.
+        service.dismissCustomRoutingScriptsBanner()
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Another router with the same files/signature still shows the banner.
+        service.host = "198.51.100.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterB\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // Switching back to RouterA keeps it hidden while files remain unchanged.
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterA\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Changing file content (signature) on RouterA brings the banner back.
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA2\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // Re-dismiss, then clear custom_scripts (matches template); if custom script reappears later, banner shows.
+        service.dismissCustomRoutingScriptsBanner()
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\n")
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA2\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+    }
+
+    @MainActor
+    func testUpgradeCustomRoutingScriptsSafeApplyAndRollback() async {
+        XCTAssertTrue(SSHClient.isMutatingHelperCommand(SSHClient.helperCommand + " upgrade-scripts"))
+
+        let suiteName = "test.custom.scripts.upgrade.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=Router\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+        )
+
+        let devHeader = "BY\t192.0.2.50 198.51.100.60\n192.0.2.50|aa:bb:cc:dd:ee:01|laptop|1|0|1||0||lan1|||||\n198.51.100.60|aa:bb:cc:dd:ee:02|phone|1|0|1||0||wifi5|||||\n"
+        var commands: [String] = []
+        var safeArmed = false
+        var rolledBack = false
+
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("safe-arm") {
+                safeArmed = true
+                rolledBack = false
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if cmd.contains("upgrade-scripts") {
+                return SSHResult(
+                    code: 0,
+                    out: "upgraded=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts=\ncustom_scripts_sig=\nprimary_ep=192.0.2.10\nbackup_ep=198.51.100.20\nbypass_ips=192.0.2.50 198.51.100.60\n",
+                    err: ""
+                )
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(
+                    code: 0,
+                    out: safeArmed ? "armed=1\nremaining=88\ntitle=Скрипты маршрутизации\n" : "armed=0\n",
+                    err: ""
+                )
+            }
+            if cmd.contains("devices") {
+                return SSHResult(code: 0, out: devHeader, err: "")
+            }
+            if cmd.contains("safe-confirm") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if cmd.contains("safe-rollback") {
+                safeArmed = false
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=scripts\n", err: "")
+            }
+            if cmd.contains("health") {
+                let cs = rolledBack
+                    ? "custom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+                    : ""
+                return SSHResult(code: 0, out: "cron=1\nvpns=\nvpns_missing=1\n" + cs, err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let ok = await service.upgradeCustomRoutingScripts()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(commands.contains { $0.contains("safe-arm") && $0.contains("scripts") })
+        XCTAssertTrue(commands.contains { $0.contains("upgrade-scripts") })
+        XCTAssertNotNil(service.pendingConfirm)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        XCTAssertEqual(service.devices.filter(\.bypass).map(\.ip), ["192.0.2.50", "198.51.100.60"])
+
+        await service.confirmPending()
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Now verify rollback brings back custom_scripts and banner visibility.
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts.count, 3)
+
+        let ok2 = await service.upgradeCustomRoutingScripts()
+        XCTAssertTrue(ok2)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        await service.revertPending()
+        XCTAssertTrue(commands.contains { $0.contains("safe-rollback") })
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertEqual(
+            service.visibleCustomRoutingScripts,
+            ["/etc/vpnsplit/route.sh", "/etc/vpnsplit/tunnel-routes.sh", "/etc/hotplug.d/iface/30-pc-bypass"]
+        )
     }
 }
 

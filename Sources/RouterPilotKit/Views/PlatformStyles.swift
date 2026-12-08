@@ -99,6 +99,30 @@ extension View {
         #endif
     }
 
+    /// Aligns inline navigation bar titles with system style on iOS 27.2+.
+    @ViewBuilder
+    func inlineToolbarTitleAlignment() -> some View {
+        #if os(iOS)
+        if #available(iOS 27.2, *) {
+            self.toolbarTitleAlignment(.center)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
+    }
+
+    /// Reserves consistent icon width for `Label` rows in lists/forms on iOS 26+ / macOS 26+.
+    @ViewBuilder
+    func reservedIconWidth(_ width: CGFloat = 24) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            self.labelReservedIconWidth(width)
+        } else {
+            self
+        }
+    }
+
     /// Enables Apple's recommended UI HDR dynamic range (`.constrainedHigh`) on HDR-capable
     /// displays (iPhone 12–18 Pro XDR), falling back cleanly to `.standard` SDR otherwise.
     @MainActor

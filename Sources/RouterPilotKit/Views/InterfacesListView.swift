@@ -2,13 +2,10 @@ import SwiftUI
 
 public struct InterfacesListView: View {
     @Environment(RouterService.self) private var service
-    #if os(macOS)
-    @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
-    #endif
     @State private var expandedInterfaceID: String?
     @State private var editingTarget: InterfaceEditTarget?
     @State private var loadingInterfaceName: String?
-    @State private var editingTunnel: TunnelTarget?
+    @State private var editingVPN: VPNTarget?
     @State private var restartingIface: String?
 
     struct InterfaceEditTarget: Identifiable {
@@ -17,12 +14,14 @@ public struct InterfacesListView: View {
         let liveSeed: InterfaceEditorSeed
     }
 
-    struct TunnelTarget: Identifiable {
+    struct VPNTarget: Identifiable {
         let id: String
     }
     @State private var confirmingDown: NetworkInterfaceInfo?
     @State private var confirmingDelete: NetworkInterfaceInfo?
     @State private var showingCreateInterface = false
+    @State private var pendingCreateAction: (@MainActor () async -> Void)?
+    @State private var pendingEditAction: (@MainActor () async -> Void)?
 
     public init() {}
 
@@ -62,10 +61,24 @@ public struct InterfacesListView: View {
         }
         .sheet(item: $editingTarget, onDismiss: {
             editingTarget = nil
-        }) { target in
-            InterfaceEditView(interface: target.interface, liveSeed: target.liveSeed) {
-                editingTarget = nil
+            if let action = pendingEditAction {
+                pendingEditAction = nil
+                Task { @MainActor in
+                    await action()
+                }
             }
+        }) { target in
+            InterfaceEditView(
+                interface: target.interface,
+                liveSeed: target.liveSeed,
+                onDismiss: {
+                    editingTarget = nil
+                },
+                onSaveAction: { action in
+                    pendingEditAction = action
+                    editingTarget = nil
+                }
+            )
         }
         .onChange(of: service.connection) { _, newValue in
             if case .connected = newValue { return }
@@ -75,11 +88,21 @@ public struct InterfacesListView: View {
         .onDisappear {
             loadingInterfaceName = nil
         }
-        .sheet(item: $editingTunnel) { tunnel in
-            TunnelEditView(tunnel: tunnel.id)
+        .sheet(item: $editingVPN) { vpn in
+            VPNEditView(vpn: vpn.id)
         }
-        .sheet(isPresented: $showingCreateInterface) {
-            InterfaceCreateView()
+        .sheet(isPresented: $showingCreateInterface, onDismiss: {
+            if let action = pendingCreateAction {
+                pendingCreateAction = nil
+                Task { @MainActor in
+                    await action()
+                }
+            }
+        }) {
+            InterfaceCreateView { action in
+                pendingCreateAction = action
+                showingCreateInterface = false
+            }
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -136,7 +159,7 @@ public struct InterfacesListView: View {
             ForEach(InterfaceKind.allCases, id: \.self) { kind in
                 let items = interfaces.filter { $0.kind == kind }
                 if !items.isEmpty {
-                    Card(title: kind.title) {
+                    Card(title: kind.sectionTitle) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
                                 VStack(spacing: 12) {
@@ -151,6 +174,7 @@ public struct InterfacesListView: View {
                 }
             }
         }
+        .reservedIconWidth()
     }
 
     @ViewBuilder
@@ -164,38 +188,18 @@ public struct InterfacesListView: View {
             set: { if !$0 && confirmingDelete?.name == iface.name { confirmingDelete = nil } }
         )
 
-        let isRoutingTunnel = iface.kind == .vpn && (
+        let isRoutingVPN = iface.kind == .vpn && (
             iface.protection.isDefaultGateway ||
-            service.status?.shownTunnel?.id == iface.name ||
+            service.status?.shownVPN?.id == iface.name ||
             service.status?.activePath == iface.name ||
             service.settings?.mode == .full
         )
-        let stopMessage = isRoutingTunnel
+        let stopMessage = isRoutingVPN
             ? L("Трафик будет переключён на провайдера. Соединение через этот интерфейс будет разорвано.")
             : L("Соединение через этот интерфейс будет разорвано.")
 
-        Group {
-            if iface.kind == .vpn {
-                #if os(macOS)
-                Button {
-                    pageRaw = Page.tunnels.rawValue
-                } label: {
-                    interfaceRowContent(iface)
-                }
-                .buttonStyle(.plain)
-                .contextMenu { contextMenuItems(for: iface) }
-                #else
-                NavigationLink(value: MobileRoute.page(.tunnels)) {
-                    interfaceRowContent(iface)
-                }
-                .buttonStyle(.plain)
-                .contextMenu { contextMenuItems(for: iface) }
-                #endif
-            } else {
-                nonVPNRowContent(iface)
-                    .contextMenu { contextMenuItems(for: iface) }
-            }
-        }
+        expandableRowContent(iface)
+            .contextMenu { contextMenuItems(for: iface) }
         .confirmationDialog(
             L("Остановить интерфейс \(iface.name)?"),
             isPresented: isConfirmingDown,
@@ -227,7 +231,7 @@ public struct InterfacesListView: View {
     }
 
     @ViewBuilder
-    private func nonVPNRowContent(_ iface: NetworkInterfaceInfo) -> some View {
+    private func expandableRowContent(_ iface: NetworkInterfaceInfo) -> some View {
         let isExpanded = expandedInterfaceID == iface.id
         VStack(alignment: .leading, spacing: 8) {
             // Keep expandedDetails outside the expand/collapse Button so «Редактировать интерфейс»
@@ -255,16 +259,6 @@ public struct InterfacesListView: View {
                 expandedDetails(for: iface)
             }
         }
-        .padding(.vertical, 4)
-    }
-
-    @ViewBuilder
-    private func interfaceRowContent(_ iface: NetworkInterfaceInfo) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            interfaceRowHeader(iface, isExpanded: false)
-            collapsedSummary(iface)
-        }
-        .contentShape(Rectangle())
         .padding(.vertical, 4)
     }
 
@@ -307,11 +301,11 @@ public struct InterfacesListView: View {
                         .foregroundStyle(.primary)
 
                     if let dev = iface.device, !dev.isEmpty, dev != iface.name {
-                        Text("\(dev) · \(iface.proto.uppercased())")
+                        Text("\(dev) · \(iface.displayProtocolTitle)")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text(iface.proto.uppercased())
+                        Text(iface.displayProtocolTitle)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -340,15 +334,9 @@ public struct InterfacesListView: View {
 
             protectionBadges(for: iface)
 
-            if iface.kind == .vpn {
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            } else {
-                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
+            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
         }
     }
 
@@ -364,10 +352,21 @@ public struct InterfacesListView: View {
 
     @ViewBuilder
     private func collapsedSummary(_ iface: NetworkInterfaceInfo) -> some View {
+        let allInterfaces = service.status?.interfaces ?? []
         VStack(alignment: .leading, spacing: 4) {
+            if let cfgError = iface.configurationError(among: allInterfaces) {
+                Label(cfgError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            if !iface.isUp, let errText = iface.errorDisplayText {
+                Text(errText)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? L("Адрес в туннеле:") : L("IP:")
+                let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
                 HStack(spacing: 4) {
                     Text(label)
                         .font(.footnote)
@@ -375,6 +374,16 @@ public struct InterfacesListView: View {
                     Text(formatted)
                         .font(.footnote)
                         .foregroundStyle(.primary)
+                }
+            } else if iface.hasMissingRuntimeAddress {
+                let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(L("Адрес не получен"))
+                        .font(.footnote)
+                        .foregroundStyle(!(iface.uciIpAddress ?? "").isEmpty ? .red : .orange)
                 }
             }
 
@@ -395,11 +404,25 @@ public struct InterfacesListView: View {
 
     @ViewBuilder
     private func expandedDetails(for iface: NetworkInterfaceInfo) -> some View {
+        let allInterfaces = service.status?.interfaces ?? []
         VStack(alignment: .leading, spacing: 6) {
+            if let cfgError = iface.configurationError(among: allInterfaces) {
+                Label(cfgError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+            if !iface.isUp, let errText = iface.errorDisplayText {
+                Text(errText)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
-                let label = iface.kind == .vpn ? L("Адрес в туннеле") : L("IP-адрес")
+                let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
                 InfoRow(label, formatted)
+            } else if iface.hasMissingRuntimeAddress {
+                let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
+                InfoRow(label, L("Адрес не получен"))
             }
             if let gw = iface.gateway, !gw.isEmpty {
                 InfoRow(L("Шлюз"), gw)
@@ -453,8 +476,42 @@ public struct InterfacesListView: View {
             .clipShape(Capsule())
     }
 
+    public static func isExpandableRow(_ iface: NetworkInterfaceInfo) -> Bool {
+        true
+    }
+
+    public static func expandedActions(for iface: NetworkInterfaceInfo, statusConfirmed: Bool = true) -> [InterfaceAction] {
+        iface.availableActions(statusConfirmed: statusConfirmed)
+    }
+
     @ViewBuilder
     private func expandedActionButtons(for iface: NetworkInterfaceInfo) -> some View {
+        let actions = Self.expandedActions(for: iface, statusConfirmed: service.status != nil)
+
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                actionButtonsContent(for: iface, actions: actions, compact: false, fillWidth: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            HStack(spacing: 6) {
+                actionButtonsContent(for: iface, actions: actions, compact: true, fillWidth: false)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            VStack(alignment: .trailing, spacing: 6) {
+                actionButtonsContent(for: iface, actions: actions, compact: false, fillWidth: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButtonsContent(
+        for iface: NetworkInterfaceInfo,
+        actions: [InterfaceAction],
+        compact: Bool,
+        fillWidth: Bool
+    ) -> some View {
         let restartDisabled = Self.isStartRestartDisabled(
             iface: iface,
             restartingName: restartingIface,
@@ -466,93 +523,110 @@ public struct InterfacesListView: View {
             isBusy: service.isBusy,
             editLocked: service.interfaceEditIsLocked(iface.name)
         )
-        let showStart = iface.upState == false
 
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                editActionButton(
-                    for: iface,
-                    title: L("Изменить"),
-                    compact: false
-                )
-                .fixedSize(horizontal: true, vertical: true)
-
-                restartActionButton(
-                    for: iface,
-                    showStart: showStart,
-                    title: showStart ? L("Запустить") : L("Перезапустить"),
-                    disabled: restartDisabled,
-                    compact: false
-                )
-                .fixedSize(horizontal: true, vertical: true)
-
-                if !showStart {
-                    stopActionButton(
-                        for: iface,
-                        title: L("Остановить"),
-                        disabled: stopDisabled,
-                        compact: false
-                    )
-                    .fixedSize(horizontal: true, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-
-            HStack(spacing: 6) {
-                editActionButton(
-                    for: iface,
-                    title: L("Изменить"),
-                    compact: true
-                )
-                .fixedSize(horizontal: true, vertical: true)
-
-                restartActionButton(
-                    for: iface,
-                    showStart: showStart,
-                    title: showStart ? L("Запустить") : L("Перезапуск"),
-                    disabled: restartDisabled,
-                    compact: true
-                )
-                .fixedSize(horizontal: true, vertical: true)
-
-                if !showStart {
-                    stopActionButton(
-                        for: iface,
-                        title: L("Стоп"),
-                        disabled: stopDisabled,
-                        compact: true
-                    )
-                    .fixedSize(horizontal: true, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-
-            VStack(alignment: .trailing, spacing: 6) {
-                editActionButton(
-                    for: iface,
-                    title: L("Изменить"),
-                    compact: false,
-                    fillWidth: true
-                )
-                restartActionButton(
-                    for: iface,
-                    showStart: showStart,
-                    title: showStart ? L("Запустить") : L("Перезапустить"),
-                    disabled: restartDisabled,
-                    compact: false,
-                    fillWidth: true
-                )
-                if !showStart {
-                    stopActionButton(
-                        for: iface,
-                        title: L("Остановить"),
-                        disabled: stopDisabled,
-                        compact: false,
-                        fillWidth: true
-                    )
-                }
-            }
+        if actions.contains(.editInterface) {
+            editActionButton(
+                for: iface,
+                title: L("Изменить"),
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
         }
+
+        if actions.contains(.editVPN) {
+            editVPNActionButton(
+                for: iface,
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
+        }
+
+        if actions.contains(.restart) {
+            restartActionButton(
+                for: iface,
+                showStart: false,
+                title: compact ? L("Перезапуск") : L("Перезапустить"),
+                disabled: restartDisabled,
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
+        } else if actions.contains(.start) {
+            restartActionButton(
+                for: iface,
+                showStart: true,
+                title: L("Запустить"),
+                disabled: restartDisabled,
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
+        }
+
+        if actions.contains(.stop) {
+            stopActionButton(
+                for: iface,
+                title: compact ? L("Стоп") : L("Остановить"),
+                disabled: stopDisabled,
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
+        }
+
+        if actions.contains(.delete) {
+            deleteActionButton(
+                for: iface,
+                compact: compact,
+                fillWidth: fillWidth
+            )
+            .fixedSize(horizontal: !fillWidth, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func editVPNActionButton(
+        for iface: NetworkInterfaceInfo,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button {
+            editingVPN = VPNTarget(id: iface.name)
+        } label: {
+            Label(L("Изменить VPN"), systemImage: "gearshape")
+                .lineLimit(1)
+                .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .accessibilityLabel(L("Изменить VPN"))
+        .disabled(service.interfaceEditIsLocked(iface.name))
+    }
+
+    @ViewBuilder
+    private func deleteActionButton(
+        for iface: NetworkInterfaceInfo,
+        compact: Bool,
+        fillWidth: Bool = false
+    ) -> some View {
+        Button(role: .destructive) {
+            confirmingDelete = iface
+        } label: {
+            Label(L("Удалить"), systemImage: "trash")
+                .lineLimit(1)
+                .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
+                .frame(maxWidth: fillWidth ? .infinity : nil)
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .tint(.red)
+        .accessibilityLabel(L("Удалить интерфейс"))
+        .disabled(service.isBusy || service.interfaceEditIsLocked(iface.name))
     }
 
     @ViewBuilder
@@ -719,9 +793,9 @@ public struct InterfacesListView: View {
 
         if iface.kind == .vpn {
             Button {
-                editingTunnel = TunnelTarget(id: iface.name)
+                editingVPN = VPNTarget(id: iface.name)
             } label: {
-                Label(L("Редактировать туннель"), systemImage: "gearshape")
+                Label(L("Редактировать VPN"), systemImage: "gearshape")
             }
         }
 
