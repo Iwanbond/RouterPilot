@@ -220,25 +220,54 @@ struct CustomScriptsBanner: View {
     @Environment(RouterService.self) private var service
 
     var body: some View {
-        let scripts = service.status?.customRoutingScripts ?? []
+        let scripts = service.visibleCustomRoutingScripts
         if !scripts.isEmpty {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.title3)
                     .foregroundStyle(.orange)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(L("Пользовательский скрипт маршрутизации сохранён без изменений"))
-                        .font(.callout.weight(.medium))
-                    Text(L("Файлы \(scripts.joined(separator: ", ")) отличаются от стандартных и не были перезаписаны при обновлении."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("Пользовательский скрипт маршрутизации сохранён без изменений"))
+                            .font(.callout.weight(.medium))
+                        Text(L("Файлы \(scripts.joined(separator: ", ")) отличаются от стандартных и не были перезаписаны при обновлении."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            bannerActions
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            bannerActions
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
             }
             .cardPadding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassCard()
+            .accessibilityIdentifier("banner.customScripts")
         }
+    }
+
+    @ViewBuilder
+    private var bannerActions: some View {
+        Button(L("Обновить")) {
+            service.requestUpgradeCustomScripts()
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .disabled(service.connection != .connected || service.isBusy)
+        .accessibilityIdentifier("banner.customScripts.upgrade")
+
+        Button(L("Оставить мои")) {
+            service.dismissCustomRoutingScriptsBanner()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .accessibilityIdentifier("banner.customScripts.keep")
     }
 }
 

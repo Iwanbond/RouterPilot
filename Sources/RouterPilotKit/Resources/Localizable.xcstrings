@@ -22622,6 +22622,46 @@
         }
       }
     },
+    "Wi‑Fi Роутер не подтвердил обновление скриптов.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi Router did not confirm the script update."
+          }
+        }
+      }
+    },
+    "Обновляю скрипты маршрутизации…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating routing scripts…"
+          }
+        }
+      }
+    },
+    "Оставить мои": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Mine"
+          }
+        }
+      }
+    },
+    "Скрипты маршрутизации": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routing Scripts"
+          }
+        }
+      }
+    },
     "неактивно": {
       "localizations": {
         "en": {

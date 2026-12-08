@@ -87,6 +87,7 @@ struct SSHClient {
         "delete-lease", "set-dhcp", "set-upnp",
         "set-leds", "set-reboot-schedule", "set-adblock", "update-zapret",
         "set-hostname", "set-timezone", "restart-wifi", "network-restart", "reboot",
+        "upgrade-scripts",
         "probe",
     ]
 

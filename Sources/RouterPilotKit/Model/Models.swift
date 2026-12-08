@@ -298,8 +298,16 @@ struct RouterStatus: Equatable {
     var vpnsMissing = false
     /// Managed routing scripts that were modified manually or belong to another tool and were kept untouched.
     var customRoutingScripts: [String] = []
+    /// Content/path digest of `customRoutingScripts` emitted by the helper (`custom_scripts_sig=`).
+    var customRoutingScriptsSignature = ""
     /// Standard dnsmasq is running without nftset support while domain rule lists exist on flash.
     var domainRulesDisabled = false
+
+    /// Stable signature used to remember per-router banner dismissal until the files change.
+    var customRoutingScriptsEffectiveSignature: String {
+        let joined = customRoutingScripts.sorted().joined(separator: ",")
+        return customRoutingScriptsSignature.isEmpty ? joined : "\(joined)|\(customRoutingScriptsSignature)"
+    }
 
     var vpnsMissingTitle: String { L("VPN не найдены") }
 
@@ -692,13 +700,17 @@ struct RouterStatus: Equatable {
         name == "wan" || name == "direct" ? .direct(name) : .vpn(name)
     }
 
-    static func parse(_ text: String, existingInterfaces: [NetworkInterfaceInfo] = []) -> RouterStatus {
+    static func parseKeyValues(_ text: String) -> [String: String] {
         var kv: [String: String] = [:]
         for line in text.split(whereSeparator: \.isNewline) {
             guard let eq = line.firstIndex(of: "=") else { continue }
             kv[String(line[..<eq])] = String(line[line.index(after: eq)...])
         }
-        return parse(kv, existingInterfaces: existingInterfaces)
+        return kv
+    }
+
+    static func parse(_ text: String, existingInterfaces: [NetworkInterfaceInfo] = []) -> RouterStatus {
+        parse(parseKeyValues(text), existingInterfaces: existingInterfaces)
     }
 
     static func parse(_ kv: [String: String], existingInterfaces: [NetworkInterfaceInfo] = []) -> RouterStatus {
@@ -760,6 +772,7 @@ struct RouterStatus: Equatable {
             .split(separator: ",")
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        s.customRoutingScriptsSignature = (kv["custom_scripts_sig"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         s.domainRulesDisabled = (kv["domain_rules_disabled"] == "1")
 
         var vpnIDs: [String] = {

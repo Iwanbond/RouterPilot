@@ -6331,6 +6331,151 @@ final class SessionRegressionTests: XCTestCase {
         service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ndomain_rules_disabled=0\n")
         XCTAssertEqual(service.status?.domainRulesDisabled, false)
     }
+
+    @MainActor
+    func testCustomScriptsBannerDismissalPerRouterAndFileChangeReappearance() {
+        let suiteName = "test.custom.scripts.banner.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterA\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // "Keep Mine" hides the banner for this router.
+        service.dismissCustomRoutingScriptsBanner()
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Another router with the same files/signature still shows the banner.
+        service.host = "198.51.100.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterB\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // Switching back to RouterA keeps it hidden while files remain unchanged.
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=RouterA\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Changing file content (signature) on RouterA brings the banner back.
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA2\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+
+        // Re-dismiss, then clear custom_scripts (matches template); if custom script reappears later, banner shows.
+        service.dismissCustomRoutingScriptsBanner()
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\n")
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh\ncustom_scripts_sig=sigA2\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts, ["/etc/vpnsplit/route.sh"])
+    }
+
+    @MainActor
+    func testUpgradeCustomRoutingScriptsSafeApplyAndRollback() async {
+        XCTAssertTrue(SSHClient.isMutatingHelperCommand(SSHClient.helperCommand + " upgrade-scripts"))
+
+        let suiteName = "test.custom.scripts.upgrade.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let service = RouterService(defaults: defaults)
+        service.host = "192.0.2.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse(
+            "hostname=Router\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+        )
+
+        let devHeader = "BY\t192.0.2.50 198.51.100.60\n192.0.2.50|aa:bb:cc:dd:ee:01|laptop|1|0|1||0||lan1|||||\n198.51.100.60|aa:bb:cc:dd:ee:02|phone|1|0|1||0||wifi5|||||\n"
+        var commands: [String] = []
+        var safeArmed = false
+        var rolledBack = false
+
+        service.commandRunner = { _, cmd, _ in
+            commands.append(cmd)
+            if cmd.contains("safe-arm") {
+                safeArmed = true
+                rolledBack = false
+                return SSHResult(code: 0, out: "remaining=90\n", err: "")
+            }
+            if cmd.contains("upgrade-scripts") {
+                return SSHResult(
+                    code: 0,
+                    out: "upgraded=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts=\ncustom_scripts_sig=\nprimary_ep=192.0.2.10\nbackup_ep=198.51.100.20\nbypass_ips=192.0.2.50 198.51.100.60\n",
+                    err: ""
+                )
+            }
+            if cmd.contains("safe-status") {
+                return SSHResult(
+                    code: 0,
+                    out: safeArmed ? "armed=1\nremaining=88\ntitle=Скрипты маршрутизации\n" : "armed=0\n",
+                    err: ""
+                )
+            }
+            if cmd.contains("devices") {
+                return SSHResult(code: 0, out: devHeader, err: "")
+            }
+            if cmd.contains("safe-confirm") {
+                safeArmed = false
+                return SSHResult(code: 0, out: "ok\n", err: "")
+            }
+            if cmd.contains("safe-rollback") {
+                safeArmed = false
+                rolledBack = true
+                return SSHResult(code: 0, out: "rolled_back=scripts\n", err: "")
+            }
+            if cmd.contains("health") {
+                let cs = rolledBack
+                    ? "custom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+                    : ""
+                return SSHResult(code: 0, out: "cron=1\nvpns=\nvpns_missing=1\n" + cs, err: "")
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+
+        let ok = await service.upgradeCustomRoutingScripts()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(commands.contains { $0.contains("safe-arm") && $0.contains("scripts") })
+        XCTAssertTrue(commands.contains { $0.contains("upgrade-scripts") })
+        XCTAssertNotNil(service.pendingConfirm)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+        XCTAssertEqual(service.devices.filter(\.bypass).map(\.ip), ["192.0.2.50", "198.51.100.60"])
+
+        await service.confirmPending()
+        XCTAssertTrue(commands.contains { $0.contains("safe-confirm") })
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        // Now verify rollback brings back custom_scripts and banner visibility.
+        service.mergeHealth(
+            "cron=1\nvpns=\nvpns_missing=1\ncustom_scripts=/etc/vpnsplit/route.sh,/etc/vpnsplit/tunnel-routes.sh,/etc/hotplug.d/iface/30-pc-bypass\ncustom_scripts_sig=old1\n"
+        )
+        XCTAssertEqual(service.visibleCustomRoutingScripts.count, 3)
+
+        let ok2 = await service.upgradeCustomRoutingScripts()
+        XCTAssertTrue(ok2)
+        XCTAssertEqual(service.visibleCustomRoutingScripts, [])
+
+        await service.revertPending()
+        XCTAssertTrue(commands.contains { $0.contains("safe-rollback") })
+        XCTAssertNil(service.pendingConfirm)
+        XCTAssertEqual(
+            service.visibleCustomRoutingScripts,
+            ["/etc/vpnsplit/route.sh", "/etc/vpnsplit/tunnel-routes.sh", "/etc/hotplug.d/iface/30-pc-bypass"]
+        )
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

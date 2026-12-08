@@ -1789,7 +1789,7 @@ drop_flows() {
 drop_lan_flows() {
 	command -v conntrack >/dev/null 2>&1 || return 0
 	F=/etc/hotplug.d/iface/30-pc-bypass
-	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F 2>/dev/null)
+	BY=$(_pilot_extract_bypass_ips "$F")
 	for s in $(conntrack -L 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^src=(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/){sub("src=","",$i); print $i; break}}' | sort -u); do
 		case " $BY " in *" $s "*) continue ;; esac
 		drop_flows "$s" >/dev/null 2>&1
@@ -1931,6 +1931,108 @@ current_custom_scripts() {
 	printf '%s' "$_cs_out"
 }
 
+current_custom_scripts_sig() {
+	[ -f "$CUSTOM_SCRIPTS_FILE" ] || return 0
+	_css_items=""
+	while IFS= read -r _css_line; do
+		[ -n "$_css_line" ] && [ -e "$_css_line" ] || continue
+		_css_items="${_css_items}${_css_items:+
+}$_css_line"
+	done < "$CUSTOM_SCRIPTS_FILE"
+	[ -n "$_css_items" ] || return 0
+	{
+		printf '%s\n' "$_css_items" | sort | while IFS= read -r _css_p; do
+			[ -e "$_css_p" ] || continue
+			_css_h=$(_pilot_md5 < "$_css_p" 2>/dev/null || echo "-")
+			printf '%s:%s\n' "$_css_p" "$_css_h"
+		done
+	} | _pilot_md5
+}
+
+# Extract a top-level shell variable value regardless of double, single, or missing quotes.
+_pilot_extract_var() {
+	[ -f "$1" ] || return 0
+	awk -v name="$2" '
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (line ~ "^[ \t]*" name "=") {
+				sub("^[ \t]*" name "=", "", line)
+				if (substr(line, 1, 1) == "\"") {
+					line = substr(line, 2)
+					sub(/".*/, "", line)
+				} else if (substr(line, 1, 1) == "\047") {
+					line = substr(line, 2)
+					sub(/\047.*/, "", line)
+				} else {
+					sub(/[ \t]*#.*/, "", line)
+				}
+				gsub(/^[ \t]+|[ \t]+$/, "", line)
+				print line
+				exit
+			}
+		}
+	' "$1" 2>/dev/null
+}
+
+# Parse BYPASS_IPS from any quote style, validate each token as IPv4, and deduplicate.
+_pilot_extract_bypass_ips() {
+	_peb_raw=$(_pilot_extract_var "$1" BYPASS_IPS)
+	[ -n "$_peb_raw" ] || return 0
+	_peb_noglob=0
+	case "$-" in *f*) _peb_noglob=1 ;; esac
+	set -f
+	_peb_out=""
+	for _peb_ip in $_peb_raw; do
+		valid_ipv4 "$_peb_ip" || continue
+		case " $_peb_out " in
+			*" $_peb_ip "*) continue ;;
+		esac
+		_peb_out="${_peb_out:+$_peb_out }$_peb_ip"
+	done
+	[ "$_peb_noglob" = 0 ] && set +f
+	printf '%s' "$_peb_out"
+}
+
+_vpn_uci_endpoint() {
+	_vue_if=$1
+	[ -n "$_vue_if" ] || return 0
+	_vue_ep=""
+	for _vue_k in \
+		"network.${_vue_if}_peer.endpoint_host" \
+		"network.@amneziawg_${_vue_if}[0].endpoint_host" \
+		"network.@wireguard_${_vue_if}[0].endpoint_host" \
+		"network.${_vue_if}.server"; do
+		_vue_ep=$(uci -q get "$_vue_k" 2>/dev/null | awk '{ gsub(/[\047"\r]/, ""); print $1; exit }')
+		[ -n "$_vue_ep" ] && { printf '%s' "$_vue_ep"; return 0; }
+	done
+}
+
+# Resolve PRIMARY_EP and BACKUP_EP from UCI first, falling back to old tunnel-routes.sh.
+_pilot_resolve_eps() {
+	_pre_file=$1
+	_ep_p=$(_vpn_uci_endpoint awg0)
+	_ep_b=$(_vpn_uci_endpoint awg1)
+	if [ -z "$_ep_p" ] || [ -z "$_ep_b" ]; then
+		for _pre_v in $(list_vpns 2>/dev/null); do
+			case "$_pre_v" in awg0|awg1) continue ;; esac
+			_pre_ep=$(_vpn_uci_endpoint "$_pre_v")
+			[ -n "$_pre_ep" ] || continue
+			if [ -z "$_ep_p" ]; then
+				_ep_p=$_pre_ep
+			elif [ -z "$_ep_b" ] && [ "$_pre_ep" != "$_ep_p" ]; then
+				_ep_b=$_pre_ep
+			fi
+		done
+	fi
+	if [ -z "$_ep_p" ] && [ -f "$_pre_file" ]; then
+		_ep_p=$(_pilot_extract_var "$_pre_file" PRIMARY_EP | awk '{ gsub(/[\047"]/, ""); print; exit }')
+	fi
+	if [ -z "$_ep_b" ] && [ -f "$_pre_file" ]; then
+		_ep_b=$(_pilot_extract_var "$_pre_file" BACKUP_EP | awk '{ gsub(/[\047"]/, ""); print; exit }')
+	fi
+}
+
 write_if_missing() {
 	_wim_dest=$1
 	_wim_mode=$2
@@ -1944,7 +2046,8 @@ write_if_missing() {
 }
 
 # Deploy when missing, or atomically upgrade an unmodified older shipped script
-# whose normalized MD5 matches a released hash; never overwrite user-edited or foreign files.
+# whose normalized MD5 matches a released hash; never overwrite user-edited or foreign files
+# unless _PILOT_UPGRADE_CUSTOM=1 (explicit user-initiated Safe Apply upgrade).
 write_versioned_script() {
 	_wvs_dest=$1
 	_wvs_mode=$2
@@ -1956,6 +2059,10 @@ write_versioned_script() {
 	_wvs_tmp="${_wvs_dest}.tmp.$$"
 	cat > "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
 	if [ ! -e "$_wvs_dest" ]; then
+		if [ "${_PILOT_UPGRADE_CUSTOM:-0}" = 1 ]; then
+			rm -f "$_wvs_tmp"
+			return 0
+		fi
 		clear_custom_script "$_wvs_dest"
 		chmod "$_wvs_mode" "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
 		mv -f "$_wvs_tmp" "$_wvs_dest" || { rm -f "$_wvs_tmp"; return 1; }
@@ -1965,20 +2072,26 @@ write_versioned_script() {
 	[ -n "$_wvs_cur_ver" ] || _wvs_cur_ver=0
 	_wvs_new_hash=$(_pilot_norm_stream "$_wvs_tmp" "$_wvs_norm" | _pilot_md5)
 	_wvs_cur_hash=$(_pilot_norm_stream "$_wvs_dest" "$_wvs_norm" | _pilot_md5)
+	_wvs_in_custom=0
+	if [ -f "$CUSTOM_SCRIPTS_FILE" ] && grep -qxF "$_wvs_dest" "$CUSTOM_SCRIPTS_FILE" 2>/dev/null; then
+		_wvs_in_custom=1
+	fi
 	if [ -n "$_wvs_cur_hash" ] && [ "$_wvs_cur_hash" = "$_wvs_new_hash" ]; then
-		clear_custom_script "$_wvs_dest"
-		rm -f "$_wvs_tmp"
-		return 0
+		if [ "${_PILOT_UPGRADE_CUSTOM:-0}" != 1 ] || [ "$_wvs_in_custom" != 1 ]; then
+			clear_custom_script "$_wvs_dest"
+			rm -f "$_wvs_tmp"
+			return 0
+		fi
 	fi
 	_wvs_matched=0
 	case " $_wvs_known " in
 		*" $_wvs_cur_hash "*) _wvs_matched=1 ;;
 	esac
-	if [ "$_wvs_matched" = 1 ] && [ "$_wvs_cur_ver" -le "$_wvs_ver" ] 2>/dev/null; then
+	if [ "${_PILOT_UPGRADE_CUSTOM:-0}" = 1 ] || { [ "$_wvs_matched" = 1 ] && [ "$_wvs_cur_ver" -le "$_wvs_ver" ] 2>/dev/null; }; then
 		case "$_wvs_norm" in
 			tunnel_routes)
-				_ep_p=$(sed -n "s/^PRIMARY_EP='\\(.*\\)'/\\1/p" "$_wvs_dest" | head -n 1)
-				_ep_b=$(sed -n "s/^BACKUP_EP='\\(.*\\)'/\\1/p" "$_wvs_dest" | head -n 1)
+				_ep_p=""; _ep_b=""
+				_pilot_resolve_eps "$_wvs_dest"
 				if [ -n "$_ep_p" ] || [ -n "$_ep_b" ]; then
 					_P_VAL=$_ep_p _B_VAL=$_ep_b awk '
 						BEGIN { q = sprintf("%c", 39) }
@@ -1989,7 +2102,7 @@ write_versioned_script() {
 				fi
 				;;
 			bypass)
-				_by_val=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_wvs_dest" | head -n 1)
+				_by_val=$(_pilot_extract_bypass_ips "$_wvs_dest")
 				if [ -n "$_by_val" ]; then
 					_BY_VAL=$_by_val awk '
 						/^BYPASS_IPS=/ { print "BYPASS_IPS=\"" ENVIRON["_BY_VAL"] "\""; next }
@@ -1998,9 +2111,18 @@ write_versioned_script() {
 				fi
 				;;
 		esac
-		clear_custom_script "$_wvs_dest"
+		if [ "${_PILOT_UPGRADE_CUSTOM:-0}" = 1 ]; then
+			sh -n "$_wvs_tmp" >/dev/null 2>&1 || { rm -f "$_wvs_tmp"; return 1; }
+			cp -p "$_wvs_dest" "${_wvs_dest}.pre-pilot" || { rm -f "$_wvs_tmp"; return 1; }
+			_PILOT_UPGRADED_LIST="${_PILOT_UPGRADED_LIST:+$_PILOT_UPGRADED_LIST }$_wvs_dest"
+			if [ -d "$SAFE_DIR" ] && [ -f "$SAFE_DIR/side.scripts.flag" ]; then
+				printf '%s\n' "$_wvs_dest" >> "$SAFE_DIR/side.scripts.upgraded"
+				chmod 600 "$SAFE_DIR/side.scripts.upgraded" 2>/dev/null || true
+			fi
+		fi
 		chmod "$_wvs_mode" "$_wvs_tmp" || { rm -f "$_wvs_tmp"; return 1; }
 		mv -f "$_wvs_tmp" "$_wvs_dest" || { rm -f "$_wvs_tmp"; return 1; }
+		clear_custom_script "$_wvs_dest"
 		return 0
 	fi
 	rm -f "$_wvs_tmp"
@@ -7829,7 +7951,11 @@ health)
 		echo "probe_age=-1"
 	fi
 	_cs=$(current_custom_scripts)
-	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
+	if [ -n "$_cs" ]; then
+		echo "custom_scripts=$_cs"
+		_cs_sig=$(current_custom_scripts_sig)
+		[ -n "$_cs_sig" ] && echo "custom_scripts_sig=$_cs_sig"
+	fi
 	dnsmasq_domain_rules_disabled && echo "domain_rules_disabled=1" || echo "domain_rules_disabled=0"
 	;;
 
@@ -8022,7 +8148,11 @@ probe_${d}_ok=${p_ok}
 	echo "probe_mtime=$now"
 	cat "$PROBE_FILE"
 	_cs=$(current_custom_scripts)
-	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
+	if [ -n "$_cs" ]; then
+		echo "custom_scripts=$_cs"
+		_cs_sig=$(current_custom_scripts_sig)
+		[ -n "$_cs_sig" ] && echo "custom_scripts_sig=$_cs_sig"
+	fi
 	dnsmasq_domain_rules_disabled && echo "domain_rules_disabled=1" || echo "domain_rules_disabled=0"
 	# An empty active path file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
@@ -8103,7 +8233,7 @@ devices)
 	lan_pfx=${lan_cidr#*/}
 	lan_mask=$(cidr2mask "$lan_pfx")
 	{
-		printf 'BY\t%s\n' "$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' $F)"
+		printf 'BY\t%s\n' "$(_pilot_extract_bypass_ips "$F")"
 		printf 'BLI\t%s\n' "$(cat $BLOCK_LIST 2>/dev/null | tr '\n' ' ')"
 		printf 'BLM\t%s\n' "$(cat $BLOCK_MACS 2>/dev/null | tr 'A-F\n' 'a-f ')"
 		awk '{printf "L\t%s\t%s\t%s\n", $3, tolower($2), $4}' /tmp/dhcp.leases
@@ -8681,13 +8811,13 @@ forget-device)
 	fi
 	F=/etc/hotplug.d/iface/30-pc-bypass
 	if [ -f "$F" ]; then
-		BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+		BY=$(_pilot_extract_bypass_ips "$F")
 		other=$(mac_of_ip "$ip")
 		case " $BY " in *" $ip "*)
 			if [ -z "$other" ] || [ "$other" = "$mac" ]; then
 				NEW=""
 				for x in $BY; do [ "$x" != "$ip" ] && NEW="$NEW$x "; done
-				if sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; then
+				if sed "s|^[[:space:]]*BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; then
 					ip rule del from $ip/32 table 200 2>/dev/null
 					ip rule del from $ip table 200 2>/dev/null
 					removed="$removed direct"
@@ -8717,8 +8847,8 @@ set-bypass)
 			exit 1
 		fi
 	fi
-	grep -q '^BYPASS_IPS="' "$F" || { echo "BYPASS_IPS line missing" >&2; exit 1; }
-	BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+	grep -qE '^[[:space:]]*BYPASS_IPS=' "$F" || { echo "BYPASS_IPS line missing" >&2; exit 1; }
+	BY=$(_pilot_extract_bypass_ips "$F")
 	case " $BY " in
 		*" $ip "*) had_in_file=1 ;;
 		*) had_in_file=0 ;;
@@ -8767,25 +8897,25 @@ set-bypass)
 		echo "ip rule still present for $ip" >&2
 		exit 1
 	fi
-	if ! { sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; }; then
+	if ! { sed "s|^[[:space:]]*BYPASS_IPS=.*|BYPASS_IPS=\"$NEW\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F"; }; then
 		rm -f "$F.tmp"
 		rollback_bypass_rule
 		echo "could not write bypass file" >&2
 		exit 1
 	fi
-	BY2=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$F")
+	BY2=$(_pilot_extract_bypass_ips "$F")
 	case " $BY2 " in
 		*" $ip "*) in_file=1 ;;
 		*) in_file=0 ;;
 	esac
 	if [ "$mode" = on ] && [ "$in_file" != 1 ]; then
-		sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
+		sed "s|^[[:space:]]*BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
 		rollback_bypass_rule
 		echo "bypass file does not contain $ip" >&2
 		exit 1
 	fi
 	if [ "$mode" = off ] && [ "$in_file" != 0 ]; then
-		sed "s|^BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
+		sed "s|^[[:space:]]*BYPASS_IPS=.*|BYPASS_IPS=\"$BY\"|" "$F" > "$F.tmp" && mv "$F.tmp" "$F" || rm -f "$F.tmp"
 		rollback_bypass_rule
 		echo "bypass file still contains $ip" >&2
 		exit 1
@@ -11353,7 +11483,7 @@ safe-arm)
 	[ "$s" -ge 20 ] && [ "$s" -le 600 ] || { echo "seconds must be 20..600" >&2; exit 1; }
 	[ $# -gt 0 ] || { echo "no configs given" >&2; exit 1; }
 	for c in "$@"; do
-		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules|xray) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
+		case "$c" in network|wireless|dhcp|system|upnpd|firewall|rules|xray|scripts) ;; *) echo "config $c cannot be guarded" >&2; exit 1 ;; esac
 	done
 	_rpcd_snap="${PILOT_RPCD_SNAPSHOT_DIR:-/var/run/rpcd/snapshot-files}"
 	if [ -d "$_rpcd_snap" ]; then
@@ -11389,6 +11519,22 @@ safe-arm)
 				_rules_snap_tree /etc/vpnsplit/name-files "$SAFE_DIR/side.name-files"
 				_rules_snap_name_confs "$SAFE_DIR/side.pilot-names"
 				: > "$SAFE_DIR/side.lists"
+			fi
+			continue
+		fi
+		if [ "$c" = scripts ]; then
+			: > "$SAFE_DIR/side.scripts.flag"
+			for _sf in \
+				"rt:/etc/vpnsplit/route.sh" \
+				"tr:/etc/vpnsplit/tunnel-routes.sh" \
+				"bp:/etc/hotplug.d/iface/30-pc-bypass"; do
+				_sk=${_sf%%:*}; _sp=${_sf#*:}
+				if [ ! -f "$SAFE_DIR/side.scripts.$_sk" ] && [ ! -f "$SAFE_DIR/side.scripts.$_sk.absent" ]; then
+					[ -f "$_sp" ] && { cp -p "$_sp" "$SAFE_DIR/side.scripts.$_sk"; chmod 600 "$SAFE_DIR/side.scripts.$_sk"; } || : > "$SAFE_DIR/side.scripts.$_sk.absent"
+				fi
+			done
+			if [ ! -f "$SAFE_DIR/side.scripts.custom" ] && [ ! -f "$SAFE_DIR/side.scripts.custom.absent" ]; then
+				[ -f "$CUSTOM_SCRIPTS_FILE" ] && { cp -p "$CUSTOM_SCRIPTS_FILE" "$SAFE_DIR/side.scripts.custom"; chmod 600 "$SAFE_DIR/side.scripts.custom"; } || : > "$SAFE_DIR/side.scripts.custom.absent"
 			fi
 			continue
 		fi
@@ -11470,6 +11616,15 @@ safe-confirm)
 	# Racing a rollback: whoever renames the directory first wins.
 	_done="$SAFE_DIR.done.$$"
 	mv $SAFE_DIR "$_done" 2>/dev/null || { echo "nothing pending"; exit 0; }
+	if [ -f "$_done/side.scripts.flag" ]; then
+		# OpenWrt hotplug-call sources every file in /etc/hotplug.d/iface/*,
+		# so archive the confirmed .pre-pilot copy out of hotplug.d.
+		if [ -f /etc/hotplug.d/iface/30-pc-bypass.pre-pilot ]; then
+			ensure_backup_dir
+			mv -f /etc/hotplug.d/iface/30-pc-bypass.pre-pilot /root/pilot-backups/30-pc-bypass.pre-pilot 2>/dev/null && chmod 600 /root/pilot-backups/30-pc-bypass.pre-pilot 2>/dev/null || rm -f /etc/hotplug.d/iface/30-pc-bypass.pre-pilot
+		fi
+		chmod 600 /etc/vpnsplit/route.sh.pre-pilot /etc/vpnsplit/tunnel-routes.sh.pre-pilot 2>/dev/null || true
+	fi
 	rm -rf "$_done" "$DM_DL_DIR" "$DM_BAK_DIR"
 	logger -t pilot "changes confirmed"
 	echo ok
@@ -11515,8 +11670,8 @@ safe-rollback)
 	_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
 	if [ -f "$R/side.bypass" ]; then
 		if [ ! -f "$_BYPASS_F" ] || [ "$(md5sum < "$R/side.bypass")" != "$(md5sum < "$_BYPASS_F")" ]; then
-			_CUR_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_BYPASS_F" 2>/dev/null)
-			_RESTORE_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$R/side.bypass" 2>/dev/null)
+			_CUR_BY=$(_pilot_extract_bypass_ips "$_BYPASS_F")
+			_RESTORE_BY=$(_pilot_extract_bypass_ips "$R/side.bypass")
 			cp "$R/side.bypass" "$_BYPASS_F"
 			for _bip in $_RESTORE_BY; do
 				case " $_CUR_BY " in *" $_bip "*) continue ;; esac
@@ -11525,7 +11680,7 @@ safe-rollback)
 		fi
 	elif [ -f "$R/side.bypass.absent" ]; then
 		if [ -f "$_BYPASS_F" ]; then
-			_CUR_BY=$(sed -n 's/^BYPASS_IPS="\(.*\)"/\1/p' "$_BYPASS_F" 2>/dev/null)
+			_CUR_BY=$(_pilot_extract_bypass_ips "$_BYPASS_F")
 			for _bip in $_CUR_BY; do
 				valid_ipv4 "$_bip" || continue
 				ip rule del from "$_bip/32" table 200 >/dev/null 2>&1 || true
@@ -11601,6 +11756,48 @@ safe-rollback)
 		rm -f /etc/xray/config.json
 		changed="$changed xray"
 	fi
+	if [ -f "$R/side.scripts.flag" ]; then
+		for _sf in \
+			"rt:/etc/vpnsplit/route.sh" \
+			"tr:/etc/vpnsplit/tunnel-routes.sh" \
+			"bp:/etc/hotplug.d/iface/30-pc-bypass"; do
+			_sk=${_sf%%:*}; _sp=${_sf#*:}
+			_rb_use_pre=0
+			if [ -f "${_sp}.pre-pilot" ]; then
+				if [ ! -f "$R/side.scripts.upgraded" ] || grep -qxF "$_sp" "$R/side.scripts.upgraded" 2>/dev/null; then
+					_rb_use_pre=1
+				fi
+			fi
+			_rb_cur_by=""
+			[ "$_sk" = bp ] && [ -f "$_sp" ] && _rb_cur_by=$(_pilot_extract_bypass_ips "$_sp")
+			if [ "$_rb_use_pre" = 1 ]; then
+				mv -f "${_sp}.pre-pilot" "$_sp"
+				chmod 755 "$_sp" 2>/dev/null || true
+			elif [ -f "$R/side.scripts.$_sk" ]; then
+				cp -p "$R/side.scripts.$_sk" "$_sp"
+				chmod 755 "$_sp" 2>/dev/null || true
+				rm -f "${_sp}.pre-pilot" 2>/dev/null || true
+			elif [ -f "$R/side.scripts.$_sk.absent" ]; then
+				rm -f "$_sp" "${_sp}.pre-pilot"
+			fi
+			if [ "$_sk" = bp ] && [ -f "$_sp" ]; then
+				_rb_rest_by=$(_pilot_extract_bypass_ips "$_sp")
+				for _bip in $_rb_rest_by; do
+					case " $_rb_cur_by " in *" $_bip "*) continue ;; esac
+					valid_ipv4 "$_bip" && ip rule add from "$_bip/32" table 200 >/dev/null 2>&1 || true
+				done
+			fi
+		done
+		if [ -f "$R/side.scripts.custom" ]; then
+			_rb_um=$(umask); umask 077
+			cp -p "$R/side.scripts.custom" "$CUSTOM_SCRIPTS_FILE"
+			chmod 600 "$CUSTOM_SCRIPTS_FILE" 2>/dev/null || true
+			umask "$_rb_um"
+		elif [ -f "$R/side.scripts.custom.absent" ]; then
+			rm -f "$CUSTOM_SCRIPTS_FILE"
+		fi
+		changed="$changed scripts"
+	fi
 	if [ "${_dnsmasq_restore_err:-0}" = 1 ]; then
 		_rb_um=$(umask)
 		umask 077
@@ -11615,9 +11812,14 @@ safe-rollback)
 	# Reload services in dependency order (network before firewall/dhcp).
 	_rb_reload_err=0
 	[ "${_dnsmasq_restore_err:-0}" = 1 ] && _rb_reload_err=1
-	for c in network firewall wireless dhcp system upnpd rules xray; do
+	for c in network firewall wireless dhcp system upnpd rules xray scripts; do
 		case " $changed " in *" $c "*) ;; *) continue ;; esac
 		case "$c" in
+			scripts)
+				[ -x /etc/vpnsplit/route.sh ] && /etc/vpnsplit/route.sh >/dev/null 2>&1 || true
+				[ -x /etc/vpnsplit/tunnel-routes.sh ] && [ -n "$(list_vpns)" ] && /etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
+				[ -x /etc/hotplug.d/iface/30-pc-bypass ] && ACTION=ifup /etc/hotplug.d/iface/30-pc-bypass >/dev/null 2>&1 || true
+				;;
 			wireless) wifi reload >/dev/null 2>&1 ;;
 			network) trigger_config_change network || _rb_reload_err=1 ;;
 			dhcp) /etc/init.d/dnsmasq reload >/dev/null 2>&1 ;;
@@ -13500,6 +13702,72 @@ iface-set)
 network-restart)
 	(sleep 1; /etc/init.d/network restart) >/dev/null 2>&1 &
 	echo "ok"
+	;;
+
+upgrade-scripts)
+	_us_bak_cs="/tmp/pilot-custom-scripts.bak.$$"
+	_us_had_cs=0
+	if [ -f "$CUSTOM_SCRIPTS_FILE" ]; then
+		_us_had_cs=1
+		_us_um=$(umask); umask 077
+		cp -p "$CUSTOM_SCRIPTS_FILE" "$_us_bak_cs" 2>/dev/null || true
+		umask "$_us_um"
+	fi
+	_PILOT_UPGRADE_CUSTOM=1
+	_PILOT_UPGRADED_LIST=""
+	_us_restore() {
+		for _up in $_PILOT_UPGRADED_LIST; do
+			if [ -f "${_up}.pre-pilot" ]; then
+				mv -f "${_up}.pre-pilot" "$_up" 2>/dev/null || true
+				chmod 755 "$_up" 2>/dev/null || true
+			fi
+		done
+		if [ "$_us_had_cs" = 1 ] && [ -f "$_us_bak_cs" ]; then
+			_us_um2=$(umask); umask 077
+			mv -f "$_us_bak_cs" "$CUSTOM_SCRIPTS_FILE" 2>/dev/null || true
+			umask "$_us_um2"
+		elif [ "$_us_had_cs" = 0 ]; then
+			rm -f "$CUSTOM_SCRIPTS_FILE" 2>/dev/null || true
+		fi
+		rm -f "$_us_bak_cs" 2>/dev/null || true
+	}
+	if ! ensure_route_sh || ! ensure_tunnel_routes_sh || ! ensure_bypass_hook; then
+		_us_restore
+		echo "failed to upgrade routing scripts" >&2
+		exit 1
+	fi
+	rm -f "$_us_bak_cs" 2>/dev/null || true
+	_us_csv=""
+	for _up in $_PILOT_UPGRADED_LIST; do
+		_us_csv="${_us_csv:+$_us_csv,}$_up"
+		case "$_up" in
+			/etc/vpnsplit/route.sh)
+				[ -x "$_up" ] && "$_up" >/dev/null 2>&1 || true
+				;;
+			/etc/vpnsplit/tunnel-routes.sh)
+				[ -x "$_up" ] && [ -n "$(list_vpns)" ] && "$_up" >/dev/null 2>&1 || true
+				;;
+			/etc/hotplug.d/iface/30-pc-bypass)
+				[ -x "$_up" ] && ACTION=ifup "$_up" >/dev/null 2>&1 || true
+				;;
+		esac
+	done
+	_us_ep_p=""; _us_ep_b=""; _us_by=""
+	if [ -f /etc/vpnsplit/tunnel-routes.sh ]; then
+		_us_ep_p=$(_pilot_extract_var /etc/vpnsplit/tunnel-routes.sh PRIMARY_EP)
+		_us_ep_b=$(_pilot_extract_var /etc/vpnsplit/tunnel-routes.sh BACKUP_EP)
+	fi
+	if [ -f /etc/hotplug.d/iface/30-pc-bypass ]; then
+		_us_by=$(_pilot_extract_bypass_ips /etc/hotplug.d/iface/30-pc-bypass)
+	fi
+	_us_rem=$(current_custom_scripts)
+	_us_sig=$(current_custom_scripts_sig)
+	echo "upgraded=$_us_csv"
+	echo "custom_scripts=$_us_rem"
+	echo "custom_scripts_sig=$_us_sig"
+	echo "primary_ep=$_us_ep_p"
+	echo "backup_ep=$_us_ep_b"
+	echo "bypass_ips=$_us_by"
 	;;
 
 *)

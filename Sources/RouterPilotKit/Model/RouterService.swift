@@ -292,12 +292,14 @@ public final class RouterService {
         guard !trimmed.isEmpty else { return }
         if let fp = hostKeyFingerprint(for: trimmed) {
             InterfaceCache.remove(fingerprint: fp)
+            defaults.removeObject(forKey: customScriptsDismissPrefix + "fp:" + fp)
         }
         knownHosts.removeAll { $0 == trimmed || $0 == h }
         discovered.removeAll { $0.host == trimmed || $0.host == h }
         defaults.removeObject(forKey: "routerName.\(trimmed)")
         defaults.removeObject(forKey: "rememberPassword.\(trimmed)")
         defaults.removeObject(forKey: "authorizedHost.\(trimmed)")
+        defaults.removeObject(forKey: customScriptsDismissPrefix + "host:" + trimmed)
         SSHSessionPool.shared.drop(host: trimmed)
         SSHSessionPool.forgetHostKey(host: trimmed)
         Keychain.delete(for: trimmed)
@@ -308,6 +310,7 @@ public final class RouterService {
             defaults.removeObject(forKey: "routerName.\(h)")
             defaults.removeObject(forKey: "rememberPassword.\(h)")
             defaults.removeObject(forKey: "authorizedHost.\(h)")
+            defaults.removeObject(forKey: customScriptsDismissPrefix + "host:" + h)
             Keychain.deleteAllInterfacePasswords(for: h)
             Keychain.deleteAllXraySubscriptions(for: h)
             RouterCache.remove(host: h)
@@ -580,6 +583,10 @@ public final class RouterService {
     static let liveInterfaceLane = "iface"
     /// True when the active Safe Apply round contains an interface create/edit.
     private var pendingIncludesInterfaceChange = false
+    /// True when the active Safe Apply round contains a custom routing scripts upgrade.
+    private var pendingIncludesScriptsUpgrade = false
+    /// In-memory host key fingerprint captured during session admission so status/UI checks never re-query Keychain.
+    @ObservationIgnored private var sessionHostKeyFingerprint: String?
     /// Cached Keychain answers for `canAutoConnect`, so a SwiftUI redraw does not query the keychain.
     @ObservationIgnored private var autoConnectSnapshot: AutoConnectSnapshot?
     @ObservationIgnored nonisolated(unsafe) private var presentedHostKeyObserver: NSObjectProtocol?
@@ -645,6 +652,9 @@ public final class RouterService {
         dnsmasqInstallPrompt = nil
         pendingDnsmasqRetryAction = nil
         pendingDnsmasqInstallConfirm = false
+        pendingIncludesInterfaceChange = false
+        pendingIncludesScriptsUpgrade = false
+        sessionHostKeyFingerprint = nil
         answerApply(false)
         isBusy = false; busyText = ""
         isInitialStatusLoading = false
@@ -1595,6 +1605,11 @@ public final class RouterService {
                 loadedKeychainPassword = nil
             }
             defaults.set(true, forKey: "authorizedHost.\(host)")
+            if canReadKeychainInCurrentContext {
+                sessionHostKeyFingerprint = hostKeyFingerprint(for: host)
+            } else {
+                sessionHostKeyFingerprint = SSHSessionPool.presentedHostKeyFingerprint(host: host)
+            }
             hostKeyChanged = false
             hostKeyDiffers = false
             isInitialStatusLoading = true
@@ -2355,7 +2370,11 @@ public final class RouterService {
             let existingIfaces = !currentIfaces.isEmpty ? currentIfaces : fallbackCached
             var parsed = RouterStatus.parse(out, existingInterfaces: existingIfaces)
             status = parsed
-            reportCustomScriptsIfNeeded(parsed.customRoutingScripts)
+            if parsed.customRoutingScripts.isEmpty {
+                clearDismissedCustomRoutingScripts()
+            } else {
+                reportCustomScriptsIfNeeded(parsed.customRoutingScripts)
+            }
             if parsed.domainRulesDisabled { dnsmasqSupportsNftset = false }
             lastActiveAt = Date()
             lastRefresh = Date()
@@ -2520,7 +2539,12 @@ public final class RouterService {
             updated.probeVPN = h.probeVPN
             updated.probeVPNOK = h.probeVPNOK
             updated.customRoutingScripts = h.customRoutingScripts
-            reportCustomScriptsIfNeeded(h.customRoutingScripts)
+            updated.customRoutingScriptsSignature = h.customRoutingScriptsSignature
+            if h.customRoutingScripts.isEmpty {
+                clearDismissedCustomRoutingScripts()
+            } else {
+                reportCustomScriptsIfNeeded(h.customRoutingScripts)
+            }
             updated.domainRulesDisabled = h.domainRulesDisabled
             if h.domainRulesDisabled { dnsmasqSupportsNftset = false }
             if !h.hostname.isEmpty { updated.hostname = h.hostname }
@@ -4821,6 +4845,7 @@ public final class RouterService {
         // and netifd. safe-confirm must not clear the rollback timer before that.
         guard interfaceConfirmAllowed else { return }
         let hadInterfaceChange = pendingIncludesInterfaceChange || interfaceApplyWatch != nil
+        let hadScriptsUpgrade = pendingIncludesScriptsUpgrade
         let hadDnsmasqInstall = pendingDnsmasqInstallConfirm
         let retryAction = hadDnsmasqInstall ? pendingDnsmasqRetryAction : nil
         let ok = await busy(L("Изменения оставлены: \(p.titles.joined(separator: "; "))"), L("Подтверждаю изменения…"), celebrate: retryAction == nil) {
@@ -4850,6 +4875,15 @@ public final class RouterService {
                     stopInterfaceApplyWatch()
                 }
                 await loadInterfaces()
+            }
+            if hadScriptsUpgrade {
+                if let devText = try? await ssh.helper("devices"), !devText.isEmpty {
+                    devices = LANDevice.parse(devText)
+                    lanPorts = LANPort.parse(devText)
+                }
+                if let healthOut = try? await ssh.helper("health", timeout: 15, lane: "poll"), !healthOut.isEmpty {
+                    mergeHealth(healthOut)
+                }
             }
         } else {
             let savedError = lastError
@@ -4922,6 +4956,7 @@ public final class RouterService {
         pendingConfirm = p
         if p == nil {
             pendingIncludesInterfaceChange = false
+            pendingIncludesScriptsUpgrade = false
         }
         pendingTask?.cancel()
         guard let p else { return }
@@ -4938,6 +4973,9 @@ public final class RouterService {
     private func reloadAfterRollback() async {
         let generation = sessionID
         pendingDnsmasqInstallConfirm = false
+        pendingIncludesInterfaceChange = false
+        pendingIncludesScriptsUpgrade = false
+        sessionHostKeyFingerprint = nil
         pendingDnsmasqRetryAction = nil
         try? await Task.sleep(for: .seconds(3))
         guard generation == sessionID else { return }
@@ -4946,7 +4984,11 @@ public final class RouterService {
         async let d: Void = loadDNS(reportError: connection == .connected)
         async let i: Void = loadInterfaces()
         async let sp: Void = loadSplit(force: true)
+        async let h: String? = try? await ssh.helper("health", timeout: 15, lane: "poll")
         _ = await (s, l, d, i, sp)
+        if let healthOut = await h, !healthOut.isEmpty, generation == sessionID {
+            mergeHealth(healthOut)
+        }
     }
 
     // MARK: - Interface Passwords
@@ -5315,6 +5357,92 @@ public final class RouterService {
     }
 
     private var reportedCustomScripts: Set<String> = []
+    @ObservationIgnored private let customScriptsDismissPrefix = "dismissedCustomScripts."
+    private var customScriptsDismissRevision = 0
+
+    private var customScriptsRouterScope: String {
+        if let fp = sessionHostKeyFingerprint, !fp.isEmpty {
+            return "fp:\(fp)"
+        }
+        return "host:\(host)"
+    }
+
+    private var customScriptsDismissKey: String {
+        customScriptsDismissPrefix + customScriptsRouterScope
+    }
+
+    /// Custom routing scripts to show in `CustomScriptsBanner` after per-router dismissal filtering.
+    var visibleCustomRoutingScripts: [String] {
+        _ = customScriptsDismissRevision
+        guard let st = status, !st.customRoutingScripts.isEmpty else { return [] }
+        let sig = st.customRoutingScriptsEffectiveSignature
+        if let dismissed = defaults.string(forKey: customScriptsDismissKey), dismissed == sig {
+            return []
+        }
+        return st.customRoutingScripts
+    }
+
+    /// Hides `CustomScriptsBanner` for the current router until the set or contents of custom scripts change.
+    func dismissCustomRoutingScriptsBanner() {
+        guard let st = status, !st.customRoutingScripts.isEmpty else { return }
+        defaults.set(st.customRoutingScriptsEffectiveSignature, forKey: customScriptsDismissKey)
+        customScriptsDismissRevision &+= 1
+    }
+
+    private func clearDismissedCustomRoutingScripts() {
+        guard defaults.string(forKey: customScriptsDismissKey) != nil else { return }
+        defaults.removeObject(forKey: customScriptsDismissKey)
+        customScriptsDismissRevision &+= 1
+    }
+
+    /// Starts Safe Apply upgrade of custom routing scripts from the banner button.
+    func requestUpgradeCustomScripts() {
+        runCancellable { [weak self] in
+            guard let self else { return }
+            _ = await self.upgradeCustomRoutingScripts()
+        }
+    }
+
+    /// Upgrades custom routing scripts to the current standard templates under Safe Apply,
+    /// preserving device bypass IPs and VPN server endpoints.
+    @discardableResult
+    func upgradeCustomRoutingScripts() async -> Bool {
+        pendingIncludesScriptsUpgrade = true
+        let ok = await guarded(
+            ["scripts"],
+            L("Скрипты маршрутизации"),
+            L("Обновляю скрипты маршрутизации…"),
+            celebrate: false,
+            showVerify: true,
+            allowTransientDrop: false
+        ) {
+            let out = try await ssh.helper("upgrade-scripts", timeout: 60)
+            let kv = RouterStatus.parseKeyValues(out)
+            guard kv["upgraded"] != nil || kv["custom_scripts"] != nil else {
+                throw SSHError.failed(L("Wi‑Fi Роутер не подтвердил обновление скриптов."))
+            }
+            let remaining = (kv["custom_scripts"] ?? "")
+                .split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            let sig = (kv["custom_scripts_sig"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            status?.customRoutingScripts = remaining
+            status?.customRoutingScriptsSignature = sig
+            if remaining.isEmpty {
+                clearDismissedCustomRoutingScripts()
+                reportedCustomScripts.removeAll()
+            }
+        }
+        if ok {
+            if let devText = try? await ssh.helper("devices"), !devText.isEmpty {
+                devices = LANDevice.parse(devText)
+                lanPorts = LANPort.parse(devText)
+            }
+        } else {
+            pendingIncludesScriptsUpgrade = false
+        }
+        return ok
+    }
 
     private func reportCustomScriptsIfNeeded(_ scripts: [String]) {
         let unseen = scripts.filter { !reportedCustomScripts.contains($0) }
