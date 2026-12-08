@@ -2,6 +2,34 @@
 
 All notable user-facing changes to RouterPilot are documented in this file.
 
+## 2.0.1 (2026-12-08)
+
+### Interface Polish
+- **Native SwiftUI 26/27**: Adopted native system controls and layouts with availability guards (confirm-role buttons, reserved icon width in lists, centered inline titles, system container margins) and marked sensitive fields as privacy-sensitive ([#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **Unified Working… and Safe Apply sheet**: Progress and the Safe Apply confirmation now appear in one ThinkingOrb sheet without closing and reopening, and a crash when a sheet and a dialog closed at the same time is fixed ([#49](https://github.com/Iwanbond/RouterPilot/issues/49), [#50](https://github.com/Iwanbond/RouterPilot/issues/50), [#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **Cleaner forms**: Removed example placeholders and repeated text, and hid VPN blocks when no VPN is configured or up ([#65](https://github.com/Iwanbond/RouterPilot/issues/65), [#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+
+### New VPN Protocols
+- **Xray subscription VPN**: Add an Xray vpn from a subscription link, load the server list, and pick a server or use the automatic choice; supports Xray JSON, sing-box JSON, Clash YAML, and `vless`/`hysteria2`/`trojan` links. The subscription link is stored in the Keychain, and a custom User-Agent can be set ([#67](https://github.com/Iwanbond/RouterPilot/issues/67), [#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **PPTP and L2TP**: Create PPTP and L2TP vpn connections in the app with uplink binding, MPPE encryption, an automatic GRE firewall rule, protocol package checks, and readable authentication and encryption errors ([#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+
+### AmneziaWG
+- **Inline configuration import**: Create an AmneziaWG/WireGuard interface from the toolbar and import a `.conf` file or a saved configuration right in the creation form ([#55](https://github.com/Iwanbond/RouterPilot/issues/55)).
+- **Reliable config parsing**: Configuration files are read in UTF-8 and UTF-16, including multiple `Address` lines and IPv6 server endpoints, consistently in the app and on the router ([#55](https://github.com/Iwanbond/RouterPilot/issues/55), [#58](https://github.com/Iwanbond/RouterPilot/issues/58)).
+- **Clean creation and deletion**: A failed tunnel creation is rolled back, deleted tunnels no longer leave orphan peer entries, and creating an AmneziaWG tunnel is protected by Safe Apply ([#54](https://github.com/Iwanbond/RouterPilot/issues/54), [#55](https://github.com/Iwanbond/RouterPilot/issues/55)).
+- **Explicit routing defaults**: Explicit `defaultroute`, MTU precedence (configuration file → form → default), and firewall zone checks when creating interfaces ([#63](https://github.com/Iwanbond/RouterPilot/issues/63)).
+
+### Router Scripts
+- **Scripts deployed on demand**: The app carries the router's routing, DNS, hotplug, and watchdog scripts, installs missing ones during explicit user actions, and versions the routing scripts ([#68](https://github.com/Iwanbond/RouterPilot/issues/68), [#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **Update banner for custom scripts**: If the router has older or custom routing scripts, the app shows a banner with «Обновить» / «Оставить мои». «Обновить» replaces them with the current version through Safe Apply and automatically carries over bypass devices and vpn server addresses; a copy of the previous scripts is saved ([#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **Domain lists survive dnsmasq-full removal**: If `dnsmasq-full` is removed, domain-based lists are kept aside while IP/subnet lists keep working; the app offers to reinstall `dnsmasq-full`, and the domain lists return automatically when it is back ([#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+
+### Also
+- **Route catalogs and packages**: Ready-made routing lists from a catalog of subnets, services, and sites, a router packages card in Settings, and scenario presets for new interfaces ([#62](https://github.com/Iwanbond/RouterPilot/pull/62)).
+- **Safe rules saving**: Large domain lists are split into short `dnsmasq` lines and validated before restart; JSON imports skip shared IP addresses by default and warn above 500 entries; imported rule files can be removed in one tap ([#56](https://github.com/Iwanbond/RouterPilot/issues/56), [#57](https://github.com/Iwanbond/RouterPilot/issues/57)).
+- **Per-device traffic**: Separate per-device Speed and Usage cards (days, weeks, months, direction filter) and a speed unit selector (Mbit/s by default) ([#53](https://github.com/Iwanbond/RouterPilot/issues/53)).
+- **Limits & Schedule and notifications**: Redesigned Limits & Schedule with toggles and presets, and local notifications when devices join or leave the network ([#52](https://github.com/Iwanbond/RouterPilot/issues/52), [#40](https://github.com/Iwanbond/RouterPilot/issues/40)).
+
 ## Release 2 (`release2` / `release2v1` / `release2v2`)
 
 ### Internet, VPNs & Routing
