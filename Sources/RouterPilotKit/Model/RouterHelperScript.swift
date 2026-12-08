@@ -529,6 +529,9 @@ DM_BAK_DIR="${PILOT_DNSMASQ_BAK_DIR:-/tmp/pilot-dnsmasq-bak}"
 DM_ETC_DHCP="${PILOT_DNSMASQ_ETC_DHCP:-/etc/config/dhcp}"
 DM_ETC_CONF="${PILOT_DNSMASQ_ETC_CONF:-/etc/dnsmasq.conf}"
 DM_INIT="${PILOT_DNSMASQ_INIT:-/etc/init.d/dnsmasq}"
+DM_DISABLED_DIR="/etc/vpnsplit/disabled-dnsmasq"
+DM_DISABLED_FLAG="/etc/vpnsplit/domain-rules-disabled"
+DM_NFTSET_CACHE="/tmp/pilot-dnsmasq-nftset"
 
 dnsmasq_dir_free_kb() {
 	_df_path=$1
@@ -624,11 +627,156 @@ dnsmasq_install_restore() {
 	esac
 	[ "$_dr_noglob" = 1 ] && set -f || set +f
 	dnsmasq_restore_config_files
+	if ! dnsmasq_supports_nftset; then
+		dnsmasq_stash_nftset_files 1
+		dnsmasq_write_nftset_cache 0
+	fi
 	if [ -x "$DM_INIT" ]; then
 		"$DM_INIT" enable >/dev/null 2>&1 || true
 		"$DM_INIT" restart >/dev/null 2>&1 || "$DM_INIT" start >/dev/null 2>&1 || true
 	fi
 	[ "$_dr_ok" = 1 ]
+}
+
+pilot_dnsmasq_is_pilot_conf() {
+	case "$1" in
+		user-direct.conf|user-vpn.conf|direct-psn.conf|bypass-vpn-domains.conf|pilot-name-*.conf) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+pilot_dnsmasq_has_nftset_line() {
+	[ -f "$1" ] && grep -qE '^(#fullvpn#)*nftset=' "$1" 2>/dev/null
+}
+
+dnsmasq_domain_rules_disabled() {
+	[ -f "$DM_DISABLED_FLAG" ]
+}
+
+dnsmasq_write_nftset_cache() {
+	_dw_um=$(umask)
+	umask 077
+	printf '%s\n' "$1" > "${DM_NFTSET_CACHE}.$$" 2>/dev/null && mv -f "${DM_NFTSET_CACHE}.$$" "$DM_NFTSET_CACHE" 2>/dev/null || rm -f "${DM_NFTSET_CACHE}.$$"
+	umask "$_dw_um"
+}
+
+dnsmasq_restart_verified() {
+	if [ -x "$DM_INIT" ]; then
+		"$DM_INIT" restart >/dev/null 2>&1 || "$DM_INIT" start >/dev/null 2>&1 || return 1
+		dnsmasq_wait_running || return 1
+	fi
+	return 0
+}
+
+dnsmasq_stash_nftset_files() {
+	_ds_no_restart=${1:-0}
+	_ds_cdir=$(dnsmasq_confdir)
+	_ds_noglob=0
+	case "$-" in *f*) _ds_noglob=1 ;; esac
+	set +f
+	_ds_moved=0
+	_ds_um=$(umask)
+	if [ -d "$_ds_cdir" ]; then
+		for _ds_f in "$_ds_cdir"/*.conf; do
+			[ -f "$_ds_f" ] || continue
+			_ds_bn=${_ds_f##*/}
+			pilot_dnsmasq_is_pilot_conf "$_ds_bn" || continue
+			pilot_dnsmasq_has_nftset_line "$_ds_f" || continue
+			if [ ! -d "$DM_DISABLED_DIR" ]; then
+				umask 077
+				mkdir -p "$DM_DISABLED_DIR" 2>/dev/null || { umask "$_ds_um"; [ "$_ds_noglob" = 1 ] && set -f || set +f; return 1; }
+				chmod 700 "$DM_DISABLED_DIR" 2>/dev/null || true
+				umask "$_ds_um"
+			fi
+			mv -f "$_ds_f" "$DM_DISABLED_DIR/$_ds_bn" 2>/dev/null || { umask "$_ds_um"; [ "$_ds_noglob" = 1 ] && set -f || set +f; return 1; }
+			chmod 600 "$DM_DISABLED_DIR/$_ds_bn" 2>/dev/null || true
+			_ds_moved=1
+		done
+	fi
+	_ds_has_stashed=0
+	if [ -d "$DM_DISABLED_DIR" ]; then
+		for _ds_sf in "$DM_DISABLED_DIR"/*.conf; do
+			[ -f "$_ds_sf" ] || continue
+			_ds_has_stashed=1
+			break
+		done
+	fi
+	if [ "$_ds_moved" = 1 ] || [ "$_ds_has_stashed" = 1 ]; then
+		if [ ! -f "$DM_DISABLED_FLAG" ]; then
+			umask 077
+			: > "$DM_DISABLED_FLAG" 2>/dev/null || true
+			chmod 600 "$DM_DISABLED_FLAG" 2>/dev/null || true
+			umask "$_ds_um"
+		fi
+	fi
+	[ "$_ds_noglob" = 1 ] && set -f || set +f
+	if [ "$_ds_moved" = 1 ] && [ "$_ds_no_restart" != 1 ]; then
+		dnsmasq_restart_verified || true
+	fi
+	return 0
+}
+
+dnsmasq_restore_stashed_files() {
+	[ -d "$DM_DISABLED_DIR" ] || [ -f "$DM_DISABLED_FLAG" ] || return 0
+	_dr_cdir=$(dnsmasq_confdir)
+	_dr_noglob=0
+	case "$-" in *f*) _dr_noglob=1 ;; esac
+	set +f
+	_dr_restored=0
+	if [ -d "$DM_DISABLED_DIR" ]; then
+		for _dr_sf in "$DM_DISABLED_DIR"/*.conf; do
+			[ -f "$_dr_sf" ] || continue
+			_dr_bn=${_dr_sf##*/}
+			pilot_dnsmasq_is_pilot_conf "$_dr_bn" || continue
+			if [ ! -d "$_dr_cdir" ]; then
+				mkdir -p "$_dr_cdir" 2>/dev/null || { [ "$_dr_noglob" = 1 ] && set -f || set +f; return 1; }
+				chmod 755 "$_dr_cdir" 2>/dev/null || true
+			fi
+			_dr_is_direct=0
+			case "$_dr_bn" in
+				user-direct.conf|bypass-vpn-domains.conf|direct-psn.conf) _dr_is_direct=1 ;;
+				pilot-name-*.conf)
+					_dr_nname=${_dr_bn#pilot-name-}; _dr_nname=${_dr_nname%.conf}
+					[ "$(sed -n 's/^target=//p' "/etc/vpnsplit/name-files/${_dr_nname}.meta" 2>/dev/null | head -n 1)" = direct ] && _dr_is_direct=1
+					;;
+			esac
+			if [ "$_dr_is_direct" = 1 ] && [ -f "$FULL_NFT" ]; then
+				sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$_dr_sf" > "${_dr_sf}.tmp.$$" && mv -f "${_dr_sf}.tmp.$$" "$_dr_sf"
+			elif [ "$_dr_is_direct" = 1 ]; then
+				sed 's/^#fullvpn#//' "$_dr_sf" > "${_dr_sf}.tmp.$$" && mv -f "${_dr_sf}.tmp.$$" "$_dr_sf"
+			fi
+			mv -f "$_dr_sf" "${_dr_cdir}/${_dr_bn}" 2>/dev/null || { [ "$_dr_noglob" = 1 ] && set -f || set +f; return 1; }
+			chmod 600 "${_dr_cdir}/${_dr_bn}" 2>/dev/null || true
+			_dr_restored=1
+		done
+	fi
+	[ "$_dr_noglob" = 1 ] && set -f || set +f
+	if [ "$_dr_restored" = 1 ]; then
+		ensure_nft_split_sets >/dev/null 2>&1 || true
+		if ! command -v dnsmasq >/dev/null 2>&1 || dnsmasq --test >/dev/null 2>&1; then
+			dnsmasq_restart_verified || true
+		fi
+	fi
+	rm -f "$DM_DISABLED_FLAG" 2>/dev/null || true
+	rmdir "$DM_DISABLED_DIR" 2>/dev/null || true
+	return 0
+}
+
+reconcile_dnsmasq_nftset() {
+	if dnsmasq_supports_nftset; then
+		_rc_cur=1
+	else
+		_rc_cur=0
+	fi
+	_rc_prev=""
+	[ -f "$DM_NFTSET_CACHE" ] && IFS= read -r _rc_prev < "$DM_NFTSET_CACHE" 2>/dev/null || _rc_prev=""
+	[ "$_rc_prev" = "$_rc_cur" ] && return 0
+	if [ "$_rc_cur" = 0 ]; then
+		dnsmasq_stash_nftset_files
+	else
+		dnsmasq_restore_stashed_files
+	fi
+	dnsmasq_write_nftset_cache "$_rc_cur"
 }
 
 pkg_report_one() {
@@ -3616,7 +3764,7 @@ full_on() {
 	nft list chain inet fw4 pilot_fullvpn >/dev/null || { rm -f "$P"; return 1; }
 	mv "$P" "$FULL_NFT" || return 1
 	_fo_cdir=$(dnsmasq_confdir)
-	for df in "${_fo_cdir}/user-direct.conf" "${_fo_cdir}/bypass-vpn-domains.conf" "${_fo_cdir}/direct-psn.conf"; do
+	for df in "${_fo_cdir}/user-direct.conf" "${_fo_cdir}/bypass-vpn-domains.conf" "${_fo_cdir}/direct-psn.conf" "$DM_DISABLED_DIR/user-direct.conf" "$DM_DISABLED_DIR/bypass-vpn-domains.conf" "$DM_DISABLED_DIR/direct-psn.conf"; do
 		[ -f "$df" ] || continue
 		sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$df" > "$df.tmp" && mv "$df.tmp" "$df"
 	done
@@ -3627,9 +3775,10 @@ full_on() {
 		[ -f "$_nmf" ] || continue
 		[ "$(sed -n 's/^target=//p' "$_nmf" | head -n 1)" = direct ] || continue
 		_nmb=${_nmf##*/}; _nmb=${_nmb%.meta}
-		_ndf="${_fo_cdir}/pilot-name-${_nmb}.conf"
-		[ -f "$_ndf" ] || continue
-		sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$_ndf" > "$_ndf.tmp" && mv "$_ndf.tmp" "$_ndf"
+		for _ndf in "${_fo_cdir}/pilot-name-${_nmb}.conf" "$DM_DISABLED_DIR/pilot-name-${_nmb}.conf"; do
+			[ -f "$_ndf" ] || continue
+			sed 's/^\(server=\)/#fullvpn#\1/; s/^\(nftset=\)/#fullvpn#\1/' "$_ndf" > "$_ndf.tmp" && mv "$_ndf.tmp" "$_ndf"
+		done
 	done
 	[ "$_fo_noglob" = 1 ] && set -f
 	nft flush set inet fw4 direct4 2>/dev/null || true
@@ -3641,14 +3790,14 @@ full_off() {
 	fi
 	rm -f "$FULL_NFT" || return 1
 	_ff_cdir=$(dnsmasq_confdir)
-	for df in "${_ff_cdir}/user-direct.conf" "${_ff_cdir}/bypass-vpn-domains.conf" "${_ff_cdir}/direct-psn.conf"; do
+	for df in "${_ff_cdir}/user-direct.conf" "${_ff_cdir}/bypass-vpn-domains.conf" "${_ff_cdir}/direct-psn.conf" "$DM_DISABLED_DIR/user-direct.conf" "$DM_DISABLED_DIR/bypass-vpn-domains.conf" "$DM_DISABLED_DIR/direct-psn.conf"; do
 		[ -f "$df" ] || continue
 		sed 's/^#fullvpn#//' "$df" > "$df.tmp" && mv "$df.tmp" "$df"
 	done
 	_ff_noglob=0
 	case "$-" in *f*) _ff_noglob=1 ;; esac
 	set +f
-	for _ndf in "${_ff_cdir}"/pilot-name-*.conf; do
+	for _ndf in "${_ff_cdir}"/pilot-name-*.conf "$DM_DISABLED_DIR"/pilot-name-*.conf; do
 		[ -f "$_ndf" ] || continue
 		sed 's/^#fullvpn#//' "$_ndf" > "$_ndf.tmp" && mv "$_ndf.tmp" "$_ndf"
 	done
@@ -6584,6 +6733,7 @@ probe_wan_unlocked() {
 }
 
 run_probe() {
+	reconcile_dnsmasq_nftset
 	dev=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)
 	w_res=$(probe_wan) || return 0
@@ -7680,6 +7830,7 @@ health)
 	fi
 	_cs=$(current_custom_scripts)
 	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
+	dnsmasq_domain_rules_disabled && echo "domain_rules_disabled=1" || echo "domain_rules_disabled=0"
 	;;
 
 probe)
@@ -7872,6 +8023,7 @@ probe_${d}_ok=${p_ok}
 	cat "$PROBE_FILE"
 	_cs=$(current_custom_scripts)
 	[ -n "$_cs" ] && echo "custom_scripts=$_cs"
+	dnsmasq_domain_rules_disabled && echo "domain_rules_disabled=1" || echo "domain_rules_disabled=0"
 	# An empty active path file is an unknown path. Do not pretend it is awg0.
 	if [ -z "$dev" ]; then
 		echo "exit_ip="
@@ -8653,39 +8805,41 @@ domains)
 	# name_file:<name>|<target>|<count>|<active>
 	#                — one domain file. Names are not printed.
 	_dom_cdir=$(dnsmasq_confdir)
-	{
-		awk -F'/' '
-			/^(#fullvpn#)*(server|nftset)=\// {
-				for (i = 2; i < NF; i++) {
-					if (index($i, "#") > 0) break
-					if ($i != "" && !seen[$i]++) print $i
-				}
-			}
-		' "${_dom_cdir}/user-direct.conf" "${_dom_cdir}/bypass-vpn-domains.conf" 2>/dev/null
-		[ -f /etc/vpnsplit/user-direct-ips ] && cat /etc/vpnsplit/user-direct-ips 2>/dev/null
-	} | awk 'NF && !seen[$0]++ {print "direct:" $0}'
-	{
-		awk -F'/' '
-			/^(#fullvpn#)*(server|nftset)=\// {
-				for (i = 2; i < NF; i++) {
-					if (index($i, "#") > 0) break
-					if ($i != "" && !seen[$i]++) print $i
-				}
-			}
-		' "${_dom_cdir}/user-vpn.conf" 2>/dev/null
-		[ -f /etc/vpnsplit/user-vpn-ips ] && cat /etc/vpnsplit/user-vpn-ips 2>/dev/null
-	} | awk 'NF && !seen[$0]++ {print "vpn:" $0}'
-	{
-		awk -F'/' '
-			/^(#fullvpn#)*(server|nftset)=\// {
-				for (i = 2; i < NF; i++) {
-					if (index($i, "#") > 0) break
-					if ($i != "" && !seen[$i]++) print $i
-				}
-			}
-		' "${_dom_cdir}/direct-psn.conf" 2>/dev/null
-		[ -f /etc/vpnsplit/builtin-direct-ips ] && cat /etc/vpnsplit/builtin-direct-ips 2>/dev/null
-	} | awk 'NF && !seen[$0]++ {print "builtin:" $0}'
+	_dom_emit() {
+		_de_pfx=$1; shift
+		{
+			for _de_f in "$@"; do
+				[ -f "$_de_f" ] || continue
+				case "$_de_f" in
+					*.conf)
+						awk -F'/' '
+							/^(#fullvpn#)*(server|nftset)=\// {
+								for (i = 2; i < NF; i++) {
+									if (index($i, "#") > 0) break
+									if ($i != "" && !seen[$i]++) print $i
+								}
+							}
+						' "$_de_f" 2>/dev/null
+						;;
+					*) cat "$_de_f" 2>/dev/null ;;
+				esac
+			done
+		} | awk -v p="$_de_pfx" 'NF && !seen[$0]++ {print p $0}'
+	}
+	_dom_emit "direct:" \
+		"${_dom_cdir}/user-direct.conf" \
+		"${_dom_cdir}/bypass-vpn-domains.conf" \
+		"$DM_DISABLED_DIR/user-direct.conf" \
+		"$DM_DISABLED_DIR/bypass-vpn-domains.conf" \
+		"/etc/vpnsplit/user-direct-ips"
+	_dom_emit "vpn:" \
+		"${_dom_cdir}/user-vpn.conf" \
+		"$DM_DISABLED_DIR/user-vpn.conf" \
+		"/etc/vpnsplit/user-vpn-ips"
+	_dom_emit "builtin:" \
+		"${_dom_cdir}/direct-psn.conf" \
+		"$DM_DISABLED_DIR/direct-psn.conf" \
+		"/etc/vpnsplit/builtin-direct-ips"
 	if [ -d /etc/vpnsplit/rule-sources ]; then
 		_dm_noglob=0
 		case "$-" in *f*) _dm_noglob=1 ;; esac
@@ -8708,6 +8862,7 @@ domains)
 	report_prefix_files
 	report_name_files
 	dnsmasq_supports_nftset && echo "dnsmasq_nftset=1" || echo "dnsmasq_nftset=0"
+	dnsmasq_domain_rules_disabled && echo "domain_rules_disabled=1" || echo "domain_rules_disabled=0"
 	;;
 
 zone-lines)
@@ -9031,7 +9186,17 @@ name-del)
 	_nd_file="/etc/vpnsplit/name-files/$_nd_name"
 	[ -f "$_nd_file" ] || { echo "missing file" >&2; exit 1; }
 	_nd_cdir=$(dnsmasq_confdir)
-	rm -f "$_nd_file" "/etc/vpnsplit/name-files/${_nd_name}.meta" "${_nd_cdir}/pilot-name-${_nd_name}.conf"
+	rm -f "$_nd_file" "/etc/vpnsplit/name-files/${_nd_name}.meta" "${_nd_cdir}/pilot-name-${_nd_name}.conf" "$DM_DISABLED_DIR/pilot-name-${_nd_name}.conf"
+	if [ -d "$DM_DISABLED_DIR" ]; then
+		_nd_left=0
+		for _nd_sf in "$DM_DISABLED_DIR"/*.conf; do
+			[ -f "$_nd_sf" ] && { _nd_left=1; break; }
+		done
+		if [ "$_nd_left" = 0 ]; then
+			rm -f "$DM_DISABLED_FLAG"
+			rmdir "$DM_DISABLED_DIR" 2>/dev/null || true
+		fi
+	fi
 	/etc/init.d/dnsmasq restart >/dev/null 2>&1 || { echo "dnsmasq restart failed" >&2; exit 1; }
 	if [ -x /etc/vpnsplit/tunnel-routes.sh ]; then
 		/etc/vpnsplit/tunnel-routes.sh >/dev/null || { echo "tunnel-routes.sh failed" >&2; exit 1; }
@@ -9058,6 +9223,7 @@ dnsmasq-install)
 	case "$_di_step" in
 		check)
 			if dnsmasq_supports_nftset && { [ ! -x "$DM_INIT" ] || { "$DM_INIT" enabled >/dev/null 2>&1 && dnsmasq_wait_running; }; }; then
+				reconcile_dnsmasq_nftset
 				echo "ok already_supported=1 running=1 enabled=1"
 				exit 0
 			fi
@@ -9260,6 +9426,7 @@ dnsmasq-install)
 			if [ ! -f "$SAFE_DIR/dnsmasq-rollback" ]; then
 				rm -rf "$DM_DL_DIR"
 			fi
+			reconcile_dnsmasq_nftset
 			echo "ok step=verify running=1 enabled=1 nftset=1"
 			;;
 		rollback)
@@ -9437,8 +9604,10 @@ set-domains)
 	SOURCES_MANAGED=0
 	. "$_sd_work/flags"
 
-	if [ -s "$_sd_work/dl.dom" ] || [ -s "$_sd_work/vl.dom" ] || { [ "$BUILTIN_MANAGED" = 1 ] && [ -s "$_sd_work/bl.dom" ]; }; then
-		if ! dnsmasq_supports_nftset; then
+	_sd_has_nftset=1
+	if ! dnsmasq_supports_nftset; then
+		_sd_has_nftset=0
+		if [ -s "$_sd_work/dl.dom" ] || [ -s "$_sd_work/vl.dom" ] || { [ "$BUILTIN_MANAGED" = 1 ] && [ -s "$_sd_work/bl.dom" ]; }; then
 			rm -rf "$_sd_work" "$_sd_bak"
 			umask "$_sd_old_umask"
 			echo "dnsmasq does not support nftset; install dnsmasq-full" >&2
@@ -9454,21 +9623,23 @@ set-domains)
 	else
 		_sd_cdir=/etc/dnsmasq.d
 	fi
-	if [ ! -d "$_sd_cdir" ]; then
-		mkdir -p "$_sd_cdir" || { rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "cannot create dnsmasq confdir" >&2; exit 1; }
-		chmod 755 "$_sd_cdir" 2>/dev/null || true
-		_sd_confdir_created=1
-	fi
-	if [ -z "$_sd_prev_confdir" ]; then
-		if ! uci set dhcp.@dnsmasq[0].confdir="$_sd_cdir" >/dev/null 2>&1 || ! uci commit dhcp >/dev/null 2>&1; then
-			uci -q revert dhcp 2>/dev/null || true
-			[ "$_sd_confdir_created" = 1 ] && rmdir "$_sd_cdir" 2>/dev/null || true
-			rm -rf "$_sd_work" "$_sd_bak"
-			umask "$_sd_old_umask"
-			echo "cannot set dnsmasq confdir" >&2
-			exit 1
+	if [ "$_sd_has_nftset" = 1 ]; then
+		if [ ! -d "$_sd_cdir" ]; then
+			mkdir -p "$_sd_cdir" || { rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "cannot create dnsmasq confdir" >&2; exit 1; }
+			chmod 755 "$_sd_cdir" 2>/dev/null || true
+			_sd_confdir_created=1
 		fi
-		_sd_confdir_set=1
+		if [ -z "$_sd_prev_confdir" ]; then
+			if ! uci set dhcp.@dnsmasq[0].confdir="$_sd_cdir" >/dev/null 2>&1 || ! uci commit dhcp >/dev/null 2>&1; then
+				uci -q revert dhcp 2>/dev/null || true
+				[ "$_sd_confdir_created" = 1 ] && rmdir "$_sd_cdir" 2>/dev/null || true
+				rm -rf "$_sd_work" "$_sd_bak"
+				umask "$_sd_old_umask"
+				echo "cannot set dnsmasq confdir" >&2
+				exit 1
+			fi
+			_sd_confdir_set=1
+		fi
 	fi
 
 	_sd_write_dnsmasq() {
@@ -9590,33 +9761,37 @@ set-domains)
 	set -f
 	pfx=""
 	[ -f "$FULL_NFT" ] && pfx="#fullvpn#"
-	_sd_write_dnsmasq \
-		"${_sd_cdir}/user-direct.conf" \
-		"$_sd_work/dl.dom" \
-		"$ru1" \
-		"direct4" \
-		"# Managed by RouterPilot. These names bypass the vpn." \
-		"# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point." \
-		"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write direct rules" >&2; exit 1; }
-	_sd_write_dnsmasq \
-		"${_sd_cdir}/user-vpn.conf" \
-		"$_sd_work/vl.dom" \
-		"$gl1" \
-		"vpn4" \
-		"# Managed by RouterPilot. These names are forced through the vpn" \
-		"# even if they resolve into local / direct ranges." \
-		"" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write vpn rules" >&2; exit 1; }
+	if [ "$_sd_has_nftset" = 1 ]; then
+		_sd_write_dnsmasq \
+			"${_sd_cdir}/user-direct.conf" \
+			"$_sd_work/dl.dom" \
+			"$ru1" \
+			"direct4" \
+			"# Managed by RouterPilot. These names bypass the vpn." \
+			"# Resolved through the RU resolver so the answer comes from the provider resolver's vantage point." \
+			"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write direct rules" >&2; exit 1; }
+		_sd_write_dnsmasq \
+			"${_sd_cdir}/user-vpn.conf" \
+			"$_sd_work/vl.dom" \
+			"$gl1" \
+			"vpn4" \
+			"# Managed by RouterPilot. These names are forced through the vpn" \
+			"# even if they resolve into local / direct ranges." \
+			"" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write vpn rules" >&2; exit 1; }
+	fi
 	mv -f "$_sd_work/dl.ip" /etc/vpnsplit/user-direct-ips
 	mv -f "$_sd_work/vl.ip" /etc/vpnsplit/user-vpn-ips
 	if [ "$BUILTIN_MANAGED" = 1 ]; then
-		_sd_write_dnsmasq \
-			"${_sd_cdir}/direct-psn.conf" \
-			"$_sd_work/bl.dom" \
-			"$ru1" \
-			"direct4" \
-			"# Router direct exceptions managed by RouterPilot." \
-			"" \
-			"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write builtin rules" >&2; exit 1; }
+		if [ "$_sd_has_nftset" = 1 ]; then
+			_sd_write_dnsmasq \
+				"${_sd_cdir}/direct-psn.conf" \
+				"$_sd_work/bl.dom" \
+				"$ru1" \
+				"direct4" \
+				"# Router direct exceptions managed by RouterPilot." \
+				"" \
+				"$pfx" || { _sd_restore; [ "$_sd_noglob" = 0 ] && set +f; rm -rf "$_sd_work" "$_sd_bak"; umask "$_sd_old_umask"; echo "failed to write builtin rules" >&2; exit 1; }
+		fi
 		mv -f "$_sd_work/bl.ip" /etc/vpnsplit/builtin-direct-ips
 	fi
 	[ -f "${_sd_cdir}/bypass-vpn-domains.conf" ] && mv "${_sd_cdir}/bypass-vpn-domains.conf" /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null && chmod 600 /root/pilot-backups/bypass-vpn-domains.conf.migrated 2>/dev/null || true
@@ -9761,7 +9936,14 @@ set-dns)
 	/etc/vpnsplit/dns-mode.sh "$mode" force </dev/null >/dev/null || { _sdns_restore_conf; echo "dns-mode.sh failed" >&2; exit 1; }
 	# User domain lists reference the first resolver of each list; refresh them.
 	_nm_cdir=$(dnsmasq_confdir)
-	for _dns_up_pair in "${_nm_cdir}/user-direct.conf:${RU%% *}" "${_nm_cdir}/user-vpn.conf:${GL%% *}"; do
+	_sdns_has_nftset=0
+	dnsmasq_supports_nftset && _sdns_has_nftset=1
+	if [ "$_sdns_has_nftset" = 1 ]; then
+		_sdns_tgt_dir="$_nm_cdir"
+	else
+		_sdns_tgt_dir="$DM_DISABLED_DIR"
+	fi
+	for _dns_up_pair in "${_sdns_tgt_dir}/user-direct.conf:${RU%% *}" "${_sdns_tgt_dir}/user-vpn.conf:${GL%% *}" "${_sdns_tgt_dir}/direct-psn.conf:${RU%% *}"; do
 		_du_f=${_dns_up_pair%%:*}; _du_ip=${_dns_up_pair#*:}
 		[ -f "$_du_f" ] || continue
 		LC_ALL=C awk -v dns="$_du_ip" '
@@ -9776,13 +9958,23 @@ set-dns)
 		[ -f "$_nm_meta" ] || continue
 		_nm_b=${_nm_meta##*/}; _nm_b=${_nm_b%.meta}
 		_nm_f="/etc/vpnsplit/name-files/$_nm_b"
-		_nm_conf="${_nm_cdir}/pilot-name-${_nm_b}.conf"
 		[ -f "$_nm_f" ] || continue
 		_nm_t=$(sed -n 's/^target=//p' "$_nm_meta" | head -n 1)
-		case "$_nm_t" in
-			vpn) name_write_conf "$_nm_f" vpn "$_nm_conf" "${GL%% *}" || true ;;
-			*) name_write_conf "$_nm_f" direct "$_nm_conf" "${RU%% *}" || true ;;
-		esac
+		if [ "$_sdns_has_nftset" = 1 ]; then
+			_nm_conf="${_nm_cdir}/pilot-name-${_nm_b}.conf"
+			case "$_nm_t" in
+				vpn) name_write_conf "$_nm_f" vpn "$_nm_conf" "${GL%% *}" || true ;;
+				*) name_write_conf "$_nm_f" direct "$_nm_conf" "${RU%% *}" || true ;;
+			esac
+		else
+			_nm_conf="${DM_DISABLED_DIR}/pilot-name-${_nm_b}.conf"
+			if [ -f "$_nm_conf" ]; then
+				case "$_nm_t" in
+					vpn) name_write_conf "$_nm_f" vpn "$_nm_conf" "${GL%% *}" || true ;;
+					*) name_write_conf "$_nm_f" direct "$_nm_conf" "${RU%% *}" || true ;;
+				esac
+			fi
+		fi
 	done
 	[ "$_sdns_noglob" = 1 ] && set -f
 	if command -v dnsmasq >/dev/null 2>&1; then
@@ -11342,6 +11534,16 @@ safe-rollback)
 		fi
 		rm -f "$_BYPASS_F"
 	fi
+	_dnsmasq_restore_err=0
+	if [ -f "$R/dnsmasq-rollback" ]; then
+		if dnsmasq_install_restore; then
+			rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
+			rm -f "$R/dnsmasq-rollback" 2>/dev/null || true
+		else
+			_dnsmasq_restore_err=1
+		fi
+		changed="$changed dhcp"
+	fi
 	_rules_changed=0
 	if [ -f "$R/side.rules.flag" ]; then
 		_rules_changed=1
@@ -11370,6 +11572,10 @@ safe-rollback)
 			rm -rf /etc/vpnsplit/rule-sources
 		fi
 		_rules_restore_lists "$R"
+		if ! dnsmasq_supports_nftset; then
+			dnsmasq_stash_nftset_files 1
+			dnsmasq_write_nftset_cache 0
+		fi
 		nft flush set inet fw4 direct4 2>/dev/null || true
 		nft flush set inet fw4 vpn4 2>/dev/null || true
 		_rb_dir=$(cat /etc/vpnsplit/user-direct-ips /etc/vpnsplit/builtin-direct-ips 2>/dev/null | tr '\n' ' ')
@@ -11394,16 +11600,6 @@ safe-rollback)
 	elif [ -f "$R/side.xray-config.absent" ] && [ -f /etc/xray/config.json ]; then
 		rm -f /etc/xray/config.json
 		changed="$changed xray"
-	fi
-	_dnsmasq_restore_err=0
-	if [ -f "$R/dnsmasq-rollback" ]; then
-		if dnsmasq_install_restore; then
-			rm -rf "$DM_DL_DIR" "$DM_BAK_DIR"
-			rm -f "$R/dnsmasq-rollback" 2>/dev/null || true
-		else
-			_dnsmasq_restore_err=1
-		fi
-		changed="$changed dhcp"
 	fi
 	if [ "${_dnsmasq_restore_err:-0}" = 1 ]; then
 		_rb_um=$(umask)

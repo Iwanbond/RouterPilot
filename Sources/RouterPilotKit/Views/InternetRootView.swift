@@ -19,6 +19,9 @@ struct InternetRootView: View {
             CustomScriptsBanner()
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
+            DnsmasqDisabledBanner()
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
             Section(L("Сейчас")) {
                 currentPath

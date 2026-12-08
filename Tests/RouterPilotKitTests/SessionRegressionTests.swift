@@ -6301,6 +6301,36 @@ final class SessionRegressionTests: XCTestCase {
             $0.detail.contains("/etc/vpnsplit/route.sh")
         })
     }
+
+    @MainActor
+    func testDomainRulesDisabledFlagSyncsInHealthAndDomains() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.status = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
+
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ndomain_rules_disabled=1\n")
+        XCTAssertEqual(service.status?.domainRulesDisabled, true)
+        XCTAssertEqual(service.dnsmasqSupportsNftset, false)
+
+        service.commandRunner = { _, cmd, _ in
+            if cmd.contains("domains") {
+                return SSHResult(
+                    code: 0,
+                    out: "direct:ya.ru\ndirect:203.0.113.10\nname_file:telegram|vpn|1|0\ndnsmasq_nftset=0\ndomain_rules_disabled=1\n",
+                    err: ""
+                )
+            }
+            return SSHResult(code: 0, out: "", err: "")
+        }
+        await service.loadSplit(force: true)
+        XCTAssertEqual(service.domains, ["ya.ru", "203.0.113.10"])
+        XCTAssertEqual(service.routingNameFiles.first?.active, false)
+        XCTAssertEqual(service.status?.domainRulesDisabled, true)
+
+        service.mergeHealth("cron=1\nvpns=\nvpns_missing=1\ndomain_rules_disabled=0\n")
+        XCTAssertEqual(service.status?.domainRulesDisabled, false)
+    }
 }
 
 private final class CancelProbe: @unchecked Sendable {

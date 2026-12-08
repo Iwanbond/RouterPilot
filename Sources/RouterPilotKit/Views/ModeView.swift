@@ -13,6 +13,7 @@ struct ModeView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     LegacyModeBanner()
                     CustomScriptsBanner()
+                    DnsmasqDisabledBanner()
                     modeCard(s)
                 }
                 .padding(compact ? 16 : 20)
@@ -237,6 +238,38 @@ struct CustomScriptsBanner: View {
             .cardPadding()
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassCard()
+        }
+    }
+}
+
+/// Warns when `dnsmasq-full` was removed or rolled back and domain lists were temporarily moved aside.
+struct DnsmasqDisabledBanner: View {
+    @Environment(RouterService.self) private var service
+
+    var body: some View {
+        if service.status?.domainRulesDisabled == true {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L("dnsmasq-full удалён. Списки по доменам отключены, списки по IP продолжают работать"))
+                        .font(.callout.weight(.medium))
+                    Button {
+                        service.requestDnsmasqFullInstall()
+                    } label: {
+                        Label(L("Установить dnsmasq-full"), systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(service.connection != .connected || service.isBusy)
+                }
+                Spacer(minLength: 0)
+            }
+            .cardPadding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassCard()
+            .accessibilityIdentifier("banner.dnsmasqDisabled")
         }
     }
 }

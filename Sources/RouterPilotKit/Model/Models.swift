@@ -298,6 +298,8 @@ struct RouterStatus: Equatable {
     var vpnsMissing = false
     /// Managed routing scripts that were modified manually or belong to another tool and were kept untouched.
     var customRoutingScripts: [String] = []
+    /// Standard dnsmasq is running without nftset support while domain rule lists exist on flash.
+    var domainRulesDisabled = false
 
     var vpnsMissingTitle: String { L("VPN не найдены") }
 
@@ -758,6 +760,7 @@ struct RouterStatus: Equatable {
             .split(separator: ",")
             .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        s.domainRulesDisabled = (kv["domain_rules_disabled"] == "1")
 
         var vpnIDs: [String] = {
             if let list = kv["vpns"] {

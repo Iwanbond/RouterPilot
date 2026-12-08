@@ -14,6 +14,7 @@ struct MobileOverview: View {
                 VStack(alignment: .leading, spacing: 16) {
                     RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
                     CustomScriptsBanner()
+                    DnsmasqDisabledBanner()
                     OverviewSpeedCard(openTraffic: { open(.traffic) })
                     MobileLoadCard()
                     if s.hasUpVPNs {

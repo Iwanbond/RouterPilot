@@ -22602,6 +22602,36 @@
         }
       }
     },
+    "dnsmasq-full удалён. Списки по доменам отключены, списки по IP продолжают работать": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dnsmasq-full was removed. Domain lists are disabled, while IP lists continue to work."
+          }
+        }
+      }
+    },
+    "домены неактивны": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "domains inactive"
+          }
+        }
+      }
+    },
+    "неактивно": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "inactive"
+          }
+        }
+      }
+    },
     "⚠️ %lld отброшено": {
       "localizations": {
         "en": {

@@ -7484,6 +7484,250 @@ echo "wan=$w"
         fo_pub = subprocess.run(['/bin/sh', str(once_path), 'pptp0'], env=self.env, capture_output=True, text=True)
         self.assertEqual(fo_pub.returncode, 0, fo_pub.stderr)
         self.env.pop('PILOT_CHECK_ONCE', None)
+
+    def _install_nftset_aware_dnsmasq_init(self):
+        init_dm = self.root / 'services' / 'dnsmasq'
+        init_dm.write_text(
+            f'#!/bin/sh\n'
+            f'[ -n "$DNSMASQ_RESTART_FAIL" ] && exit 1\n'
+            f'if [ -n "$DNSMASQ_NO_NFTSET" ] || [ "$(cat "{self.root}/dnsmasq_nftset" 2>/dev/null)" = "0" ]; then\n'
+            f'  if grep -qE "^(#fullvpn#)*nftset=" "{self.root}/dnsmasq.d"/*.conf 2>/dev/null; then\n'
+            f'    echo "dnsmasq: recompile with HAVE_NFTSET" >&2\n'
+            f'    rm -f "{self.root}/dnsmasq-restarted"\n'
+            f'    exit 1\n'
+            f'  fi\n'
+            f'fi\n'
+            f'[ -n "$DNSMASQ_DEAD" ] || touch "{self.root / "dnsmasq-restarted"}"\n'
+            f'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        return init_dm
+
+    def test_probe_stashes_pilot_nftset_files_keeps_ips_and_caches_without_rewrites(self):
+        self._install_nftset_aware_dnsmasq_init()
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        (dnsmasq_dir / 'user-direct.conf').write_text('server=/ya.ru/77.88.8.8\nnftset=/ya.ru/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'user-vpn.conf').write_text('server=/blocked.example/1.1.1.1\nnftset=/blocked.example/inet#fw4#vpn4\n')
+        (dnsmasq_dir / 'direct-psn.conf').write_text('nftset=/psn.net/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'pilot-name-telegram.conf').write_text('nftset=/telegram.org/inet#fw4#vpn4\n')
+        (dnsmasq_dir / 'custom-lan.conf').write_text('address=/nas.lan/192.168.1.50\n')
+
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'telegram').write_text('telegram.org\n')
+        (name_dir / 'telegram.meta').write_text('target=vpn\n')
+
+        (self.router / 'user-direct-ips').write_text('203.0.113.10\n')
+        (self.router / 'user-vpn-ips').write_text('198.51.100.20/30\n')
+        pfx_dir = self.router / 'prefix-files'
+        pfx_dir.mkdir(parents=True, exist_ok=True)
+        (pfx_dir / 'custom_zone').write_text('198.51.100.0/24\n')
+        (pfx_dir / 'custom_zone.meta').write_text('target=vpn\nset=pf_12345678\n')
+        bypass_dir = self.root / 'hotplug' / 'iface'
+        bypass_dir.mkdir(parents=True, exist_ok=True)
+        bypass_file = bypass_dir / '30-pc-bypass'
+        bypass_file.write_text('#!/bin/sh\nBYPASS_IPS="192.168.1.44"\n')
+
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('probe')
+
+        disabled_dir = self.router / 'disabled-dnsmasq'
+        for fname in ('user-direct.conf', 'user-vpn.conf', 'direct-psn.conf', 'pilot-name-telegram.conf'):
+            self.assertFalse((dnsmasq_dir / fname).exists(), f'{fname} must be moved out of dnsmasq.d')
+            self.assertTrue((disabled_dir / fname).is_file(), f'{fname} must be saved in disabled-dnsmasq')
+        self.assertEqual((dnsmasq_dir / 'custom-lan.conf').read_text(), 'address=/nas.lan/192.168.1.50\n')
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual((self.router / 'user-direct-ips').read_text(), '203.0.113.10\n')
+        self.assertEqual((self.router / 'user-vpn-ips').read_text(), '198.51.100.20/30\n')
+        self.assertEqual((pfx_dir / 'custom_zone').read_text(), '198.51.100.0/24\n')
+        self.assertIn('192.168.1.44', bypass_file.read_text())
+
+        health = self.run_helper('health').stdout
+        self.assertIn('domain_rules_disabled=1\n', health)
+        status = self.run_helper('status').stdout
+        self.assertIn('domain_rules_disabled=1\n', status)
+        domains = self.run_helper('domains').stdout
+        self.assertIn('direct:ya.ru\n', domains)
+        self.assertIn('vpn:blocked.example\n', domains)
+        self.assertIn('builtin:psn.net\n', domains)
+        self.assertIn('name_file:telegram|vpn|1|0\n', domains)
+        self.assertIn('dnsmasq_nftset=0\n', domains)
+
+        # Second probe must use /tmp cache and do zero restarts / flash writes.
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        flag_path = self.router / 'domain-rules-disabled'
+        self.assertTrue(flag_path.is_file())
+        flag_mtime = flag_path.stat().st_mtime_ns
+        disabled_mtime = disabled_dir.stat().st_mtime_ns
+        self.run_helper('probe')
+        self.assertFalse((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual(flag_path.stat().st_mtime_ns, flag_mtime)
+        self.assertEqual(disabled_dir.stat().st_mtime_ns, disabled_mtime)
+
+        # Simulated reboot (/tmp cache cleared while disabled files stay on flash): no extra restart or rewrite.
+        (self.root / 'pilot-dnsmasq-nftset').unlink(missing_ok=True)
+        self.run_helper('probe')
+        self.assertFalse((self.root / 'dnsmasq-restarted').exists())
+        self.assertEqual(flag_path.stat().st_mtime_ns, flag_mtime)
+
+        # Returning dnsmasq-full restores files back to dnsmasq.d, clears flag, and restarts dnsmasq.
+        del self.env['DNSMASQ_NO_NFTSET']
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('probe')
+        for fname in ('user-direct.conf', 'user-vpn.conf', 'direct-psn.conf', 'pilot-name-telegram.conf'):
+            self.assertTrue((dnsmasq_dir / fname).is_file(), f'{fname} must be restored to dnsmasq.d')
+            self.assertFalse((disabled_dir / fname).exists())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        health_after = self.run_helper('health').stdout
+        self.assertIn('domain_rules_disabled=0\n', health_after)
+        domains_after = self.run_helper('domains').stdout
+        self.assertIn('dnsmasq_nftset=1\n', domains_after)
+        self.assertIn('name_file:telegram|vpn|1|1\n', domains_after)
+
+    def test_failed_dnsmasq_install_rollback_stashes_nftset_files_immediately_without_cron(self):
+        self._install_fake_df(free_kb=4096)
+        self._install_fake_dnsmasq_binary(nftset=False)
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        (dnsmasq_dir / 'user-direct.conf').write_text('nftset=/ya.ru/inet#fw4#direct4\n')
+        (dnsmasq_dir / 'pilot-name-svc.conf').write_text('nftset=/svc.example/inet#fw4#vpn4\n')
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'svc').write_text('svc.example\n')
+        (name_dir / 'svc.meta').write_text('target=vpn\n')
+
+        dl_dir = self.root / 'dm_dl_rb'
+        bak_dir = self.root / 'dm_bak_rb'
+        etc_dhcp = self.root / 'etc_dhcp_rb'
+        etc_dhcp.write_text("config dnsmasq\n\toption domainneeded '1'\n")
+        init_dm = self.root / 'init_dnsmasq_rb'
+        init_dm.write_text(
+            f'#!/bin/sh\n'
+            f'if [ "$1" = "enabled" ] && [ "${{TEST_DM_DISABLED:-0}}" = "1" ]; then exit 1; fi\n'
+            f'if [ "$1" = "restart" ] || [ "$1" = "start" ]; then\n'
+            f'  if [ "$(cat "{self.root}/dnsmasq_nftset" 2>/dev/null)" = "0" ] && grep -qE "^(#fullvpn#)*nftset=" "{dnsmasq_dir}"/*.conf 2>/dev/null; then\n'
+            f'    echo "dnsmasq: recompile with HAVE_NFTSET" >&2\n'
+            f'    rm -f "{self.root}/dnsmasq-restarted"\n'
+            f'    exit 1\n'
+            f'  fi\n'
+            f'  touch "{self.root}/dnsmasq-restarted"\n'
+            f'fi\n'
+            f'exit 0\n'
+        )
+        init_dm.chmod(0o755)
+        pidof = self.bin / 'pidof'
+        pidof.write_text('#!/bin/sh\necho 1234\n')
+        pidof.chmod(0o755)
+        opkg = self.bin / 'opkg'
+        opkg.write_text(
+            '#!/usr/bin/env python3\n'
+            'import os, pathlib, sys\n'
+            'root = pathlib.Path(os.environ["FIXTURE_ROOT"])\n'
+            'args = sys.argv[1:]\n'
+            'state_file = root / "installed_pkg"\n'
+            'if not state_file.exists(): state_file.write_text("dnsmasq")\n'
+            'installed = state_file.read_text().strip()\n'
+            'if args[:1] == ["status"]:\n'
+            '    if args[1:2] == [installed]: print("Status: install ok installed")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] in (["update"], ["remove"]):\n'
+            '    if args[:1] == ["remove"]: state_file.write_text("")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["info"]:\n'
+            '    print("Package: dnsmasq-full")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["download"]:\n'
+            '    pathlib.Path(f"{args[1]}_2.90.ipk").write_text("fake")\n'
+            '    sys.exit(0)\n'
+            'if args[:1] == ["install"]:\n'
+            '    if "--download-only" in args:\n'
+            '        cache = pathlib.Path(args[args.index("--cache") + 1])\n'
+            '        (cache / "dnsmasq-full_2.90.ipk").write_text("fake")\n'
+            '        sys.exit(0)\n'
+            '    joined = " ".join(args)\n'
+            '    if "dnsmasq-full" in joined:\n'
+            '        state_file.write_text("dnsmasq-full")\n'
+            '        (root / "dnsmasq_nftset").write_text("1")\n'
+            '    elif "dnsmasq" in joined:\n'
+            '        state_file.write_text("dnsmasq")\n'
+            '        (root / "dnsmasq_nftset").write_text("0")\n'
+            '    sys.exit(0)\n'
+            'sys.exit(1)\n'
+        )
+        opkg.chmod(0o755)
+        self.env['PILOT_DNSMASQ_DL_DIR'] = str(dl_dir)
+        self.env['PILOT_DNSMASQ_BAK_DIR'] = str(bak_dir)
+        self.env['PILOT_DNSMASQ_ETC_DHCP'] = str(etc_dhcp)
+        self.env['PILOT_DNSMASQ_INIT'] = str(init_dm)
+        self.env['PILOT_DNSMASQ_DF_ROOT'] = str(self.root)
+        self.env['PILOT_DNSMASQ_TMP_ROOT'] = str(self.root)
+
+        self.run_helper('dnsmasq-install', 'check')
+        self.run_helper('dnsmasq-install', 'download')
+        self.run_helper('dnsmasq-install', 'swap')
+        self.env['TEST_DM_DISABLED'] = '1'
+        self.run_helper('dnsmasq-install', 'verify', ok=False)
+        self.env.pop('TEST_DM_DISABLED', None)
+
+        # Without calling probe, rollback already stashed nftset confs and restarted dnsmasq cleanly.
+        self.assertEqual((self.root / 'installed_pkg').read_text().strip(), 'dnsmasq')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'user-direct.conf').is_file())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'pilot-name-svc.conf').is_file())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertIn('domain_rules_disabled=1\n', self.run_helper('health').stdout)
+
+        # Safe Apply confirm/rollback path also stashes immediately on safe-rollback.
+        self.run_helper('probe')  # cache 0
+        self.run_helper('safe-arm', '90', 'dhcp', stdin='dnsmasq-full\n')
+        self.run_helper('dnsmasq-install', 'download')
+        self.run_helper('dnsmasq-install', 'swap')
+        self.run_helper('dnsmasq-install', 'verify')
+        self.assertTrue((dnsmasq_dir / 'user-direct.conf').is_file())
+        self.assertTrue((dnsmasq_dir / 'pilot-name-svc.conf').is_file())
+        (self.root / 'dnsmasq-restarted').unlink(missing_ok=True)
+        self.run_helper('safe-rollback')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertTrue((self.router / 'disabled-dnsmasq' / 'user-direct.conf').is_file())
+        self.assertTrue((self.root / 'dnsmasq-restarted').exists())
+        self.assertIn('domain_rules_disabled=1\n', self.run_helper('health').stdout)
+
+    def test_no_new_nftset_files_written_when_dnsmasq_lacks_nftset(self):
+        self._install_nftset_aware_dnsmasq_init()
+        dnsmasq_dir = self.root / 'dnsmasq.d'
+        disabled_dir = self.router / 'disabled-dnsmasq'
+        disabled_dir.mkdir(parents=True, exist_ok=True)
+        (disabled_dir / 'user-direct.conf').write_text('server=/old.example/77.88.8.8\nnftset=/old.example/inet#fw4#direct4\n')
+        (disabled_dir / 'pilot-name-svc.conf').write_text('server=/svc.example/1.1.1.1\nnftset=/svc.example/inet#fw4#vpn4\n')
+        (self.router / 'domain-rules-disabled').write_text('')
+        name_dir = self.router / 'name-files'
+        name_dir.mkdir(parents=True, exist_ok=True)
+        (name_dir / 'svc').write_text('svc.example\n')
+        (name_dir / 'svc.meta').write_text('target=vpn\n')
+
+        self.env['DNSMASQ_NO_NFTSET'] = '1'
+        self.run_helper('name-put', 'newsvc', 'vpn', stdin='new.example\n#pilot-end 1\n', ok=False)
+        self.assertFalse((dnsmasq_dir / 'pilot-name-newsvc.conf').exists())
+        self.assertFalse((disabled_dir / 'pilot-name-newsvc.conf').exists())
+        self.assertFalse((name_dir / 'newsvc').exists())
+
+        self.run_helper('set-domains', stdin='direct=newblocked.example\n', ok=False)
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertNotIn('newblocked.example', (disabled_dir / 'user-direct.conf').read_text())
+
+        # set-dns must not emit pilot-name-*.conf into dnsmasq.d when nftset is unsupported.
+        self.run_helper('set-dns', stdin='ru=77.88.8.8\nglobal=9.9.9.9\n')
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
+        self.assertIn('/9.9.9.9', (disabled_dir / 'pilot-name-svc.conf').read_text())
+
+        # safe-rollback of rules must not restore nftset files into dnsmasq.d when nftset is unsupported.
+        (self.router / 'safe-sim').mkdir(exist_ok=True)
+        self.run_helper('safe-arm', '90', 'rules', stdin='rules\n')
+        self.run_helper('safe-rollback')
+        self.assertFalse((dnsmasq_dir / 'user-direct.conf').exists())
+        self.assertFalse((dnsmasq_dir / 'pilot-name-svc.conf').exists())
 if __name__=='__main__':
     parser=argparse.ArgumentParser(); parser.add_argument('--work-dir',required=True); parser.add_argument('--source-root')
     args,remaining=parser.parse_known_args(); WORK=args.work_dir

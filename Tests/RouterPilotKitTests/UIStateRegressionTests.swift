@@ -139,4 +139,15 @@ final class UIStateRegressionTests: XCTestCase {
         let noResolveNoVPN = PathCheck.parse("active=\nnoresolve=1\nnoresolve_reason=dns_error\n", host: "example.com")
         XCTAssertFalse(noResolveNoVPN.noResolveMessage(hasVPN: false).contains("VPN"))
     }
+
+    func testDomainRulesDisabledParsedFromStatus() {
+        let disabled = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\ndomain_rules_disabled=1\n")
+        XCTAssertTrue(disabled.domainRulesDisabled)
+
+        let enabled = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\ndomain_rules_disabled=0\n")
+        XCTAssertFalse(enabled.domainRulesDisabled)
+
+        let omitted = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
+        XCTAssertFalse(omitted.domainRulesDisabled)
+    }
 }

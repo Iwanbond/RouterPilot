@@ -2356,6 +2356,7 @@ public final class RouterService {
             var parsed = RouterStatus.parse(out, existingInterfaces: existingIfaces)
             status = parsed
             reportCustomScriptsIfNeeded(parsed.customRoutingScripts)
+            if parsed.domainRulesDisabled { dnsmasqSupportsNftset = false }
             lastActiveAt = Date()
             lastRefresh = Date()
             statusFromCache = false
@@ -2520,6 +2521,8 @@ public final class RouterService {
             updated.probeVPNOK = h.probeVPNOK
             updated.customRoutingScripts = h.customRoutingScripts
             reportCustomScriptsIfNeeded(h.customRoutingScripts)
+            updated.domainRulesDisabled = h.domainRulesDisabled
+            if h.domainRulesDisabled { dnsmasqSupportsNftset = false }
             if !h.hostname.isEmpty { updated.hostname = h.hostname }
             var vpns = updated.vpns
             for t in h.vpns {
@@ -2865,6 +2868,7 @@ public final class RouterService {
         var sourceOrder: [String] = []
         var sourceMap: [String: ImportedRuleSource] = [:]
         var nftsetSupport: Bool? = nil
+        var rulesDisabledFlag: Bool? = nil
 
         for line in text.split(whereSeparator: \.isNewline) {
             if let eq = line.firstIndex(of: "=") {
@@ -2873,6 +2877,11 @@ public final class RouterService {
                 if key == "dnsmasq_nftset" {
                     if val == "1" { nftsetSupport = true }
                     else if val == "0" { nftsetSupport = false }
+                    continue
+                }
+                if key == "domain_rules_disabled" {
+                    if val == "1" { rulesDisabledFlag = true }
+                    else if val == "0" { rulesDisabledFlag = false }
                     continue
                 }
             }
@@ -2933,6 +2942,10 @@ public final class RouterService {
         ruleSources = sourceOrder.compactMap { sourceMap[$0] }
         if let nftsetSupport {
             dnsmasqSupportsNftset = nftsetSupport
+        }
+        if let rulesDisabledFlag {
+            status?.domainRulesDisabled = rulesDisabledFlag
+            if rulesDisabledFlag { dnsmasqSupportsNftset = false }
         }
         domainsLoaded = true
     }
@@ -3330,6 +3343,7 @@ public final class RouterService {
             }
             verified = true
             dnsmasqSupportsNftset = true
+            status?.domainRulesDisabled = false
         }
         if !ok || !verified {
             dnsmasqSupportsNftset = false
@@ -4826,6 +4840,7 @@ public final class RouterService {
                 pendingDnsmasqRetryAction = nil
                 await loadSplit(force: true)
                 await loadPackages()
+                await refresh()
                 if let retryAction, dnsmasqSupportsNftset != false {
                     await retryAction()
                 }

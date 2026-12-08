@@ -34,7 +34,7 @@ LAN discovery only checks whether TCP port 22 is open. It does not log in.
 - macOS 15 or later for the Mac app (`Package.swift`).
 - iOS 27 for the Xcode app and widget.
 - Swift 6.4 toolchain. SwiftUI macros need a full Xcode install (release or beta). Command Line Tools alone are not enough. `scripts/build-app.sh` sets `DEVELOPER_DIR` to Xcode when it is unset.
-- An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`). Subnet routing lists work with standard `dnsmasq`; domain-based routing lists (`nftset=`) require `dnsmasq-full`, which the app checks proactively and can install on explicit user confirmation via Safe Apply (`opkg` or `apk`).
+- An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`). Subnet routing lists work with standard `dnsmasq`; domain-based routing lists (`nftset=`) require `dnsmasq-full`, which the app checks proactively and can install on explicit user confirmation via Safe Apply (`opkg` or `apk`). If `dnsmasq-full` is removed or rolled back later, the router automatically stashes domain `nftset=` configs aside so `dnsmasq` stays running, keeps IP/subnet lists working, surfaces a reinstall banner in the app, and restores them automatically once `dnsmasq-full` returns.
 
 ## Build and run
 

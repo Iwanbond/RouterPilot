@@ -135,7 +135,9 @@ struct RulesView: View {
                     PagePlaceholder(icon: "list.bullet.rectangle")
                 } else {
                     modeContextCard
-                    if service.dnsmasqSupportsNftset == false {
+                    if service.status?.domainRulesDisabled == true {
+                        DnsmasqDisabledBanner()
+                    } else if service.dnsmasqSupportsNftset == false {
                         dnsmasqFullHintCard
                     }
                     if totalRulesCount >= 6 || !filteredSearch.isEmpty {
@@ -463,6 +465,7 @@ struct RulesView: View {
                                 ZoneFileRow(
                                     file: file,
                                     tint: kind.tint,
+                                    domainRulesInactive: domainRulesInactive,
                                     onDelete: { pendingZoneDelete = file },
                                     onEdit: { Task { await openZoneEditor(file) } },
                                     actionsEnabled: service.connection == .connected && !service.isBusy
@@ -589,9 +592,14 @@ struct RulesView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             } else {
+                let inactive = domainRulesInactive && !RoutingRuleEntry.isPrefix(entry)
                 Text(entry)
                     .font(.callout.monospaced())
+                    .foregroundStyle(inactive ? .secondary : .primary)
                     .textSelection(.enabled)
+                if inactive {
+                    RulesInactiveBadge(text: L("неактивно"))
+                }
                 Spacer(minLength: 8)
                 Button {
                     editing = EntryEdit(list: list, original: entry)
@@ -711,6 +719,10 @@ struct RulesView: View {
 
     // MARK: - Actions & Sync
 
+    private var domainRulesInactive: Bool {
+        service.status?.domainRulesDisabled == true || service.dnsmasqSupportsNftset == false
+    }
+
     private func syncFromService() {
         directDraft = service.domains
         vpnDraft = service.vpnDomains
@@ -744,22 +756,45 @@ struct RulesView: View {
         return L("\(files.count) файла списков")
     }
 
+    private struct RulesInactiveBadge: View {
+        let text: String
+
+        var body: some View {
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.orange)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.orange.opacity(0.14), in: Capsule())
+        }
+    }
+
     private struct ZoneFileRow: View {
         let file: RouteListFile
         let tint: Color
+        let domainRulesInactive: Bool
         var onDelete: () -> Void
         var onEdit: () -> Void
         var actionsEnabled: Bool
 
+        private var isDomainDisabled: Bool {
+            domainRulesInactive && file.nameCount > 0 && !file.nameActive
+        }
+
         var body: some View {
             HStack(spacing: 8) {
                 Image(systemName: "doc.text")
-                    .foregroundStyle(tint)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(RouteCatalogLabels.listTitle(file.name))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
+                    .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(RouteCatalogLabels.listTitle(file.name))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : .primary)
+                            .lineLimit(2)
+                        if isDomainDisabled {
+                            RulesInactiveBadge(text: file.prefixCount == 0 ? L("неактивно") : L("домены неактивны"))
+                        }
+                    }
                     Text(file.summary)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -955,8 +990,13 @@ struct RulesView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             } else {
+                let inactive = domainRulesInactive && !RoutingRuleEntry.isPrefix(line)
                 Text(line)
                     .font(.caption.monospaced())
+                    .foregroundStyle(inactive ? .secondary : .primary)
+                if inactive {
+                    RulesInactiveBadge(text: L("неактивно"))
+                }
                 Spacer(minLength: 8)
                 Button {
                     zoneLineEdit = line
@@ -1095,11 +1135,18 @@ struct RulesView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: src.icon)
                                     .foregroundStyle(targetKind.tint)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(src.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    let hasDomains = src.entries.contains { !RoutingRuleEntry.isPrefix($0) }
+                                    let allDomains = hasDomains && !src.entries.contains { RoutingRuleEntry.isPrefix($0) }
+                                    HStack(spacing: 6) {
+                                        Text(src.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(domainRulesInactive && allDomains ? .secondary : .primary)
+                                            .lineLimit(1)
+                                        if domainRulesInactive && hasDomains {
+                                            RulesInactiveBadge(text: allDomains ? L("неактивно") : L("домены неактивны"))
+                                        }
+                                    }
                                     Text(L("\(src.entries.count) правил · \(src.kindTitle)"))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
@@ -1136,10 +1183,14 @@ struct RulesView: View {
                         } else {
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(shown.prefix(60), id: \.self) { item in
-                                    HStack {
+                                    let inactive = domainRulesInactive && !RoutingRuleEntry.isPrefix(item)
+                                    HStack(spacing: 6) {
                                         Text(item)
                                             .font(.caption.monospaced())
                                             .foregroundStyle(.secondary)
+                                        if inactive {
+                                            RulesInactiveBadge(text: L("неактивно"))
+                                        }
                                         Spacer()
                                         Button {
                                             draft.wrappedValue.removeAll { $0 == item }
