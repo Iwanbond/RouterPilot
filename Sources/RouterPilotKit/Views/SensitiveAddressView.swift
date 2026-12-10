@@ -34,18 +34,27 @@ private struct SensitiveAddressModifier: ViewModifier {
         AddressPrivacy.copyableString(value, hideEnabled: hideAddresses)
     }
 
+    private var revealAnimation: Animation? {
+        guard !reduceMotion else { return nil }
+        return isHidden
+            ? .easeInOut(duration: 0.42)
+            : .spring(response: 0.36, dampingFraction: 0.86)
+    }
+
     func body(content: Content) -> some View {
         content
             .blur(radius: isHidden ? 6 : 0)
             .opacity(isHidden ? 0.22 : 1)
             .overlay {
-                if isHidden {
-                    InvisibleInkOverlay(reduceMotion: reduceMotion)
+                if hideAddresses && isMaskable {
+                    InvisibleInkOverlay(reduceMotion: reduceMotion, isActive: isHidden)
+                        .opacity(isHidden ? 1 : 0)
+                        .scaleEffect(isHidden || reduceMotion ? 1.0 : 1.05)
+                        .blur(radius: isHidden || reduceMotion ? 0 : 4)
                         .allowsHitTesting(false)
-                        .transition(.opacity)
                 }
             }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: isHidden)
+            .animation(revealAnimation, value: isHidden)
             .contentShape(Rectangle())
             .highPriorityGesture(
                 TapGesture().onEnded {
@@ -120,6 +129,7 @@ private struct ConditionalHiddenAccessibility: ViewModifier {
 struct InvisibleInkOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     let reduceMotion: Bool
+    var isActive: Bool = true
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -133,7 +143,7 @@ struct InvisibleInkOverlay: View {
                     shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
                 )
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, size in
                     guard size.width > 1, size.height > 1 else { return }
