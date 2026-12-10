@@ -6,10 +6,19 @@ It shows router status (load, firmware, vpn headline, exit country, online devic
 
 ## Screenshots
 
-<p>
-  <img src="docs/screenshots/01-load-usage-vpn-speed.jpg" alt="Load &amp; Usage: speed graphs" width="260">
-  <img src="docs/screenshots/02-load-usage-vpn-traffic.jpg" alt="Load &amp; Usage: traffic usage" width="260">
-</p>
+<table>
+  <tr>
+    <td><img src="docs/screenshots/01-dashboard.jpg" alt="Dashboard" width="260"></td>
+    <td><img src="docs/screenshots/02-internet.jpg" alt="Internet" width="260"></td>
+    <td><img src="docs/screenshots/03-interfaces.jpg" alt="Interfaces" width="260"></td>
+    <td><img src="docs/screenshots/04-load-usage.jpg" alt="Load &amp; Usage" width="260"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/05-discovery.jpg" alt="Wi-Fi router discovery" width="260"></td>
+    <td><img src="docs/screenshots/06-ssh-key-verification.jpg" alt="SSH key verification" width="260"></td>
+    <td><img src="docs/screenshots/07-load-usage-traffic.jpg" alt="Load &amp; Usage: traffic" width="260"></td>
+  </tr>
+</table>
 
 ## Architecture
 
