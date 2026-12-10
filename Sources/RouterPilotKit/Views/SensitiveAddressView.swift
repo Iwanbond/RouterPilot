@@ -37,28 +37,36 @@ private struct SensitiveAddressModifier: ViewModifier {
     private var revealAnimation: Animation? {
         guard !reduceMotion else { return nil }
         return isHidden
-            ? .easeInOut(duration: 0.42)
-            : .spring(response: 0.36, dampingFraction: 0.86)
+            ? .easeInOut(duration: 0.55)
+            : .spring(response: 0.38, dampingFraction: 0.85)
     }
 
     func body(content: Content) -> some View {
         content
             .blur(radius: isHidden ? 6 : 0)
             .opacity(isHidden ? 0.22 : 1)
+            .animation(revealAnimation, value: isHidden)
             .overlay {
                 if hideAddresses && isMaskable {
-                    InvisibleInkOverlay(reduceMotion: reduceMotion, isActive: isHidden)
+                    InvisibleInkOverlay(reduceMotion: reduceMotion)
+                        .compositingGroup()
                         .opacity(isHidden ? 1 : 0)
-                        .scaleEffect(isHidden || reduceMotion ? 1.0 : 1.05)
-                        .blur(radius: isHidden || reduceMotion ? 0 : 4)
+                        .scaleEffect(isHidden || reduceMotion ? 1.0 : 1.08)
+                        .blur(radius: isHidden || reduceMotion ? 0 : 6)
+                        .animation(revealAnimation, value: isHidden)
                         .allowsHitTesting(false)
                 }
             }
-            .animation(revealAnimation, value: isHidden)
             .contentShape(Rectangle())
             .highPriorityGesture(
                 TapGesture().onEnded {
-                    revealController.reveal()
+                    if reduceMotion {
+                        revealController.reveal()
+                    } else {
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
+                            revealController.reveal()
+                        }
+                    }
                 },
                 isEnabled: hideAddresses && isMaskable
             )
@@ -129,7 +137,6 @@ private struct ConditionalHiddenAccessibility: ViewModifier {
 struct InvisibleInkOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     let reduceMotion: Bool
-    var isActive: Bool = true
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -143,7 +150,7 @@ struct InvisibleInkOverlay: View {
                     shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
                 )
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isActive)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, size in
                     guard size.width > 1, size.height > 1 else { return }
