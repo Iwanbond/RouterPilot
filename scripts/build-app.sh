@@ -46,7 +46,7 @@ cat > "$APP/Contents/Info.plist" << 'EOF'
 	<key>CFBundleDisplayName</key><string>RouterPilot</string>
 	<key>CFBundleIdentifier</key><string>local.vanya.routerpilot</string>
 	<key>CFBundleVersion</key><string>1</string>
-	<key>CFBundleShortVersionString</key><string>2.0.1</string>
+	<key>CFBundleShortVersionString</key><string>2.0.2</string>
 	<!-- The interface is Russian: without this, dates and times follow
 	     the system language and come out in English. -->
 	<key>CFBundleDevelopmentRegion</key><string>ru</string>
