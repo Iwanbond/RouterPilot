@@ -223,7 +223,7 @@ struct KeysView: View {
             }
             row(L("Сервер"), service.activeXrayProfileName(for: ifaceName) ?? L("не выбран"))
             if !t.address.isEmpty {
-                row(L("Адрес в VPN"), t.address)
+                row(L("Адрес в VPN"), t.address, sensitive: true)
             }
             row(L("Сервис"), t.handshakeText)
             if let hwid = service.xrayHWIDMasked, !hwid.isEmpty {
@@ -258,8 +258,8 @@ struct KeysView: View {
                     Spacer()
                 }
                 row(L("Конфигурация"), current?.title ?? L("не из сохранённых"))
-                row(L("Сервер"), t.endpoint)
-                row(L("Адрес"), t.address)
+                row(L("Сервер"), t.endpoint, sensitive: true)
+                row(L("Адрес"), t.address, sensitive: true)
                 row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
             } else {
                 Text(L("Не настроен")).foregroundStyle(.secondary)
@@ -363,14 +363,18 @@ struct KeysView: View {
                 }
             }
             ViewThatFits(in: .horizontal) {
-                Text("\(k.endpoint)  ·  \(k.address)").fixedSize()
+                HStack(spacing: 4) {
+                    Text(k.endpoint).sensitiveAddress(k.endpoint)
+                    Text("·")
+                    Text(k.address).sensitiveAddress(k.address)
+                }
+                .fixedSize()
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(k.endpoint)
-                    Text(k.address)
+                    Text(k.endpoint).sensitiveAddress(k.endpoint)
+                    Text(k.address).sensitiveAddress(k.address)
                 }
             }
             .font(.caption.monospaced()).foregroundStyle(.secondary)
-            .privacySensitive()
         }
     }
 
@@ -438,11 +442,15 @@ struct KeysView: View {
         return i
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
+    private func row(_ k: String, _ v: String, sensitive: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(k).foregroundStyle(.secondary)
             Spacer()
-            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            if sensitive {
+                Text(v).multilineTextAlignment(.trailing).sensitiveAddress(v)
+            } else {
+                Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
         }
         .font(.callout)
     }
@@ -719,11 +727,10 @@ private struct TunnelVPNCard: View {
             } else {
                 if let ip = iface.ipAddress, !ip.isEmpty {
                     let cidr = InterfacesListView.formatCIDR(ip: ip, netmask: iface.netmask)
-                    rowView(L("Адрес в VPN"), cidr)
+                    rowView(L("Адрес в VPN"), cidr, sensitive: true)
                 }
                 if let srv = iface.server, !srv.isEmpty {
-                    rowView(L("Сервер"), srv)
-                        .privacySensitive()
+                    rowView(L("Сервер"), srv, sensitive: true)
                 }
                 if let usr = iface.username, !usr.isEmpty {
                     rowView(L("Логин"), usr)
@@ -799,11 +806,15 @@ private struct TunnelVPNCard: View {
         }
     }
 
-    private func rowView(_ label: String, _ value: String) -> some View {
+    private func rowView(_ label: String, _ value: String, sensitive: Bool = false) -> some View {
         HStack {
             Text(label).foregroundStyle(.secondary)
             Spacer()
-            Text(value).textSelection(.enabled)
+            if sensitive {
+                Text(value).sensitiveAddress(value)
+            } else {
+                Text(value).textSelection(.enabled)
+            }
         }
         .font(.callout)
     }

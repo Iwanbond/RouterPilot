@@ -111,12 +111,17 @@ struct MobileOverview: View {
             InfoRow(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("Остальное")).foregroundStyle(.secondary)
-                Text(global.isEmpty ? "—" : global.joined(separator: ", "))
-                    .monospacedDigit()
-                    .textSelection(.enabled)
+                if global.isEmpty {
+                    Text("—").monospacedDigit()
+                } else {
+                    let globalText = global.joined(separator: ", ")
+                    Text(globalText)
+                        .monospacedDigit()
+                        .sensitiveAddress(globalText)
+                }
             }
             .font(.callout)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             Button(L("DNS и блокировка рекламы…")) { open(.dns) }
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.dns")
@@ -217,10 +222,17 @@ private struct RouterVPNCard: View {
                         Text(L("Интернет: \(status.internetState.title)"))
                             .font(.subheadline)
                         if let primary {
-                            let detail = primary.detailAddress.map { " · \($0)" } ?? ""
-                            Text("\(primary.title)\(detail)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(primary.title)
+                                if let detail = primary.detailAddress, !detail.isEmpty {
+                                    Text("·")
+                                    Text(detail)
+                                        .monospacedDigit()
+                                        .sensitiveAddress(detail)
+                                }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -231,10 +243,17 @@ private struct RouterVPNCard: View {
                 ForEach(connections.dropFirst()) { conn in
                     HStack(alignment: .center, spacing: 10) {
                         StatusDot(ok: conn.isUp, neutral: !conn.isUpKnown)
-                        let detail = conn.detailAddress.map { " · \($0)" } ?? ""
-                        Text("\(conn.title) · \(conn.statusText)\(detail)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text("\(conn.title) · \(conn.statusText)")
+                            if let detail = conn.detailAddress, !detail.isEmpty {
+                                Text("·")
+                                Text(detail)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(detail)
+                            }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
                 }
@@ -327,7 +346,7 @@ private struct RouterVPNCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
+        ExternalAddressLineView(status: status, countryName: country?.name, flag: country?.flag)
             .font(.footnote)
             .foregroundStyle(.secondary)
     }

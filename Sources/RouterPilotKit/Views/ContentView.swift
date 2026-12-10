@@ -525,9 +525,16 @@ struct ConnectionBadge: View {
         HStack(spacing: 8) {
             Circle().fill(service.connection.color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(service.host.isEmpty ? L("Wi‑Fi Роутер") : service.host)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
+                if service.host.isEmpty {
+                    Text(L("Wi‑Fi Роутер"))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                } else {
+                    Text(service.host)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .sensitiveAddress(service.host)
+                }
                 Text(service.connection.title)
                     .font(.caption2)
                     .foregroundStyle(.secondary)

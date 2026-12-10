@@ -3662,6 +3662,16 @@
         }
       }
     },
+    "Wi‑Fi Роутер не подтвердил обновление скриптов.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi Router did not confirm the script update."
+          }
+        }
+      }
+    },
     "Wi‑Fi Роутер не подтвердил применение режима. Обновите подключение и повторите попытку.": {
       "localizations": {
         "en": {
@@ -3931,6 +3941,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Xray (subscription)"
+          }
+        }
+      }
+    },
+    "dnsmasq-full удалён. Списки по доменам отключены, списки по IP продолжают работать": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dnsmasq-full was removed. Domain lists are disabled, while IP lists continue to work."
           }
         }
       }
@@ -4445,6 +4465,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Unnamed"
+          }
+        }
+      }
+    },
+    "Без имени ·": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unnamed ·"
           }
         }
       }
@@ -5206,6 +5237,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "External"
+          }
+        }
+      }
+    },
+    "Внешний:": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External:"
+          }
+        }
+      }
+    },
+    "Внешний: %@ %@ ·": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External: %1$@ %2$@ ·"
           }
         }
       }
@@ -6971,6 +7024,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "End Session"
+          }
+        }
+      }
+    },
+    "Завершить сессию ·": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "End session ·"
           }
         }
       }
@@ -9854,6 +9918,17 @@
         }
       }
     },
+    "Нажмите, чтобы временно показать": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to temporarily reveal"
+          }
+        }
+      }
+    },
     "Название": {
       "localizations": {
         "en": {
@@ -11463,6 +11538,16 @@
         }
       }
     },
+    "Обновляю скрипты маршрутизации…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating routing scripts…"
+          }
+        }
+      }
+    },
     "Обработать": {
       "localizations": {
         "en": {
@@ -11849,6 +11934,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keep"
+          }
+        }
+      }
+    },
+    "Оставить мои": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Mine"
           }
         }
       }
@@ -16832,6 +16927,27 @@
         }
       }
     },
+    "Скрипты маршрутизации": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Routing Scripts"
+          }
+        }
+      }
+    },
+    "Скрывать адреса": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide addresses"
+          }
+        }
+      }
+    },
     "Скрытая сеть": {
       "localizations": {
         "en": {
@@ -16858,6 +16974,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "A hidden network is not broadcast in lists; devices must enter its name manually to connect."
+          }
+        }
+      }
+    },
+    "Скрытый адрес": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden address"
           }
         }
       }
@@ -20564,6 +20691,16 @@
         }
       }
     },
+    "домены неактивны": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "domains inactive"
+          }
+        }
+      }
+    },
     "его уже занимает другое устройство": {
       "localizations": {
         "en": {
@@ -21302,6 +21439,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "not specified"
+          }
+        }
+      }
+    },
+    "неактивно": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "inactive"
           }
         }
       }
@@ -22598,76 +22745,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "≈ inaccurate: %@"
-          }
-        }
-      }
-    },
-    "dnsmasq-full удалён. Списки по доменам отключены, списки по IP продолжают работать": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "dnsmasq-full was removed. Domain lists are disabled, while IP lists continue to work."
-          }
-        }
-      }
-    },
-    "домены неактивны": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "domains inactive"
-          }
-        }
-      }
-    },
-    "Wi‑Fi Роутер не подтвердил обновление скриптов.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wi‑Fi Router did not confirm the script update."
-          }
-        }
-      }
-    },
-    "Обновляю скрипты маршрутизации…": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updating routing scripts…"
-          }
-        }
-      }
-    },
-    "Оставить мои": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Mine"
-          }
-        }
-      }
-    },
-    "Скрипты маршрутизации": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Routing Scripts"
-          }
-        }
-      }
-    },
-    "неактивно": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "inactive"
           }
         }
       }

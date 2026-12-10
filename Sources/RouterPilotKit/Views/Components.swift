@@ -5,11 +5,13 @@ struct InfoRow: View {
     let key: String
     let value: String
     var monospaced: Bool = false
+    var sensitive: Bool = false
 
-    init(_ key: String, _ value: String, monospaced: Bool = false) {
+    init(_ key: String, _ value: String, monospaced: Bool = false, sensitive: Bool = false) {
         self.key = key
         self.value = value
         self.monospaced = monospaced
+        self.sensitive = sensitive
     }
 
     var body: some View {
@@ -17,18 +19,30 @@ struct InfoRow: View {
             Text(key).foregroundStyle(.secondary)
             Spacer()
             // Wraps instead of truncating when a live value grows longer.
-            let text = Text(value.isEmpty ? "—" : value)
-                .textSelection(.enabled)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
-            if monospaced {
-                text.monospacedDigit()
-            } else {
-                text
-            }
+            valueView
         }
         .font(.callout)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: sensitive ? .contain : .combine)
+    }
+
+    @ViewBuilder private var valueView: some View {
+        let display = value.isEmpty ? "—" : value
+        let base = Text(display)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+        if sensitive {
+            if monospaced {
+                base.monospacedDigit().sensitiveAddress(value)
+            } else {
+                base.sensitiveAddress(value)
+            }
+        } else {
+            if monospaced {
+                base.monospacedDigit().textSelection(.enabled)
+            } else {
+                base.textSelection(.enabled)
+            }
+        }
     }
 }
 

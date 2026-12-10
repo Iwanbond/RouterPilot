@@ -100,6 +100,13 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 - `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)), device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)), and third-party notices ([THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
 
+## Settings
+
+App-level display preferences are persisted locally across launches and available in **Настройки → Отображение** on iOS, in **Система → Приложение** on both platforms, and in the **Вид** menu on macOS:
+
+- **Единицы скорости (Speed units)** — switches live throughput readouts and charts between Mbit/s and MB/s.
+- **Скрывать адреса (Hide addresses)** — off by default. When enabled, sensitive network addresses (device IP/MAC, external/WAN IP, gateway, DNS servers, router host, and VPN endpoints/addresses) stay in place but are masked with an iMessage-style invisible-ink effect for safe screenshots and screen sharing (falling back to a static blur/fill when **Reduce Motion** is enabled). Tapping a hidden field temporarily reveals it for a few seconds before hiding it again. While the toggle is on, text selection and the «Скопировать» context menu are disabled for masked values.
+
 ## Connection security
 
 The app talks to the router over SSH on the local network first (discovered gateways, or a host you type). Passwords and per-interface PPPoE credentials are stored in the system Keychain (using the local Data Protection Keychain on macOS with legacy fallback) when saved, and are purged together with RouterCache when you delete a router profile, trust a presented host key (`trustPresentedHostKey`), or forget a host key. On the first connection you confirm the exact displayed SSH host key (silent background key changes before tapping Trust are rejected, pooled sessions for that host are dropped on trust, and live-session reconnect key changes surface as untrusted-key warnings rather than offline errors). Router identity is tracked by its SHA-256 host-key fingerprint for automatic reconnection. Widget snapshots are stored in the App Group container with `completeFileProtectionUntilFirstUserAuthentication`. Destructive Shortcuts actions (`RebootRouterIntent`) require local device authentication (Face ID / Touch ID / passcode), explicit confirmation, and await command delivery.

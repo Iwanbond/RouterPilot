@@ -217,6 +217,7 @@ flowchart TD
 - `BackupCrypto.swift`: `.rpbackup` AES-256-GCM / PBKDF2-HMAC-SHA256 encryption/decryption.
 - `ExitCountry.swift`: Exit-IP → country lookup (performed client-side and cached per IP).
 - `AppBuildInfo.swift`: Build and version metadata.
+- `AddressPrivacy.swift`: Persisted `"hideSensitiveAddresses"` privacy setting, copy-blocking policy, and `@MainActor @Observable AddressRevealController` tap-to-reveal timer.
 
 ### `Sources/RouterPilotKit/Discovery/` (1 file)
 - `RouterDiscovery.swift`: LAN TCP-22 discovery; parses `/sbin/route -n get default` on macOS (`parseDefaultGateway`), otherwise probes subnet gateways.
@@ -228,7 +229,7 @@ flowchart TD
 - **Devices & traffic**: `DesktopDevices.swift`, `MobileDevices.swift` (`ScrollView` + `.pagePadding()` `DeviceScreen` with poll-isolated `DeviceUsageSection`), `DeviceArt.swift`, `DeviceIconView.swift`, `DeviceLimitsEditor.swift`, `DeviceTrafficView.swift`, `DeviceUsageView.swift`, `UsagePagerChart.swift` (shared 3-page usage pager, `@GestureState` cancel recovery, `UsagePagerMath`, explicit `.chartXScale` domain), `ChartsView.swift`, `TrafficView.swift`, `SpeedFilter.swift`.
 - **Wi-Fi, system & diagnostics**: `WiFiView.swift`, `WiFiAirView.swift`, `SystemView.swift`, `DiagnosticsView.swift`, `JournalView.swift`, `DiagnosticReportSheet.swift`.
 - **Command & Safe Apply alerts**: `SafeApplyBanner.swift` (`ApplyRequest`, `CommandDialog`, `CommandAlertCoordinator`, `commandStatusAlerts`).
-- **Shared UI primitives**: `Components.swift`, `Fields.swift`, `Glass.swift`, `PlatformStyles.swift`, `RouterArt.swift`, `ThinkingOrbs/` (vendored pure-Swift MIT dotted 3D orb animations).
+- **Shared UI primitives**: `Components.swift`, `Fields.swift`, `Glass.swift`, `PlatformStyles.swift`, `RouterArt.swift`, `SensitiveAddressView.swift` (`.sensitiveAddress(...)` invisible-ink modifier with Reduce Motion fallback and `ExternalAddressLineView`), `ThinkingOrbs/` (vendored pure-Swift MIT dotted 3D orb animations).
 
 ---
 

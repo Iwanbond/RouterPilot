@@ -740,12 +740,18 @@ public struct InterfaceCreateView: View {
                         .foregroundStyle(.red)
                 }
                 if let parsedConf, parsedConf.isComplete {
-                    LabeledContent(L("Сервер"), value: parsedConf.endpoint)
-                        .font(.caption)
-                        .privacySensitive()
-                    LabeledContent(L("Адрес в VPN"), value: parsedConf.address)
-                        .font(.caption)
-                        .privacySensitive()
+                    LabeledContent(L("Сервер")) {
+                        Text(parsedConf.endpoint)
+                            .monospacedDigit()
+                            .sensitiveAddress(parsedConf.endpoint)
+                    }
+                    .font(.caption)
+                    LabeledContent(L("Адрес в VPN")) {
+                        Text(parsedConf.address)
+                            .monospacedDigit()
+                            .sensitiveAddress(parsedConf.address)
+                    }
+                    .font(.caption)
                     if !parsedConf.mtu.isEmpty {
                         LabeledContent(L("MTU"), value: parsedConf.mtu)
                             .font(.caption)
@@ -755,9 +761,12 @@ public struct InterfaceCreateView: View {
                             .font(.caption)
                     }
                     if !parsedConf.dns.isEmpty {
-                        LabeledContent(L("DNS"), value: parsedConf.dns)
-                            .font(.caption)
-                            .privacySensitive()
+                        LabeledContent(L("DNS")) {
+                            Text(parsedConf.dns)
+                                .monospacedDigit()
+                                .sensitiveAddress(parsedConf.dns)
+                        }
+                        .font(.caption)
                     }
                 }
 
@@ -773,9 +782,12 @@ public struct InterfaceCreateView: View {
                         }
                     }
                     if let selectedSavedKey {
-                        LabeledContent(L("Адрес в VPN"), value: selectedSavedKey.address)
-                            .font(.caption)
-                            .privacySensitive()
+                        LabeledContent(L("Адрес в VPN")) {
+                            Text(selectedSavedKey.address)
+                                .monospacedDigit()
+                                .sensitiveAddress(selectedSavedKey.address)
+                        }
+                        .font(.caption)
                     }
                 }
 

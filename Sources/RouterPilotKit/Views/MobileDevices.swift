@@ -69,6 +69,10 @@ struct DeviceNameRow: View {
         SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
     }
 
+    private var isUnnamedIP: Bool {
+        device.name.isEmpty && !device.ip.isEmpty && (service.identity(for: device).announcedName?.isEmpty ?? true)
+    }
+
     private var rowTitle: String {
         if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
         if let announced = service.identity(for: device).announcedName, !announced.isEmpty {
@@ -103,9 +107,20 @@ struct DeviceNameRow: View {
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(rowTitle)
-                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                if isUnnamedIP {
+                    HStack(spacing: 4) {
+                        Text(L("Без имени ·"))
+                        Text(device.ip)
+                            .monospacedDigit()
+                            .sensitiveAddress(device.ip)
+                    }
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                } else {
+                    Text(rowTitle)
+                        .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                }
                 if let sub = rowSubtitle {
                     Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -562,13 +577,17 @@ struct DeviceScreen: View {
                 }
                 DeviceListRow {
                     LabeledContent(L("IP-адрес")) {
-                        Text(d.ip).monospacedDigit().textSelection(.enabled)
+                        Text(d.ip).monospacedDigit().sensitiveAddress(d.ip)
                     }
                 }
                 DeviceListDivider()
                 DeviceListRow {
                     LabeledContent(L("MAC-адрес")) {
-                        Text(d.mac.isEmpty ? L("неизвестен") : d.mac).font(.body.monospaced()).textSelection(.enabled)
+                        if d.mac.isEmpty {
+                            Text(L("неизвестен")).font(.body.monospaced())
+                        } else {
+                            Text(d.mac).font(.body.monospaced()).sensitiveAddress(d.mac)
+                        }
                     }
                 }
             }

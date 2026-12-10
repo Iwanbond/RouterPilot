@@ -115,6 +115,7 @@ struct LocalAlertsCard: View {
 /// App version / CFBundleVersion and display unit settings at the bottom of System settings.
 struct AppBuildCard: View {
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
     var body: some View {
         Card(title: L("Приложение")) {
@@ -124,6 +125,9 @@ struct AppBuildCard: View {
                 }
             }
             .accessibilityIdentifier("system.speedUnit")
+            Toggle(L("Скрывать адреса"), isOn: $hideAddresses)
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("system.hideAddresses")
             Divider()
             InfoRow(L("Версия"), AppBuildInfo.version)
             InfoRow(L("Сборка"), AppBuildInfo.build)

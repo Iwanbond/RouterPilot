@@ -574,6 +574,7 @@ private struct NetworkHome: View {
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
     var body: some View {
         let s = service.settings
@@ -606,6 +607,10 @@ private struct RouterHome: View {
                     Label(L("Единицы скорости"), systemImage: "speedometer")
                 }
                 .accessibilityIdentifier("router.speedUnit")
+                Toggle(isOn: $hideAddresses) {
+                    Label(L("Скрывать адреса"), systemImage: "eye.slash")
+                }
+                .accessibilityIdentifier("router.hideAddresses")
             }
             Section {
                 Button(role: .destructive) {
@@ -620,9 +625,14 @@ private struct RouterHome: View {
                             Text(L("Отключиться"))
                                 .font(.body)
                                 .foregroundStyle(.red)
-                            Text(L("Завершить сессию · \(service.host)"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(L("Завершить сессию ·"))
+                                Text(service.host)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(service.host)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }

@@ -140,7 +140,7 @@ struct InternetRootView: View {
                         Text(s.cardHeadline(modeApply: service.modeApply)).font(.headline)
                         Text(s.cardPathLine(modeApply: service.modeApply))
                             .font(.footnote).foregroundStyle(.secondary)
-                        Text(s.externalAddressLine(countryName: country?.name, flag: country?.flag))
+                        ExternalAddressLineView(status: s, countryName: country?.name, flag: country?.flag)
                             .font(.footnote).foregroundStyle(.secondary)
                     } else if s.vpnCardMode == .unknown {
                         Text(L("Состояние VPN неизвестно")).font(.headline)

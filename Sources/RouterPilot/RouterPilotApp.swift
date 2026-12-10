@@ -36,6 +36,7 @@ struct RouterPilotApp: App {
                         Text(unit.title).tag(unit.rawValue)
                     }
                 }
+                Toggle(L("Скрывать адреса"), isOn: $hideAddresses)
             }
         }
 
@@ -48,6 +49,7 @@ struct RouterPilotApp: App {
 
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 }
 
 @MainActor

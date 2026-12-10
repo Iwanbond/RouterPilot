@@ -374,6 +374,7 @@ public struct InterfacesListView: View {
                     Text(formatted)
                         .font(.footnote)
                         .foregroundStyle(.primary)
+                        .sensitiveAddress(formatted)
                 }
             } else if iface.hasMissingRuntimeAddress {
                 let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
@@ -419,16 +420,16 @@ public struct InterfacesListView: View {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
                 let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
-                InfoRow(label, formatted)
+                InfoRow(label, formatted, monospaced: true, sensitive: true)
             } else if iface.hasMissingRuntimeAddress {
                 let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
                 InfoRow(label, L("Адрес не получен"))
             }
             if let gw = iface.gateway, !gw.isEmpty {
-                InfoRow(L("Шлюз"), gw)
+                InfoRow(L("Шлюз"), gw, monospaced: true, sensitive: true)
             }
             if !iface.dnsServers.isEmpty {
-                InfoRow("DNS", iface.dnsServers.joined(separator: ", "))
+                InfoRow("DNS", iface.dnsServers.joined(separator: ", "), monospaced: true, sensitive: true)
             }
             if iface.rxBytes != nil || iface.txBytes != nil {
                 let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)

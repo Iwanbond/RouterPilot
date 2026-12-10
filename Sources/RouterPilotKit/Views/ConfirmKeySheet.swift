@@ -119,14 +119,24 @@ struct ConfirmKeySheet: View {
                     Text(row.0)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 12)
-                    Text(row.1)
-                        .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .privacySensitive()
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
+                    if isSensitiveAddress(row.0) {
+                        Text(row.1)
+                            .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .sensitiveAddress(row.1)
+                    } else {
+                        Text(row.1)
+                            .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .privacySensitive()
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
                 }
             }
         }
@@ -149,6 +159,10 @@ struct ConfirmKeySheet: View {
 
     private func isMonospace(_ label: String) -> Bool {
         label == L("Сервер") || label == L("Адрес") || label == L("Адрес в VPN") || label == L("Параметры AWG")
+    }
+
+    private func isSensitiveAddress(_ label: String) -> Bool {
+        label == L("Сервер") || label == L("Адрес") || label == L("Адрес в VPN")
     }
 
     // MARK: - Warning Block
