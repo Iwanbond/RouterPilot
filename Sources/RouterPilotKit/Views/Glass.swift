@@ -202,10 +202,23 @@ private struct FloatingGlassModifier<S: Shape>: ViewModifier {
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
+            #if os(iOS)
             content
-                .background(.ultraThinMaterial, in: shape)
-                .background(theme.cardFillColor, in: shape)
-                .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+                .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
+            #else
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                    .shadow(color: Color.black.opacity(0.25), radius: 14, y: 6)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: shape)
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(0.25), radius: 14, y: 6)
+            }
+            #endif
         } else {
             #if os(iOS)
             content.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
@@ -235,7 +248,11 @@ private struct ThemedListRowBackgroundModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
-            content.listRowBackground(theme.listRowFillColor)
+            content.listRowBackground(
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Color.white.opacity(0.05))
+            )
         } else {
             content
         }
@@ -252,14 +269,24 @@ private struct GlassCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
             #if os(iOS)
-            let radius = cornerRadius + 8
-            #else
-            let radius = cornerRadius + 4
-            #endif
-            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: cornerRadius + 8, style: .continuous)
             content
-                .background(theme.cardFillColor, in: shape)
-                .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+                .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
+                .shadow(color: Color.black.opacity(0.24), radius: 14, y: 6)
+            #else
+            let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: shape)
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+                    .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+            }
+            #endif
         } else {
             #if os(iOS)
             content.background(

@@ -373,6 +373,7 @@ struct DeviceScreen: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isCompactWidth) private var compact
+    @Environment(\.appDesignTheme) private var theme
     let ip: String
     @State private var renaming = false
     @State private var nameDraft = ""
@@ -414,7 +415,11 @@ struct DeviceScreen: View {
                 .padding(.bottom, PageMetrics.inset(compact: compact))
                 .containerRelativeFrame(.horizontal, alignment: .top)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background {
+                if !theme.isAmbientGlass {
+                    Color(UIColor.systemGroupedBackground).ignoresSafeArea()
+                }
+            }
             .screenRefreshable()
             .loadWhenConnected { await service.loadLimits() }
             .onAppear {
@@ -760,6 +765,7 @@ private struct DeviceListDivider: View {
 
 /// Inset-grouped section visual container for `ScrollView`-based iPhone `DeviceScreen`.
 private struct DeviceGroupedSection<Content: View, Footer: View>: View {
+    @Environment(\.appDesignTheme) private var theme
     let header: String?
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
@@ -768,20 +774,26 @@ private struct DeviceGroupedSection<Content: View, Footer: View>: View {
         VStack(alignment: .leading, spacing: 5) {
             if let header, !header.isEmpty {
                 Text(header.uppercased())
-                    .font(.footnote)
+                    .font(theme.font(.footnote))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
                     .padding(.top, 2)
             }
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(UIColor.secondarySystemGroupedBackground))
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            if theme.isAmbientGlass {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(cornerRadius: 12)
+            } else {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color(UIColor.secondarySystemGroupedBackground))
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
             footer()
-                .font(.footnote)
+                .font(theme.font(.footnote))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
         }
