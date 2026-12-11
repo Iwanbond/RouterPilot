@@ -164,25 +164,47 @@ extension View {
     }
 }
 
+/// Groups sibling Liquid Glass cards into a shared sampling container when an
+/// ambient-gradient theme is active (and Reduce Transparency is off), avoiding
+/// separate per-card backdrop passes.
+struct ThemedGlassContainer<Content: View>: View {
+    @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var spacing: CGFloat = 16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if theme.isAmbientGlass && !reduceTransparency {
+            #if os(iOS)
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+            #else
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: spacing) {
+                    content
+                }
+            } else {
+                content
+            }
+            #endif
+        } else {
+            content
+        }
+    }
+}
+
 private struct InterfaceActionChromeModifier: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
     let tint: Color?
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
-            #if os(iOS)
+            // Avoid nesting `.buttonStyle(.glass)` inside `.glassCard()` (Liquid Glass
+            // cannot sample other glass); use a lightweight translucent capsule instead.
             content
-                .buttonStyle(.glass)
+                .buttonStyle(AmbientCapsuleActionButtonStyle(tint: tint ?? theme.accentTint))
                 .controlSize(.small)
-                .buttonBorderShape(.capsule)
-                .tint(tint ?? theme.accentTint)
-            #else
-            content
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .buttonBorderShape(.capsule)
-                .tint(tint ?? theme.accentTint)
-            #endif
         } else {
             content
                 .buttonStyle(.bordered)
@@ -190,6 +212,28 @@ private struct InterfaceActionChromeModifier: ViewModifier {
                 .buttonBorderShape(.roundedRectangle(radius: 10))
                 .tint(tint)
         }
+    }
+}
+
+private struct AmbientCapsuleActionButtonStyle: ButtonStyle {
+    let tint: Color?
+
+    func makeBody(configuration: Configuration) -> some View {
+        let accent = tint ?? Color.white
+        configuration.label
+            .foregroundStyle(accent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(
+                Capsule()
+                    .fill(tint != nil ? accent.opacity(0.16) : Color.white.opacity(0.12))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(accent.opacity(0.28), lineWidth: 0.6)
+            )
+            .opacity(configuration.isPressed ? 0.65 : 1.0)
+            .contentShape(Capsule())
     }
 }
 
@@ -233,27 +277,31 @@ private struct PageBackgroundModifier: ViewModifier {
 
 private struct FloatingGlassModifier<S: Shape>: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let shape: S
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
-            #if os(iOS)
-            content
-                .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
-                .shadow(color: Color.black.opacity(0.28), radius: 16, y: 8)
-            #else
-            if #available(macOS 26.0, *) {
+            if reduceTransparency {
+                content
+                    .background(Color(white: 0.12, opacity: 0.92), in: shape)
+                    .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+            } else {
+                #if os(iOS)
                 content
                     .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
-                    .shadow(color: Color.black.opacity(0.25), radius: 14, y: 6)
-            } else {
-                content
-                    .background(.ultraThinMaterial, in: shape)
-                    .background(theme.cardFillColor, in: shape)
-                    .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
-                    .shadow(color: Color.black.opacity(0.25), radius: 14, y: 6)
+                #else
+                if #available(macOS 26.0, *) {
+                    content
+                        .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                } else {
+                    content
+                        .background(.ultraThinMaterial, in: shape)
+                        .background(theme.cardFillColor, in: shape)
+                        .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+                }
+                #endif
             }
-            #endif
         } else {
             #if os(iOS)
             content.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
@@ -294,6 +342,7 @@ private struct ThemedListRowBackgroundModifier: ViewModifier {
 
 private struct GlassCardModifier: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(GlassLevel.key) private var levelRaw = GlassLevel.clear.rawValue
     let cornerRadius: CGFloat
 
@@ -303,21 +352,28 @@ private struct GlassCardModifier: ViewModifier {
         if theme.isAmbientGlass {
             #if os(iOS)
             let shape = RoundedRectangle(cornerRadius: cornerRadius + 8, style: .continuous)
-            content
-                .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
-                .shadow(color: Color.black.opacity(0.24), radius: 14, y: 6)
-            #else
-            let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
-            if #available(macOS 26.0, *) {
+            if reduceTransparency {
+                content
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+            } else {
                 content
                     .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
-                    .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
+            }
+            #else
+            let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+            if reduceTransparency {
+                content
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+            } else if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
             } else {
                 content
                     .background(.ultraThinMaterial, in: shape)
                     .background(theme.cardFillColor, in: shape)
                     .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
-                    .shadow(color: Color.black.opacity(0.22), radius: 12, y: 5)
             }
             #endif
         } else {

@@ -31,25 +31,27 @@ public struct InterfacesListView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if service.status == nil && service.connection != .connected {
-                    PagePlaceholder(icon: "rectangle.stack")
-                } else if interfaces.isEmpty && service.isLoadingInterfaces {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(L("Загрузка интерфейсов…"))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+            ThemedGlassContainer(spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if service.status == nil && service.connection != .connected {
+                        PagePlaceholder(icon: "rectangle.stack")
+                    } else if interfaces.isEmpty && service.isLoadingInterfaces {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text(L("Загрузка интерфейсов…"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(40)
+                    } else if interfaces.isEmpty {
+                        emptyState
+                    } else {
+                        interfacesList
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(40)
-                } else if interfaces.isEmpty {
-                    emptyState
-                } else {
-                    interfacesList
                 }
+                .pagePadding()
             }
-            .pagePadding()
         }
         .screenRefreshable()
         .loadWhenConnected {

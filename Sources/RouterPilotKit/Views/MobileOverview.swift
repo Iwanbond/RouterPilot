@@ -11,25 +11,27 @@ struct MobileOverview: View {
     var body: some View {
         ScrollView {
             if let s = service.status {
-                VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
-                    CustomScriptsBanner()
-                    DnsmasqDisabledBanner()
-                    OverviewSpeedCard(openTraffic: { open(.traffic) })
-                    MobileLoadCard()
-                    if s.hasUpVPNs {
-                        vpnsCard(s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
+                        CustomScriptsBanner()
+                        DnsmasqDisabledBanner()
+                        OverviewSpeedCard(openTraffic: { open(.traffic) })
+                        MobileLoadCard()
+                        if s.hasUpVPNs {
+                            vpnsCard(s)
+                        }
+                        dnsCard(s)
+                        freshness
+                        if let d = service.lastRefresh {
+                            Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    dnsCard(s)
-                    freshness
-                    if let d = service.lastRefresh {
-                        Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
+                    .padding(16)
                 }
-                .padding(16)
             } else if service.connection == .connected || service.connection == .connecting {
                 ContentUnavailableView {
                     Label(service.connection == .connecting ? L("Подключаюсь к Wi‑Fi роутеру…") : L("Загружаю состояние…"), systemImage: "wifi.router")

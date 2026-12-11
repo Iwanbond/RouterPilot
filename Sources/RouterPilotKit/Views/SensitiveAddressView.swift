@@ -48,7 +48,7 @@ private struct SensitiveAddressModifier: ViewModifier {
             .animation(revealAnimation, value: isHidden)
             .overlay {
                 if hideAddresses && isMaskable {
-                    InvisibleInkOverlay(reduceMotion: reduceMotion)
+                    InvisibleInkOverlay(reduceMotion: reduceMotion, isPaused: !isHidden)
                         .compositingGroup()
                         .opacity(isHidden ? 1 : 0)
                         .scaleEffect(isHidden || reduceMotion ? 1.0 : 1.08)
@@ -137,25 +137,23 @@ private struct ConditionalHiddenAccessibility: ViewModifier {
 struct InvisibleInkOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     let reduceMotion: Bool
+    var isPaused: Bool = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
         if reduceMotion {
             shape
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
-                )
+                .fill(colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08))
                 .overlay(
                     shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
                 )
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0, paused: isPaused)) { timeline in
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 Canvas { context, size in
                     guard size.width > 1, size.height > 1 else { return }
                     let area = size.width * size.height
-                    let count = max(24, min(110, Int(area / 28)))
+                    let count = max(18, min(48, Int(area / 45)))
                     let baseColor: Color = colorScheme == .dark ? .white : .primary
 
                     for i in 0..<count {
@@ -188,9 +186,9 @@ struct InvisibleInkOverlay: View {
                         )
                     }
                 }
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))
+                .background(
+                    colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.06),
+                    in: shape
                 )
                 .clipShape(shape)
                 .overlay(

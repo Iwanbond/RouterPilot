@@ -397,23 +397,25 @@ struct DeviceScreen: View {
             // ScrollView + matching horizontal insets matches TrafficView so ScreenEdgeSlide lets
             // the usage pager cards slide cleanly to both screen edges without List row clipping.
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    header(d)
-                    nameSection(d)
-                    connectionSection(d)
-                    speedSection(d)
-                    DeviceUsageSection(deviceID: d.id, mac: d.mac)
-                        .equatable()
-                    internetSection(d)
-                    if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
-                    if !d.mac.isEmpty { limitsSection(d) }
-                    if !d.online { forgetSection(d) }
+                ThemedGlassContainer(spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        header(d)
+                        nameSection(d)
+                        connectionSection(d)
+                        speedSection(d)
+                        DeviceUsageSection(deviceID: d.id, mac: d.mac)
+                            .equatable()
+                        internetSection(d)
+                        if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
+                        if !d.mac.isEmpty { limitsSection(d) }
+                        if !d.online { forgetSection(d) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PageMetrics.inset(compact: compact))
+                    .padding(.top, 4)
+                    .padding(.bottom, PageMetrics.inset(compact: compact))
+                    .containerRelativeFrame(.horizontal, alignment: .top)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PageMetrics.inset(compact: compact))
-                .padding(.top, 4)
-                .padding(.bottom, PageMetrics.inset(compact: compact))
-                .containerRelativeFrame(.horizontal, alignment: .top)
             }
             .background {
                 if !theme.isAmbientGlass {
