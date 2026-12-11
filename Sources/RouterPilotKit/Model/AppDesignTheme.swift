@@ -99,6 +99,45 @@ public enum AppDesignTheme: String, CaseIterable, Identifiable, Sendable {
         Color.white.opacity(0.09)
     }
 
+    /// High-contrast accent tint for interactive icons, links, and pickers over each gradient.
+    /// `nil` in `.standard` keeps the platform default accent color.
+    public var accentTint: Color? {
+        switch self {
+        case .standard: return nil
+        case .cobalt:   return Color(red: 0.56, green: 0.78, blue: 1.00) // #8EC7FF icy sky
+        case .emerald:  return Color(red: 0.48, green: 0.91, blue: 0.87) // #7AE8DE bright mint
+        case .indigo:   return Color(red: 0.77, green: 0.71, blue: 0.99) // #C4B5FD bright lavender
+        case .slate:    return Color(red: 0.80, green: 0.84, blue: 0.90) // #CCD6E6 cool silver
+        }
+    }
+
+    /// Primary bar/legend color (VPN / Download). Luminous mint-emerald in ambient glass themes
+    /// so bars stay vivid instead of muddying against blue/indigo gradients.
+    public var chartPrimaryColor: Color {
+        isAmbientGlass ? Color(red: 0.22, green: 0.91, blue: 0.64) : .green
+    }
+
+    /// Secondary bar/legend color (Direct / Upload). Clean luminous amber-gold in ambient glass
+    /// themes so orange never turns brownish over cool blue backgrounds.
+    public var chartSecondaryColor: Color {
+        isAmbientGlass ? Color(red: 1.00, green: 0.73, blue: 0.25) : .orange
+    }
+
+    /// Total legend dot color («Всего»). Crisp translucent white on dark gradients.
+    public var chartTotalColor: Color {
+        isAmbientGlass ? Color.white.opacity(0.85) : .secondary
+    }
+
+    /// Bar fill color for primary usage series (full opacity in ambient glass avoids muddy blending).
+    var chartPrimaryBarColor: Color {
+        isAmbientGlass ? chartPrimaryColor : Color.green.opacity(0.8)
+    }
+
+    /// Bar fill color for secondary usage series (full opacity in ambient glass avoids muddy blending).
+    var chartSecondaryBarColor: Color {
+        isAmbientGlass ? chartSecondaryColor : Color.orange.opacity(0.75)
+    }
+
     /// Specular top-to-bottom hairline border for translucent glass cards.
     var cardBorderGradient: LinearGradient {
         LinearGradient(

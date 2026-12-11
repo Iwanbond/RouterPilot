@@ -493,6 +493,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
     }
 
     @Environment(\.isCompactWidth) private var compact
+    @Environment(\.appDesignTheme) private var theme
     @State private var selectedDate: Date?
     @State private var scrollDate: Date = .now
 
@@ -617,9 +618,9 @@ private struct UsagePagerPeriodCard: View, Equatable {
     private var titleText: some View {
         Text(data.cardTitle.uppercased())
             #if os(iOS)
-            .font(.footnote.weight(.semibold))
+            .font(theme.font(.footnote, weight: .semibold))
             #else
-            .font(.caption.weight(.semibold))
+            .font(theme.font(.caption, weight: .semibold))
             #endif
             .tracking(0.5)
             .foregroundStyle(.secondary)
@@ -646,7 +647,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : Color.accentColor)
+        .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : (theme.accentTint ?? Color.accentColor))
         .disabled(refreshDisabled)
         .accessibilityLabel(L("Обновить"))
     }

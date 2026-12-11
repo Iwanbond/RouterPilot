@@ -481,7 +481,7 @@ struct HomeRow: View {
             }
         } icon: {
             Image(systemName: icon)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(.tint)
         }
         // Keep named glyphs (e.g. gear.circle), not automatic .fill.
         .environment(\.symbolVariants, .none)
@@ -556,7 +556,7 @@ private struct NetworkHome: View {
                     Label {
                         Text(L("Подсказки по Wi‑Fi"))
                     } icon: {
-                        Image(systemName: "lightbulb").foregroundStyle(Color.accentColor)
+                        Image(systemName: "lightbulb").foregroundStyle(.tint)
                     }
                 }
                 .accessibilityIdentifier("network.wifiHints")

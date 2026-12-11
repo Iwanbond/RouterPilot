@@ -33,7 +33,7 @@ struct InternetRootView: View {
                         NavigationLink(value: MobileRoute.page(.rules)) {
                             Text(L("Настроить маршруты"))
                                 .font(.footnote)
-                                .foregroundStyle(Color.accentColor)
+                                .foregroundStyle(.tint)
                         }
                     }
                     .padding(.vertical, 2)

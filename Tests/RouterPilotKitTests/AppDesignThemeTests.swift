@@ -26,21 +26,29 @@ struct AppDesignThemeTests {
         #expect(!standard.isAmbientGlass)
         #expect(!standard.usesCustomFont)
         #expect(standard.preferredColorScheme == nil)
+        #expect(standard.accentTint == nil)
         #expect(standard.gradientStops.isEmpty)
         #expect(standard.baseEnvironmentFont == nil)
+        #expect(standard.chartPrimaryColor == .green)
+        #expect(standard.chartSecondaryColor == .orange)
+        #expect(standard.chartTotalColor == .secondary)
     }
 
-    @Test("Ambient glass themes enable dark scheme, gradient stops, and custom font")
+    @Test("Ambient glass themes enable dark scheme, gradient stops, accent tint, chart colors, and custom font")
     func ambientGlassThemesContract() {
         let customThemes: [AppDesignTheme] = [.cobalt, .emerald, .indigo, .slate]
         for theme in customThemes {
             #expect(theme.isAmbientGlass)
             #expect(theme.usesCustomFont)
             #expect(theme.preferredColorScheme == .dark)
+            #expect(theme.accentTint != nil)
             #expect(theme.gradientStops.count == 4)
             #expect(theme.gradientStops.first?.location == 0.0)
             #expect(theme.gradientStops.last?.location == 1.0)
             #expect(theme.baseEnvironmentFont != nil)
+            #expect(theme.chartPrimaryColor != .green)
+            #expect(theme.chartSecondaryColor != .orange)
+            #expect(theme.chartTotalColor != .secondary)
         }
     }
 

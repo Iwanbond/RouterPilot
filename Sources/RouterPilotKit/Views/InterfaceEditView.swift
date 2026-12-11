@@ -386,6 +386,7 @@ public struct InterfaceEditView: View {
                 }
                 .pagePadding()
             }
+            .pageBackground()
             .navigationTitle(L("Настройки \(interface.name)"))
             #if os(iOS)
             .toolbarTitleDisplayMode(.inline)

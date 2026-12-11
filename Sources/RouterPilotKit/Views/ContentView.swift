@@ -158,6 +158,7 @@ public struct ContentView: View {
         }
         .environment(\.appDesignTheme, theme)
         .environment(\.font, theme.baseEnvironmentFont)
+        .tint(theme.accentTint)
         .preferredColorScheme(theme.preferredColorScheme)
     }
 }
@@ -475,7 +476,7 @@ private struct Sidebar: View {
                 Image(systemName: p.icon)
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18)
-                    .foregroundStyle(page == p ? Color.accentColor : .secondary)
+                    .foregroundStyle(page == p ? (theme.accentTint ?? Color.accentColor) : .secondary)
                 Text(p.title)
                     .font(theme.usesCustomFont
                           ? theme.font(.callout, weight: page == p ? .medium : .regular)

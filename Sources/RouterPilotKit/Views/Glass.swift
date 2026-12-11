@@ -156,6 +156,41 @@ extension View {
     func themedListRowBackground() -> some View {
         modifier(ThemedListRowBackgroundModifier())
     }
+
+    /// Action button chrome inside expanded interface cards: native Liquid Glass capsule
+    /// in ambient-gradient themes on iOS 26+, keeping `.bordered` rounded rect in `.standard`.
+    func interfaceActionChrome(tint: Color? = nil) -> some View {
+        modifier(InterfaceActionChromeModifier(tint: tint))
+    }
+}
+
+private struct InterfaceActionChromeModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            #if os(iOS)
+            content
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .buttonBorderShape(.capsule)
+                .tint(tint ?? theme.accentTint)
+            #else
+            content
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .buttonBorderShape(.capsule)
+                .tint(tint ?? theme.accentTint)
+            #endif
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .buttonBorderShape(.roundedRectangle(radius: 10))
+                .tint(tint)
+        }
+    }
 }
 
 enum PageMetrics {
@@ -249,9 +284,7 @@ private struct ThemedListRowBackgroundModifier: ViewModifier {
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
             content.listRowBackground(
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Color.white.opacity(0.05))
+                Color.white.opacity(0.095)
             )
         } else {
             content

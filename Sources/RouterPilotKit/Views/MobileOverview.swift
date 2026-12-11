@@ -133,6 +133,7 @@ struct MobileOverview: View {
 private struct RouterVPNCard: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.appDesignTheme) private var theme
     let status: RouterStatus
     let openRouter: () -> Void
     let openVPN: () -> Void
@@ -176,8 +177,8 @@ private struct RouterVPNCard: View {
                             .frame(width: badge, height: badge)
                             .background(tint.opacity(0.15), in: Circle())
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(headline).font(.subheadline.weight(.semibold))
-                            Text(pathLine).font(.footnote).foregroundStyle(.secondary)
+                            Text(headline).font(theme.font(.subheadline, weight: .semibold))
+                            Text(pathLine).font(theme.font(.footnote)).foregroundStyle(.secondary)
                             pingAndExitRow
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,9 +198,9 @@ private struct RouterVPNCard: View {
                 Button(action: openMode) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Режим работы")).font(.subheadline.weight(.semibold))
+                            Text(L("Режим работы")).font(theme.font(.subheadline, weight: .semibold))
                             Text(status.vpnCardMode == .unknown ? L("Состояние VPN неизвестно") : L("Сейчас: через провайдера"))
-                                .font(.footnote)
+                                .font(theme.font(.footnote))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -373,6 +374,7 @@ private struct RouterVPNCard: View {
 
 /// A one-line card that leads to another screen.
 struct LinkCard: View {
+    @Environment(\.appDesignTheme) private var theme
     let title: String
     let icon: String
     var detail: String?
@@ -382,19 +384,19 @@ struct LinkCard: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.body.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(.tint)
                 .frame(minWidth: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let detail {
                     if animateDetail {
                         Text(detail)
-                            .font(.footnote)
+                            .font(theme.font(.footnote))
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText())
                             .animation(.easeInOut(duration: 0.25), value: detail)
                     } else {
-                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                        Text(detail).font(theme.font(.footnote)).foregroundStyle(.secondary)
                     }
                 }
             }

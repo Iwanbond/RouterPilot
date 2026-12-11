@@ -601,9 +601,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .interfaceActionChrome()
         .accessibilityLabel(L("Изменить VPN"))
         .disabled(service.interfaceEditIsLocked(iface.name))
     }
@@ -622,10 +620,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.red)
+        .interfaceActionChrome(tint: .red)
         .accessibilityLabel(L("Удалить интерфейс"))
         .disabled(service.isBusy || service.interfaceEditIsLocked(iface.name))
     }
@@ -656,9 +651,7 @@ public struct InterfacesListView: View {
             .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
             .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .interfaceActionChrome()
         .accessibilityLabel(L("Редактировать интерфейс"))
         .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
     }
@@ -683,10 +676,7 @@ public struct InterfacesListView: View {
             .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
             .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.yellow)
+        .interfaceActionChrome(tint: .yellow)
         .accessibilityLabel(showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"))
         .disabled(disabled)
     }
@@ -707,10 +697,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.red)
+        .interfaceActionChrome(tint: .red)
         .accessibilityLabel(L("Остановить интерфейс"))
         .disabled(disabled)
     }

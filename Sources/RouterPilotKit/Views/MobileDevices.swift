@@ -477,7 +477,7 @@ struct DeviceScreen: View {
 
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
-        let tint = d.online ? Color.accentColor : Color.secondary
+        let tint = d.online ? (theme.accentTint ?? Color.accentColor) : Color.secondary
         return VStack(spacing: 4) {
             Group {
                 if let img = id.productPicture {
@@ -493,18 +493,18 @@ struct DeviceScreen: View {
                 }
             }
             Text(d.displayName)
-                .font(.title3.weight(.semibold))
+                .font(theme.font(.title3, weight: .semibold))
                 .multilineTextAlignment(.center)
             Text(id.summary)
-                .font(.subheadline.weight(.medium))
+                .font(theme.font(.subheadline, weight: .medium))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("device.model")
             if let sys = id.system {
-                Text(sys).font(.caption).foregroundStyle(.tertiary)
+                Text(sys).font(theme.font(.caption)).foregroundStyle(.tertiary)
             }
             Text(statusLine(d))
-                .font(.footnote)
+                .font(theme.font(.footnote))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }

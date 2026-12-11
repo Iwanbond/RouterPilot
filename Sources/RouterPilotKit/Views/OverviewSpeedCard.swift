@@ -7,6 +7,7 @@ import Charts
 /// so high-frequency rate updates do not invalidate parent overview views or the hero card.
 struct OverviewSpeedCard: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     var openTraffic: (() -> Void)? = nil
 
@@ -78,11 +79,11 @@ struct OverviewSpeedCard: View {
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 1) {
                 Text(last.map { Format.speedFromMbit($0.wanDown, unit: speedUnit) } ?? "—")
-                    .font(.title2.monospacedDigit().weight(.semibold))
+                    .font(theme.font(.title2, weight: .semibold).monospacedDigit())
                     .contentTransition(.numericText())
                     .animation(.easeInOut(duration: 0.25), value: last?.id)
                 Text(L("Приём"))
-                    .font(.caption)
+                    .font(theme.font(.caption))
                     .foregroundStyle(.secondary)
             }
         }
@@ -104,8 +105,8 @@ struct OverviewSpeedCard: View {
                 .foregroundStyle(
                     LinearGradient(
                         colors: [
-                            Color.green.opacity(0.24),
-                            Color.green.opacity(0.02)
+                            theme.chartPrimaryColor.opacity(0.28),
+                            theme.chartPrimaryColor.opacity(0.02)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
@@ -119,7 +120,7 @@ struct OverviewSpeedCard: View {
                 )
                 .interpolationMethod(.monotone)
                 .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .foregroundStyle(Color.green)
+                .foregroundStyle(theme.chartPrimaryColor)
 
                 if segmentCounts[p.segment] == 1 {
                     PointMark(
