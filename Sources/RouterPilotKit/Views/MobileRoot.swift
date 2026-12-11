@@ -115,6 +115,7 @@ enum RouterRootPhase: Equatable, Sendable {
 struct MobileRoot: View {
     @Environment(RouterService.self) private var service
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appDesignTheme) private var theme
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var connectSheetTarget: ConnectSheetTarget?
@@ -228,6 +229,9 @@ struct MobileRoot: View {
                 )
             case .autoConnecting:
                 AutoConnectConnectingView()
+                    .background {
+                        if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                    }
                     .task { await service.start() }
                     .zIndex(0)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
@@ -236,6 +240,9 @@ struct MobileRoot: View {
                     message: autoConnectFailureMessage,
                     onOpenConnectSheet: { openConnectSheet(for: $0) }
                 )
+                .background {
+                    if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                }
                 .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
@@ -243,6 +250,7 @@ struct MobileRoot: View {
             case .routerSelection:
                 NavigationStack {
                     RouterSelectionView(onSelectRouter: { openConnectSheet(for: $0) })
+                        .pageBackground()
                 }
                 .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
@@ -507,6 +515,7 @@ private struct NetworkHome: View {
         List {
             if !service.devicesBlockedByIP.isEmpty {
                 Section { BlockMigrationBanner() }
+                    .themedListRowBackground()
             }
             Section("Wi‑Fi") {
                 if let radios = service.settings?.radios, !radios.isEmpty {
@@ -520,10 +529,12 @@ private struct NetworkHome: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .themedListRowBackground()
             Section(L("Кабель")) {
                 HomeLink(route: .devices(.wired), id: "network.wired", title: DeviceGroup.wired.title,
                          icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired))
             }
+            .themedListRowBackground()
             Section(L("Устройства")) {
                 if devices.contains(where: DeviceGroup.unknown.contains) {
                     HomeLink(route: .devices(.unknown), id: "network.unknown", title: DeviceGroup.unknown.title,
@@ -535,6 +546,7 @@ private struct NetworkHome: View {
                          icon: DeviceGroup.all.icon,
                          detail: devices.isEmpty ? L("Поиск по имени, адресу и MAC") : L("в сети \(devices.filter(\.online).count) из \(devices.count), поиск"))
             }
+            .themedListRowBackground()
             Section {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) { WiFiHints() }
@@ -549,8 +561,10 @@ private struct NetworkHome: View {
                 }
                 .accessibilityIdentifier("network.wifiHints")
             }
+            .themedListRowBackground()
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {
@@ -573,6 +587,7 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
     @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
@@ -592,13 +607,23 @@ private struct RouterHome: View {
                 HomeLink(route: .backup, id: "router.backup", title: L("Резервная копия"), icon: "externaldrive",
                          detail: L("Архив всех настроек Wi‑Fi роутера"))
             }
+            .themedListRowBackground()
             Section {
                 HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: L("Диагностика"),
                          icon: Page.diagnostics.icon, detail: L("Куда идёт сайт, ping, трассировка"))
                 HomeLink(route: .page(.journal), id: "router.journal", title: L("Журнал"), icon: Page.journal.icon,
                          detail: L("Команды Wi‑Fi роутера и приложения"))
             }
+            .themedListRowBackground()
             Section(L("Отображение")) {
+                Picker(selection: $themeRaw) {
+                    ForEach(AppDesignTheme.allCases) { theme in
+                        Text(theme.title).tag(theme.rawValue)
+                    }
+                } label: {
+                    Label(L("Оформление"), systemImage: "paintbrush")
+                }
+                .accessibilityIdentifier("router.designTheme")
                 Picker(selection: $speedUnitRaw) {
                     ForEach(SpeedDisplayUnit.allCases) { unit in
                         Text(unit.title).tag(unit.rawValue)
@@ -612,6 +637,7 @@ private struct RouterHome: View {
                 }
                 .accessibilityIdentifier("router.hideAddresses")
             }
+            .themedListRowBackground()
             Section {
                 Button(role: .destructive) {
                     service.disconnect()
@@ -638,14 +664,17 @@ private struct RouterHome: View {
                 }
                 .accessibilityIdentifier("router.disconnect")
             }
+            .themedListRowBackground()
             Section {
                 LabeledContent(L("Сборка приложения"), value: AppBuildInfo.label)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("router.build")
             }
+            .themedListRowBackground()
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }

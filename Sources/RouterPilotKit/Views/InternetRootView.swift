@@ -53,6 +53,7 @@ struct InternetRootView: View {
                     .accessibilityIdentifier("internet.modeLink")
                 }
             }
+            .themedListRowBackground()
 
             Section(L("Настройки")) {
                 HomeLink(
@@ -98,8 +99,10 @@ struct InternetRootView: View {
                     detail: L("Сервер и статические привязки")
                 )
             }
+            .themedListRowBackground()
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {

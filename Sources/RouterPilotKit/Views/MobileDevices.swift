@@ -185,12 +185,14 @@ struct DeviceListScreen: View {
         List {
             if group == .all, !service.devicesBlockedByIP.isEmpty {
                 Section { BlockMigrationBanner() }
+                    .themedListRowBackground()
             }
             if group == .all {
                 let online = shown.filter(\.online)
                 let offline = shown.filter { !$0.online }
                 if !online.isEmpty {
                     Section(L("В сети · \(online.count)")) { ForEach(online) { DeviceLink(device: $0) } }
+                        .themedListRowBackground()
                 }
                 if !offline.isEmpty {
                     Section {
@@ -200,6 +202,7 @@ struct DeviceListScreen: View {
                     } footer: {
                         Text(listLegend)
                     }
+                    .themedListRowBackground()
                 }
             } else if group == .wired {
                 let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
@@ -218,6 +221,7 @@ struct DeviceListScreen: View {
                             Text(L("Wi‑Fi роутер не видит порты свитча за этим кабелем.") + " " + listLegend)
                         }
                     }
+                    .themedListRowBackground()
                 }
             } else if !shown.isEmpty {
                 Section {
@@ -227,9 +231,11 @@ struct DeviceListScreen: View {
                 } footer: {
                     Text(footer)
                 }
+                .themedListRowBackground()
             }
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .screenRefreshable()
         .modifier(SearchIfAll(enabled: group == .all, text: $filter))
         .overlay {
@@ -323,6 +329,7 @@ struct WiFiNetworkScreen: View {
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)
                 }
+                .themedListRowBackground()
                 if r.on {
                     let list = service.devices(on: r).byName
                     Section {
@@ -336,6 +343,7 @@ struct WiFiNetworkScreen: View {
                     } footer: {
                         if !list.isEmpty { Text(listLegend) }
                     }
+                    .themedListRowBackground()
                 }
                 Section {
                     NavigationLink(value: MobileRoute.wifiSettings(id)) {
@@ -344,12 +352,14 @@ struct WiFiNetworkScreen: View {
                     }
                     .accessibilityIdentifier("network.band.settings")
                 }
+                .themedListRowBackground()
             } else {
                 PagePlaceholder(icon: "wifi")
                     .listRowBackground(Color.clear)
             }
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .screenRefreshable()
         .loadWhenConnected {
             if service.settings == nil { await service.loadSettings() }

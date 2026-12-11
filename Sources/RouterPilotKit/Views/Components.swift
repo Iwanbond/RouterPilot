@@ -2,6 +2,7 @@ import SwiftUI
 
 /// "Label ........ value" line used on every page.
 struct InfoRow: View {
+    @Environment(\.appDesignTheme) private var theme
     let key: String
     let value: String
     var monospaced: Bool = false
@@ -21,7 +22,7 @@ struct InfoRow: View {
             // Wraps instead of truncating when a live value grows longer.
             valueView
         }
-        .font(.callout)
+        .font(theme.font(.callout))
         .accessibilityElement(children: sensitive ? .contain : .combine)
     }
 
@@ -47,6 +48,7 @@ struct InfoRow: View {
 }
 
 struct Bullet: View {
+    @Environment(\.appDesignTheme) private var theme
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -55,7 +57,7 @@ struct Bullet: View {
             Text("•")
             Text(text)
         }
-        .font(.callout)
+        .font(theme.font(.callout))
     }
 }
 
@@ -91,11 +93,12 @@ struct ApplyBar<Buttons: View>: View {
 
 /// Small caption above a control.
 struct FieldLabel: View {
+    @Environment(\.appDesignTheme) private var theme
     let text: String
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(.caption).foregroundStyle(.secondary)
+        Text(text).font(theme.font(.caption)).foregroundStyle(.secondary)
     }
 }
 

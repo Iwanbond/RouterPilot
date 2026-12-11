@@ -131,26 +131,30 @@ extension View {
         modifier(PagePadding())
     }
 
-    /// Floating banners / toasts. On iOS: ordinary grouped fill only — no
-    /// `glassEffect` (system TabView / toolbar supply Liquid Glass). On Mac:
-    /// thin material. `interactive` is unused; kept for call-site stability.
+    /// Floating banners / toasts. On iOS: ordinary grouped fill in standard mode,
+    /// translucent dark glass in ambient-gradient themes. On Mac: thin material.
+    /// `interactive` is unused; kept for call-site stability.
     func floatingGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
-        #if os(iOS)
-        background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        #else
-        background(.thinMaterial, in: shape)
-        #endif
+        modifier(FloatingGlassModifier(shape: shape))
     }
 
     /// Page fill behind cards. On iOS use `containerBackground` so the system
     /// TabView / navigation Liquid Glass can sample scrolling content (Apple:
     /// Adopting Liquid Glass — remove custom plates behind bars).
     func pageBackground() -> some View {
-        #if os(iOS)
-        containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
-        #else
-        self
-        #endif
+        modifier(PageBackgroundModifier())
+    }
+
+    /// Applies translucent list styling when an ambient-gradient theme is active,
+    /// leaving `.standard` inset-grouped lists untouched.
+    func themedInsetGroupedList() -> some View {
+        modifier(ThemedInsetGroupedListModifier())
+    }
+
+    /// Applies translucent glass row fill inside a `List` when an ambient-gradient
+    /// theme is active, keeping default system row fill in `.standard`.
+    func themedListRowBackground() -> some View {
+        modifier(ThemedListRowBackgroundModifier())
     }
 }
 
@@ -176,30 +180,105 @@ private struct PagePadding: ViewModifier {
     }
 }
 
+private struct PageBackgroundModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if theme.isAmbientGlass {
+            content.containerBackground(theme.backgroundGradient, for: .navigation)
+        } else {
+            content.containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct FloatingGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    let shape: S
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .background(theme.cardFillColor, in: shape)
+                .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+        } else {
+            #if os(iOS)
+            content.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            #else
+            content.background(.thinMaterial, in: shape)
+            #endif
+        }
+    }
+}
+
+private struct ThemedInsetGroupedListModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            content
+                .scrollContentBackground(.hidden)
+                .listRowSeparatorTint(Color.white.opacity(0.14))
+        } else {
+            content
+        }
+    }
+}
+
+private struct ThemedListRowBackgroundModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            content.listRowBackground(theme.listRowFillColor)
+        } else {
+            content
+        }
+    }
+}
+
 private struct GlassCardModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
     @AppStorage(GlassLevel.key) private var levelRaw = GlassLevel.clear.rawValue
     let cornerRadius: CGFloat
 
     private var level: GlassLevel { GlassLevel(rawValue: levelRaw) ?? .clear }
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        content.background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
-        )
-        #else
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background {
-                if level == .solid {
-                    shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
-                } else {
-                    shape.fill(Color.primary.opacity(level.cardFill))
+        if theme.isAmbientGlass {
+            #if os(iOS)
+            let radius = cornerRadius + 8
+            #else
+            let radius = cornerRadius + 4
+            #endif
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content
+                .background(theme.cardFillColor, in: shape)
+                .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+        } else {
+            #if os(iOS)
+            content.background(
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
+            )
+            #else
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            content
+                .background {
+                    if level == .solid {
+                        shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                    } else {
+                        shape.fill(Color.primary.opacity(level.cardFill))
+                    }
                 }
-            }
-            .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
-        #endif
+                .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
+            #endif
+        }
     }
 }
 

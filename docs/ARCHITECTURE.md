@@ -217,6 +217,7 @@ flowchart TD
 - `BackupCrypto.swift`: `.rpbackup` AES-256-GCM / PBKDF2-HMAC-SHA256 encryption/decryption.
 - `ExitCountry.swift`: Exit-IP → country lookup (performed client-side and cached per IP).
 - `AppBuildInfo.swift`: Build and version metadata.
+- `AppDesignTheme.swift`: Persisted `"appDesignTheme"` visual design theme (`standard`, `cobalt`, `emerald`, `indigo`, `slate`), ambient dark-to-glow gradient palettes, translucent glass card/list tokens, and bundled SIL OFL 1.1 `Manrope` (`Resources/Fonts/Manrope.ttf`) CoreText registration bound strictly to the four ambient glass themes.
 - `AddressPrivacy.swift`: Persisted `"hideSensitiveAddresses"` privacy setting, copy-blocking policy, and `@MainActor @Observable AddressRevealController` tap-to-reveal timer.
 
 ### `Sources/RouterPilotKit/Discovery/` (1 file)
