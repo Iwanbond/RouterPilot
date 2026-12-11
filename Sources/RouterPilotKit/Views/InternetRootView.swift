@@ -61,42 +61,48 @@ struct InternetRootView: View {
                     id: "internet.interfaces",
                     title: L("Интерфейсы"),
                     icon: Page.interfaces.icon,
-                    detail: L("WAN, LAN, VPN и порты")
+                    detail: L("WAN, LAN, VPN и порты"),
+                    iconColor: .cyan
                 )
                 HomeLink(
                     route: .page(.mode),
                     id: "internet.mode",
                     title: L("Режим работы"),
                     icon: Page.mode.icon,
-                    detail: L("Режим пути и разделение через VPN")
+                    detail: L("Режим пути и разделение через VPN"),
+                    iconColor: .purple
                 )
                 HomeLink(
                     route: .page(.vpns),
                     id: "internet.vpns",
                     title: L("VPN"),
                     icon: Page.vpns.icon,
-                    detail: vpnsSummary
+                    detail: vpnsSummary,
+                    iconColor: .mint
                 )
                 HomeLink(
                     route: .page(.rules),
                     id: "internet.rules",
                     title: L("Маршруты"),
                     icon: Page.rules.icon,
-                    detail: L("Какие сайты идут напрямую, а какие через VPN")
+                    detail: L("Какие сайты идут напрямую, а какие через VPN"),
+                    iconColor: .orange
                 )
                 HomeLink(
                     route: .page(.dns),
                     id: "internet.dns",
                     title: L("DNS и реклама"),
                     icon: Page.dns.icon,
-                    detail: L("Серверы имён и блокировка рекламы")
+                    detail: L("Серверы имён и блокировка рекламы"),
+                    iconColor: .teal
                 )
                 HomeLink(
                     route: .page(.lan),
                     id: "internet.dhcp",
                     title: "DHCP",
                     icon: Page.lan.icon,
-                    detail: L("Сервер и статические привязки")
+                    detail: L("Сервер и статические привязки"),
+                    iconColor: .yellow
                 )
             }
             .themedListRowBackground()

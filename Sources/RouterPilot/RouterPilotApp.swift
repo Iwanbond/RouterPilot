@@ -28,7 +28,12 @@ struct RouterPilotApp: App {
             CommandMenu(L("Вид")) {
                 Picker(L("Оформление"), selection: $themeRaw) {
                     ForEach(AppDesignTheme.allCases) { theme in
-                        Text(theme.title).tag(theme.rawValue)
+                        Label {
+                            Text(theme.title)
+                        } icon: {
+                            theme.menuSwatch
+                        }
+                        .tag(theme.rawValue)
                     }
                 }
                 Picker(L("Прозрачность"), selection: $glassRaw) {

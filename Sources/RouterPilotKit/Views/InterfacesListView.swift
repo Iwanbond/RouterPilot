@@ -162,10 +162,7 @@ public struct InterfacesListView: View {
                     Card(title: kind.sectionTitle) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
-                                VStack(spacing: 12) {
-                                    if index > 0 {
-                                        Divider()
-                                    }
+                                VStack(spacing: 14) {
                                     interfaceItemView(iface)
                                 }
                             }

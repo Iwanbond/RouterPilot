@@ -58,6 +58,14 @@ struct AppDesignThemeTests {
         #expect(AppThemeFont.registerIfNeeded())
     }
 
+    @Test("Menu swatch images render cleanly for all five themes")
+    func menuSwatchesRender() {
+        for theme in AppDesignTheme.allCases {
+            #expect(theme.swatchRGBStops.count >= 2)
+            _ = theme.menuSwatch
+        }
+    }
+
     @Test("Localized titles exist for Russian and English")
     func localizedTitles() {
         RouterPilotLocalization.$localeOverride.withValue(Locale(identifier: "ru")) {

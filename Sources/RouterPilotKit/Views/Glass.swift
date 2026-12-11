@@ -271,7 +271,6 @@ private struct ThemedInsetGroupedListModifier: ViewModifier {
         if theme.isAmbientGlass {
             content
                 .scrollContentBackground(.hidden)
-                .listRowSeparatorTint(Color.white.opacity(0.14))
         } else {
             content
         }
@@ -283,11 +282,12 @@ private struct ThemedListRowBackgroundModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
-            content.listRowBackground(
-                Color.white.opacity(0.095)
-            )
+            content
+                .listRowBackground(Color.white.opacity(0.095))
+                .listRowSeparator(.hidden)
         } else {
             content
+                .listRowSeparator(.hidden)
         }
     }
 }

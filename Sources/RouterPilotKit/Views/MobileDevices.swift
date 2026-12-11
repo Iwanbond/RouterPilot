@@ -758,8 +758,7 @@ private struct DeviceListRow<Content: View>: View {
 
 private struct DeviceListDivider: View {
     var body: some View {
-        Divider()
-            .padding(.leading, 16)
+        EmptyView()
     }
 }
 

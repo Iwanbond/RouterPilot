@@ -1,5 +1,10 @@
 import SwiftUI
 import CoreText
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// User-selectable visual design theme stored in `UserDefaults`.
 /// Five options: the default system appearance plus four dark ambient-gradient glass themes.
@@ -138,6 +143,52 @@ public enum AppDesignTheme: String, CaseIterable, Identifiable, Sendable {
         isAmbientGlass ? chartSecondaryColor : Color.orange.opacity(0.75)
     }
 
+    /// RGB stops (top -> bottom) used to draw the circular gradient swatch in native dropdown menus.
+    var swatchRGBStops: [(r: CGFloat, g: CGFloat, b: CGFloat)] {
+        switch self {
+        case .standard:
+            return [
+                (0.92, 0.93, 0.96),
+                (0.22, 0.24, 0.28),
+            ]
+        case .cobalt:
+            return [
+                (0.039, 0.086, 0.239),
+                (0.106, 0.310, 0.820),
+                (0.280, 0.580, 0.980),
+            ]
+        case .emerald:
+            return [
+                (0.031, 0.141, 0.169),
+                (0.047, 0.369, 0.408),
+                (0.140, 0.680, 0.640),
+            ]
+        case .indigo:
+            return [
+                (0.090, 0.067, 0.231),
+                (0.247, 0.157, 0.588),
+                (0.500, 0.400, 0.880),
+            ]
+        case .slate:
+            return [
+                (0.071, 0.086, 0.122),
+                (0.170, 0.210, 0.285),
+                (0.320, 0.390, 0.500),
+            ]
+        }
+    }
+
+    /// Pre-rendered circular gradient swatch suitable for native `Picker` / `Menu` items.
+    public var menuSwatch: Image {
+        #if os(iOS)
+        Image(uiImage: AppThemeSwatchCache.image(for: self))
+        #elseif os(macOS)
+        Image(nsImage: AppThemeSwatchCache.image(for: self))
+        #else
+        Image(systemName: "circle.fill")
+        #endif
+    }
+
     /// Specular top-to-bottom hairline border for translucent glass cards.
     var cardBorderGradient: LinearGradient {
         LinearGradient(
@@ -243,6 +294,90 @@ public enum AppThemeFont {
         case .heavy, .black: return "Manrope-ExtraBold"
         default: return "Manrope-Regular"
         }
+    }
+}
+
+private enum AppThemeSwatchCache {
+    #if os(iOS)
+    private static let cache: [AppDesignTheme: UIImage] = {
+        var map: [AppDesignTheme: UIImage] = [:]
+        for theme in AppDesignTheme.allCases {
+            map[theme] = renderIOS(theme)
+        }
+        return map
+    }()
+
+    static func image(for theme: AppDesignTheme) -> UIImage {
+        cache[theme] ?? renderIOS(theme)
+    }
+
+    private static func renderIOS(_ theme: AppDesignTheme) -> UIImage {
+        let size = CGSize(width: 18, height: 18)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.75, dy: 0.75)
+            drawSwatch(in: cg, rect: rect, theme: theme, flipped: true)
+        }
+        return img.withRenderingMode(.alwaysOriginal)
+    }
+    #elseif os(macOS)
+    private static let cache: [AppDesignTheme: NSImage] = {
+        var map: [AppDesignTheme: NSImage] = [:]
+        for theme in AppDesignTheme.allCases {
+            map[theme] = renderMacOS(theme)
+        }
+        return map
+    }()
+
+    static func image(for theme: AppDesignTheme) -> NSImage {
+        cache[theme] ?? renderMacOS(theme)
+    }
+
+    private static func renderMacOS(_ theme: AppDesignTheme) -> NSImage {
+        let size = NSSize(width: 16, height: 16)
+        let img = NSImage(size: size, flipped: true) { bounds in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            let rect = bounds.insetBy(dx: 0.75, dy: 0.75)
+            drawSwatch(in: cg, rect: rect, theme: theme, flipped: true)
+            return true
+        }
+        img.isTemplate = false
+        return img
+    }
+    #endif
+
+    private static func drawSwatch(in cg: CGContext, rect: CGRect, theme: AppDesignTheme, flipped: Bool) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let stops = theme.swatchRGBStops
+        let cgColors = stops.map {
+            CGColor(colorSpace: colorSpace, components: [$0.r, $0.g, $0.b, 1.0])!
+        } as CFArray
+
+        cg.saveGState()
+        cg.addEllipse(in: rect)
+        cg.clip()
+
+        if theme == .standard, stops.count == 2 {
+            // Diagonal light/dark split circle representing system appearance.
+            cg.setFillColor(red: stops[0].r, green: stops[0].g, blue: stops[0].b, alpha: 1.0)
+            cg.fill(rect)
+            cg.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            cg.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            cg.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            cg.closePath()
+            cg.setFillColor(red: stops[1].r, green: stops[1].g, blue: stops[1].b, alpha: 1.0)
+            cg.fillPath()
+        } else if let gradient = CGGradient(colorsSpace: colorSpace, colors: cgColors, locations: nil) {
+            let start = CGPoint(x: rect.midX, y: flipped ? rect.minY : rect.maxY)
+            let end = CGPoint(x: rect.midX, y: flipped ? rect.maxY : rect.minY)
+            cg.drawLinearGradient(gradient, start: start, end: end, options: [])
+        }
+        cg.restoreGState()
+
+        cg.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: theme == .standard ? 0.35 : 0.45)
+        cg.setLineWidth(0.75)
+        cg.strokeEllipse(in: rect)
     }
 }
 

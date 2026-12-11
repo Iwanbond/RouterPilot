@@ -148,14 +148,14 @@ private struct RouterVPNCard: View {
                 Group {
                     if typeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 12) {
-                            art.frame(maxWidth: 220)
                             HStack { titles; Spacer(minLength: 8); Chevron() }
+                            art.frame(maxWidth: 200)
                         }
                     } else {
                         HStack(spacing: 14) {
-                            art.frame(width: 132)
                             titles
                             Spacer(minLength: 8)
+                            art.frame(width: 112)
                             Chevron()
                         }
                     }

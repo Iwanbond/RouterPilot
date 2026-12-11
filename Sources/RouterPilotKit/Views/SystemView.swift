@@ -122,7 +122,12 @@ struct AppBuildCard: View {
         Card(title: L("Приложение")) {
             Picker(L("Оформление"), selection: $themeRaw) {
                 ForEach(AppDesignTheme.allCases) { theme in
-                    Text(theme.title).tag(theme.rawValue)
+                    Label {
+                        Text(theme.title)
+                    } icon: {
+                        theme.menuSwatch
+                    }
+                    .tag(theme.rawValue)
                 }
             }
             .accessibilityIdentifier("system.designTheme")
