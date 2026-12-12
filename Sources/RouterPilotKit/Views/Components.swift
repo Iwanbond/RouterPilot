@@ -182,6 +182,7 @@ private struct LoadWhenConnected: ViewModifier {
 /// Simple wrapping HStack for chips.
 struct FlowRow: Layout {
     var spacing: CGFloat = 6
+    var alignment: HorizontalAlignment = .leading
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 400
@@ -196,13 +197,42 @@ struct FlowRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        var rows: [[(LayoutSubview, CGSize)]] = []
+        var current: [(LayoutSubview, CGSize)] = []
+        var rowW: CGFloat = 0
+
         for s in subviews {
             let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
+            let needed = current.isEmpty ? sz.width : rowW + spacing + sz.width
+            if needed > bounds.width, !current.isEmpty {
+                rows.append(current)
+                current = [(s, sz)]
+                rowW = sz.width
+            } else {
+                current.append((s, sz))
+                rowW = needed
+            }
+        }
+        if !current.isEmpty { rows.append(current) }
+
+        var y = bounds.minY
+        for row in rows {
+            let totalW = row.reduce(0) { $0 + $1.1.width } + spacing * CGFloat(max(0, row.count - 1))
+            let rowH = row.map(\.1.height).max() ?? 0
+            var x: CGFloat
+            switch alignment {
+            case .trailing:
+                x = bounds.maxX - totalW
+            case .center:
+                x = bounds.minX + (bounds.width - totalW) / 2
+            default:
+                x = bounds.minX
+            }
+            for (s, sz) in row {
+                s.place(at: CGPoint(x: x, y: y + (rowH - sz.height) / 2), proposal: .unspecified)
+                x += sz.width + spacing
+            }
+            y += rowH + spacing
         }
     }
 }

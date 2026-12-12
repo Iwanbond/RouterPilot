@@ -499,10 +499,10 @@ public struct InterfacesListView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
-            FlowRow(spacing: 8) {
+            FlowRow(spacing: 8, alignment: .trailing) {
                 actionButtonsContent(for: iface, actions: actions, compact: true, fillWidth: false)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
