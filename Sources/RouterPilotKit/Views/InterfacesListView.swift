@@ -499,9 +499,10 @@ public struct InterfacesListView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
-            VStack(alignment: .trailing, spacing: 6) {
-                actionButtonsContent(for: iface, actions: actions, compact: false, fillWidth: true)
+            FlowRow(spacing: 8) {
+                actionButtonsContent(for: iface, actions: actions, compact: true, fillWidth: false)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

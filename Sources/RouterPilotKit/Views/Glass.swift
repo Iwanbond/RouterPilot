@@ -201,9 +201,9 @@ private struct InterfaceActionChromeModifier: ViewModifier {
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
             // Avoid nesting `.buttonStyle(.glass)` inside `.glassCard()` (Liquid Glass
-            // cannot sample other glass); use a lightweight translucent capsule instead.
+            // cannot sample other glass); use a lightweight high-contrast capsule instead.
             content
-                .buttonStyle(AmbientCapsuleActionButtonStyle(tint: tint ?? theme.accentTint))
+                .buttonStyle(AmbientCapsuleActionButtonStyle(tint: tint))
                 .controlSize(.small)
         } else {
             content
@@ -218,19 +218,36 @@ private struct InterfaceActionChromeModifier: ViewModifier {
 private struct AmbientCapsuleActionButtonStyle: ButtonStyle {
     let tint: Color?
 
+    private var foreground: Color {
+        switch tint {
+        case .red:
+            return Color(red: 1.0, green: 0.46, blue: 0.46)
+        case .yellow:
+            return Color(red: 1.0, green: 0.86, blue: 0.30)
+        case let custom?:
+            return custom
+        case nil:
+            return Color.white.opacity(0.95)
+        }
+    }
+
     func makeBody(configuration: Configuration) -> some View {
-        let accent = tint ?? Color.white
         configuration.label
-            .foregroundStyle(accent)
+            .foregroundStyle(foreground)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(tint != nil ? accent.opacity(0.16) : Color.white.opacity(0.12))
-            )
+            .background {
+                ZStack {
+                    Capsule().fill(Color.black.opacity(0.24))
+                    Capsule().fill(tint != nil ? foreground.opacity(0.14) : Color.white.opacity(0.09))
+                }
+            }
             .overlay(
                 Capsule()
-                    .strokeBorder(accent.opacity(0.28), lineWidth: 0.6)
+                    .strokeBorder(
+                        tint != nil ? foreground.opacity(0.32) : Color.white.opacity(0.26),
+                        lineWidth: 0.65
+                    )
             )
             .opacity(configuration.isPressed ? 0.65 : 1.0)
             .contentShape(Capsule())
