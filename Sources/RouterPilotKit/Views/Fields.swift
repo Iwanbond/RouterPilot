@@ -34,15 +34,31 @@ extension View {
 }
 
 private struct InputField: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
     let kind: FieldKind
 
     func body(content: Content) -> some View {
         #if os(iOS)
         content
             .inputTraits(kind)
-            .fieldChrome()
+            .modifier(FieldChromeModifier())
         #else
-        content.textFieldStyle(.roundedBorder)
+        if theme.isAmbientGlass {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            content
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background {
+                    ZStack {
+                        shape.fill(Color.black.opacity(0.24))
+                        shape.fill(Color.white.opacity(0.06))
+                    }
+                }
+                .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+        } else {
+            content.textFieldStyle(.roundedBorder)
+        }
         #endif
     }
 }
@@ -90,17 +106,35 @@ private struct InputTraits: ViewModifier {
 }
 
 #if os(iOS)
-extension View {
-    /// The fill and shape of an iOS field, rounded like the cards around
-    /// it; the content brings its own focus.
-    fileprivate func fieldChrome() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return textFieldStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .tertiarySystemFill), in: shape)
-            .contentShape(shape)
+private struct FieldChromeModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            content
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    ZStack {
+                        shape.fill(Color.black.opacity(0.24))
+                        shape.fill(Color.white.opacity(0.06))
+                    }
+                }
+                .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+                .contentShape(shape)
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            content
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemFill), in: shape)
+                .contentShape(shape)
+        }
     }
 }
 #endif
@@ -108,6 +142,7 @@ extension View {
 /// A password with an eye button that shows it. The eye sits inside the
 /// field on iOS and next to it on a Mac.
 struct SecretField: View {
+    @Environment(\.appDesignTheme) private var theme
     let prompt: String
     @Binding var text: String
     var kind: FieldKind = .password
@@ -120,7 +155,7 @@ struct SecretField: View {
 
     var body: some View {
         #if os(iOS)
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: theme.isAmbientGlass ? 14 : 18, style: .continuous)
         HStack(spacing: 4) {
             field
                 .textFieldStyle(.plain)
@@ -139,14 +174,50 @@ struct SecretField: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-        .background(Color(uiColor: .tertiarySystemFill), in: shape)
-        .overlay(shape.strokeBorder(Color(uiColor: .separator).opacity(0.35), lineWidth: 0.5))
+        .background {
+            if theme.isAmbientGlass {
+                ZStack {
+                    shape.fill(Color.black.opacity(0.24))
+                    shape.fill(Color.white.opacity(0.06))
+                }
+            } else {
+                shape.fill(Color(uiColor: .tertiarySystemFill))
+            }
+        }
+        .overlay(
+            shape.strokeBorder(
+                theme.isAmbientGlass ? Color.white.opacity(0.20) : Color(uiColor: .separator).opacity(0.35),
+                lineWidth: theme.isAmbientGlass ? 0.75 : 0.5
+            )
+        )
         .clipShape(shape)
         .contentShape(shape)
         #else
-        HStack {
-            field.textFieldStyle(.roundedBorder)
-            if showsToggle { eye }
+        if theme.isAmbientGlass {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            HStack(spacing: 6) {
+                field
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                if showsToggle {
+                    eye
+                        .foregroundStyle(.secondary)
+                        .padding(.trailing, 6)
+                }
+            }
+            .background {
+                ZStack {
+                    shape.fill(Color.black.opacity(0.24))
+                    shape.fill(Color.white.opacity(0.06))
+                }
+            }
+            .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+        } else {
+            HStack {
+                field.textFieldStyle(.roundedBorder)
+                if showsToggle { eye }
+            }
         }
         #endif
     }
