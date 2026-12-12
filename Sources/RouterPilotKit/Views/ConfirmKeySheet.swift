@@ -3,6 +3,7 @@ import SwiftUI
 /// Modernized confirmation sheet for applying or saving an AmneziaWG configuration,
 /// aligned with Figma design (Sheet ConfirmKey).
 struct ConfirmKeySheet: View {
+    @Environment(\.appDesignTheme) private var theme
     let headerTitle: String
     let title: String
     let rows: [(String, String)]
@@ -119,36 +120,39 @@ struct ConfirmKeySheet: View {
                     Text(row.0)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 12)
-                    Text(row.1)
-                        .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .privacySensitive()
-                        .multilineTextAlignment(.trailing)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
+                    if isSensitiveAddress(row.0) {
+                        Text(row.1)
+                            .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .sensitiveAddress(row.1)
+                    } else {
+                        Text(row.1)
+                            .font(isMonospace(row.0) ? .subheadline.monospaced() : .subheadline)
+                            .foregroundStyle(.primary)
+                            .textSelection(.enabled)
+                            .privacySensitive()
+                            .multilineTextAlignment(.trailing)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                #if os(iOS)
-                .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                #else
-                .fill(Color(nsColor: .controlBackgroundColor).opacity(0.7))
-                #endif
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                )
-        )
+        .modifier(ConfirmKeyCardChrome(isAmbientGlass: theme.isAmbientGlass))
     }
 
     private func isMonospace(_ label: String) -> Bool {
         label == L("Сервер") || label == L("Адрес") || label == L("Адрес в VPN") || label == L("Параметры AWG")
+    }
+
+    private func isSensitiveAddress(_ label: String) -> Bool {
+        label == L("Сервер") || label == L("Адрес") || label == L("Адрес в VPN")
     }
 
     // MARK: - Warning Block
@@ -220,6 +224,29 @@ struct ConfirmKeySheet: View {
 }
 
 /// Full-width prominent pill button style matching iOS sheet actions.
+private struct ConfirmKeyCardChrome: ViewModifier {
+    let isAmbientGlass: Bool
+
+    func body(content: Content) -> some View {
+        if isAmbientGlass {
+            content.glassCard(cornerRadius: 10)
+        } else {
+            content.background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    #if os(iOS)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    #else
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.7))
+                    #endif
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+            )
+        }
+    }
+}
+
 struct SheetPillButtonStyle: ButtonStyle {
     let isProminent: Bool
 

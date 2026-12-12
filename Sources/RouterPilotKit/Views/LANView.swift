@@ -186,10 +186,12 @@ private struct LeasesCard: View {
                         Text(l.name.isEmpty ? L("Без имени") : l.name)
                         Text(l.mac).font(.caption.monospaced()).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.8)
+                            .sensitiveAddress(l.mac)
                     }
                     Spacer()
                     // An address broken over two lines reads as two numbers.
                     Text(l.ip).font(.callout.monospaced()).fixedSize()
+                        .sensitiveAddress(l.ip)
                     Button {
                         confirmDelete = l
                     } label: {

@@ -89,6 +89,7 @@ public struct RouterSelectionView: View {
                                             Text(r.host)
                                                 .font(.body.weight(.semibold).monospaced())
                                                 .foregroundStyle(.primary)
+                                                .sensitiveAddress(r.host)
                                             if r.isOpenWrt {
                                                 Text("OpenWrt")
                                                     .font(.caption2.weight(.bold))

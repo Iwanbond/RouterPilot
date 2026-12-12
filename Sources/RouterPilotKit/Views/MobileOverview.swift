@@ -11,25 +11,27 @@ struct MobileOverview: View {
     var body: some View {
         ScrollView {
             if let s = service.status {
-                VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
-                    CustomScriptsBanner()
-                    DnsmasqDisabledBanner()
-                    OverviewSpeedCard(openTraffic: { open(.traffic) })
-                    MobileLoadCard()
-                    if s.hasUpVPNs {
-                        vpnsCard(s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        RouterVPNCard(status: s, openRouter: { select(.router) }, openVPN: { select(.internet) }, openMode: { open(.mode) }, openRules: { open(.rules) })
+                        CustomScriptsBanner()
+                        DnsmasqDisabledBanner()
+                        OverviewSpeedCard(openTraffic: { open(.traffic) })
+                        MobileLoadCard()
+                        if s.hasUpVPNs {
+                            vpnsCard(s)
+                        }
+                        dnsCard(s)
+                        freshness
+                        if let d = service.lastRefresh {
+                            Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    dnsCard(s)
-                    freshness
-                    if let d = service.lastRefresh {
-                        Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
+                    .padding(16)
                 }
-                .padding(16)
             } else if service.connection == .connected || service.connection == .connecting {
                 ContentUnavailableView {
                     Label(service.connection == .connecting ? L("Подключаюсь к Wi‑Fi роутеру…") : L("Загружаю состояние…"), systemImage: "wifi.router")
@@ -111,12 +113,17 @@ struct MobileOverview: View {
             InfoRow(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(L("Остальное")).foregroundStyle(.secondary)
-                Text(global.isEmpty ? "—" : global.joined(separator: ", "))
-                    .monospacedDigit()
-                    .textSelection(.enabled)
+                if global.isEmpty {
+                    Text("—").monospacedDigit()
+                } else {
+                    let globalText = global.joined(separator: ", ")
+                    Text(globalText)
+                        .monospacedDigit()
+                        .sensitiveAddress(globalText)
+                }
             }
             .font(.callout)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             Button(L("DNS и блокировка рекламы…")) { open(.dns) }
                 .buttonStyle(.link)
                 .accessibilityIdentifier("overview.dns")
@@ -128,6 +135,7 @@ struct MobileOverview: View {
 private struct RouterVPNCard: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.appDesignTheme) private var theme
     let status: RouterStatus
     let openRouter: () -> Void
     let openVPN: () -> Void
@@ -142,14 +150,14 @@ private struct RouterVPNCard: View {
                 Group {
                     if typeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 12) {
-                            art.frame(maxWidth: 220)
                             HStack { titles; Spacer(minLength: 8); Chevron() }
+                            art.frame(maxWidth: 200)
                         }
                     } else {
                         HStack(spacing: 14) {
-                            art.frame(width: 132)
                             titles
                             Spacer(minLength: 8)
+                            art.frame(width: 112)
                             Chevron()
                         }
                     }
@@ -171,8 +179,8 @@ private struct RouterVPNCard: View {
                             .frame(width: badge, height: badge)
                             .background(tint.opacity(0.15), in: Circle())
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(headline).font(.subheadline.weight(.semibold))
-                            Text(pathLine).font(.footnote).foregroundStyle(.secondary)
+                            Text(headline).font(theme.font(.subheadline, weight: .semibold))
+                            Text(pathLine).font(theme.font(.footnote)).foregroundStyle(.secondary)
                             pingAndExitRow
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,9 +200,9 @@ private struct RouterVPNCard: View {
                 Button(action: openMode) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Режим работы")).font(.subheadline.weight(.semibold))
+                            Text(L("Режим работы")).font(theme.font(.subheadline, weight: .semibold))
                             Text(status.vpnCardMode == .unknown ? L("Состояние VPN неизвестно") : L("Сейчас: через провайдера"))
-                                .font(.footnote)
+                                .font(theme.font(.footnote))
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -217,10 +225,17 @@ private struct RouterVPNCard: View {
                         Text(L("Интернет: \(status.internetState.title)"))
                             .font(.subheadline)
                         if let primary {
-                            let detail = primary.detailAddress.map { " · \($0)" } ?? ""
-                            Text("\(primary.title)\(detail)")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(primary.title)
+                                if let detail = primary.detailAddress, !detail.isEmpty {
+                                    Text("·")
+                                    Text(detail)
+                                        .monospacedDigit()
+                                        .sensitiveAddress(detail)
+                                }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -231,10 +246,17 @@ private struct RouterVPNCard: View {
                 ForEach(connections.dropFirst()) { conn in
                     HStack(alignment: .center, spacing: 10) {
                         StatusDot(ok: conn.isUp, neutral: !conn.isUpKnown)
-                        let detail = conn.detailAddress.map { " · \($0)" } ?? ""
-                        Text("\(conn.title) · \(conn.statusText)\(detail)")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text("\(conn.title) · \(conn.statusText)")
+                            if let detail = conn.detailAddress, !detail.isEmpty {
+                                Text("·")
+                                Text(detail)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(detail)
+                            }
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
                 }
@@ -327,7 +349,7 @@ private struct RouterVPNCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
+        ExternalAddressLineView(status: status, countryName: country?.name, flag: country?.flag)
             .font(.footnote)
             .foregroundStyle(.secondary)
     }
@@ -354,6 +376,7 @@ private struct RouterVPNCard: View {
 
 /// A one-line card that leads to another screen.
 struct LinkCard: View {
+    @Environment(\.appDesignTheme) private var theme
     let title: String
     let icon: String
     var detail: String?
@@ -363,19 +386,19 @@ struct LinkCard: View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.body.weight(.medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(.tint)
                 .frame(minWidth: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 if let detail {
                     if animateDetail {
                         Text(detail)
-                            .font(.footnote)
+                            .font(theme.font(.footnote))
                             .foregroundStyle(.secondary)
                             .contentTransition(.numericText())
                             .animation(.easeInOut(duration: 0.25), value: detail)
                     } else {
-                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                        Text(detail).font(theme.font(.footnote)).foregroundStyle(.secondary)
                     }
                 }
             }

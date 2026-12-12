@@ -65,7 +65,9 @@ struct StatusView: View {
                 if !compact {
                     VStack(alignment: .trailing, spacing: 4) {
                         Text(L("Внешний")).font(.caption).foregroundStyle(.secondary)
-                        Text(s.exitIP.isEmpty ? "—" : s.exitIP).font(.title3.monospaced())
+                        Text(s.exitIP.isEmpty ? "—" : s.exitIP)
+                            .font(.title3.monospaced())
+                            .sensitiveAddress(s.exitIP)
                     }
                 }
             }
@@ -73,7 +75,9 @@ struct StatusView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(L("Внешний")).foregroundStyle(.secondary)
                     Spacer()
-                    Text(s.exitIP.isEmpty ? "—" : s.exitIP).monospaced().textSelection(.enabled)
+                    Text(s.exitIP.isEmpty ? "—" : s.exitIP)
+                        .monospaced()
+                        .sensitiveAddress(s.exitIP)
                 }
                 .font(.callout)
             }
@@ -142,8 +146,8 @@ struct StatusView: View {
                     Text(alive ? L("Живой") : (pending ? L("Проверяется") : (t.probeAnswered && !t.probeOK ? L("Не отвечает") : L("Неизвестно")))).fontWeight(.medium)
                     Spacer()
                 }
-                row(L("Сервер"), t.endpoint)
-                row(L("Адрес в VPN"), t.address)
+                row(L("Сервер"), t.endpoint, sensitive: true)
+                row(L("Адрес в VPN"), t.address, sensitive: true)
                 if t.type.isAWGOrWireGuard {
                     row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
                 } else if t.type == .xray {
@@ -171,7 +175,7 @@ struct StatusView: View {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
             row(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
-            row(L("Остальное"), global.isEmpty ? "—" : global.joined(separator: ", "))
+            row(L("Остальное"), global.isEmpty ? "—" : global.joined(separator: ", "), sensitive: !global.isEmpty)
             Button(L("Настроить DNS и блокировку рекламы…")) { page = .dns }
                 .buttonStyle(.link).font(.callout)
         }
@@ -182,11 +186,15 @@ struct StatusView: View {
         return t.probeOK ? L("отвечает") : L("молчит")
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
+    private func row(_ k: String, _ v: String, sensitive: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(k).foregroundStyle(.secondary)
             Spacer()
-            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            if sensitive {
+                Text(v).multilineTextAlignment(.trailing).sensitiveAddress(v)
+            } else {
+                Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
         }
         .font(.callout)
     }
@@ -223,11 +231,15 @@ private struct NowCard: View {
         }
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
+    private func row(_ k: String, _ v: String, sensitive: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(k).foregroundStyle(.secondary)
             Spacer()
-            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            if sensitive {
+                Text(v).multilineTextAlignment(.trailing).sensitiveAddress(v)
+            } else {
+                Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
         }
         .font(.callout)
     }

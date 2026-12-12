@@ -12,6 +12,7 @@ struct DeviceUsageView: View, Equatable {
     }
 
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @State private var isReloading = false
     @State private var loadedAt: Date?
     @State private var hasExplicitRefresh = false
@@ -91,9 +92,17 @@ struct DeviceUsageView: View, Equatable {
                     .font(.caption2.weight(.semibold))
             }
             .font(.caption.weight(.medium))
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+            .background(
+                theme.isAmbientGlass ? Color.white.opacity(0.12) : Color.primary.opacity(0.08),
+                in: Capsule()
+            )
+            .overlay {
+                if theme.isAmbientGlass {
+                    Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.5)
+                }
+            }
         }
         .accessibilityLabel(L("Направление трафика"))
     }
@@ -152,9 +161,9 @@ struct DeviceUsageView: View, Equatable {
                 sum: item.total(for: direction),
                 peakY: max(rx, tx),
                 primaryBytes: rx,
-                primaryColor: .green,
+                primaryColor: theme.chartPrimaryColor,
                 secondaryBytes: tx,
-                secondaryColor: .orange,
+                secondaryColor: theme.chartSecondaryColor,
                 showBreakdown: direction == .both && (rx > 0 || tx > 0)
             )
             return UsagePagerBucket(
@@ -170,8 +179,8 @@ struct DeviceUsageView: View, Equatable {
             byMonth: selection.byMonth
         )
         let styles = [
-            UsagePagerSeriesStyle(label: L("Приём"), color: Color.green.opacity(0.8)),
-            UsagePagerSeriesStyle(label: L("Отдача"), color: Color.orange.opacity(0.75))
+            UsagePagerSeriesStyle(label: L("Приём"), color: theme.chartPrimaryBarColor),
+            UsagePagerSeriesStyle(label: L("Отдача"), color: theme.chartSecondaryBarColor)
         ]
         let footnote: String?
         if let refreshError {
@@ -209,13 +218,13 @@ struct DeviceUsageView: View, Equatable {
     private var skeletonColumns: [UsagePagerSkeletonColumn] {
         var cols: [UsagePagerSkeletonColumn] = []
         if direction.showsDownload {
-            cols.append(UsagePagerSkeletonColumn(id: "rx", title: L("Приём"), color: .green))
+            cols.append(UsagePagerSkeletonColumn(id: "rx", title: L("Приём"), color: theme.chartPrimaryColor))
         }
         if direction.showsUpload {
-            cols.append(UsagePagerSkeletonColumn(id: "tx", title: L("Отдача"), color: .orange))
+            cols.append(UsagePagerSkeletonColumn(id: "tx", title: L("Отдача"), color: theme.chartSecondaryColor))
         }
         if direction == .both {
-            cols.append(UsagePagerSkeletonColumn(id: "total", title: L("Всего"), color: .secondary))
+            cols.append(UsagePagerSkeletonColumn(id: "total", title: L("Всего"), color: theme.chartTotalColor))
         }
         return cols
     }
@@ -224,15 +233,15 @@ struct DeviceUsageView: View, Equatable {
         var cols: [UsagePagerSummaryColumn] = []
         if direction.showsDownload {
             let col = UsageSummaryFigures.Column(sum: rx)
-            cols.append(UsagePagerSummaryColumn(id: "rx", title: L("Приём"), color: .green, shown: col, held: col))
+            cols.append(UsagePagerSummaryColumn(id: "rx", title: L("Приём"), color: theme.chartPrimaryColor, shown: col, held: col))
         }
         if direction.showsUpload {
             let col = UsageSummaryFigures.Column(sum: tx)
-            cols.append(UsagePagerSummaryColumn(id: "tx", title: L("Отдача"), color: .orange, shown: col, held: col))
+            cols.append(UsagePagerSummaryColumn(id: "tx", title: L("Отдача"), color: theme.chartSecondaryColor, shown: col, held: col))
         }
         if direction == .both {
             let col = UsageSummaryFigures.Column(sum: rx + tx)
-            cols.append(UsagePagerSummaryColumn(id: "total", title: L("Всего"), color: .secondary, shown: col, held: col))
+            cols.append(UsagePagerSummaryColumn(id: "total", title: L("Всего"), color: theme.chartTotalColor, shown: col, held: col))
         }
         return cols
     }

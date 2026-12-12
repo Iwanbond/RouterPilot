@@ -115,6 +115,7 @@ enum RouterRootPhase: Equatable, Sendable {
 struct MobileRoot: View {
     @Environment(RouterService.self) private var service
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appDesignTheme) private var theme
     @State private var tab: MobileTab = .overview
     @State private var paths: [MobileTab: [MobileRoute]] = [:]
     @State private var connectSheetTarget: ConnectSheetTarget?
@@ -228,6 +229,9 @@ struct MobileRoot: View {
                 )
             case .autoConnecting:
                 AutoConnectConnectingView()
+                    .background {
+                        if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                    }
                     .task { await service.start() }
                     .zIndex(0)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
@@ -236,6 +240,9 @@ struct MobileRoot: View {
                     message: autoConnectFailureMessage,
                     onOpenConnectSheet: { openConnectSheet(for: $0) }
                 )
+                .background {
+                    if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                }
                 .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
                 .zIndex(0)
@@ -243,6 +250,7 @@ struct MobileRoot: View {
             case .routerSelection:
                 NavigationStack {
                     RouterSelectionView(onSelectRouter: { openConnectSheet(for: $0) })
+                        .pageBackground()
                 }
                 .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)
@@ -462,6 +470,7 @@ struct HomeRow: View {
     let title: String
     let icon: String
     var detail: String?
+    var iconColor: Color? = nil
 
     var body: some View {
         Label {
@@ -472,8 +481,14 @@ struct HomeRow: View {
                 }
             }
         } icon: {
-            Image(systemName: icon)
-                .foregroundStyle(Color.accentColor)
+            if let iconColor {
+                Image(systemName: icon)
+                    .foregroundStyle(iconColor)
+                    .symbolRenderingMode(.hierarchical)
+            } else {
+                Image(systemName: icon)
+                    .foregroundStyle(.tint)
+            }
         }
         // Keep named glyphs (e.g. gear.circle), not automatic .fill.
         .environment(\.symbolVariants, .none)
@@ -488,10 +503,11 @@ struct HomeLink: View {
     let title: String
     let icon: String
     var detail: String?
+    var iconColor: Color? = nil
 
     var body: some View {
         NavigationLink(value: route) {
-            HomeRow(title: title, icon: icon, detail: detail)
+            HomeRow(title: title, icon: icon, detail: detail, iconColor: iconColor)
         }
         .accessibilityIdentifier(id)
     }
@@ -507,34 +523,40 @@ private struct NetworkHome: View {
         List {
             if !service.devicesBlockedByIP.isEmpty {
                 Section { BlockMigrationBanner() }
+                    .themedListRowBackground()
             }
             Section("Wi‑Fi") {
                 if let radios = service.settings?.radios, !radios.isEmpty {
                     ForEach(radios) { r in
                         HomeLink(route: .wifiBand(r.id), id: "network.wifi.\(r.id)", title: "Wi‑Fi \(r.bandTitle)",
                                  icon: r.on ? "wifi" : "wifi.slash",
-                                 detail: r.on ? "\(r.ssid) · \(count(service.devices(on: r).count, fallback: r.clients))" : L("Выключена"))
+                                 detail: r.on ? "\(r.ssid) · \(count(service.devices(on: r).count, fallback: r.clients))" : L("Выключена"),
+                                 iconColor: r.on ? .cyan : .secondary)
                     }
                 } else {
                     Text(service.connection == .connected ? L("Загружаю…") : L("Нет связи с Wi‑Fi роутером"))
                         .foregroundStyle(.secondary)
                 }
             }
+            .themedListRowBackground()
             Section(L("Кабель")) {
                 HomeLink(route: .devices(.wired), id: "network.wired", title: DeviceGroup.wired.title,
-                         icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired))
+                         icon: DeviceGroup.wired.icon, detail: devicesDetail(.wired), iconColor: .mint)
             }
+            .themedListRowBackground()
             Section(L("Устройства")) {
                 if devices.contains(where: DeviceGroup.unknown.contains) {
                     HomeLink(route: .devices(.unknown), id: "network.unknown", title: DeviceGroup.unknown.title,
-                             icon: DeviceGroup.unknown.icon, detail: devicesDetail(.unknown))
+                             icon: DeviceGroup.unknown.icon, detail: devicesDetail(.unknown), iconColor: .orange)
                 }
                 HomeLink(route: .devices(.offline), id: "network.offline", title: DeviceGroup.offline.title,
-                         icon: DeviceGroup.offline.icon, detail: devicesDetail(.offline))
+                         icon: DeviceGroup.offline.icon, detail: devicesDetail(.offline), iconColor: .purple)
                 HomeLink(route: .devices(.all), id: "network.allDevices", title: DeviceGroup.all.title,
                          icon: DeviceGroup.all.icon,
-                         detail: devices.isEmpty ? L("Поиск по имени, адресу и MAC") : L("в сети \(devices.filter(\.online).count) из \(devices.count), поиск"))
+                         detail: devices.isEmpty ? L("Поиск по имени, адресу и MAC") : L("в сети \(devices.filter(\.online).count) из \(devices.count), поиск"),
+                         iconColor: .teal)
             }
+            .themedListRowBackground()
             Section {
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) { WiFiHints() }
@@ -544,13 +566,17 @@ private struct NetworkHome: View {
                     Label {
                         Text(L("Подсказки по Wi‑Fi"))
                     } icon: {
-                        Image(systemName: "lightbulb").foregroundStyle(Color.accentColor)
+                        Image(systemName: "lightbulb")
+                            .foregroundStyle(.yellow)
+                            .symbolRenderingMode(.hierarchical)
                     }
                 }
                 .accessibilityIdentifier("network.wifiHints")
             }
+            .themedListRowBackground()
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected {
@@ -573,40 +599,87 @@ private struct NetworkHome: View {
 
 private struct RouterHome: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
     var body: some View {
         let s = service.settings
         List {
             Section {
-                HomeLink(route: .page(.packages), id: "router.packages", title: L("Приложения"), icon: Page.packages.icon)
+                HomeLink(route: .page(.packages), id: "router.packages", title: L("Приложения"), icon: Page.packages.icon, iconColor: .orange)
                 HomeLink(route: .page(.system), id: "router.system", title: L("Система"), icon: Page.system.icon,
-                         detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? L("Имя, часовой пояс, сведения"))
+                         detail: s.map { [$0.hostname, $0.model].filter { !$0.isEmpty }.joined(separator: " · ") } ?? L("Имя, часовой пояс, сведения"),
+                         iconColor: Color(red: 0.78, green: 0.82, blue: 0.88))
                 HomeLink(route: .password, id: "router.password", title: L("Пароль"), icon: "key",
-                         detail: s.map { $0.passwordSet ? L("Установлен") : L("Не установлен — вход свободный") })
+                         detail: s.map { $0.passwordSet ? L("Установлен") : L("Не установлен — вход свободный") },
+                         iconColor: .yellow)
                 HomeLink(route: .leds, id: "router.leds", title: L("Индикаторы"), icon: "lightbulb",
-                         detail: s.map { $0.ledsOn ? L("Включены") : L("Погашены") })
+                         detail: s.map { $0.ledsOn ? L("Включены") : L("Погашены") },
+                         iconColor: .yellow)
                 HomeLink(route: .rebootSchedule, id: "router.rebootSchedule", title: L("Перезагрузка по расписанию"),
-                         icon: "clock.arrow.circlepath", detail: s.map { rebootSummary($0.reboot) })
+                         icon: "clock.arrow.circlepath", detail: s.map { rebootSummary($0.reboot) },
+                         iconColor: .pink)
                 HomeLink(route: .backup, id: "router.backup", title: L("Резервная копия"), icon: "externaldrive",
-                         detail: L("Архив всех настроек Wi‑Fi роутера"))
+                         detail: L("Архив всех настроек Wi‑Fi роутера"),
+                         iconColor: .mint)
             }
+            .themedListRowBackground()
             Section {
                 HomeLink(route: .page(.diagnostics), id: "router.diagnostics", title: L("Диагностика"),
-                         icon: Page.diagnostics.icon, detail: L("Куда идёт сайт, ping, трассировка"))
+                         icon: Page.diagnostics.icon, detail: L("Куда идёт сайт, ping, трассировка"),
+                         iconColor: .teal)
                 HomeLink(route: .page(.journal), id: "router.journal", title: L("Журнал"), icon: Page.journal.icon,
-                         detail: L("Команды Wi‑Fi роутера и приложения"))
+                         detail: L("Команды Wi‑Fi роутера и приложения"),
+                         iconColor: .purple)
             }
+            .themedListRowBackground()
             Section(L("Отображение")) {
+                Picker(selection: $themeRaw) {
+                    ForEach(AppDesignTheme.allCases) { theme in
+                        Label {
+                            Text(theme.title)
+                        } icon: {
+                            theme.menuSwatch
+                        }
+                        .tag(theme.rawValue)
+                    }
+                } label: {
+                    Label {
+                        Text(L("Оформление"))
+                    } icon: {
+                        Image(systemName: "paintbrush")
+                            .foregroundStyle(.pink)
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                }
+                .accessibilityIdentifier("router.designTheme")
                 Picker(selection: $speedUnitRaw) {
                     ForEach(SpeedDisplayUnit.allCases) { unit in
                         Text(unit.title).tag(unit.rawValue)
                     }
                 } label: {
-                    Label(L("Единицы скорости"), systemImage: "speedometer")
+                    Label {
+                        Text(L("Единицы скорости"))
+                    } icon: {
+                        Image(systemName: "speedometer")
+                            .foregroundStyle(.cyan)
+                            .symbolRenderingMode(.hierarchical)
+                    }
                 }
                 .accessibilityIdentifier("router.speedUnit")
+                Toggle(isOn: $hideAddresses) {
+                    Label {
+                        Text(L("Скрывать адреса"))
+                    } icon: {
+                        Image(systemName: "eye.slash")
+                            .foregroundStyle(.indigo)
+                            .symbolRenderingMode(.hierarchical)
+                    }
+                }
+                .accessibilityIdentifier("router.hideAddresses")
             }
+            .themedListRowBackground()
             Section {
                 Button(role: .destructive) {
                     service.disconnect()
@@ -620,22 +693,30 @@ private struct RouterHome: View {
                             Text(L("Отключиться"))
                                 .font(.body)
                                 .foregroundStyle(.red)
-                            Text(L("Завершить сессию · \(service.host)"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(L("Завершить сессию ·"))
+                                Text(service.host)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(service.host)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
                 .accessibilityIdentifier("router.disconnect")
             }
+            .themedListRowBackground()
             Section {
                 LabeledContent(L("Сборка приложения"), value: AppBuildInfo.label)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("router.build")
             }
+            .themedListRowBackground()
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .reservedIconWidth()
         .screenRefreshable()
         .loadWhenConnected { await service.loadSettings() }

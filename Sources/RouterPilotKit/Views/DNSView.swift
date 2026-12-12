@@ -161,7 +161,7 @@ private struct DNSCard: View {
             FlowRow(spacing: 6) {
                 ForEach(items.wrappedValue, id: \.self) { ip in
                     HStack(spacing: 4) {
-                        Text(ip).font(.callout.monospaced())
+                        Text(ip).font(.callout.monospaced()).sensitiveAddress(ip)
                         Button {
                             items.wrappedValue.removeAll { $0 == ip }
                         } label: {

@@ -2,14 +2,17 @@ import SwiftUI
 
 /// "Label ........ value" line used on every page.
 struct InfoRow: View {
+    @Environment(\.appDesignTheme) private var theme
     let key: String
     let value: String
     var monospaced: Bool = false
+    var sensitive: Bool = false
 
-    init(_ key: String, _ value: String, monospaced: Bool = false) {
+    init(_ key: String, _ value: String, monospaced: Bool = false, sensitive: Bool = false) {
         self.key = key
         self.value = value
         self.monospaced = monospaced
+        self.sensitive = sensitive
     }
 
     var body: some View {
@@ -17,22 +20,35 @@ struct InfoRow: View {
             Text(key).foregroundStyle(.secondary)
             Spacer()
             // Wraps instead of truncating when a live value grows longer.
-            let text = Text(value.isEmpty ? "—" : value)
-                .textSelection(.enabled)
-                .multilineTextAlignment(.trailing)
-                .fixedSize(horizontal: false, vertical: true)
+            valueView
+        }
+        .font(theme.font(.callout))
+        .accessibilityElement(children: sensitive ? .contain : .combine)
+    }
+
+    @ViewBuilder private var valueView: some View {
+        let display = value.isEmpty ? "—" : value
+        let base = Text(display)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+        if sensitive {
             if monospaced {
-                text.monospacedDigit()
+                base.monospacedDigit().sensitiveAddress(value)
             } else {
-                text
+                base.sensitiveAddress(value)
+            }
+        } else {
+            if monospaced {
+                base.monospacedDigit().textSelection(.enabled)
+            } else {
+                base.textSelection(.enabled)
             }
         }
-        .font(.callout)
-        .accessibilityElement(children: .combine)
     }
 }
 
 struct Bullet: View {
+    @Environment(\.appDesignTheme) private var theme
     let text: String
     init(_ text: String) { self.text = text }
 
@@ -41,7 +57,7 @@ struct Bullet: View {
             Text("•")
             Text(text)
         }
-        .font(.callout)
+        .font(theme.font(.callout))
     }
 }
 
@@ -77,11 +93,12 @@ struct ApplyBar<Buttons: View>: View {
 
 /// Small caption above a control.
 struct FieldLabel: View {
+    @Environment(\.appDesignTheme) private var theme
     let text: String
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text).font(.caption).foregroundStyle(.secondary)
+        Text(text).font(theme.font(.caption)).foregroundStyle(.secondary)
     }
 }
 
@@ -165,6 +182,7 @@ private struct LoadWhenConnected: ViewModifier {
 /// Simple wrapping HStack for chips.
 struct FlowRow: Layout {
     var spacing: CGFloat = 6
+    var alignment: HorizontalAlignment = .leading
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 400
@@ -179,13 +197,42 @@ struct FlowRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX, y = bounds.minY, rowH: CGFloat = 0
+        var rows: [[(LayoutSubview, CGSize)]] = []
+        var current: [(LayoutSubview, CGSize)] = []
+        var rowW: CGFloat = 0
+
         for s in subviews {
             let sz = s.sizeThatFits(.unspecified)
-            if x + sz.width > bounds.maxX, x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
-            x += sz.width + spacing
-            rowH = max(rowH, sz.height)
+            let needed = current.isEmpty ? sz.width : rowW + spacing + sz.width
+            if needed > bounds.width, !current.isEmpty {
+                rows.append(current)
+                current = [(s, sz)]
+                rowW = sz.width
+            } else {
+                current.append((s, sz))
+                rowW = needed
+            }
+        }
+        if !current.isEmpty { rows.append(current) }
+
+        var y = bounds.minY
+        for row in rows {
+            let totalW = row.reduce(0) { $0 + $1.1.width } + spacing * CGFloat(max(0, row.count - 1))
+            let rowH = row.map(\.1.height).max() ?? 0
+            var x: CGFloat
+            switch alignment {
+            case .trailing:
+                x = bounds.maxX - totalW
+            case .center:
+                x = bounds.minX + (bounds.width - totalW) / 2
+            default:
+                x = bounds.minX
+            }
+            for (s, sz) in row {
+                s.place(at: CGPoint(x: x, y: y + (rowH - sz.height) / 2), proposal: .unspecified)
+                x += sz.width + spacing
+            }
+            y += rowH + spacing
         }
     }
 }

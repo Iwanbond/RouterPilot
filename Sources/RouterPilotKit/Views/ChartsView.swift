@@ -1112,6 +1112,7 @@ struct UsageChart: View {
     var isRefreshing: Bool = false
 
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @State private var isReloading = false
 
     private var vpnIDs: Set<String> {
@@ -1221,9 +1222,9 @@ struct UsageChart: View {
                 sum: shown.totalBytes,
                 peakY: max(vpn, direct),
                 primaryBytes: vpn,
-                primaryColor: .green,
+                primaryColor: theme.chartPrimaryColor,
                 secondaryBytes: direct,
-                secondaryColor: .orange,
+                secondaryColor: theme.chartSecondaryColor,
                 showBreakdown: vpn > 0 || direct > 0
             )
             return UsagePagerBucket(
@@ -1239,9 +1240,9 @@ struct UsageChart: View {
             byMonth: selection.byMonth
         )
         let styles = [
-            UsagePagerSeriesStyle(label: L("VPN"), color: Color.green.opacity(0.8)),
-            UsagePagerSeriesStyle(label: L("Напрямую"), color: Color.orange.opacity(0.75)),
-            UsagePagerSeriesStyle(label: L("Трафик"), color: Color.orange.opacity(0.75))
+            UsagePagerSeriesStyle(label: L("VPN"), color: theme.chartPrimaryBarColor),
+            UsagePagerSeriesStyle(label: L("Напрямую"), color: theme.chartSecondaryBarColor),
+            UsagePagerSeriesStyle(label: L("Трафик"), color: theme.chartSecondaryBarColor)
         ]
 
         return UsagePagerPageData(
@@ -1261,12 +1262,12 @@ struct UsageChart: View {
     private func skeletonColumns(for mode: ChartSeriesMode) -> [UsagePagerSkeletonColumn] {
         var cols: [UsagePagerSkeletonColumn] = []
         if mode.showsVPNSeries {
-            cols.append(UsagePagerSkeletonColumn(id: "vpn", title: L("Через VPN"), color: .green))
+            cols.append(UsagePagerSkeletonColumn(id: "vpn", title: L("Через VPN"), color: theme.chartPrimaryColor))
         }
         if mode.showsDirectSeries {
-            cols.append(UsagePagerSkeletonColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange))
+            cols.append(UsagePagerSkeletonColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: theme.chartSecondaryColor))
         }
-        cols.append(UsagePagerSkeletonColumn(id: "total", title: L("Всего"), color: .secondary))
+        cols.append(UsagePagerSkeletonColumn(id: "total", title: L("Всего"), color: theme.chartTotalColor))
         return cols
     }
 
@@ -1277,12 +1278,12 @@ struct UsageChart: View {
     ) -> [UsagePagerSummaryColumn] {
         var cols: [UsagePagerSummaryColumn] = []
         if mode.showsVPNSeries {
-            cols.append(UsagePagerSummaryColumn(id: "vpn", title: L("Через VPN"), color: .green, shown: shown.vpn, held: held.vpn))
+            cols.append(UsagePagerSummaryColumn(id: "vpn", title: L("Через VPN"), color: theme.chartPrimaryColor, shown: shown.vpn, held: held.vpn))
         }
         if mode.showsDirectSeries {
-            cols.append(UsagePagerSummaryColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: .orange, shown: shown.direct, held: held.direct))
+            cols.append(UsagePagerSummaryColumn(id: "direct", title: UsageReport.UsageBarColumn.Kind.direct.label(for: mode), color: theme.chartSecondaryColor, shown: shown.direct, held: held.direct))
         }
-        cols.append(UsagePagerSummaryColumn(id: "total", title: L("Всего"), color: .secondary, shown: shown.total, held: held.total))
+        cols.append(UsagePagerSummaryColumn(id: "total", title: L("Всего"), color: theme.chartTotalColor, shown: shown.total, held: held.total))
         return cols
     }
 }

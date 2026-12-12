@@ -79,6 +79,7 @@ struct RouterConnectSheet: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appDesignTheme) private var theme
 
     let host: String
     var onBeginWorkspaceReveal: (() -> Void)? = nil
@@ -182,8 +183,13 @@ struct RouterConnectSheet: View {
     var body: some View {
         @Bindable var service = service
         ZStack {
-            Color(uiColor: .systemBackground)
-                .ignoresSafeArea()
+            if theme.isAmbientGlass {
+                theme.backgroundGradient
+                    .ignoresSafeArea()
+            } else {
+                Color(uiColor: .systemBackground)
+                    .ignoresSafeArea()
+            }
 
             if isSuccessFloodStep {
                 SuccessFloodBackground(reduceMotion: reduceMotion, color: Self.successFlood)

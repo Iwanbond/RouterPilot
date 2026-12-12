@@ -31,6 +31,7 @@ struct RouteCatalogSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .themedListRowBackground()
                 if service.dnsmasqSupportsNftset == false {
                     dnsmasqFullHintSection
                 }
@@ -59,8 +60,11 @@ struct RouteCatalogSheet: View {
                         }
                         .disabled(rows(in: group).isEmpty && !loading)
                     }
+                    .themedListRowBackground()
                 }
             }
+            .themedInsetGroupedList()
+            .pageBackground()
             .reservedIconWidth()
             .navigationTitle(L("Добавить список"))
             #if os(iOS)
@@ -130,6 +134,7 @@ struct RouteCatalogSheet: View {
                 TextField(L("Найти список"), text: $query)
                     .inputField(.domain)
             }
+            .themedListRowBackground()
             if found.isEmpty {
                 Text(query.isEmpty
                      ? L("В этом источнике нет списков.")
@@ -139,6 +144,7 @@ struct RouteCatalogSheet: View {
                 ForEach(found) { item in
                     pickRow(item)
                 }
+                .themedListRowBackground()
             } else {
                 ForEach(letters(in: found), id: \.letter) { bucket in
                     NavigationLink(value: Step.letter(group, bucket.letter)) {
@@ -150,8 +156,11 @@ struct RouteCatalogSheet: View {
                         }
                     }
                 }
+                .themedListRowBackground()
             }
         }
+        .themedInsetGroupedList()
+        .pageBackground()
         .reservedIconWidth()
         .navigationTitle(group.sourceName)
         #if os(iOS)
@@ -168,7 +177,10 @@ struct RouteCatalogSheet: View {
             ForEach(found) { item in
                 pickRow(item)
             }
+            .themedListRowBackground()
         }
+        .themedInsetGroupedList()
+        .pageBackground()
         .reservedIconWidth()
         .navigationTitle(letter)
         #if os(iOS)

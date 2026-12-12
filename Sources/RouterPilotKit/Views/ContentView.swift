@@ -142,16 +142,24 @@ enum PageGroup: String, CaseIterable, Identifiable {
 
 public struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
 
     public init() {}
 
     public var body: some View {
-        #if os(iOS)
-        MobileRoot()
-            .redacted(reason: scenePhase == .active ? [] : .privacy)
-        #else
-        DesktopRoot()
-        #endif
+        let theme = AppDesignTheme.resolve(themeRaw)
+        Group {
+            #if os(iOS)
+            MobileRoot()
+                .redacted(reason: scenePhase == .active ? [] : .privacy)
+            #else
+            DesktopRoot()
+            #endif
+        }
+        .environment(\.appDesignTheme, theme)
+        .environment(\.font, theme.baseEnvironmentFont)
+        .tint(theme.accentTint)
+        .preferredColorScheme(theme.preferredColorScheme)
     }
 }
 
@@ -312,6 +320,7 @@ struct AutoConnectFailedView: View {
 private struct DesktopRoot: View {
     @Environment(RouterService.self) private var service
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.appDesignTheme) private var theme
     @AppStorage("lastPage") private var pageRaw = Page.status.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
 
@@ -377,7 +386,13 @@ private struct DesktopRoot: View {
             }
         }
         .commandStatusAlerts()
-        .background(GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea())
+        .background {
+            if theme.isAmbientGlass {
+                theme.backgroundGradient.ignoresSafeArea()
+            } else {
+                GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea()
+            }
+        }
         .background(WindowChrome())
         .onAppear {
             if pageRaw == Page.connection.rawValue {
@@ -391,7 +406,7 @@ private struct DesktopRoot: View {
             Sidebar(page: pageBinding)
                 .frame(width: 208)
             Rectangle()
-                .fill(Color.primary.opacity(0.08))
+                .fill(theme.isAmbientGlass ? Color.white.opacity(0.12) : Color.primary.opacity(0.08))
                 .frame(width: 0.5)
                 .ignoresSafeArea()
             Group {
@@ -422,6 +437,7 @@ private struct DesktopRoot: View {
 
 private struct Sidebar: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @Binding var page: Page
     @State private var hovering: Page?
 
@@ -432,7 +448,7 @@ private struct Sidebar: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(PageGroup.allCases) { g in
                         Text(g.title)
-                            .font(.caption.weight(.semibold))
+                            .font(theme.font(.caption, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 18)
                             .padding(.top, g == .overview ? 0 : 12)
@@ -444,7 +460,7 @@ private struct Sidebar: View {
             }
             .scrollIndicators(.never)
             Rectangle()
-                .fill(Color.primary.opacity(0.06))
+                .fill(theme.isAmbientGlass ? Color.white.opacity(0.10) : Color.primary.opacity(0.06))
                 .frame(height: 0.5)
             ConnectionBadge()
                 .padding(.horizontal, 14)
@@ -460,16 +476,20 @@ private struct Sidebar: View {
                 Image(systemName: p.icon)
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 18)
-                    .foregroundStyle(page == p ? Color.accentColor : .secondary)
+                    .foregroundStyle(page == p ? (theme.accentTint ?? Color.accentColor) : .secondary)
                 Text(p.title)
-                    .font(.system(size: 13, weight: page == p ? .medium : .regular))
+                    .font(theme.usesCustomFont
+                          ? theme.font(.callout, weight: page == p ? .medium : .regular)
+                          : .system(size: 13, weight: page == p ? .medium : .regular))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
+                    .fill(theme.isAmbientGlass
+                          ? Color.white.opacity(page == p ? 0.14 : (hovering == p ? 0.07 : 0))
+                          : Color.primary.opacity(page == p ? 0.10 : (hovering == p ? 0.05 : 0)))
             )
             .contentShape(Rectangle())
         }
@@ -525,9 +545,16 @@ struct ConnectionBadge: View {
         HStack(spacing: 8) {
             Circle().fill(service.connection.color).frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(service.host.isEmpty ? L("Wi‑Fi Роутер") : service.host)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
+                if service.host.isEmpty {
+                    Text(L("Wi‑Fi Роутер"))
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                } else {
+                    Text(service.host)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                        .sensitiveAddress(service.host)
+                }
                 Text(service.connection.title)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -558,6 +585,7 @@ struct ConnectionBadge: View {
 /// directly on the glass. The fill is invisible in the clear level and only
 /// appears in "light glass" / opaque modes.
 struct Card<Content: View>: View {
+    @Environment(\.appDesignTheme) private var theme
     let title: String
     var trailing: String? = nil
     @ViewBuilder var content: Content
@@ -585,9 +613,9 @@ struct Card<Content: View>: View {
     private var titleText: some View {
         Text(title.uppercased())
             #if os(iOS)
-            .font(.footnote.weight(.semibold))
+            .font(theme.font(.footnote, weight: .semibold))
             #else
-            .font(.caption.weight(.semibold))
+            .font(theme.font(.caption, weight: .semibold))
             #endif
             .tracking(0.5)
             .foregroundStyle(.secondary)
@@ -595,7 +623,7 @@ struct Card<Content: View>: View {
 
     @ViewBuilder private var trailingText: some View {
         if let trailing {
-            Text(trailing).font(.caption).foregroundStyle(.tertiary)
+            Text(trailing).font(theme.font(.caption)).foregroundStyle(.tertiary)
         }
     }
 }

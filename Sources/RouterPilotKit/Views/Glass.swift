@@ -131,26 +131,126 @@ extension View {
         modifier(PagePadding())
     }
 
-    /// Floating banners / toasts. On iOS: ordinary grouped fill only — no
-    /// `glassEffect` (system TabView / toolbar supply Liquid Glass). On Mac:
-    /// thin material. `interactive` is unused; kept for call-site stability.
+    /// Floating banners / toasts. On iOS: ordinary grouped fill in standard mode,
+    /// translucent dark glass in ambient-gradient themes. On Mac: thin material.
+    /// `interactive` is unused; kept for call-site stability.
     func floatingGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
-        #if os(iOS)
-        background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-        #else
-        background(.thinMaterial, in: shape)
-        #endif
+        modifier(FloatingGlassModifier(shape: shape))
     }
 
     /// Page fill behind cards. On iOS use `containerBackground` so the system
     /// TabView / navigation Liquid Glass can sample scrolling content (Apple:
     /// Adopting Liquid Glass — remove custom plates behind bars).
     func pageBackground() -> some View {
-        #if os(iOS)
-        containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
-        #else
-        self
-        #endif
+        modifier(PageBackgroundModifier())
+    }
+
+    /// Applies translucent list styling when an ambient-gradient theme is active,
+    /// leaving `.standard` inset-grouped lists untouched.
+    func themedInsetGroupedList() -> some View {
+        modifier(ThemedInsetGroupedListModifier())
+    }
+
+    /// Applies translucent glass row fill inside a `List` when an ambient-gradient
+    /// theme is active, keeping default system row fill in `.standard`.
+    func themedListRowBackground() -> some View {
+        modifier(ThemedListRowBackgroundModifier())
+    }
+
+    /// Action button chrome inside expanded interface cards: native Liquid Glass capsule
+    /// in ambient-gradient themes on iOS 26+, keeping `.bordered` rounded rect in `.standard`.
+    func interfaceActionChrome(tint: Color? = nil) -> some View {
+        modifier(InterfaceActionChromeModifier(tint: tint))
+    }
+}
+
+/// Groups sibling Liquid Glass cards into a shared sampling container when an
+/// ambient-gradient theme is active (and Reduce Transparency is off), avoiding
+/// separate per-card backdrop passes.
+struct ThemedGlassContainer<Content: View>: View {
+    @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var spacing: CGFloat = 16
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if theme.isAmbientGlass && !reduceTransparency {
+            #if os(iOS)
+            GlassEffectContainer(spacing: spacing) {
+                content
+            }
+            #else
+            if #available(macOS 26.0, *) {
+                GlassEffectContainer(spacing: spacing) {
+                    content
+                }
+            } else {
+                content
+            }
+            #endif
+        } else {
+            content
+        }
+    }
+}
+
+private struct InterfaceActionChromeModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    let tint: Color?
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            // Avoid nesting `.buttonStyle(.glass)` inside `.glassCard()` (Liquid Glass
+            // cannot sample other glass); use a lightweight high-contrast capsule instead.
+            content
+                .buttonStyle(AmbientCapsuleActionButtonStyle(tint: tint))
+                .controlSize(.small)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .buttonBorderShape(.roundedRectangle(radius: 10))
+                .tint(tint)
+        }
+    }
+}
+
+private struct AmbientCapsuleActionButtonStyle: ButtonStyle {
+    let tint: Color?
+
+    private var foreground: Color {
+        switch tint {
+        case .red:
+            return Color(red: 1.0, green: 0.46, blue: 0.46)
+        case .yellow:
+            return Color(red: 1.0, green: 0.86, blue: 0.30)
+        case let custom?:
+            return custom
+        case nil:
+            return Color.white.opacity(0.95)
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background {
+                ZStack {
+                    Capsule().fill(Color.black.opacity(0.24))
+                    Capsule().fill(tint != nil ? foreground.opacity(0.14) : Color.white.opacity(0.09))
+                }
+            }
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        tint != nil ? foreground.opacity(0.32) : Color.white.opacity(0.26),
+                        lineWidth: 0.65
+                    )
+            )
+            .opacity(configuration.isPressed ? 0.65 : 1.0)
+            .contentShape(Capsule())
     }
 }
 
@@ -176,30 +276,142 @@ private struct PagePadding: ViewModifier {
     }
 }
 
+private struct PageBackgroundModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if theme.isAmbientGlass {
+            content.containerBackground(theme.backgroundGradient, for: .navigation)
+        } else {
+            content.containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+private struct FloatingGlassModifier<S: Shape>: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            if reduceTransparency {
+                content
+                    .background(Color(white: 0.12, opacity: 0.92), in: shape)
+                    .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+            } else {
+                #if os(iOS)
+                content
+                    .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                #else
+                if #available(macOS 26.0, *) {
+                    content
+                        .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                } else {
+                    content
+                        .background(.ultraThinMaterial, in: shape)
+                        .background(theme.cardFillColor, in: shape)
+                        .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
+                }
+                #endif
+            }
+        } else {
+            #if os(iOS)
+            content.background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            #else
+            content.background(.thinMaterial, in: shape)
+            #endif
+        }
+    }
+}
+
+private struct ThemedInsetGroupedListModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            content
+                .scrollContentBackground(.hidden)
+        } else {
+            content
+        }
+    }
+}
+
+private struct ThemedListRowBackgroundModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.isAmbientGlass {
+            content
+                .listRowBackground(Color.white.opacity(0.095))
+                .listRowSeparator(.hidden)
+        } else {
+            content
+                .listRowSeparator(.hidden)
+        }
+    }
+}
+
 private struct GlassCardModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage(GlassLevel.key) private var levelRaw = GlassLevel.clear.rawValue
     let cornerRadius: CGFloat
 
     private var level: GlassLevel { GlassLevel(rawValue: levelRaw) ?? .clear }
 
     func body(content: Content) -> some View {
-        #if os(iOS)
-        content.background(
-            Color(uiColor: .secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
-        )
-        #else
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background {
-                if level == .solid {
-                    shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
-                } else {
-                    shape.fill(Color.primary.opacity(level.cardFill))
-                }
+        if theme.isAmbientGlass {
+            #if os(iOS)
+            let shape = RoundedRectangle(cornerRadius: cornerRadius + 8, style: .continuous)
+            if reduceTransparency {
+                content
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+            } else {
+                content
+                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
             }
-            .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
-        #endif
+            #else
+            let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+            if reduceTransparency {
+                content
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+            } else if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: shape)
+                    .background(theme.cardFillColor, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+            }
+            #endif
+        } else {
+            #if os(iOS)
+            content.background(
+                Color(uiColor: .secondarySystemGroupedBackground),
+                in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
+            )
+            #else
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            content
+                .background {
+                    if level == .solid {
+                        shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                    } else {
+                        shape.fill(Color.primary.opacity(level.cardFill))
+                    }
+                }
+                .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
+            #endif
+        }
     }
 }
 

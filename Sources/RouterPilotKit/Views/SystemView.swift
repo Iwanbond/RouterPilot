@@ -114,16 +114,32 @@ struct LocalAlertsCard: View {
 
 /// App version / CFBundleVersion and display unit settings at the bottom of System settings.
 struct AppBuildCard: View {
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
     var body: some View {
         Card(title: L("Приложение")) {
+            Picker(L("Оформление"), selection: $themeRaw) {
+                ForEach(AppDesignTheme.allCases) { theme in
+                    Label {
+                        Text(theme.title)
+                    } icon: {
+                        theme.menuSwatch
+                    }
+                    .tag(theme.rawValue)
+                }
+            }
+            .accessibilityIdentifier("system.designTheme")
             Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
                 ForEach(SpeedDisplayUnit.allCases) { unit in
                     Text(unit.title).tag(unit.rawValue)
                 }
             }
             .accessibilityIdentifier("system.speedUnit")
+            Toggle(L("Скрывать адреса"), isOn: $hideAddresses)
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("system.hideAddresses")
             Divider()
             InfoRow(L("Версия"), AppBuildInfo.version)
             InfoRow(L("Сборка"), AppBuildInfo.build)

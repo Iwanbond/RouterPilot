@@ -31,25 +31,27 @@ public struct InterfacesListView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if service.status == nil && service.connection != .connected {
-                    PagePlaceholder(icon: "rectangle.stack")
-                } else if interfaces.isEmpty && service.isLoadingInterfaces {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text(L("Загрузка интерфейсов…"))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+            ThemedGlassContainer(spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if service.status == nil && service.connection != .connected {
+                        PagePlaceholder(icon: "rectangle.stack")
+                    } else if interfaces.isEmpty && service.isLoadingInterfaces {
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Text(L("Загрузка интерфейсов…"))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(40)
+                    } else if interfaces.isEmpty {
+                        emptyState
+                    } else {
+                        interfacesList
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(40)
-                } else if interfaces.isEmpty {
-                    emptyState
-                } else {
-                    interfacesList
                 }
+                .pagePadding()
             }
-            .pagePadding()
         }
         .screenRefreshable()
         .loadWhenConnected {
@@ -162,10 +164,7 @@ public struct InterfacesListView: View {
                     Card(title: kind.sectionTitle) {
                         VStack(spacing: 12) {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, iface in
-                                VStack(spacing: 12) {
-                                    if index > 0 {
-                                        Divider()
-                                    }
+                                VStack(spacing: 14) {
                                     interfaceItemView(iface)
                                 }
                             }
@@ -374,6 +373,7 @@ public struct InterfacesListView: View {
                     Text(formatted)
                         .font(.footnote)
                         .foregroundStyle(.primary)
+                        .sensitiveAddress(formatted)
                 }
             } else if iface.hasMissingRuntimeAddress {
                 let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")
@@ -419,16 +419,16 @@ public struct InterfacesListView: View {
             if let ip = iface.ipAddress, !ip.isEmpty {
                 let formatted = Self.formatCIDR(ip: ip, netmask: iface.netmask)
                 let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
-                InfoRow(label, formatted)
+                InfoRow(label, formatted, monospaced: true, sensitive: true)
             } else if iface.hasMissingRuntimeAddress {
                 let label = iface.kind == .vpn ? L("Адрес в VPN") : L("IP-адрес")
                 InfoRow(label, L("Адрес не получен"))
             }
             if let gw = iface.gateway, !gw.isEmpty {
-                InfoRow(L("Шлюз"), gw)
+                InfoRow(L("Шлюз"), gw, monospaced: true, sensitive: true)
             }
             if !iface.dnsServers.isEmpty {
-                InfoRow("DNS", iface.dnsServers.joined(separator: ", "))
+                InfoRow("DNS", iface.dnsServers.joined(separator: ", "), monospaced: true, sensitive: true)
             }
             if iface.rxBytes != nil || iface.txBytes != nil {
                 let rx = iface.rxBytes.map { Format.bytes($0) } ?? Format.bytes(0)
@@ -499,9 +499,10 @@ public struct InterfacesListView: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
 
-            VStack(alignment: .trailing, spacing: 6) {
-                actionButtonsContent(for: iface, actions: actions, compact: false, fillWidth: true)
+            FlowRow(spacing: 8, alignment: .trailing) {
+                actionButtonsContent(for: iface, actions: actions, compact: true, fillWidth: false)
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -600,9 +601,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .interfaceActionChrome()
         .accessibilityLabel(L("Изменить VPN"))
         .disabled(service.interfaceEditIsLocked(iface.name))
     }
@@ -621,10 +620,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.red)
+        .interfaceActionChrome(tint: .red)
         .accessibilityLabel(L("Удалить интерфейс"))
         .disabled(service.isBusy || service.interfaceEditIsLocked(iface.name))
     }
@@ -655,9 +651,7 @@ public struct InterfacesListView: View {
             .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
             .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
+        .interfaceActionChrome()
         .accessibilityLabel(L("Редактировать интерфейс"))
         .disabled(service.interfaceEditIsLocked(iface.name) || loadingInterfaceName != nil)
     }
@@ -682,10 +676,7 @@ public struct InterfacesListView: View {
             .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
             .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.yellow)
+        .interfaceActionChrome(tint: .yellow)
         .accessibilityLabel(showStart ? L("Запустить интерфейс") : L("Перезапустить интерфейс"))
         .disabled(disabled)
     }
@@ -706,10 +697,7 @@ public struct InterfacesListView: View {
                 .font(compact ? .caption.weight(.medium) : .subheadline.weight(.medium))
                 .frame(maxWidth: fillWidth ? .infinity : nil)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .buttonBorderShape(.roundedRectangle(radius: 10))
-        .tint(.red)
+        .interfaceActionChrome(tint: .red)
         .accessibilityLabel(L("Остановить интерфейс"))
         .disabled(disabled)
     }

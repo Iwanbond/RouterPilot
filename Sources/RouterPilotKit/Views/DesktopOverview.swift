@@ -89,8 +89,9 @@ struct DesktopOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
+            let globalText = global.isEmpty ? "—" : global.joined(separator: ", ")
             InfoRow(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
-            InfoRow(L("Остальное"), global.isEmpty ? "—" : global.joined(separator: ", "))
+            InfoRow(L("Остальное"), globalText, monospaced: true, sensitive: !global.isEmpty)
             Button(L("DNS и блокировка рекламы…")) { page = .dns }
                 .buttonStyle(.link).font(.callout)
         }
@@ -240,10 +241,17 @@ private struct RouterVPNHeroCard: View {
                         Text(L("Интернет: \(status.internetState.title)"))
                             .font(.callout.weight(.medium))
                         if let primary {
-                            let detail = primary.detailAddress.map { " · \($0)" } ?? ""
-                            Text("\(primary.title)\(detail)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(primary.title)
+                                if let detail = primary.detailAddress, !detail.isEmpty {
+                                    Text("·")
+                                    Text(detail)
+                                        .monospacedDigit()
+                                        .sensitiveAddress(detail)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
@@ -254,10 +262,17 @@ private struct RouterVPNHeroCard: View {
                 ForEach(connections.dropFirst()) { conn in
                     HStack(alignment: .center, spacing: 10) {
                         StatusDot(ok: conn.isUp, neutral: !conn.isUpKnown)
-                        let detail = conn.detailAddress.map { " · \($0)" } ?? ""
-                        Text("\(conn.title) · \(conn.statusText)\(detail)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text("\(conn.title) · \(conn.statusText)")
+                            if let detail = conn.detailAddress, !detail.isEmpty {
+                                Text("·")
+                                Text(detail)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(detail)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
                 }
@@ -352,10 +367,9 @@ private struct RouterVPNHeroCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
+        ExternalAddressLineView(status: status, countryName: country?.name, flag: country?.flag)
             .font(.callout)
             .foregroundStyle(.secondary)
-            .textSelection(.enabled)
     }
 
     private var activeVPN: VPNStatus? { status.shownVPN }
