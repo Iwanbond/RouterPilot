@@ -2131,6 +2131,115 @@ write_versioned_script() {
 	return 0
 }
 
+# Record RouterPilot paths in /etc/sysupgrade.conf so a firmware upgrade that
+# keeps settings retains /etc/vpnsplit/ and the app's iface hotplug scripts
+# (including 30-pc-bypass, which holds BYPASS_IPS). Comments, blanks, and
+# every other line stay. A managed line is added when that path exists and
+# removed when the app has deleted it. A missing file is created. An
+# unchanged file is not rewritten.
+sync_sysupgrade_conf() {
+	_ss_conf=/etc/sysupgrade.conf
+	_ss_tmp="${_ss_conf}.tmp.$$"
+	_ss_want="${_ss_conf}.want.$$"
+	_ss_um=$(umask)
+	umask 022
+	: > "$_ss_want" || { rm -f "$_ss_want"; umask "$_ss_um"; return 1; }
+	if [ -d /etc/vpnsplit ]; then
+		printf '%s\n' /etc/vpnsplit/ >> "$_ss_want" || { rm -f "$_ss_want"; umask "$_ss_um"; return 1; }
+	fi
+	for _ss_f in \
+		/etc/hotplug.d/iface/30-pc-bypass \
+		/etc/hotplug.d/iface/31-vpnsplit \
+		/etc/hotplug.d/iface/40-vpnsplit-routes \
+		/etc/hotplug.d/iface/41-awg-restart
+	do
+		if [ -e "$_ss_f" ]; then
+			printf '%s\n' "$_ss_f" >> "$_ss_want" || { rm -f "$_ss_want"; umask "$_ss_um"; return 1; }
+		fi
+	done
+	if [ ! -f "$_ss_conf" ]; then
+		if [ ! -s "$_ss_want" ]; then
+			rm -f "$_ss_want"
+			umask "$_ss_um"
+			return 0
+		fi
+		{
+			printf '%s\n' "# RouterPilot paths preserved across sysupgrade"
+			cat "$_ss_want"
+		} > "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_want"; umask "$_ss_um"; return 1; }
+		rm -f "$_ss_want"
+		chmod 644 "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+		mv -f "$_ss_tmp" "$_ss_conf" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+		umask "$_ss_um"
+		return 0
+	fi
+	awk -v wantfile="$_ss_want" '
+	function trim(s) {
+		sub(/\r$/, "", s)
+		gsub(/^[ \t]+|[ \t]+$/, "", s)
+		return s
+	}
+	function canon(s) {
+		if (s == "/etc/vpnsplit") return "/etc/vpnsplit/"
+		sub(/\/$/, "", s)
+		if (s == "/etc/vpnsplit") return "/etc/vpnsplit/"
+		return s
+	}
+	BEGIN {
+		owned["/etc/vpnsplit/"] = 1
+		owned["/etc/hotplug.d/iface/30-pc-bypass"] = 1
+		owned["/etc/hotplug.d/iface/31-vpnsplit"] = 1
+		owned["/etc/hotplug.d/iface/40-vpnsplit-routes"] = 1
+		owned["/etc/hotplug.d/iface/41-awg-restart"] = 1
+		order[1] = "/etc/vpnsplit/"
+		order[2] = "/etc/hotplug.d/iface/30-pc-bypass"
+		order[3] = "/etc/hotplug.d/iface/31-vpnsplit"
+		order[4] = "/etc/hotplug.d/iface/40-vpnsplit-routes"
+		order[5] = "/etc/hotplug.d/iface/41-awg-restart"
+		order_n = 5
+		while ((getline w < wantfile) > 0) {
+			w = trim(w)
+			if (w != "") wanted[w] = 1
+		}
+		close(wantfile)
+	}
+	{
+		t = trim($0)
+		if (t == "" || substr(t, 1, 1) == "#") { print $0; next }
+		c = canon(t)
+		if (c in owned) {
+			if ((c in wanted) && !(c in seen)) {
+				print c
+				seen[c] = 1
+			}
+			next
+		}
+		print $0
+	}
+	END {
+		for (i = 1; i <= order_n; i++) {
+			p = order[i]
+			if ((p in wanted) && !(p in seen)) print p
+		}
+	}
+	' "$_ss_conf" > "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_want"; umask "$_ss_um"; return 1; }
+	rm -f "$_ss_want"
+	if cmp -s "$_ss_tmp" "$_ss_conf" 2>/dev/null; then
+		rm -f "$_ss_tmp"
+		umask "$_ss_um"
+		return 0
+	fi
+	if [ -f "$_ss_conf" ]; then
+		_ss_mode=$(stat -c '%a' "$_ss_conf" 2>/dev/null) || _ss_mode=644
+	else
+		_ss_mode=644
+	fi
+	chmod "$_ss_mode" "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+	mv -f "$_ss_tmp" "$_ss_conf" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+	umask "$_ss_um"
+	return 0
+}
+
 ensure_route_sh() {
 	write_versioned_script /etc/vpnsplit/route.sh 755 2 none "25aa7037e1b0ae6a6e2ec0fbe0388060 ce56380a149b2099640e251f063433ff 5e08ac1f2e45cf008a2331686f737654" << 'EOF'
 #!/bin/sh
@@ -2923,6 +3032,8 @@ echo "$MODE" > "$FLAG" || { echo "cannot write dns-mode flag" >&2; exit 1; }
 logger -t vpn-failover "dns mode $MODE" >/dev/null 2>&1 || true
 exit 0
 EOF
+	[ $? -eq 0 ] || return 1
+	sync_sysupgrade_conf || return 1
 }
 
 ensure_hotplugs() {
@@ -3369,6 +3480,7 @@ ensure_vpn_scripts() {
 	if [ -e /etc/hotplug.d/iface/30-pc-bypass ]; then
 		ensure_bypass_hook || return 1
 	fi
+	sync_sysupgrade_conf || return 1
 }
 
 ensure_bypass_hook() {
@@ -3430,6 +3542,8 @@ BYPASS_IPS=""
 
 }
 EOF
+	[ $? -eq 0 ] || return 1
+	sync_sysupgrade_conf || return 1
 }
 
 ensure_nft_split_sets() {
@@ -11809,6 +11923,9 @@ safe-rollback)
 	fi
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
+	# Drop managed sysupgrade.conf lines for scripts this rollback removed.
+	_rb_sync_err=0
+	sync_sysupgrade_conf || _rb_sync_err=1
 	# Reload services in dependency order (network before firewall/dhcp).
 	_rb_reload_err=0
 	[ "${_dnsmasq_restore_err:-0}" = 1 ] && _rb_reload_err=1
@@ -11854,6 +11971,10 @@ safe-rollback)
 	echo "rolled_back=$changed"
 	if [ "$_rb_reload_err" != 0 ]; then
 		echo "rollback reload failed" >&2
+		exit 1
+	fi
+	if [ "$_rb_sync_err" != 0 ]; then
+		echo "sysupgrade.conf update failed" >&2
 		exit 1
 	fi
 	;;
