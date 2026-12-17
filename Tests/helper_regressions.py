@@ -467,7 +467,8 @@ class HelperTests(unittest.TestCase):
                       '/tmp/vpnsplit.dns-mode':str(self.root/'dns-mode'),
                       '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
                       '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
-                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray')}
+                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray'),
+                      '/etc/sysupgrade.conf':str(self.root/'sysupgrade.conf')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -5434,6 +5435,109 @@ echo "wan=$w"
         ]
         for path in forbidden:
             self.assertFalse(path.exists(), f'{path} must not be deployed by read-only polls or non-VPN iface-set')
+        self.assertFalse((self.root / 'sysupgrade.conf').exists(), 'read-only polls must not create sysupgrade.conf')
+
+    def test_sysupgrade_conf_registers_routing_paths_and_keeps_user_lines(self):
+        conf = self.root / 'sysupgrade.conf'
+        vpnsplit = str(self.router) + '/'
+        hook = self.root / 'hotplug' / 'iface'
+        bypass = hook / '30-pc-bypass'
+        owned = [
+            hook / '31-vpnsplit',
+            hook / '40-vpnsplit-routes',
+            hook / '41-awg-restart',
+        ]
+        foreign = str(hook / '99-user-hook')
+        note = '/etc/my-notes.conf'
+
+        # Direct mode installs dns-mode.sh only. The directory is recorded;
+        # iface scripts that were not installed are not.
+        self.routes.unlink(missing_ok=True)
+        self.run_helper('set-mode', 'direct')
+        created = '# RouterPilot paths preserved across sysupgrade\n' + vpnsplit + '\n'
+        self.assertEqual(conf.read_text(), created)
+        self.assertFalse(bypass.exists())
+        for path in owned:
+            self.assertFalse(path.exists(), path)
+
+        before = conf.stat()
+        self.run_helper('set-mode', 'direct')
+        after = conf.stat()
+        self.assertEqual(conf.read_text(), created)
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        self.assertEqual(before.st_ino, after.st_ino)
+
+        # An existing file keeps comments, blanks, and foreign paths, and does
+        # not gain a second copy of a path that is already listed.
+        conf.write_text(
+            '## keep me\n'
+            '# /etc/vpnsplit/\n'
+            f'{vpnsplit}\n'
+            f'{str(self.router)}\n'
+            '\n'
+            f'{note}\n'
+            f'{foreign}\n'
+            f'{note}\n'
+        )
+        conf.chmod(0o640)
+        self.env['TEST_FULL'] = '1'
+        self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'active').write_text('wg0\n')
+        result = self.run_helper('set-mode', 'wg0')
+        self.assertIn('mode=wg0\n', result.stdout)
+        text = conf.read_text()
+        self.assertTrue(text.startswith('## keep me\n# /etc/vpnsplit/\n'))
+        self.assertIn('\n\n' + note + '\n', text)
+        self.assertEqual(text.count(note + '\n'), 2)
+        self.assertIn(foreign + '\n', text)
+        self.assertEqual(text.count(vpnsplit + '\n'), 1)
+        self.assertNotIn(str(self.router) + '\n', text.replace(vpnsplit + '\n', ''))
+        for path in owned:
+            self.assertTrue(path.exists(), path)
+            self.assertEqual(text.count(str(path) + '\n'), 1)
+        self.assertFalse(bypass.exists())
+        self.assertNotIn(str(bypass), text)
+        self.assertEqual(conf.stat().st_mode & 0o777, 0o640)
+
+        stamped = conf.stat()
+        self.run_helper('set-mode', 'wg0')
+        again = conf.stat()
+        self.assertEqual(conf.read_text(), text)
+        self.assertEqual(stamped.st_mtime_ns, again.st_mtime_ns)
+        self.assertEqual(stamped.st_ino, again.st_ino)
+        self.assertEqual(again.st_mode & 0o777, 0o640)
+
+    def test_sysupgrade_conf_drops_removed_script_and_keeps_foreign_lines(self):
+        conf = self.root / 'sysupgrade.conf'
+        bypass = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+        vpnsplit = str(self.router) + '/'
+        note = '/etc/my-notes.conf'
+        conf.write_text(
+            '## keep me\n'
+            f'{note}\n'
+            f'{vpnsplit}\n'
+            f'{bypass}\n'
+            f'{note}\n'
+        )
+        self.run_helper('safe-arm', '90', 'scripts', stdin='Routing scripts\n')
+        on = self.run_helper('set-bypass', '192.0.2.50', 'on')
+        self.assertIn('bypass=on', on.stdout)
+        self.assertTrue(bypass.exists())
+        merged = conf.read_text()
+        self.assertEqual(merged.count(str(bypass) + '\n'), 1)
+        self.assertEqual(merged.count(vpnsplit + '\n'), 1)
+        self.assertEqual(merged.count(note + '\n'), 2)
+        self.assertIn('## keep me\n', merged)
+
+        self.run_helper('safe-rollback')
+        self.assertFalse(bypass.exists())
+        dropped = conf.read_text()
+        self.assertNotIn(str(bypass), dropped)
+        self.assertEqual(dropped.count(vpnsplit + '\n'), 1)
+        self.assertEqual(dropped.count(note + '\n'), 2)
+        self.assertIn('## keep me\n', dropped)
+        self.assertTrue(dropped.startswith('## keep me\n'))
 
     def test_clean_router_vpn_creation_and_routing_deploys_on_demand_and_canonical_calls(self):
         self.routes.unlink(missing_ok=True)
