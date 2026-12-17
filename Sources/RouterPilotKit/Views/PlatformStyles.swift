@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -61,7 +62,67 @@ struct CheckmarkToggleStyle: ToggleStyle {
 extension ToggleStyle where Self == CheckmarkToggleStyle {
     static var checkbox: CheckmarkToggleStyle { CheckmarkToggleStyle() }
 }
+
+/// Presents `UIDocumentPickerViewController(forOpeningContentTypes:asCopy: true)` on iOS.
+/// SwiftUI's `.fileImporter` opens in-place (`asCopy: false`), which can silently fail to
+/// accept taps on enterprise-resigned IPAs or File Provider items when `fileproviderd`
+/// cannot issue an in-place sandbox token. Copying to the app's temp inbox avoids that
+/// and provides a deterministic `.sheet` `onDismiss` handoff.
+private struct DocumentCopyPicker: UIViewControllerRepresentable {
+    let contentTypes: [UTType]
+    let onPick: (URL) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {
+        context.coordinator.onPick = onPick
+        context.coordinator.onCancel = onCancel
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var onPick: (URL) -> Void
+        var onCancel: () -> Void
+
+        init(onPick: @escaping (URL) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let url = urls.first else {
+                onCancel()
+                return
+            }
+            onPick(url)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onCancel()
+        }
+    }
+}
 #endif
+
+enum FileImportContentTypes {
+    /// Content types for AmneziaWG / WireGuard `.conf` files.
+    static var awgConfig: [UTType] {
+        var types: [UTType] = [.data, .plainText, .item]
+        if let conf = UTType(filenameExtension: "conf") {
+            types.insert(conf, at: 0)
+        }
+        return types
+    }
+}
 
 extension View {
     /// Liquid Glass prominent capsule style matching the login sheet's "Войти" button on iOS,
@@ -136,6 +197,42 @@ extension View {
         } else {
             self
         }
+        #endif
+    }
+
+    /// Cross-platform file importer using `UIDocumentPickerViewController(..., asCopy: true)`
+    /// inside an isolated background `.sheet` on iOS (preventing open-in-place `fileproviderd`
+    /// failures and sibling `.sheet` collisions), and standard `.fileImporter` on macOS.
+    @ViewBuilder
+    func fileCopyImporter(
+        isPresented: Binding<Bool>,
+        allowedContentTypes: [UTType],
+        onDismiss: (() -> Void)? = nil,
+        onCompletion: @escaping (Result<URL, Error>) -> Void
+    ) -> some View {
+        #if os(iOS)
+        self.background {
+            Color.clear
+                .sheet(isPresented: isPresented, onDismiss: onDismiss) {
+                    DocumentCopyPicker(
+                        contentTypes: allowedContentTypes,
+                        onPick: { url in
+                            onCompletion(.success(url))
+                            isPresented.wrappedValue = false
+                        },
+                        onCancel: {
+                            isPresented.wrappedValue = false
+                        }
+                    )
+                    .ignoresSafeArea()
+                }
+        }
+        #else
+        self.fileImporter(
+            isPresented: isPresented,
+            allowedContentTypes: allowedContentTypes,
+            onCompletion: onCompletion
+        )
         #endif
     }
 }

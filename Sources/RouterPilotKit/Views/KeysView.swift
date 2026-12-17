@@ -12,13 +12,25 @@ struct KeysView: View {
     #if os(iOS)
     @State private var stagedImport: PendingImport?
     #endif
-    @State private var pending: PendingImport?
+    @State private var activeSheet: ActiveSheet?
     @State private var readError: String?
-    @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
-    @State private var confirmDeleteAssigned: SavedKey?
     @State private var pendingSheetAction: (@MainActor () async -> Void)?
     @State private var loaded = false
+
+    enum ActiveSheet: Identifiable {
+        case confirmImport(PendingImport)
+        case confirmUse(PendingUse)
+        case confirmDeleteAssigned(SavedKey)
+
+        var id: String {
+            switch self {
+            case .confirmImport(let p): return "import-\(p.id.uuidString)"
+            case .confirmUse(let c): return "use-\(c.id.uuidString)"
+            case .confirmDeleteAssigned(let k): return "delete-\(k.id)"
+            }
+        }
+    }
 
     struct PendingImport: Identifiable {
         let id = UUID()
@@ -132,70 +144,79 @@ struct KeysView: View {
                 }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+        .fileCopyImporter(
+            isPresented: $importing,
+            allowedContentTypes: FileImportContentTypes.awgConfig,
+            onDismiss: {
+                #if os(iOS)
+                presentStagedImportIfNeeded()
+                #endif
+            }
+        ) { result in
             switch result {
             case .success(let url): readConfig(url)
             case .failure(let e): readError = e.localizedDescription
             }
         }
-        #if os(iOS)
-        .task(id: stagedImport?.id) {
-            guard let item = stagedImport else { return }
-            // Wait for UIDocumentPickerViewController dismissal animation to complete
-            // before presenting ConfirmKeySheet, otherwise UIKit drops the sheet.
-            while importing && !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            stagedImport = nil
-            pending = item
-        }
-        #endif
-        .sheet(item: $pending, onDismiss: { runPendingSheetAction() }) { p in
-            switch p.mode {
-            case .apply(let iface):
-                let vpn = L("\(ifaceName(iface)) VPN")
+        .sheet(item: $activeSheet, onDismiss: { runPendingSheetAction() }) { sheet in
+            switch sheet {
+            case .confirmImport(let p):
+                switch p.mode {
+                case .apply(let iface):
+                    let vpn = L("\(ifaceName(iface)) VPN")
+                    ConfirmKeySheet(
+                        title: L("Поставить эту конфигурацию на \(vpn)?"),
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: isPrimary(iface),
+                        vpnName: vpn,
+                        action: L("Поставить")
+                    ) {
+                        let cfg = p.config, name = p.name
+                        let service = self.service
+                        pendingSheetAction = { await service.applyKey(cfg, to: iface, originalName: name) }
+                        activeSheet = nil
+                    } cancel: { activeSheet = nil }
+                case .store:
+                    ConfirmKeySheet(
+                        title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: false,
+                        action: L("Сохранить")
+                    ) {
+                        let cfg = p.config, name = p.name
+                        let service = self.service
+                        pendingSheetAction = { await service.saveKeyOnly(cfg, originalName: name) }
+                        activeSheet = nil
+                    } cancel: { activeSheet = nil }
+                }
+            case .confirmUse(let c):
+                let vpn = L("\(ifaceName(c.iface)) VPN")
                 ConfirmKeySheet(
-                    title: L("Поставить эту конфигурацию на \(vpn)?"),
-                    rows: rows(for: p.config, file: p.name),
-                    isPrimary: isPrimary(iface),
+                    title: L("Переключить \(vpn) на «\(c.key.title)»?"),
+                    rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в VPN"), c.key.address)],
+                    isPrimary: isPrimary(c.iface),
                     vpnName: vpn,
-                    action: L("Поставить")
+                    action: L("Переключить")
                 ) {
-                    let cfg = p.config, name = p.name
+                    let k = c.key, i = c.iface
                     let service = self.service
-                    pendingSheetAction = { await service.applyKey(cfg, to: iface, originalName: name) }
-                    pending = nil
-                } cancel: { pending = nil }
-            case .store:
-                ConfirmKeySheet(
-                    title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
-                    rows: rows(for: p.config, file: p.name),
-                    isPrimary: false,
-                    action: L("Сохранить")
-                ) {
-                    let cfg = p.config, name = p.name
+                    pendingSheetAction = { await service.useKey(k, on: i) }
+                    activeSheet = nil
+                } cancel: { activeSheet = nil }
+            case .confirmDeleteAssigned(let key):
+                ConfirmDeleteAssignedKeySheet(
+                    key: key,
+                    assignment: key.slotAssignment(in: service.status),
+                    replacements: key.replacementCandidates(in: service.savedKeys),
+                    ifaceLabel: ifaceName
+                ) { replacement in
                     let service = self.service
-                    pendingSheetAction = { await service.saveKeyOnly(cfg, originalName: name) }
-                    pending = nil
-                } cancel: { pending = nil }
+                    pendingSheetAction = { await service.deleteKey(key, replacement: replacement) }
+                    activeSheet = nil
+                } cancel: {
+                    activeSheet = nil
+                }
             }
-        }
-        .sheet(item: $confirmUse, onDismiss: { runPendingSheetAction() }) { c in
-            let vpn = L("\(ifaceName(c.iface)) VPN")
-            ConfirmKeySheet(
-                title: L("Переключить \(vpn) на «\(c.key.title)»?"),
-                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в VPN"), c.key.address)],
-                isPrimary: isPrimary(c.iface),
-                vpnName: vpn,
-                action: L("Переключить")
-            ) {
-                let k = c.key, i = c.iface
-                let service = self.service
-                pendingSheetAction = { await service.useKey(k, on: i) }
-                confirmUse = nil
-            } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
             confirmDelete.map { L("Удалить «\($0.title)» с Wi‑Fi роутера?") } ?? "",
@@ -208,20 +229,6 @@ struct KeysView: View {
             Button(L("Отмена"), role: .cancel) {}
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
-        }
-        .sheet(item: $confirmDeleteAssigned, onDismiss: { runPendingSheetAction() }) { key in
-            ConfirmDeleteAssignedKeySheet(
-                key: key,
-                assignment: key.slotAssignment(in: service.status),
-                replacements: key.replacementCandidates(in: service.savedKeys),
-                ifaceLabel: ifaceName
-            ) { replacement in
-                let service = self.service
-                pendingSheetAction = { await service.deleteKey(key, replacement: replacement) }
-                confirmDeleteAssigned = nil
-            } cancel: {
-                confirmDeleteAssigned = nil
-            }
         }
     }
 
@@ -254,6 +261,14 @@ struct KeysView: View {
                 .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
         )
     }
+
+    #if os(iOS)
+    private func presentStagedImportIfNeeded() {
+        guard let item = stagedImport else { return }
+        stagedImport = nil
+        activeSheet = .confirmImport(item)
+    }
+    #endif
 
     private func runPendingSheetAction() {
         guard let action = pendingSheetAction else { return }
@@ -444,12 +459,12 @@ struct KeysView: View {
         let vpns = service.status?.vpns ?? []
         let active = resolvedActiveOn(k)
         ForEach(vpns) { t in
-            Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
+            Button("→ \(t.role.lowercased())") { activeSheet = .confirmUse(PendingUse(key: k, iface: t.id)) }
                 .disabled(active.contains(t.id))
         }
         Button {
             if !active.isEmpty {
-                confirmDeleteAssigned = k
+                activeSheet = .confirmDeleteAssigned(k)
             } else {
                 confirmDelete = k
             }
@@ -484,7 +499,7 @@ struct KeysView: View {
         #if os(iOS)
         stagedImport = item
         #else
-        pending = item
+        activeSheet = .confirmImport(item)
         #endif
     }
 

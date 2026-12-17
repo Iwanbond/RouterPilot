@@ -322,7 +322,7 @@ public struct InterfaceCreateView: View {
                     .disabled(validationError != nil || isSaving || isClosing || service.isBusy)
                 }
             }
-            .fileImporter(isPresented: $pickingConfFile, allowedContentTypes: [.item]) { result in
+            .fileCopyImporter(isPresented: $pickingConfFile, allowedContentTypes: FileImportContentTypes.awgConfig) { result in
                 switch result {
                 case .success(let url):
                     readConfFile(url)
