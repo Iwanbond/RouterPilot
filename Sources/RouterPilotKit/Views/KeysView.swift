@@ -9,6 +9,9 @@ struct KeysView: View {
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .store
+    #if os(iOS)
+    @State private var stagedImport: PendingImport?
+    #endif
     @State private var pending: PendingImport?
     @State private var readError: String?
     @State private var confirmUse: PendingUse?
@@ -21,6 +24,7 @@ struct KeysView: View {
         let id = UUID()
         let config: AWGConfig
         let name: String
+        let mode: ImportMode
     }
 
     struct PendingUse: Identifiable {
@@ -35,68 +39,81 @@ struct KeysView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                let mode = service.status?.vpnTabDisplayMode ?? .none
-                let tunnelIfaces = (service.status?.interfaces ?? []).filter { iface in
-                    let p = iface.proto.lowercased()
-                    return p == "pptp" || p == "l2tp" || (p == "none" && iface.error?.uppercased() == "NO_DEVICE")
-                }
-                let tunnelIDs = Set(tunnelIfaces.map(\.name))
-                let visibleVPNs = (service.status?.vpnTabCards ?? []).filter {
-                    !tunnelIDs.contains($0.uciInterface ?? $0.id) && $0.type != .pptp && $0.type != .l2tp
-                }
-                let showXray = mode == .xray || mode == .mixed
-                let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let readError {
+                        readErrorBanner(readError)
+                            .id("keys.readError")
+                    }
 
-                AdaptiveStack {
-                    if visibleVPNs.isEmpty && tunnelIfaces.isEmpty {
-                        let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
-                        Card(title: L("VPN")) {
-                            switch vpnState {
-                            case .noneConfigured:
-                                Text(L("VPN не настроены"))
-                                    .foregroundStyle(.secondary)
-                            case .configuredDown:
-                                Text(L("VPN настроен, но сейчас не поднят"))
-                                    .foregroundStyle(.secondary)
-                            case .unknown, .raised:
-                                Text(L("Состояние VPN неизвестно"))
-                                    .foregroundStyle(.secondary)
+                    let mode = service.status?.vpnTabDisplayMode ?? .none
+                    let tunnelIfaces = (service.status?.interfaces ?? []).filter { iface in
+                        let p = iface.proto.lowercased()
+                        return p == "pptp" || p == "l2tp" || (p == "none" && iface.error?.uppercased() == "NO_DEVICE")
+                    }
+                    let tunnelIDs = Set(tunnelIfaces.map(\.name))
+                    let visibleVPNs = (service.status?.vpnTabCards ?? []).filter {
+                        !tunnelIDs.contains($0.uciInterface ?? $0.id) && $0.type != .pptp && $0.type != .l2tp
+                    }
+                    let showXray = mode == .xray || mode == .mixed
+                    let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
+
+                    AdaptiveStack {
+                        if visibleVPNs.isEmpty && tunnelIfaces.isEmpty {
+                            let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
+                            Card(title: L("VPN")) {
+                                switch vpnState {
+                                case .noneConfigured:
+                                    Text(L("VPN не настроены"))
+                                        .foregroundStyle(.secondary)
+                                case .configuredDown:
+                                    Text(L("VPN настроен, но сейчас не поднят"))
+                                        .foregroundStyle(.secondary)
+                                case .unknown, .raised:
+                                    Text(L("Состояние VPN неизвестно"))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            ForEach(visibleVPNs) { t in
+                                if t.type == .xray {
+                                    xrayVPNCard(t)
+                                } else {
+                                    vpnCard(t)
+                                }
+                            }
+                            ForEach(tunnelIfaces) { iface in
+                                TunnelVPNCard(iface: iface)
                             }
                         }
-                    } else {
-                        ForEach(visibleVPNs) { t in
-                            if t.type == .xray {
-                                xrayVPNCard(t)
-                            } else {
-                                vpnCard(t)
-                            }
-                        }
-                        ForEach(tunnelIfaces) { iface in
-                            TunnelVPNCard(iface: iface)
+                    }
+
+                    if showXray {
+                        ForEach(visibleVPNs.filter { $0.type == .xray }) { t in
+                            XraySubscriptionCard(
+                                interfaceName: t.uciInterface ?? t.id,
+                                vpnStatus: t
+                            )
                         }
                     }
-                }
 
-                if showXray {
-                    ForEach(visibleVPNs.filter { $0.type == .xray }) { t in
-                        XraySubscriptionCard(
-                            interfaceName: t.uciInterface ?? t.id,
-                            vpnStatus: t
-                        )
+                    if showAWG {
+                        savedCard
                     }
                 }
-
-                if showAWG {
-                    savedCard
-                }
-
-                if let readError {
-                    Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                .pagePadding()
+                #if os(iOS)
+                .padding(.bottom, 88)
+                #endif
+            }
+            .onChange(of: readError) { _, newValue in
+                if newValue != nil {
+                    withAnimation {
+                        scrollProxy.scrollTo("keys.readError", anchor: .top)
+                    }
                 }
             }
-            .pagePadding()
         }
         .screenRefreshable()
         .task {
@@ -121,8 +138,22 @@ struct KeysView: View {
             case .failure(let e): readError = e.localizedDescription
             }
         }
+        #if os(iOS)
+        .task(id: stagedImport?.id) {
+            guard let item = stagedImport else { return }
+            // Wait for UIDocumentPickerViewController dismissal animation to complete
+            // before presenting ConfirmKeySheet, otherwise UIKit drops the sheet.
+            while importing && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            stagedImport = nil
+            pending = item
+        }
+        #endif
         .sheet(item: $pending, onDismiss: { runPendingSheetAction() }) { p in
-            switch importMode {
+            switch p.mode {
             case .apply(let iface):
                 let vpn = L("\(ifaceName(iface)) VPN")
                 ConfirmKeySheet(
@@ -192,6 +223,36 @@ struct KeysView: View {
                 confirmDeleteAssigned = nil
             }
         }
+    }
+
+    private func readErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                readError = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Закрыть"))
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
+        )
     }
 
     private func runPendingSheetAction() {
@@ -419,7 +480,12 @@ struct KeysView: View {
             readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
             return
         }
-        pending = PendingImport(config: cfg, name: url.lastPathComponent)
+        let item = PendingImport(config: cfg, name: url.lastPathComponent, mode: importMode)
+        #if os(iOS)
+        stagedImport = item
+        #else
+        pending = item
+        #endif
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
