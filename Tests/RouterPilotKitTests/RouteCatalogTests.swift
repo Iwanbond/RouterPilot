@@ -114,6 +114,7 @@ final class RouteCatalogTests: XCTestCase {
         XCTAssertFalse(split.names.contains("d11.example"))
     }
 
+    @MainActor
     func testEmptyCatalogListFailsBeforeSafeArm() async {
         let service = RouterService()
         service.host = "192.168.1.1"
@@ -141,6 +142,7 @@ final class RouteCatalogTests: XCTestCase {
         XCTAssertNil(service.commandDialog(), "dismissing the failure must not open lastError")
     }
 
+    @MainActor
     func testMissingCatalogListFailsBeforeSafeArm() async {
         let service = RouterService()
         service.host = "192.168.1.1"
