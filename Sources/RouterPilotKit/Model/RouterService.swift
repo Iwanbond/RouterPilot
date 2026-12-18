@@ -3211,9 +3211,18 @@ public final class RouterService {
     }
 
     /// Downloads one catalog list on this device and stores it as files on `target`.
+    /// An empty parse is rejected before Safe Apply is armed.
     @discardableResult
     func installCatalogList(_ item: RouteCatalog.Item, target: String) async -> Bool {
         guard target == "direct" || target == "vpn" else { return false }
+        let title = L("Список \(item.displayTitle)")
+        guard !isBusy else {
+            let msg = L("уже выполняется другая команда")
+            lastError = msg
+            commandStage = .error(description: msg)
+            note(.fail, title, msg)
+            return false
+        }
         canCancelCommand = true
         downloadFraction = 0.04
         downloadPercent = -1
@@ -3225,33 +3234,51 @@ public final class RouterService {
             downloadPercent = -1
             if downloadEpoch == startedEpoch { downloadEpoch += 1 }
         }
-        let ok = await guarded(["rules"], L("Список \(item.displayTitle)"), L("Скачиваю список…")) {
-            let text: String
-            do {
-                text = try await RouteCatalog.fetch(item) { fraction in
-                    let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
-                    let epoch = startedEpoch
-                    Task { @MainActor in
-                        guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
-                        self.noteListProgress(0.08 + 0.62 * fraction)
-                        guard percent != self.downloadPercent else { return }
-                        self.downloadPercent = percent
-                        guard epoch == self.downloadEpoch else { return }
-                        self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
-                    }
+        isBusy = true
+        busyText = L("Скачиваю список…")
+        commandStage = .executing(description: L("Скачиваю список…"))
+        lastError = nil
+        let split: RouteCatalog.Split
+        do {
+            split = try await RouteCatalog.split(item: item) { fraction in
+                let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+                let epoch = startedEpoch
+                Task { @MainActor in
+                    guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
+                    self.noteListProgress(0.08 + 0.62 * fraction)
+                    guard percent != self.downloadPercent else { return }
+                    self.downloadPercent = percent
+                    guard epoch == self.downloadEpoch else { return }
+                    self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
                 }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw SSHError.failed(L("Не удалось скачать список."))
             }
+            isBusy = false
+            busyText = ""
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+        } catch is CancellationError {
+            isBusy = false
+            busyText = ""
+            downloadFraction = nil
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+            return false
+        } catch {
+            isBusy = false
+            busyText = ""
+            fail(title, SSHError.failed(catalogFetchMessage(error)))
+            return false
+        }
+        guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+            fail(title, SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4.")))
+            return false
+        }
+        let ok = await guarded(["rules"], title, L("Сохраняю список…")) {
             noteListProgress(0.72)
             beginProgressCreep(upTo: 0.93)
             setCommandStage(.executing(description: L("Сохраняю список…")))
-            let split = RouteCatalog.split(text)
-            guard !split.names.isEmpty || !split.prefixes.isEmpty else {
-                throw SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4."))
-            }
             let hadPrefixes = routingZoneFiles.contains { $0.name == item.fileName }
             let hadNames = routingNameFiles.contains { $0.name == item.fileName }
             if split.prefixes.isEmpty {
@@ -3284,6 +3311,22 @@ public final class RouterService {
             }
         }
         return ok
+    }
+
+    /// User-facing download failure. A list that the index still names but the host no longer has
+    /// is distinct from a transport failure.
+    private func catalogFetchMessage(_ error: Error) -> String {
+        guard let catalog = error as? RouteCatalog.CatalogError else {
+            return L("Не удалось скачать список.")
+        }
+        switch catalog {
+        case .badResponse:
+            return L("Этого списка больше нет в каталоге.")
+        case .tooLarge:
+            return L("Список слишком большой.")
+        case .empty:
+            return L("В этом списке нет обычных имён и подсетей IPv4.")
+        }
     }
 
     /// Presents the explicit confirmation dialog asking whether to install `dnsmasq-full`.
@@ -5862,6 +5905,12 @@ public final class RouterService {
 
     public func dismissPendingFailure() {
         pendingActionFailure = nil
+        // The failure report and `lastError` describe the same failure. Clearing only the
+        // report would open a second «Не получилось» alert for that text.
+        if case .error = commandStage {
+            lastError = nil
+            commandStage = .idle
+        }
     }
 
     func savedPassword(for targetHost: String? = nil) -> String? {
