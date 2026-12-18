@@ -12,16 +12,16 @@ final class RouteCatalogTests: XCTestCase {
         keyword:telegram
         regexp:^tg
         include:google
-        91.108.4.0/22 @cn
-        5.28.192.1
+        203.0.113.0/24 @cn
+        198.51.100.1
         geosite:ru
         not a domain
         """)
         XCTAssertEqual(split.names, ["telegram.org", "t.me", "example.com", "example.org"])
-        XCTAssertEqual(split.prefixes, ["91.108.4.0/22", "5.28.192.1"])
+        XCTAssertEqual(split.prefixes, ["203.0.113.0/24", "198.51.100.1"])
         XCTAssertGreaterThanOrEqual(split.skipped, 4)
         XCTAssertEqual(RoutingRuleEntry.normalize("domain:Example.COM @ads # note"), "example.com")
-        XCTAssertEqual(RoutingRuleEntry.normalize("91.108.4.0/22 @ads"), "91.108.4.0/22")
+        XCTAssertEqual(RoutingRuleEntry.normalize("203.0.113.0/24 @ads"), "203.0.113.0/24")
         XCTAssertNil(RoutingRuleEntry.normalize("keyword:telegram"))
     }
 
