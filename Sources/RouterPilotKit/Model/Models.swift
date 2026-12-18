@@ -2299,8 +2299,9 @@ public struct RouteListFile: Identifiable, Hashable, Sendable {
         if prefixCount == 0 {
             return RoutingNameFile(name: name, target: target, count: nameCount, active: nameActive).summary
         }
-        let state = active ? L("работает") : L("не применено")
-        return L("\(nameCount) имён") + " · " + L("\(prefixCount) подсетей") + " · " + state
+        let names = RoutingNameFile(name: name, target: target, count: nameCount, active: nameActive).summary
+        let prefixes = RoutingZoneFile(name: name, target: target, count: prefixCount, active: prefixActive).summary
+        return names + " · " + prefixes
     }
 
     public static func merge(zones: [RoutingZoneFile], names: [RoutingNameFile], target: String) -> [RouteListFile] {

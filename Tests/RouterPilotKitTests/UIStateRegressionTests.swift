@@ -36,6 +36,19 @@ final class UIStateRegressionTests: XCTestCase {
         ], target: "direct").first!
         XCTAssertFalse(merged.summary.contains("напрямую"), merged.summary)
         XCTAssertFalse(merged.summary.contains("через VPN"), merged.summary)
+
+        let partial = RouteListFile(
+            name: "svc-telegram",
+            target: "vpn",
+            prefixCount: 320,
+            nameCount: 24,
+            prefixActive: false,
+            nameActive: true
+        )
+        XCTAssertTrue(partial.summary.contains("24"), partial.summary)
+        XCTAssertTrue(partial.summary.contains("320"), partial.summary)
+        XCTAssertTrue(partial.summary.contains("работает"), partial.summary)
+        XCTAssertTrue(partial.summary.contains("не применено"), partial.summary)
     }
 
     func testSavedKeyResolvedActiveInterfacesUniquelyClaimsInterface() {

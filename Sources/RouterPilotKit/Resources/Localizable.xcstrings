@@ -22824,6 +22824,76 @@
           }
         }
       }
+    },
+    "Этого списка больше нет в каталоге.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This list is no longer in the catalog."
+          }
+        }
+      }
+    },
+    "Список слишком большой.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This list is too large."
+          }
+        }
+      }
+    },
+    "Имена сайтов на месте. Правила подсетей пропали из файрвола. Нажмите «Применить снова».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site names are in place. Subnet rules are missing from the firewall. Tap Apply again."
+          }
+        }
+      }
+    },
+    "Правила подсетей пропали из файрвола. Нажмите «Применить снова».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Subnet rules are missing from the firewall. Tap Apply again."
+          }
+        }
+      }
+    },
+    "Часть списка не применена. Нажмите «Применить снова».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Part of the list is not applied. Tap Apply again."
+          }
+        }
+      }
+    },
+    "Имена сайтов не применены. Нажмите «Применить снова».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Site names are not applied. Tap Apply again."
+          }
+        }
+      }
+    },
+    "Применить снова": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apply again"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

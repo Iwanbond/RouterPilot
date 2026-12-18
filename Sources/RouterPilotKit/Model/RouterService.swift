@@ -3148,6 +3148,15 @@ public final class RouterService {
         }
     }
 
+    /// Writes an existing list again through Safe Apply. Used when a firewall reload
+    /// dropped subnet rules while the files themselves are still on the router.
+    @discardableResult
+    func reapplyRouteList(name: String, target: String) async -> Bool {
+        let lines = await loadRouteLines(name: name)
+        guard !lines.isEmpty else { return false }
+        return await saveRouteList(name: name, target: target, lines: lines)
+    }
+
     /// Lines of one list file, names and prefixes together, for editing.
     func loadRouteLines(name: String) async -> [String] {
         let fileName = Self.zoneFileName(name)

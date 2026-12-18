@@ -468,6 +468,13 @@ struct RulesView: View {
                                     domainRulesInactive: domainRulesInactive,
                                     onDelete: { pendingZoneDelete = file },
                                     onEdit: { Task { await openZoneEditor(file) } },
+                                    onReapply: {
+                                        let listName = file.name
+                                        let listTarget = file.target
+                                        service.runCancellable {
+                                            _ = await service.reapplyRouteList(name: listName, target: listTarget)
+                                        }
+                                    },
                                     actionsEnabled: service.connection == .connected && !service.isBusy
                                 )
                             }
@@ -775,51 +782,90 @@ struct RulesView: View {
         let domainRulesInactive: Bool
         var onDelete: () -> Void
         var onEdit: () -> Void
+        var onReapply: () -> Void
         var actionsEnabled: Bool
 
         private var isDomainDisabled: Bool {
             domainRulesInactive && file.nameCount > 0 && !file.nameActive
         }
 
-        var body: some View {
-            HStack(spacing: 8) {
-                Image(systemName: "doc.text")
-                    .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : tint)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(RouteCatalogLabels.listTitle(file.name))
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : .primary)
-                            .lineLimit(2)
-                        if isDomainDisabled {
-                            RulesInactiveBadge(text: file.prefixCount == 0 ? L("неактивно") : L("домены неактивны"))
-                        }
-                    }
-                    Text(file.summary)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-                Button(action: onEdit) {
-                    Image(systemName: "pencil")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .padding(6)
-                }
-                .buttonStyle(.plain)
-                .disabled(!actionsEnabled)
-                .accessibilityLabel(L("Изменить файл"))
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .padding(6)
-                }
-                .buttonStyle(.plain)
-                .disabled(!actionsEnabled)
-                .accessibilityLabel(L("Удалить файл списка"))
+        private var prefixMissing: Bool {
+            file.prefixCount > 0 && !file.prefixActive
+        }
+
+        /// Names that are inactive because dnsmasq-full is missing stay on the existing banner.
+        private var namesMissing: Bool {
+            file.nameCount > 0 && !file.nameActive && !domainRulesInactive
+        }
+
+        private var reapplyNote: String? {
+            if prefixMissing && file.nameCount > 0 && file.nameActive && !domainRulesInactive {
+                return L("Имена сайтов на месте. Правила подсетей пропали из файрвола. Нажмите «Применить снова».")
             }
-            .accessibilityElement(children: .combine)
+            if prefixMissing && namesMissing {
+                return L("Часть списка не применена. Нажмите «Применить снова».")
+            }
+            if prefixMissing {
+                return L("Правила подсетей пропали из файрвола. Нажмите «Применить снова».")
+            }
+            if namesMissing {
+                return L("Имена сайтов не применены. Нажмите «Применить снова».")
+            }
+            return nil
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(RouteCatalogLabels.listTitle(file.name))
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(isDomainDisabled && file.prefixCount == 0 ? .secondary : .primary)
+                                .lineLimit(2)
+                            if isDomainDisabled {
+                                RulesInactiveBadge(text: file.prefixCount == 0 ? L("неактивно") : L("домены неактивны"))
+                            }
+                        }
+                        Text(file.summary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 4)
+                    Button(action: onEdit) {
+                        Image(systemName: "pencil")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!actionsEnabled)
+                    .accessibilityLabel(L("Изменить файл"))
+                    Button(role: .destructive, action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!actionsEnabled)
+                    .accessibilityLabel(L("Удалить файл списка"))
+                }
+                if let reapplyNote {
+                    Text(reapplyNote)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(L("Применить снова"), action: onReapply)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!actionsEnabled)
+                        .accessibilityIdentifier("rules.reapply.\(file.name)")
+                }
+            }
+            .accessibilityElement(children: .contain)
         }
     }
 

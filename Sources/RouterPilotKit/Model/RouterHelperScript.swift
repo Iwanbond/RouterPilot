@@ -387,6 +387,87 @@ prefix_direct_rules_last() {
 	[ "$_dr_noglob" = 1 ] && set -f || set +f
 }
 
+# 0 when pilot_prefix already marks this set with the expected mark.
+# nft may print 0x200 or 0x00000200. A missing chain is not present.
+prefix_rule_present() {
+	_rp_set=$1
+	_rp_mark=$2
+	case "$_rp_set" in
+		""|-*|*[!A-Za-z0-9_]*) return 1 ;;
+	esac
+	case "$_rp_mark" in
+		0x100|0x200) ;;
+		*) return 1 ;;
+	esac
+	nft list chain inet fw4 pilot_prefix 2>/dev/null | grep -F "daddr @${_rp_set}" | awk -v want="$_rp_mark" '
+		function hexval(s,    i, c, n, d) {
+			if (substr(s, 1, 2) == "0x" || substr(s, 1, 2) == "0X") s = substr(s, 3)
+			n = 0
+			for (i = 1; i <= length(s); i++) {
+				c = tolower(substr(s, i, 1))
+				d = index("0123456789abcdef", c)
+				if (d == 0) return -1
+				n = n * 16 + (d - 1)
+			}
+			return n
+		}
+		BEGIN { w = hexval(want); found = 0 }
+		{
+			for (i = 1; i <= NF; i++) {
+				token = ""
+				if ($i == "mark" && $(i + 1) == "set" && $(i + 2) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 2)
+				else if ($i == "mark" && $(i + 1) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 1)
+				if (token != "" && hexval(token) == w) found = 1
+			}
+		}
+		END { exit found ? 0 : 1 }
+	'
+}
+
+# Put back pilot_prefix mark rules removed by a firewall reload.
+# The set file and .meta stay on disk. A set that already has its mark rule is left alone,
+# so a repeated probe does not add a second rule.
+prefix_restore_rules() {
+	_pr_noglob=0
+	case "$-" in *f*) _pr_noglob=1 ;; esac
+	set +f
+	_pr_changed=0
+	for _pr_meta in /etc/vpnsplit/prefix-files/*.meta; do
+		[ -f "$_pr_meta" ] || continue
+		_pr_base=${_pr_meta##*/}
+		_pr_name=${_pr_base%.meta}
+		prefix_name_ok "$_pr_name" || continue
+		_pr_file="/etc/vpnsplit/prefix-files/${_pr_name}"
+		[ -f "$_pr_file" ] || continue
+		_pr_target=$(sed -n 's/^target=//p' "$_pr_meta" | head -n 1)
+		_pr_set=$(sed -n 's/^set=//p' "$_pr_meta" | head -n 1)
+		case "$_pr_target" in
+			direct|vpn) ;;
+			*) continue ;;
+		esac
+		case "$_pr_set" in
+			pf_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+			*) continue ;;
+		esac
+		_pr_mark=0x200
+		[ "$_pr_target" = vpn ] && _pr_mark=0x100
+		if prefix_rule_present "$_pr_set" "$_pr_mark"; then
+			continue
+		fi
+		if prefix_apply_nft "$_pr_file" "$_pr_target" "$_pr_set"; then
+			_pr_changed=1
+		fi
+	done
+	if [ "$_pr_changed" = 1 ]; then
+		if ! prefix_direct_rules_last; then
+			[ "$_pr_noglob" = 1 ] && set -f || set +f
+			return 1
+		fi
+	fi
+	[ "$_pr_noglob" = 1 ] && set -f || set +f
+	return 0
+}
+
 # A domain token safe to hand to dnsmasq. No addresses, no shell characters.
 name_line_ok() {
 	case "$1" in
@@ -6969,6 +7050,7 @@ probe_wan_unlocked() {
 }
 
 run_probe() {
+	prefix_restore_rules || true
 	reconcile_dnsmasq_nftset
 	dev=$(read_ifname_file /tmp/vpnsplit.active)
 	now=$(date +%s)
@@ -8762,6 +8844,8 @@ ctl-set)
 
 ctl-tick)
 	# Cron, every minute: charge daily time, switch devices on and off.
+	# A firewall reload wipes runtime pilot_prefix rules. Put back any that the meta files still describe.
+	prefix_restore_rules || true
 	[ -s $CTL_RULES ] || exit 0
 	nft list table netdev pilot_ctl >/dev/null 2>&1 || nft -f $CTL_NFT 2>/dev/null
 	ctl_sync "$(ctl_eval "$([ "$1" = count ] && echo 1)")"
