@@ -470,7 +470,7 @@ struct BackupCard: View {
     @State private var archive: BackupArchive?
     @State private var exporting = false
     @State private var importing = false
-    @State private var pendingRestoreSheet = false
+    @State private var stagedRestoreSheetID: UUID?
     #endif
 
     var body: some View {
@@ -526,13 +526,7 @@ struct BackupCard: View {
         #if os(iOS)
         .fileCopyImporter(
             isPresented: $importing,
-            allowedContentTypes: [.data, .item],
-            onDismiss: {
-                if pendingRestoreSheet {
-                    pendingRestoreSheet = false
-                    showRestoreSheet = true
-                }
-            }
+            allowedContentTypes: [.data, .item]
         ) { result in
             switch result {
             case .success(let url):
@@ -544,13 +538,23 @@ struct BackupCard: View {
                     let base = url.deletingPathExtension().lastPathComponent
                     pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
                     restorePassword = ""
-                    pendingRestoreSheet = true
+                    stagedRestoreSheetID = UUID()
                 } catch {
                     service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
                 }
             case .failure(let error):
                 service.lastError = L("Ошибка выбора файла: \(error.localizedDescription)")
             }
+        }
+        .task(id: stagedRestoreSheetID) {
+            guard stagedRestoreSheetID != nil else { return }
+            while importing && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            stagedRestoreSheetID = nil
+            showRestoreSheet = true
         }
         .fileExporter(isPresented: $exporting, document: archive, contentType: .data,
                       defaultFilename: archive?.filename) { result in

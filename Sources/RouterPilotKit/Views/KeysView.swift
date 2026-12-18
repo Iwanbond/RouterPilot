@@ -146,18 +146,25 @@ struct KeysView: View {
         }
         .fileCopyImporter(
             isPresented: $importing,
-            allowedContentTypes: FileImportContentTypes.awgConfig,
-            onDismiss: {
-                #if os(iOS)
-                presentStagedImportIfNeeded()
-                #endif
-            }
+            allowedContentTypes: FileImportContentTypes.awgConfig
         ) { result in
             switch result {
             case .success(let url): readConfig(url)
             case .failure(let e): readError = e.localizedDescription
             }
         }
+        #if os(iOS)
+        .task(id: stagedImport?.id) {
+            guard let item = stagedImport else { return }
+            while importing && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            stagedImport = nil
+            activeSheet = .confirmImport(item)
+        }
+        #endif
         .sheet(item: $activeSheet, onDismiss: { runPendingSheetAction() }) { sheet in
             switch sheet {
             case .confirmImport(let p):
@@ -261,14 +268,6 @@ struct KeysView: View {
                 .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
         )
     }
-
-    #if os(iOS)
-    private func presentStagedImportIfNeeded() {
-        guard let item = stagedImport else { return }
-        stagedImport = nil
-        activeSheet = .confirmImport(item)
-    }
-    #endif
 
     private func runPendingSheetAction() {
         guard let action = pendingSheetAction else { return }
