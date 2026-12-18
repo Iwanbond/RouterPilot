@@ -300,9 +300,11 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
                 let travel = pageWidth + UsageCardSlide.gap
                 HStack(alignment: .top, spacing: UsageCardSlide.gap) {
                     ForEach(0..<3, id: \.self) { index in
+                        let isOffscreen = drag == 0 && abs(CGFloat(index) - page) >= 0.99
                         UsagePagerPeriodCard(
                             data: pageData(for: index),
                             scrolls: true,
+                            showsGlassChrome: !isOffscreen,
                             plotWidth: estimatedPlotWidth,
                             hold: barHold,
                             refreshDisabled: refreshDisabled,
@@ -311,6 +313,7 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
                             onRetry: onRetry
                         )
                         .equatable()
+                        .opacity(isOffscreen ? 0 : 1)
                         .frame(width: pageWidth, alignment: .topLeading)
                         .geometryGroup()
                     }
@@ -477,6 +480,7 @@ extension UsagePagerChart where TrailingPickerControl == EmptyView {
 private struct UsagePagerPeriodCard: View, Equatable {
     let data: UsagePagerPageData
     let scrolls: Bool
+    var showsGlassChrome: Bool = false
     let plotWidth: CGFloat?
     let hold: UsageBarHold
     let refreshDisabled: Bool
@@ -487,6 +491,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data == rhs.data
             && lhs.scrolls == rhs.scrolls
+            && lhs.showsGlassChrome == rhs.showsGlassChrome
             && lhs.plotWidth == rhs.plotWidth
             && lhs.refreshDisabled == rhs.refreshDisabled
             && lhs.isRefreshing == rhs.isRefreshing
@@ -589,7 +594,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
         }
         .cardPadding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard()
+        .modifier(ConditionalGlassCard(enabled: showsGlassChrome))
     }
 
     private var cardHeader: some View {
@@ -889,6 +894,19 @@ private struct UsagePagerPeriodCard: View, Equatable {
         .animation(.easeInOut(duration: 0.25), value: arrow)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
+    }
+}
+
+private struct ConditionalGlassCard: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.glassCard()
+        } else {
+            content
+        }
     }
 }
 
