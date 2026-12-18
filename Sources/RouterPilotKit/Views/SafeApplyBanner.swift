@@ -850,7 +850,7 @@ private struct CommandStatusAlerts: ViewModifier {
         case .failureReport(let failure):
             Button(L("Создать отчёт")) {
                 pendingReportEvent = failure.event
-                service.pendingActionFailure = nil
+                service.dismissPendingFailure()
                 schedulePendingFailureReportIfReady(alertVisible: false)
             }
             Button(L("Отмена"), role: .cancel) {
@@ -1016,7 +1016,7 @@ private struct CommandStatusAlerts: ViewModifier {
         case .command(.error):
             clearError()
         case .failureReport:
-            service.pendingActionFailure = nil
+            service.dismissPendingFailure()
         // The ask buttons answer themselves; the binding may be written
         // before the tapped action runs, so closing must not answer «no».
         case .command(.ask), .command(.confirm), .command(.routerWillRevert), .command(.progress), .dnsmasqInstall:

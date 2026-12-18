@@ -7,17 +7,172 @@ final class RouteCatalogTests: XCTestCase {
         # comment
         telegram.org
         full:t.me
+        domain:Example.COM @ads
+        example.org # kept
         keyword:telegram
         regexp:^tg
         include:google
-        91.108.4.0/22
-        5.28.192.1
+        203.0.113.0/24 @cn
+        198.51.100.1
         geosite:ru
         not a domain
         """)
-        XCTAssertEqual(split.names, ["telegram.org", "t.me"])
-        XCTAssertEqual(split.prefixes, ["91.108.4.0/22", "5.28.192.1"])
+        XCTAssertEqual(split.names, ["telegram.org", "t.me", "example.com", "example.org"])
+        XCTAssertEqual(split.prefixes, ["203.0.113.0/24", "198.51.100.1"])
         XCTAssertGreaterThanOrEqual(split.skipped, 4)
+        XCTAssertEqual(RoutingRuleEntry.normalize("domain:Example.COM @ads # note"), "example.com")
+        XCTAssertEqual(RoutingRuleEntry.normalize("203.0.113.0/24 @ads"), "203.0.113.0/24")
+        XCTAssertNil(RoutingRuleEntry.normalize("keyword:telegram"))
+    }
+
+    func testSplitExpandsIncludesFromFetchOverride() async throws {
+        let item = namesItem("x")
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            switch fetched.title {
+            case "x":
+                return "include:twitter\ninclude:xai\n"
+            case "twitter":
+                return "twitter.com\nx.com\nfull:t.co\n"
+            case "xai":
+                return "domain:x.ai @ads\nx.ai\n"
+            default:
+                throw RouteCatalog.CatalogError.badResponse
+            }
+        }) {
+            try await RouteCatalog.split(item: item)
+        }
+        XCTAssertEqual(split.names, ["twitter.com", "x.com", "t.co", "x.ai"])
+    }
+
+    func testSplitIncludeCycleStops() async throws {
+        final class Counter: @unchecked Sendable { var n = 0 }
+        let counter = Counter()
+        let item = namesItem("a")
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            counter.n += 1
+            if counter.n > 8 { throw RouteCatalog.CatalogError.empty }
+            switch fetched.title {
+            case "a": return "include:b\na.example\n"
+            case "b": return "include:a\nb.example\n"
+            default: return ""
+            }
+        }) {
+            try await RouteCatalog.split(item: item)
+        }
+        XCTAssertEqual(split.names, ["b.example", "a.example"])
+        XCTAssertLessThanOrEqual(counter.n, 4)
+    }
+
+    func testSplitIncludeRespectsAdsAndBanFilters() async throws {
+        let item = namesItem("parent")
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            switch fetched.title {
+            case "parent":
+                return """
+                include:foo @ads
+                include:bar @-!cn
+                keep.example
+                """
+            case "foo":
+                return """
+                plain.example
+                ads.example @ads
+                other.example @cn
+                include:nested
+                """
+            case "nested":
+                return """
+                nested.example @ads
+                skip.example
+                """
+            case "bar":
+                return """
+                ok.example
+                abroad.example @!cn
+                """
+            default:
+                throw RouteCatalog.CatalogError.badResponse
+            }
+        }) {
+            try await RouteCatalog.split(item: item)
+        }
+        XCTAssertEqual(split.names, ["ads.example", "nested.example", "ok.example", "keep.example"])
+    }
+
+    func testSplitIncludeDepthStopsAtTen() async throws {
+        let item = namesItem("d0")
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            guard let n = Int(fetched.title.dropFirst()), fetched.title.hasPrefix("d") else { return "" }
+            if n >= 11 { return "d11.example\n" }
+            return "d\(n).example\ninclude:d\(n + 1)\n"
+        }) {
+            try await RouteCatalog.split(item: item)
+        }
+        var expected: [String] = []
+        for n in 0...10 { expected.append("d\(n).example") }
+        XCTAssertEqual(split.names, expected)
+        XCTAssertFalse(split.names.contains("d11.example"))
+    }
+
+    @MainActor
+    func testEmptyCatalogListFailsBeforeSafeArm() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let item = namesItem("empty")
+        let ok = await RouteCatalog.$fetchOverride.withValue({ _, _ in
+            "keyword:only\nregexp:^x\n"
+        }) {
+            await service.installCatalogList(item, target: "direct")
+        }
+        XCTAssertFalse(ok)
+        XCTAssertFalse(log.commands.contains { $0.contains("safe-arm") })
+        XCTAssertEqual(service.lastError, "В этом списке нет обычных имён и подсетей IPv4.")
+        XCTAssertNotNil(service.pendingActionFailure)
+        XCTAssertNil(service.commandDialog(), "the failure report is the only alert")
+        service.dismissPendingFailure()
+        XCTAssertNil(service.pendingActionFailure)
+        XCTAssertNil(service.lastError)
+        XCTAssertNil(service.commandDialog(), "dismissing the failure must not open lastError")
+    }
+
+    @MainActor
+    func testMissingCatalogListFailsBeforeSafeArm() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let item = namesItem("gone")
+        let ok = await RouteCatalog.$fetchOverride.withValue({ _, _ in
+            throw RouteCatalog.CatalogError.badResponse
+        }) {
+            await service.installCatalogList(item, target: "vpn")
+        }
+        XCTAssertFalse(ok)
+        XCTAssertFalse(log.commands.contains { $0.contains("safe-arm") })
+        XCTAssertEqual(service.lastError, "Этого списка больше нет в каталоге.")
+        XCTAssertNil(service.commandDialog())
+    }
+
+    private func namesItem(_ title: String) -> RouteCatalog.Item {
+        RouteCatalog.Item(
+            id: "names-\(title)",
+            title: title,
+            fileName: "names-\(title)",
+            group: .names,
+            resources: [URL(string: "https://example.com/\(title)")!]
+        )
     }
 
     func testAllowDomainsIndexPairsServiceNamesWithPrefixes() {

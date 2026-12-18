@@ -195,6 +195,116 @@ elif name=='conntrack':
         sys.exit(0)
     sys.exit(1)
 elif name=='nft':
+    if os.environ.get('PILOT_PREFIX_NFT'):
+        st_path = root / 'nft_prefix_state.json'
+        def load_px():
+            if st_path.exists():
+                return json.loads(st_path.read_text())
+            return {'table': True, 'chains': {}, 'sets': {'direct4': [], 'vpn4': []}, 'next_handle': 1}
+        def save_px(st):
+            st_path.write_text(json.dumps(st))
+        st = load_px()
+        if args[:4]==['list','table','inet','fw4'] or args[:5]==['-a','list','table','inet','fw4']:
+            annotated = args[0]=='-a'
+            print('table inet fw4 {')
+            for sname, elems in st.get('sets', {}).items():
+                body = ', '.join(elems)
+                print(f'    set {sname} {{')
+                if body:
+                    print(f'        elements = {{ {body} }}')
+                print('    }')
+            for cname, chain in st.get('chains', {}).items():
+                print(f'    chain {cname} {{')
+                for rule in chain.get('rules', []):
+                    extra = f' # handle {rule["handle"]}' if annotated else ''
+                    print(f'        {rule["text"]}{extra}')
+                print('    }')
+            print('}')
+            sys.exit(0)
+        if args[:4]==['list','chain','inet','fw4'] and len(args)>=5:
+            cname = args[4]
+            chain = st.get('chains', {}).get(cname)
+            if not chain:
+                sys.exit(1)
+            print('table inet fw4 {')
+            print(f'    chain {cname} {{')
+            for rule in chain.get('rules', []):
+                print(f'        {rule["text"]}')
+            print('    }')
+            print('}')
+            sys.exit(0)
+        if args[:4]==['list','set','inet','fw4'] and len(args)>=5:
+            sname = args[4]
+            if sname not in st.get('sets', {}):
+                sys.exit(1)
+            elems = ', '.join(st['sets'][sname])
+            print(f'table inet fw4 {{ set {sname} {{ elements = {{ {elems} }} }} }}')
+            sys.exit(0)
+        if args[:2]==['get','element'] and len(args)>=6 and args[2:4]==['inet','fw4']:
+            sname = args[4]
+            elem = args[5].strip('{} ').strip()
+            if elem in st.get('sets', {}).get(sname, []):
+                sys.exit(0)
+            sys.exit(1)
+        if args[:2]==['add','table'] and len(args)>=4 and args[3]=='fw4':
+            st['table'] = True
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('sets', {}).setdefault(args[4], [])
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['flush','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('sets', {})[args[4]] = []
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['delete','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.get('sets', {}).pop(args[4], None)
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','chain'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('chains', {}).setdefault(args[4], {'rules': []})
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','rule'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            cname = args[4]
+            text = ' '.join(args[5:])
+            chain = st.setdefault('chains', {}).setdefault(cname, {'rules': []})
+            handle = int(st.get('next_handle', 1))
+            st['next_handle'] = handle + 1
+            chain.setdefault('rules', []).append({'text': text, 'handle': handle})
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['delete','rule'] and 'handle' in args and len(args)>=5:
+            cname = args[4]
+            handle = int(args[args.index('handle')+1])
+            chain = st.get('chains', {}).get(cname)
+            if chain:
+                chain['rules'] = [r for r in chain.get('rules', []) if r.get('handle') != handle]
+            save_px(st)
+            sys.exit(0)
+        if args and args[0]=='-f' and len(args)>=2 and args[1] != '-':
+            body = Path(args[1]).read_text()
+            for line in body.splitlines():
+                line=line.strip()
+                if not line.startswith('add element'):
+                    continue
+                parts=line.split(None, 5)
+                if len(parts) < 6:
+                    continue
+                sname=parts[4]
+                blob=parts[5].strip()
+                if blob.startswith('{'):
+                    blob=blob[1:]
+                if blob.endswith('}'):
+                    blob=blob[:-1]
+                elems=[e.strip() for e in blob.split(',') if e.strip()]
+                cur=st.setdefault('sets', {}).setdefault(sname, [])
+                for elem in elems:
+                    if elem not in cur:
+                        cur.append(elem)
+            save_px(st)
+            sys.exit(0)
     if args[:4]==['list','table','inet','fw4']:
         fw4 = root / 'nft_fw4.txt'
         if fw4.exists():
@@ -3620,6 +3730,64 @@ echo "wan=$w"
         self.assertIn('ok ', removed.stdout)
         self.assertFalse(stored.exists())
         self.assertNotIn('blocks.zone', self.run_helper('domains').stdout)
+
+    def test_prefix_rules_return_after_firewall_reload(self):
+        self.env['PILOT_PREFIX_NFT'] = '1'
+        created = self.run_helper(
+            'zone-put', 'telegram', 'vpn',
+            stdin='203.0.113.0/24\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', created.stdout)
+        named = self.run_helper(
+            'name-put', 'telegram', 'vpn',
+            stdin='telegram.org\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', named.stdout)
+        direct = self.run_helper(
+            'zone-put', 'directs', 'direct',
+            stdin='203.0.113.0/24\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', direct.stdout)
+
+        def rules():
+            state = json.loads((self.root / 'nft_prefix_state.json').read_text())
+            return state['chains']['pilot_prefix']['rules']
+
+        self.assertEqual(len(rules()), 2)
+        listed = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|1', listed)
+        self.assertIn('zone_file:directs|direct|1|1', listed)
+        self.assertIn('name_file:telegram|vpn|1|1', listed)
+
+        state_path = self.root / 'nft_prefix_state.json'
+        state = json.loads(state_path.read_text())
+        kept_sets = state['sets']
+        state['chains'].pop('pilot_prefix', None)
+        state_path.write_text(json.dumps(state))
+
+        wiped = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|0', wiped)
+        self.assertIn('zone_file:directs|direct|1|0', wiped)
+        self.assertIn('name_file:telegram|vpn|1|1', wiped)
+        self.assertEqual(json.loads(state_path.read_text())['sets'].keys(), kept_sets.keys())
+
+        self.run_helper('probe')
+        restored = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|1', restored)
+        self.assertIn('zone_file:directs|direct|1|1', restored)
+        self.assertIn('name_file:telegram|vpn|1|1', restored)
+        once = rules()
+        self.assertEqual(len(once), 2)
+        handles = sorted(rule['handle'] for rule in once)
+        marks = sorted(rule['text'] for rule in once)
+        self.assertTrue(any('0x100' in mark for mark in marks))
+        self.assertTrue(any('0x200' in mark for mark in marks))
+
+        self.run_helper('ctl-tick')
+        self.run_helper('ctl-tick')
+        again = rules()
+        self.assertEqual(len(again), 2)
+        self.assertEqual(sorted(rule['handle'] for rule in again), handles)
 
     def test_zone_put_keeps_the_old_file_when_the_upload_is_cut(self):
         self.run_helper('zone-put', 'blocks.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
