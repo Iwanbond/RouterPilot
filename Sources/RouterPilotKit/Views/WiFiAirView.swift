@@ -77,10 +77,8 @@ struct ChannelLoadCard: View {
             }
 
             HStack {
-                if !r.scanned {
-                    Button(L("Сканировать все каналы…")) { askScan = true }
-                        .accessibilityIdentifier("wifi.air.scan")
-                }
+                Button(L("Сканировать все каналы…")) { askScan = true }
+                    .accessibilityIdentifier("wifi.air.scan")
                 Spacer()
                 Button(L("Обновить")) { Task { await measure() } }
                     .accessibilityIdentifier("wifi.air.refresh")

@@ -51,152 +51,244 @@ struct WiFiCard: View {
     @Environment(\.isCompactWidth) private var compact
     let radio: WiFiRadio
     @State private var draft: WiFiRadio
-    @State private var showKey = false
+    @State private var showCurrentKey = false
+    @State private var changingPassword = false
+    @State private var newPassword = ""
+    @State private var showNewKey = false
     @State private var showDFS = false
     @State private var showAdvanced = false
     @State private var channelResetAfterCountry = false
+    @State private var channelResetAfterDFS = false
 
     init(radio: WiFiRadio) {
         self.radio = radio
         _draft = State(initialValue: radio)
-        _showDFS = State(initialValue: radio.currentChannelIsDFS)
+        _showDFS = State(initialValue: radio.currentChannelIsDFS && radio.hasDFSChannels(reportedCountry: radio.country))
+    }
+
+    private var availableDFS: [String] {
+        draft.availableDFSChannels(reportedCountry: radio.country)
+    }
+
+    private var channelFieldTitle: String {
+        if showDFS, !availableDFS.isEmpty {
+            return L("Канал (включая DFS)")
+        }
+        return L("Канал")
     }
 
     var body: some View {
+        let dfsChannels = availableDFS
         Card(title: "Wi‑Fi \(radio.bandTitle)", trailing: radio.on ? L("\(radio.clients) устр.") : L("выключена")) {
-            WiFiLiveStatus(radio: radio)
-            Toggle(L("Сеть включена"), isOn: $draft.on)
-                .toggleStyle(.switch)
-            VStack(alignment: .leading, spacing: 4) {
-                FieldLabel(L("Название сети"))
-                TextField(L("Название"), text: $draft.ssid).inputField(.ssid)
-                    .accessibilityIdentifier("wifi.ssid")
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                FieldLabel(L("Пароль"))
-                SecretField(prompt: L("Не меньше 8 символов"), text: $draft.key, kind: .newPassword, revealed: $showKey, id: "wifi.key")
-                if let p = problem {
-                    Text(p).font(.caption).foregroundStyle(.red)
-                }
-            }
-            Toggle(L("Скрытая сеть (не видна в списке)"), isOn: $draft.hidden)
-                #if os(iOS)
-                .toggleStyle(.switch)
-                #else
-                .toggleStyle(.checkbox)
-                #endif
+            VStack(alignment: .leading, spacing: 16) {
+                WiFiLiveStatus(radio: radio)
 
-            Divider()
-            if compact {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    WiFiToggleRow(title: L("Сеть включена"), isOn: $draft.on)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        WiFiFieldTitle(L("Название сети"))
+                        TextField(L("Название"), text: $draft.ssid).inputField(.ssid)
+                            .themedFont(.body)
+                            .accessibilityIdentifier("wifi.ssid")
+                    }
+
+                    passwordSection
+
+                    if let p = problem {
+                        Text(p)
+                            .themedFont(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    WiFiToggleRow(title: L("Скрытая сеть (не видна в списке)"), isOn: $draft.hidden, checkboxOnMac: true)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    if compact {
+                        WiFiLabeledControl(title: L("Защита")) { encryptionPicker }
+                        WiFiLabeledControl(title: L("Страна")) { countryPicker }
+                        WiFiLabeledControl(title: channelFieldTitle) { channelPicker }
+                        if !dfsChannels.isEmpty {
+                            dfsControl(channels: dfsChannels)
+                        }
+                        WiFiLabeledControl(title: L("Ширина канала")) { widthPicker }
+                        WiFiLabeledControl(title: L("Мощность")) { powerPicker }
+                    } else {
+                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                            GridRow {
+                                Text(L("Защита")).foregroundStyle(.secondary)
+                                encryptionPicker
+                            }
+                            GridRow {
+                                Text(L("Страна")).foregroundStyle(.secondary)
+                                countryPicker
+                            }
+                            GridRow {
+                                Text(channelFieldTitle).foregroundStyle(.secondary)
+                                channelPicker
+                            }
+                        }
+                        .themedFont(.callout)
+
+                        if !dfsChannels.isEmpty {
+                            dfsControl(channels: dfsChannels)
+                        }
+
+                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                            GridRow {
+                                Text(L("Ширина канала")).foregroundStyle(.secondary)
+                                widthPicker
+                            }
+                            GridRow {
+                                Text(L("Мощность")).foregroundStyle(.secondary)
+                                powerPicker
+                            }
+                        }
+                        .themedFont(.callout)
+                    }
+
+                    if draft.country != radio.country {
+                        Text(L("Список каналов уже показан для новой страны. Точный набор драйвер подтвердит после применения."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if channelResetAfterCountry {
+                        Text(L("Прежний канал в этой стране недоступен, выбран автоматический режим."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if channelResetAfterDFS {
+                        Text(L("DFS-канал сброшен на «Автоматически»."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if draft.band == "6g", !WiFiChannelPlan.allows6GHz(country: draft.country) {
+                        Text(L("В этой стране диапазон 6 ГГц для Wi‑Fi не выделен."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if channelIsDFS(draft.channel) {
+                        Text(L("Выбран канал DFS: после применения сеть может пропасть примерно на минуту."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let widthWarning {
+                        Text(widthWarning)
+                            .themedFont(.footnote)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Text(L("Страна задаёт разрешённые каналы, ширину и мощность. Меняйте её, только если роутер из другого региона или устройства не видят сеть."))
+                        .themedFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider()
+                WiFiAdvancedSection(draft: $draft, expanded: $showAdvanced, devices: service.devices)
+
+                Divider()
                 VStack(alignment: .leading, spacing: 10) {
-                    labeled(L("Защита"), encryptionPicker)
-                    labeled(L("Страна"), countryPicker)
-                    labeled(L("Канал"), channelPicker)
-                    labeled(L("Ширина канала"), widthPicker)
-                    labeled(L("Мощность"), powerPicker)
-                }
-            } else {
-                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                    GridRow {
-                        Text(L("Защита")).foregroundStyle(.secondary)
-                        encryptionPicker
+                    HStack(spacing: 12) {
+                        if !radio.on {
+                            Text(L("Сеть выключена")).themedFont(.footnote).foregroundStyle(.secondary)
+                        } else if radio.channel == "auto" {
+                            Text(L("Канал выбирается сам")).themedFont(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if hasChanges {
+                            Button(L("Отменить")) {
+                                draft = radio
+                                changingPassword = false
+                                newPassword = ""
+                                showNewKey = false
+                                channelResetAfterCountry = false
+                                channelResetAfterDFS = false
+                                showDFS = radio.currentChannelIsDFS && radio.hasDFSChannels(reportedCountry: radio.country)
+                            }
+                            .cancelActionButtonStyle()
+                        }
+                        Button(L("Применить")) {
+                            var payload = draft
+                            // Never send `key=` unless the user explicitly chose to change the password;
+                            // `pilot.sh set-wifi` preserves the router's existing password when omitted.
+                            payload.key = changingPassword ? newPassword : ""
+                            let applyNote = changingPassword
+                                ? L("Wi‑Fi \(payload.bandTitle): будет изменён пароль, все устройства (включая умный дом) отключатся и потребуют новый пароль. \(service.applyRollbackNote)")
+                                : L("Wi‑Fi \(payload.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)")
+                            service.requestApply(description: applyNote) {
+                                await service.saveWiFi(payload)
+                            }
+                        }
+                        .primaryActionButtonStyle()
+                        .disabled(!hasChanges || problem != nil || service.isBusy)
                     }
-                    GridRow {
-                        Text(L("Страна")).foregroundStyle(.secondary)
-                        countryPicker
-                    }
-                    GridRow {
-                        Text(L("Канал")).foregroundStyle(.secondary)
-                        channelPicker
-                    }
-                    GridRow {
-                        Text(L("Ширина канала")).foregroundStyle(.secondary)
-                        widthPicker
-                    }
-                    GridRow {
-                        Text(L("Мощность")).foregroundStyle(.secondary)
-                        powerPicker
-                    }
-                }
-                .font(.callout)
-            }
-
-            Text(L("Страна задаёт, какие каналы, ширина и мощность разрешены и увидят ли сеть ваши устройства. Меняйте её, только если роутер привезён из другой страны или клиенты не видят сеть."))
-                .font(.caption).foregroundStyle(.secondary)
-            if draft.country != radio.country {
-                Text(L("Список каналов уже показан для новой страны. Точный набор драйвер подтвердит после применения."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if channelResetAfterCountry {
-                Text(L("Прежний канал в этой стране недоступен, выбран автоматический режим."))
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            if draft.band == "6g", !WiFiChannelPlan.allows6GHz(country: draft.country) {
-                Text(L("В этой стране диапазон 6 ГГц для Wi‑Fi не выделен."))
-                    .font(.caption).foregroundStyle(.orange)
-            }
-
-            Toggle(L("Показать каналы DFS"), isOn: $showDFS)
-                #if os(iOS)
-                .toggleStyle(.switch)
-                #else
-                .toggleStyle(.checkbox)
-                #endif
-            Text(L("DFS — каналы, которые делят эфир с радарами. Их меньше занимают соседи, но после включения роутер около минуты слушает эфир и сеть в это время недоступна."))
-                .font(.caption).foregroundStyle(.secondary)
-            if channelIsDFS(draft.channel) {
-                Text(L("Выбран канал DFS: после применения сеть может пропасть примерно на минуту."))
-                    .font(.caption).foregroundStyle(.orange)
-            }
-            if let widthWarning {
-                Text(widthWarning).font(.caption).foregroundStyle(.red)
-            }
-
-            WiFiAdvancedSection(draft: $draft, expanded: $showAdvanced, devices: service.devices)
-
-            HStack {
-                if !radio.on {
-                    Text(L("Сеть выключена")).font(.caption).foregroundStyle(.secondary)
-                } else if radio.channel == "auto" {
-                    Text(L("Канал выбирается сам")).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if draft != radio {
-                    Button(L("Отменить")) {
-                        draft = radio
-                        channelResetAfterCountry = false
-                    }
-                        .cancelActionButtonStyle()
-                }
-                Button(L("Применить")) {
-                    let r = draft
-                    service.requestApply(description: L("Wi‑Fi \(r.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)")) {
-                        await service.saveWiFi(r)
+                    if hasChanges {
+                        Text(changeNote)
+                            .themedFont(.footnote)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .primaryActionButtonStyle()
-                .disabled(draft == radio || problem != nil || service.isBusy)
-            }
-            if draft != radio {
-                Text(changeNote)
-                    .font(.caption).foregroundStyle(.orange)
             }
         }
         .onChange(of: radio) { _, new in
             draft = new
+            changingPassword = false
+            newPassword = ""
+            showCurrentKey = false
+            showNewKey = false
             channelResetAfterCountry = false
-            if new.currentChannelIsDFS { showDFS = true }
+            channelResetAfterDFS = false
+            showDFS = new.currentChannelIsDFS && new.hasDFSChannels(reportedCountry: new.country)
         }
         .onChange(of: draft.country) { _, _ in
+            channelResetAfterDFS = false
             channelResetAfterCountry = draft.resetChannelIfUnavailable(reportedCountry: radio.country)
-            if draft.currentChannelIsDFS { showDFS = true }
+            if !draft.hasDFSChannels(reportedCountry: radio.country) {
+                showDFS = false
+            } else if draft.currentChannelIsDFS {
+                showDFS = true
+            }
+        }
+        .onChange(of: showDFS) { _, includeDFS in
+            if includeDFS {
+                channelResetAfterDFS = false
+            } else if draft.resetChannelIfDFS(reportedCountry: radio.country) {
+                channelResetAfterDFS = true
+            }
+        }
+        .onChange(of: draft.channel) { _, newChannel in
+            if newChannel != "auto" {
+                channelResetAfterDFS = false
+                channelResetAfterCountry = false
+            }
         }
     }
 
-    private func labeled(_ title: String, _ control: some View) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            FieldLabel(title)
-            control
+    @ViewBuilder
+    private func dfsControl(channels: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            WiFiToggleRow(title: L("Показать каналы DFS"), isOn: $showDFS, checkboxOnMac: true)
+            if showDFS {
+                let summary = WiFiChannelPlan.formatChannelSummary(channels)
+                Text(L("В список «Канал» добавлены DFS (\(channels.count)): \(summary). После выбора такого канала роутер около минуты слушает радары."))
+                    .themedFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -205,6 +297,7 @@ struct WiFiCard: View {
             ForEach(encryptionChoices, id: \.id) { e in Text(e.title).tag(e.id) }
         }
         .labelsHidden()
+        .accessibilityLabel(L("Защита"))
     }
 
     private var countryPicker: some View {
@@ -212,6 +305,7 @@ struct WiFiCard: View {
             ForEach(countryChoices) { c in Text(c.title).tag(c.code) }
         }
         .labelsHidden()
+        .accessibilityLabel(L("Страна"))
     }
 
     private var channelPicker: some View {
@@ -222,6 +316,7 @@ struct WiFiCard: View {
             }
         }
         .labelsHidden()
+        .accessibilityLabel(channelFieldTitle)
     }
 
     private var widthPicker: some View {
@@ -229,6 +324,7 @@ struct WiFiCard: View {
             ForEach(radio.widthChoices, id: \.self) { m in Text(WiFiRadio.widthTitle(m)).tag(m) }
         }
         .labelsHidden()
+        .accessibilityLabel(L("Ширина канала"))
     }
 
     private var powerPicker: some View {
@@ -236,6 +332,7 @@ struct WiFiCard: View {
             ForEach(powerChoices, id: \.id) { p in Text(p.title).tag(p.id) }
         }
         .labelsHidden()
+        .accessibilityLabel(L("Мощность"))
     }
 
     private var encryptionChoices: [(id: String, title: String)] {
@@ -270,20 +367,92 @@ struct WiFiCard: View {
     }
 
     private func channelIsDFS(_ channel: String) -> Bool {
-        if draft.country.uppercased() == radio.country.uppercased(), draft.dfsChannels.contains(channel) {
-            return true
-        }
-        return WiFiChannelPlan.isDFS(channel: channel, band: draft.band, country: draft.country)
-            || WiFiChannelPlan.isDFS(channel: channel, band: draft.band)
+        draft.isDFSChannel(channel, reportedCountry: radio.country)
     }
 
     private var widthWarning: String? {
         WiFiChannelPlan.warning(channel: draft.channel, htmode: draft.htmode, band: draft.band)
     }
 
+    @ViewBuilder
+    private var passwordSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            WiFiFieldTitle(L("Пароль"))
+
+            if changingPassword {
+                SecretField(
+                    prompt: L("Новый пароль (не меньше 8 символов)"),
+                    text: $newPassword,
+                    kind: .newPassword,
+                    revealed: $showNewKey,
+                    id: "wifi.key"
+                )
+                Text(L("После смены пароля все подключённые устройства (включая умный дом) отключатся — новый пароль придётся ввести на каждом из них."))
+                    .themedFont(.footnote)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Button(L("Не менять")) {
+                    changingPassword = false
+                    newPassword = ""
+                    showNewKey = false
+                }
+                .themedFont(.subheadline, weight: .medium)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .accessibilityIdentifier("wifi.key.cancelChange")
+            } else {
+                if !radio.key.isEmpty {
+                    HStack(spacing: 12) {
+                        Text(showCurrentKey ? radio.key : "••••••••••••")
+                            .font(.body.monospaced())
+                            .foregroundStyle(showCurrentKey ? .primary : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 12)
+
+                        Button {
+                            showCurrentKey.toggle()
+                        } label: {
+                            Image(systemName: showCurrentKey ? "eye.slash" : "eye")
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(showCurrentKey ? L("Скрыть пароль") : L("Показать пароль"))
+                    }
+                    .frame(minHeight: 44)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    Text(L("Текущий пароль сохранён на роутере и не изменится, пока вы не нажмёте «Изменить пароль»."))
+                        .themedFont(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button(L("Изменить пароль")) {
+                    changingPassword = true
+                    newPassword = ""
+                    showNewKey = false
+                }
+                .themedFont(.subheadline, weight: .medium)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .accessibilityIdentifier("wifi.key.change")
+            }
+        }
+    }
+
+    private var hasChanges: Bool {
+        draft != radio || (changingPassword && !newPassword.isEmpty)
+    }
+
     private var changeNote: String {
         let base: String
-        if draft.key != radio.key || draft.ssid != radio.ssid {
+        if changingPassword || draft.ssid != radio.ssid {
             base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами, если не менялись название и пароль. Иначе на каждом устройстве сеть надо выбрать заново.")
         } else {
             base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами.")
@@ -299,7 +468,7 @@ struct WiFiCard: View {
     }
 
     private var problem: String? {
-        WiFiValidator.problem(radio: draft)
+        WiFiValidator.problem(radio: draft, newPassword: changingPassword ? newPassword : nil)
     }
 }
 
@@ -307,12 +476,103 @@ struct WiFiLiveStatus: View {
     let radio: WiFiRadio
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             InfoRow(L("Сейчас в эфире"), radio.on ? radio.liveStatusLine : L("сеть выключена"))
             if radio.on {
                 Text(L("Это фактические мощность, стандарт, частота и уровень шума. Их задаёт драйвер, а не только выбранные пункты."))
-                    .font(.caption).foregroundStyle(.secondary)
+                    .themedFont(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+private struct WiFiFieldTitle: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .themedFont(.subheadline, weight: .medium)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct WiFiSectionHeader: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .themedFont(.subheadline, weight: .semibold)
+            .foregroundStyle(.secondary)
+    }
+}
+
+private struct WiFiToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var checkboxOnMac: Bool = false
+
+    var body: some View {
+        let toggle = Toggle(isOn: $isOn) {
+            Text(title)
+                .themedFont(.body)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+
+        #if os(iOS)
+        toggle
+            .toggleStyle(.switch)
+            .frame(minHeight: 36)
+            .padding(.trailing, 2)
+        #else
+        if checkboxOnMac {
+            toggle.toggleStyle(.checkbox)
+        } else {
+            toggle.toggleStyle(.switch)
+        }
+        #endif
+    }
+}
+
+private struct WiFiLabeledControl<Control: View>: View {
+    @Environment(\.isCompactWidth) private var compact
+    let title: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        if compact {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(title)
+                        .themedFont(.body)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    control
+                        .themedFont(.body)
+                }
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    WiFiFieldTitle(title)
+                    control
+                        .themedFont(.body)
+                        .frame(minHeight: 36, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            LabeledContent {
+                control
+            } label: {
+                Text(title).foregroundStyle(.secondary)
+            }
+            .themedFont(.callout)
         }
     }
 }
@@ -323,99 +583,131 @@ struct WiFiAdvancedSection: View {
     let devices: [LANDevice]
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle(L("WMM (приоритет голоса и видео)"), isOn: $draft.wmm)
-                    .toggleStyle(.switch)
-                Text(L("WMM нужен современным скоростям. Выключайте только если очень старое устройство не подключается. Без WMM скорость ограничивается режимами 802.11a/g."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if !draft.wmm {
-                    Text(L("WMM выключен: клиенты не смогут использовать Wi‑Fi 4/5/6 на полной скорости."))
-                        .font(.caption).foregroundStyle(.orange)
+        VStack(alignment: .leading, spacing: 14) {
+            Button {
+                withAnimation(.snappy(duration: 0.22)) {
+                    expanded.toggle()
                 }
-
-                Toggle(L("Изолировать клиентов друг от друга"), isOn: $draft.isolate)
-                    .toggleStyle(.switch)
-                Text(L("Устройства в этой сети видят интернет и роутер, но не видят друг друга. Полезно для гостевой сети и умных устройств."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                WiFiMACFilterEditor(draft: $draft, devices: devices)
-
-                Picker(L("Защита служебных кадров"), selection: $draft.ieee80211w) {
-                    Text(L("Как решит драйвер")).tag("")
-                    Text(L("Выключена")).tag("0")
-                    Text(L("По возможности")).tag("1")
-                    Text(L("Обязательна")).tag("2")
-                }
-                Text(L("Защита служебных кадров (802.11w) мешает подделке отключения. Для WPA3 она обязательна. Старые клиенты могут не подключиться, если поставить «Обязательна»."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Toggle(L("Отключать клиентов со слабым сигналом"), isOn: $draft.disassocLowAck)
-                    .toggleStyle(.switch)
-                Text(L("Роутер сбрасывает устройство, которое перестало отвечать. Обычно лучше оставить включённым. Выключите, если клиент на краю покрытия постоянно отваливается."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Toggle(L("Групповые пакеты отправлять каждому отдельно"), isOn: $draft.multicastToUnicast)
-                    .toggleStyle(.switch)
-                Text(L("Помогает IPTV и обнаружению устройств в сети. На загруженной сети может чуть снизить скорость."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                if draft.band == "2g" {
-                    Toggle(L("Разрешить 40 МГц даже рядом с соседскими сетями"), isOn: $draft.noscan)
-                        .toggleStyle(.switch)
-                    Text(L("Обычно роутер сужает канал до 20 МГц, если рядом много сетей. Включайте только если эфир свободен и нужна большая скорость."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-
-                Divider()
-                Text(L("Роуминг между точками доступа"))
-                    .font(.headline)
-                Text(L("Эти пункты нужны, когда дома несколько точек с одним именем сети. На одном роутере их обычно можно не трогать."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Toggle(L("Быстрый роуминг (802.11r)"), isOn: $draft.ieee80211r)
-                    .toggleStyle(.switch)
-                Text(L("Телефон переключается между точками без полной повторной проверки пароля. Некоторые старые устройства из‑за этого не подключаются."))
-                    .font(.caption).foregroundStyle(.secondary)
-                if draft.ieee80211r {
-                    VStack(alignment: .leading, spacing: 4) {
-                        FieldLabel(L("Идентификатор группы роуминга"))
-                        TextField("4f57", text: $draft.mobilityDomain)
-                            .inputField(.hostname)
-                        Text(L("Четыре шестнадцатеричные цифры. На всех точках одной сети значение должно совпадать."))
-                            .font(.caption).foregroundStyle(.secondary)
+            } label: {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(L("Дополнительно"))
+                            .themedFont(.headline)
+                            .foregroundStyle(.primary)
+                        if !expanded {
+                            Text(L("Фильтр устройств, изоляция, WMM, защита кадров и роуминг"))
+                                .themedFont(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
                     }
-                    Toggle(L("Роуминг через кабель, а не по воздуху"), isOn: $draft.ftOverDS)
-                        .toggleStyle(.switch)
-                    Text(L("Точки обмениваются ключами по Ethernet. Включайте, если точки соединены кабелем."))
-                        .font(.caption).foregroundStyle(.secondary)
-                    Toggle(L("Ключи роуминга считает сам роутер"), isOn: $draft.ftPSKGenerateLocal)
-                        .toggleStyle(.switch)
-                }
-
-                Toggle(L("Подсказки соседних точек (802.11k)"), isOn: $draft.ieee80211k)
-                    .toggleStyle(.switch)
-                Text(L("Роутер сообщает клиенту список соседних точек, чтобы тот быстрее нашёл лучшую."))
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Toggle(L("Просьба перейти на лучшую точку (802.11v)"), isOn: $draft.bssTransition)
-                    .toggleStyle(.switch)
-                Text(L("Роутер может предложить устройству перейти на другую точку, если там свободнее."))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .padding(.top, 10)
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L("Дополнительно"))
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                if !expanded {
-                    Text(L("Фильтр устройств, изоляция, WMM, защита кадров и роуминг"))
-                        .font(.caption)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("wifi.advanced.toggle")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 16) {
+                    // Group 1: Clients & compatibility
+                    VStack(alignment: .leading, spacing: 12) {
+                        WiFiSectionHeader(L("Клиенты и совместимость"))
+
+                        WiFiToggleRow(title: L("WMM (приоритет голоса и видео)"), isOn: $draft.wmm)
+                        if !draft.wmm {
+                            Text(L("WMM выключен: клиенты не смогут использовать Wi‑Fi 4/5/6 на полной скорости."))
+                                .themedFont(.footnote)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        WiFiToggleRow(title: L("Отключать клиентов со слабым сигналом"), isOn: $draft.disassocLowAck)
+                        WiFiToggleRow(title: L("Групповые пакеты отправлять каждому отдельно"), isOn: $draft.multicastToUnicast)
+
+                        if draft.band == "2g" {
+                            WiFiToggleRow(title: L("Разрешить 40 МГц даже рядом с соседскими сетями"), isOn: $draft.noscan)
+                        }
+
+                        Text(compatibilityFooter)
+                            .themedFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Divider()
+
+                    // Group 2: Security & access
+                    VStack(alignment: .leading, spacing: 12) {
+                        WiFiSectionHeader(L("Безопасность и доступ"))
+
+                        WiFiToggleRow(title: L("Изолировать клиентов друг от друга"), isOn: $draft.isolate)
+
+                        WiFiLabeledControl(title: L("Защита служебных кадров (802.11w)")) {
+                            Picker("", selection: $draft.ieee80211w) {
+                                Text(L("Как решит драйвер")).tag("")
+                                Text(L("Выключена")).tag("0")
+                                Text(L("По возможности")).tag("1")
+                                Text(L("Обязательна")).tag("2")
+                            }
+                            .labelsHidden()
+                            .accessibilityLabel(L("Защита служебных кадров (802.11w)"))
+                        }
+
+                        WiFiMACFilterEditor(draft: $draft, devices: devices)
+
+                        Text(L("Изоляция скрывает устройства друг от друга, 802.11w защищает от подделки отключений (обязательна для WPA3), а фильтр по MAC ограничивает доступ по списку."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Divider()
+
+                    // Group 3: Roaming
+                    VStack(alignment: .leading, spacing: 12) {
+                        WiFiSectionHeader(L("Роуминг между точками доступа"))
+
+                        WiFiToggleRow(title: L("Быстрый роуминг (802.11r)"), isOn: $draft.ieee80211r)
+                        if draft.ieee80211r {
+                            VStack(alignment: .leading, spacing: 8) {
+                                WiFiFieldTitle(L("Идентификатор группы роуминга"))
+                                TextField("4f57", text: $draft.mobilityDomain)
+                                    .inputField(.hostname)
+                                    .themedFont(.body)
+                                Text(L("Четыре шестнадцатеричные цифры. На всех точках одной сети значение должно совпадать."))
+                                    .themedFont(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            WiFiToggleRow(title: L("Роуминг через кабель, а не по воздуху"), isOn: $draft.ftOverDS)
+                            WiFiToggleRow(title: L("Ключи роуминга считает сам роутер"), isOn: $draft.ftPSKGenerateLocal)
+                        }
+
+                        WiFiToggleRow(title: L("Подсказки соседних точек (802.11k)"), isOn: $draft.ieee80211k)
+                        WiFiToggleRow(title: L("Просьба перейти на лучшую точку (802.11v)"), isOn: $draft.bssTransition)
+
+                        Text(L("Нужно, когда дома несколько точек с одним именем сети: 802.11r ускоряет переключение (старые устройства могут не подключиться), а 802.11k/v помогают выбрать лучшую точку."))
+                            .themedFont(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.top, 4)
             }
         }
+    }
+
+    private var compatibilityFooter: String {
+        if draft.band == "2g" {
+            return L("WMM нужен для полных скоростей Wi‑Fi. Сброс слабых клиентов и преобразование групповых пакетов улучшают стабильность и IPTV, а 40 МГц рядом с соседями стоит включать только в свободном эфире.")
+        }
+        return L("WMM нужен для полных скоростей Wi‑Fi. Сброс слабых клиентов улучшает стабильность, а преобразование групповых пакетов помогает IPTV и обнаружению устройств.")
     }
 }
 
@@ -427,64 +719,68 @@ struct WiFiMACFilterEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Picker(L("Фильтр по устройствам"), selection: $draft.macfilter) {
-                Text(L("Выключен")).tag("disable")
-                Text(L("Пускать только выбранные")).tag("allow")
-                Text(L("Не пускать выбранные")).tag("deny")
+            WiFiLabeledControl(title: L("Фильтр по устройствам")) {
+                Picker("", selection: $draft.macfilter) {
+                    Text(L("Выключен")).tag("disable")
+                    Text(L("Пускать только выбранные")).tag("allow")
+                    Text(L("Не пускать выбранные")).tag("deny")
+                }
+                .labelsHidden()
+                .accessibilityLabel(L("Фильтр по устройствам"))
             }
-            Text(filterHint)
-                .font(.caption).foregroundStyle(.secondary)
 
             if draft.macfilter != "disable" {
                 ForEach(draft.maclist, id: \.self) { mac in
-                    HStack {
+                    HStack(spacing: 10) {
                         Text(deviceTitle(mac))
+                            .themedFont(.body)
                         Spacer()
-                        Text(mac).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(mac).font(.footnote.monospaced()).foregroundStyle(.secondary)
                             .sensitiveAddress(mac)
                         Button {
                             draft.maclist.removeAll { $0 == mac }
                         } label: {
                             Image(systemName: "minus.circle")
+                                .font(.body)
+                                .frame(minWidth: 36, minHeight: 36)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
                         .help(L("Убрать из списка"))
                     }
                 }
                 if !knownDevices.isEmpty {
-                    Picker(L("Добавить известное устройство"), selection: $pickMAC) {
-                        Text(L("Выберите устройство")).tag("")
-                        ForEach(knownDevices, id: \.mac) { d in
-                            Text(d.displayName).tag(d.mac.lowercased())
+                    WiFiLabeledControl(title: L("Добавить известное устройство")) {
+                        Picker("", selection: $pickMAC) {
+                            Text(L("Выберите устройство")).tag("")
+                            ForEach(knownDevices, id: \.mac) { d in
+                                Text(d.displayName).tag(d.mac.lowercased())
+                            }
+                        }
+                        .labelsHidden()
+                        .accessibilityLabel(L("Добавить известное устройство"))
+                        .onChange(of: pickMAC) { _, mac in
+                            addMAC(mac)
+                            pickMAC = ""
                         }
                     }
-                    .onChange(of: pickMAC) { _, mac in
-                        addMAC(mac)
-                        pickMAC = ""
-                    }
                 }
-                HStack {
+                HStack(spacing: 10) {
                     TextField(L("MAC-адрес"), text: $manualMAC)
                         .inputField(.address)
+                        .themedFont(.body)
                     Button(L("Добавить")) { addMAC(manualMAC) }
+                        .themedFont(.subheadline, weight: .medium)
+                        .buttonStyle(.bordered)
                         .disabled(WiFiMAC.normalize(manualMAC) == nil)
                 }
                 if draft.macfilter == "allow", draft.maclist.isEmpty {
                     Text(L("Список пуст: в режиме «только выбранные» никто не подключится."))
-                        .font(.caption).foregroundStyle(.orange)
+                        .themedFont(.footnote)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        }
-    }
-
-    private var filterHint: String {
-        switch draft.macfilter {
-        case "allow":
-            return L("Подключатся только устройства из списка. Удобно для узкой сети, но новый телефон придётся добавить вручную.")
-        case "deny":
-            return L("Устройства из списка не смогут подключиться. Остальные работают как обычно.")
-        default:
-            return L("Фильтр выключен: к сети может подключиться любое устройство с верным паролем.")
         }
     }
 
@@ -509,10 +805,14 @@ struct WiFiMACFilterEditor: View {
 }
 
 public enum WiFiValidator {
-    public static func problem(ssid: String, key: String) -> String? {
+    public static func problem(ssid: String) -> String? {
         if ssid.trimmingCharacters(in: .whitespaces).isEmpty { return L("Название не может быть пустым.") }
         if ssid.utf8.count > 32 { return L("Название сети не может превышать 32 байта (в UTF-8).") }
         if ssid.contains(where: { $0.isNewline || ($0.isASCII && ($0.asciiValue! < 0x20 || $0.asciiValue! == 0x7F)) }) { return L("Название сети не может содержать управляющие символы и переводы строк.") }
+        return nil
+    }
+
+    public static func problem(key: String) -> String? {
         let isPrintableASCII = key.allSatisfy { $0.isASCII && $0.asciiValue! >= 0x20 && $0.asciiValue! <= 0x7E }
         let is64Hex = key.count == 64 && key.allSatisfy { $0.isHexDigit }
         if !isPrintableASCII {
@@ -527,8 +827,18 @@ public enum WiFiValidator {
         return nil
     }
 
-    static func problem(radio: WiFiRadio) -> String? {
-        if let basic = problem(ssid: radio.ssid, key: radio.key) { return basic }
+    public static func problem(ssid: String, key: String) -> String? {
+        if let s = problem(ssid: ssid) { return s }
+        return problem(key: key)
+    }
+
+    static func problem(radio: WiFiRadio, newPassword: String? = nil) -> String? {
+        if let basic = problem(ssid: radio.ssid) { return basic }
+        if let newPassword {
+            if let keyProblem = problem(key: newPassword) { return keyProblem }
+        } else if !radio.key.isEmpty {
+            if let keyProblem = problem(key: radio.key) { return keyProblem }
+        }
         if !WiFiCountry.isValidCode(radio.country) {
             return L("Код страны должен состоять из двух латинских букв.")
         }

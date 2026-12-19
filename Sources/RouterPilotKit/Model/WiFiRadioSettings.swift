@@ -237,6 +237,27 @@ enum WiFiChannelPlan {
         return L("Канал \(channel) не сочетается с шириной \(mhz) МГц. Выберите другую ширину или канал.")
     }
 
+    /// Formats a sorted list of channel numbers into compact ranges (e.g. `52–64, 100–144`)
+    /// so DFS feedback stays short and scannable on narrow screens.
+    static func formatChannelSummary(_ channels: [String]) -> String {
+        let nums = Array(Set(channels.compactMap(Int.init))).sorted()
+        guard !nums.isEmpty else { return channels.joined(separator: ", ") }
+        var groups: [[Int]] = []
+        for n in nums {
+            if let last = groups.last?.last, n - last == 4 {
+                groups[groups.count - 1].append(n)
+            } else {
+                groups.append([n])
+            }
+        }
+        return groups.map { group in
+            if group.count >= 3, let first = group.first, let last = group.last {
+                return "\(first)–\(last)"
+            }
+            return group.map(String.init).joined(separator: ", ")
+        }.joined(separator: ", ")
+    }
+
     private static let fiveGHz40: Set<Int> = [
         36, 40, 44, 48, 52, 56, 60, 64,
         100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
@@ -378,6 +399,45 @@ extension WiFiRadio {
             list.insert(channel, at: 0)
         }
         return list
+    }
+
+    /// DFS channels available for the current band and selected country.
+    /// Empty for 2.4 GHz, 6 GHz, and regulatory domains without DFS channels.
+    func availableDFSChannels(reportedCountry: String? = nil) -> [String] {
+        guard band != "2g", band != "6g" else { return [] }
+        let reported = (reportedCountry ?? country).uppercased()
+        let selected = country.uppercased()
+        let driverAvailable = !channels.isEmpty || !dfsChannels.isEmpty
+        let dfs: [String]
+        if selected == reported, driverAvailable {
+            dfs = dfsChannels.isEmpty
+                ? WiFiChannelPlan.dfsChannels(country: selected, band: band)
+                : dfsChannels
+        } else {
+            dfs = WiFiChannelPlan.dfsChannels(country: selected, band: band)
+        }
+        return Array(Set(dfs)).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+    }
+
+    func hasDFSChannels(reportedCountry: String? = nil) -> Bool {
+        !availableDFSChannels(reportedCountry: reportedCountry).isEmpty
+    }
+
+    func isDFSChannel(_ ch: String, reportedCountry: String? = nil) -> Bool {
+        guard ch != "auto", !ch.isEmpty else { return false }
+        if availableDFSChannels(reportedCountry: reportedCountry).contains(ch) {
+            return true
+        }
+        return WiFiChannelPlan.isDFS(channel: ch, band: band, country: country)
+            || WiFiChannelPlan.isDFS(channel: ch, band: band)
+    }
+
+    /// When DFS channels are hidden, reset a selected DFS channel safely to `auto`.
+    @discardableResult
+    mutating func resetChannelIfDFS(reportedCountry: String? = nil) -> Bool {
+        guard isDFSChannel(channel, reportedCountry: reportedCountry) else { return false }
+        channel = "auto"
+        return true
     }
 
     /// After a country change, drop a fixed channel the new domain does not allow.

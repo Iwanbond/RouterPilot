@@ -222,4 +222,85 @@ final class WiFiRadioSettingsTests: XCTestCase {
         XCTAssertTrue(body.contains("mobility_domain=4f57\n"))
         XCTAssertTrue(body.contains("ieee80211w=1\n"))
     }
+
+    func testDFSAvailabilityAndSafeResetToAuto() {
+        var radio2g = WiFiRadio(
+            id: 0, on: true, band: "2g", channel: "6", ssid: "Home",
+            key: "passphrase", encryption: "psk2", clients: 0
+        )
+        radio2g.country = "US"
+        XCTAssertFalse(radio2g.hasDFSChannels(reportedCountry: "US"))
+        XCTAssertTrue(radio2g.availableDFSChannels(reportedCountry: "US").isEmpty)
+
+        var radio6g = WiFiRadio(
+            id: 2, on: true, band: "6g", channel: "37", ssid: "Home6",
+            key: "passphrase", encryption: "sae", clients: 0
+        )
+        radio6g.country = "US"
+        XCTAssertFalse(radio6g.hasDFSChannels(reportedCountry: "US"))
+
+        var radio5g = WiFiRadio(
+            id: 1, on: true, band: "5g", channel: "52", ssid: "Home5",
+            key: "passphrase", encryption: "sae-mixed", clients: 0
+        )
+        radio5g.country = "00"
+        XCTAssertFalse(radio5g.hasDFSChannels(reportedCountry: "00"))
+
+        radio5g.country = "RU"
+        XCTAssertTrue(radio5g.hasDFSChannels(reportedCountry: "00"))
+        XCTAssertEqual(
+            WiFiChannelPlan.formatChannelSummary(radio5g.availableDFSChannels(reportedCountry: "00")),
+            "52–64, 132–144"
+        )
+        XCTAssertEqual(WiFiChannelPlan.formatChannelSummary(["52", "56"]), "52, 56")
+
+        XCTAssertTrue(radio5g.isDFSChannel("52", reportedCountry: "00"))
+        XCTAssertTrue(radio5g.resetChannelIfDFS(reportedCountry: "00"))
+        XCTAssertEqual(radio5g.channel, "auto")
+        XCTAssertFalse(radio5g.resetChannelIfDFS(reportedCountry: "00"))
+
+        radio5g.channel = "36"
+        XCTAssertFalse(radio5g.resetChannelIfDFS(reportedCountry: "00"))
+        XCTAssertEqual(radio5g.channel, "36")
+    }
+
+    func testNewWiFiGroupFootersAndDFSCopyHaveEnglishTranslations() {
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(L("Канал (включая DFS)"), "Channel (including DFS)")
+            XCTAssertEqual(L("DFS-канал сброшен на «Автоматически»."), "DFS channel reset to Automatic.")
+            XCTAssertEqual(L("Клиенты и совместимость"), "Clients and compatibility")
+            XCTAssertEqual(L("Безопасность и доступ"), "Security and access")
+            XCTAssertEqual(L("Защита служебных кадров (802.11w)"), "Management frame protection (802.11w)")
+            let summary = "52–64"
+            let dfsAdded = L("В список «Канал» добавлены DFS (\(4)): \(summary). После выбора такого канала роутер около минуты слушает радары.")
+            XCTAssertTrue(dfsAdded.contains("Added 4 DFS channels"), "Got: \(dfsAdded)")
+        }
+    }
+
+    func testMobileScreenBottomScrollClearanceIsComfortable() {
+        XCTAssertGreaterThanOrEqual(MobileScreenMetrics.bottomScrollClearance, 44)
+    }
+
+    func testEmptyCachedPasswordDoesNotBlockNonPasswordEditsAndExplicitPasswordChangeValidates() {
+        var radio = WiFiRadio(
+            id: 1, on: true, band: "5g", channel: "36", ssid: "Home5",
+            key: "", encryption: "sae-mixed", clients: 0, htmode: "HE80"
+        )
+        // Cached or hidden password stays empty: saving other settings must succeed without forcing a new password.
+        XCTAssertNil(WiFiValidator.problem(radio: radio, newPassword: nil))
+        XCTAssertFalse(radio.setWiFiBody().contains("key="))
+
+        // Explicit password change requires a valid password.
+        XCTAssertEqual(WiFiValidator.problem(radio: radio, newPassword: ""), "Пароль короче 8 символов.")
+        XCTAssertEqual(WiFiValidator.problem(radio: radio, newPassword: "short"), "Пароль короче 8 символов.")
+        XCTAssertNil(WiFiValidator.problem(radio: radio, newPassword: "newPass123"))
+
+        radio.key = "newPass123"
+        XCTAssertTrue(radio.setWiFiBody().contains("key=newPass123\n"))
+
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(L("Изменить пароль"), "Change password")
+            XCTAssertEqual(L("Не менять"), "Keep current")
+        }
+    }
 }
