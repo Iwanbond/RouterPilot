@@ -69,7 +69,7 @@ struct AddressPrivacyTests {
         #expect(controller.isRevealed == false)
 
         controller.reveal()
-        await sleeper.waitUntilPending()
+        await sleeper.waitUntilPending(1)
         #expect(controller.isRevealed == true)
 
         sleeper.finishAll()
