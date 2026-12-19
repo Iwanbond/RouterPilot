@@ -3923,6 +3923,30 @@ struct WiFiRadio: Identifiable, Equatable {
     var txpower = ""
     var htmodes: [String] = []
     var channels: [String] = []
+    /// ISO 3166-1 alpha-2, `00` for world, or empty for the driver default.
+    var country = ""
+    var wmm = true
+    var isolate = false
+    /// `disable`, `allow`, or `deny`.
+    var macfilter = "disable"
+    var maclist: [String] = []
+    var ieee80211r = false
+    var ieee80211k = false
+    var bssTransition = false
+    var mobilityDomain = ""
+    var ftOverDS = false
+    var ftPSKGenerateLocal = true
+    /// `0` off, `1` optional, `2` required; empty leaves the driver default.
+    var ieee80211w = ""
+    var disassocLowAck = true
+    var multicastToUnicast = false
+    var noscan = false
+    var dfsChannels: [String] = []
+    /// Live `iwinfo` readings; empty means unknown, never a fabricated zero.
+    var liveTxPower = ""
+    var liveMode = ""
+    var liveFreq = ""
+    var liveNoise = ""
 
     var bandTitle: String {
         switch band {
@@ -3936,12 +3960,7 @@ struct WiFiRadio: Identifiable, Equatable {
     /// Channels the radio offers without radar detection. When the band is
     /// switched off the driver lists nothing, so fall back to the usual set.
     var channelChoices: [String] {
-        var list = channels
-        if list.isEmpty {
-            list = band == "2g" ? (1...11).map(String.init) : ["36", "40", "44", "48", "149", "153", "157", "161", "165"]
-        }
-        if channel != "auto", !channel.isEmpty, !list.contains(channel) { list.insert(channel, at: 0) }
-        return list
+        channelChoices(includeDFS: currentChannelIsDFS)
     }
 
     /// Widths in MHz the radio supports, in the newest standard it offers.
@@ -4537,21 +4556,7 @@ struct RouterSettings: Equatable {
             s.zapretInstalled = inst == "1"
         }
         for r in 0...3 where kv["wifi\(r)_ssid"] != nil || kv["wifi\(r)_on"] != nil {
-            s.radios.append(WiFiRadio(
-                id: r,
-                on: kv["wifi\(r)_on"] != "0",
-                band: kv["wifi\(r)_band"] ?? "",
-                channel: kv["wifi\(r)_channel"] ?? "",
-                ssid: kv["wifi\(r)_ssid"] ?? "",
-                key: kv["wifi\(r)_key"] ?? "",
-                encryption: kv["wifi\(r)_enc"] ?? "",
-                clients: Int(kv["wifi\(r)_clients"] ?? "") ?? 0,
-                htmode: kv["wifi\(r)_htmode"] ?? "",
-                hidden: kv["wifi\(r)_hidden"] == "1",
-                txpower: kv["wifi\(r)_txpower"] ?? "",
-                htmodes: (kv["wifi\(r)_htmodes"] ?? "").split(separator: " ").map(String.init),
-                channels: (kv["wifi\(r)_channels"] ?? "").split(separator: " ").map(String.init)
-            ))
+            s.radios.append(WiFiRadio.parse(id: r, kv: kv))
         }
         s.upnpInstalled = kv["upnp_installed"] == "1"
         s.upnpEnabled = kv["upnp"] == "1"

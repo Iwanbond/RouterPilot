@@ -23064,6 +23064,696 @@
           }
         }
       }
+    },
+    "Каналы с обнаружением радаров (DFS) можно включить отдельно. После выбора такого канала сеть может молчать около минуты, пока роутер слушает радары.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radar-detection (DFS) channels can be shown separately. After you pick one, the network may stay silent for about a minute while the router listens for radar."
+          }
+        }
+      }
+    },
+    "Страна задаёт разрешённые каналы, ширину и мощность. Неверная страна прячет сеть от части устройств.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The country sets which channels, widths, and transmit power are allowed, and whether clients can see the network. The wrong country hides the network from some devices."
+          }
+        }
+      }
+    },
+    "Страна": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Country"
+          }
+        }
+      }
+    },
+    "Страна задаёт, какие каналы, ширина и мощность разрешены и увидят ли сеть ваши устройства. Меняйте её, только если роутер привезён из другой страны или клиенты не видят сеть.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The country sets which channels, width, and power are allowed, and whether your devices can see the network. Change it only if the router came from another country or clients cannot see the network."
+          }
+        }
+      }
+    },
+    "После смены страны список каналов обновится, когда настройки применятся.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "After a country change, the channel list updates once the settings are applied."
+          }
+        }
+      }
+    },
+    "Показать каналы DFS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show DFS channels"
+          }
+        }
+      }
+    },
+    "DFS — каналы, которые делят эфир с радарами. Их меньше занимают соседи, но после включения роутер около минуты слушает эфир и сеть в это время недоступна.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DFS channels share the air with radar. Neighbours use them less, but after they are enabled the router listens for about a minute and the network is unavailable during that wait."
+          }
+        }
+      }
+    },
+    "Выбран канал DFS: после применения сеть может пропасть примерно на минуту.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A DFS channel is selected: after apply, the network may disappear for about a minute."
+          }
+        }
+      }
+    },
+    "%@ · DFS": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ · DFS"
+          }
+        }
+      }
+    },
+    "Без WMM скорость упадёт до старых режимов 802.11a/g.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Without WMM, speed drops to legacy 802.11a/g rates."
+          }
+        }
+      }
+    },
+    "Сейчас в эфире": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On air now"
+          }
+        }
+      }
+    },
+    "сеть выключена": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "network is off"
+          }
+        }
+      }
+    },
+    "Это фактические мощность, стандарт, частота и уровень шума. Их задаёт драйвер, а не только выбранные пункты.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These are the actual power, standard, frequency, and noise floor. The driver sets them, not only the selected options."
+          }
+        }
+      }
+    },
+    "WMM (приоритет голоса и видео)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WMM (voice and video priority)"
+          }
+        }
+      }
+    },
+    "WMM нужен современным скоростям. Выключайте только если очень старое устройство не подключается. Без WMM скорость ограничивается режимами 802.11a/g.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WMM is required for modern speeds. Turn it off only if a very old device cannot connect. Without WMM, speed is limited to 802.11a/g rates."
+          }
+        }
+      }
+    },
+    "WMM выключен: клиенты не смогут использовать Wi‑Fi 4/5/6 на полной скорости.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WMM is off: clients cannot use Wi‑Fi 4/5/6 at full speed."
+          }
+        }
+      }
+    },
+    "Изолировать клиентов друг от друга": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Isolate clients from each other"
+          }
+        }
+      }
+    },
+    "Устройства в этой сети видят интернет и роутер, но не видят друг друга. Полезно для гостевой сети и умных устройств.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Devices on this network can reach the internet and the router, but not each other. Useful for a guest network and smart-home devices."
+          }
+        }
+      }
+    },
+    "Защита служебных кадров": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Management frame protection"
+          }
+        }
+      }
+    },
+    "Как решит драйвер": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Driver default"
+          }
+        }
+      }
+    },
+    "По возможности": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Optional"
+          }
+        }
+      }
+    },
+    "Обязательна": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Required"
+          }
+        }
+      }
+    },
+    "Защита служебных кадров (802.11w) мешает подделке отключения. Для WPA3 она обязательна. Старые клиенты могут не подключиться, если поставить «Обязательна».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Management frame protection (802.11w) blocks forged disconnects. WPA3 requires it. Older clients may fail to connect if it is set to Required."
+          }
+        }
+      }
+    },
+    "Отключать клиентов со слабым сигналом": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnect clients with a weak signal"
+          }
+        }
+      }
+    },
+    "Роутер сбрасывает устройство, которое перестало отвечать. Обычно лучше оставить включённым. Выключите, если клиент на краю покрытия постоянно отваливается.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router drops a device that stops answering. Leave this on in most cases. Turn it off if a client at the edge of coverage keeps getting dropped."
+          }
+        }
+      }
+    },
+    "Групповые пакеты отправлять каждому отдельно": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Send group traffic to each client separately"
+          }
+        }
+      }
+    },
+    "Помогает IPTV и обнаружению устройств в сети. На загруженной сети может чуть снизить скорость.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Helps IPTV and device discovery on the network. On a busy network it may slightly reduce speed."
+          }
+        }
+      }
+    },
+    "Разрешить 40 МГц даже рядом с соседскими сетями": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow 40 MHz even next to neighbouring networks"
+          }
+        }
+      }
+    },
+    "Обычно роутер сужает канал до 20 МГц, если рядом много сетей. Включайте только если эфир свободен и нужна большая скорость.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router usually narrows the channel to 20 MHz when many nearby networks are present. Turn this on only if the air is quiet and you need more speed."
+          }
+        }
+      }
+    },
+    "Роуминг между точками доступа": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roaming between access points"
+          }
+        }
+      }
+    },
+    "Эти пункты нужны, когда дома несколько точек с одним именем сети. На одном роутере их обычно можно не трогать.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These options matter when several access points share one network name. On a single router they can usually stay unchanged."
+          }
+        }
+      }
+    },
+    "Быстрый роуминг (802.11r)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fast roaming (802.11r)"
+          }
+        }
+      }
+    },
+    "Телефон переключается между точками без полной повторной проверки пароля. Некоторые старые устройства из‑за этого не подключаются.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A phone can move between access points without a full password check. Some older devices fail to connect when this is on."
+          }
+        }
+      }
+    },
+    "Идентификатор группы роуминга": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roaming group identifier"
+          }
+        }
+      }
+    },
+    "Четыре шестнадцатеричные цифры. На всех точках одной сети значение должно совпадать.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four hexadecimal digits. Every access point on the same network must use the same value."
+          }
+        }
+      }
+    },
+    "Роуминг через кабель, а не по воздуху": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Roam over the cable, not over the air"
+          }
+        }
+      }
+    },
+    "Точки обмениваются ключами по Ethernet. Включайте, если точки соединены кабелем.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Access points exchange keys over Ethernet. Turn this on when the points are wired together."
+          }
+        }
+      }
+    },
+    "Ключи роуминга считает сам роутер": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router generates roaming keys itself"
+          }
+        }
+      }
+    },
+    "Подсказки соседних точек (802.11k)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neighbour reports (802.11k)"
+          }
+        }
+      }
+    },
+    "Роутер сообщает клиенту список соседних точек, чтобы тот быстрее нашёл лучшую.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router tells the client about neighbouring access points so it can find a better one faster."
+          }
+        }
+      }
+    },
+    "Просьба перейти на лучшую точку (802.11v)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ask the client to move to a better access point (802.11v)"
+          }
+        }
+      }
+    },
+    "Роутер может предложить устройству перейти на другую точку, если там свободнее.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The router can suggest that a device move to another access point when that one is less busy."
+          }
+        }
+      }
+    },
+    "Фильтр устройств, изоляция, WMM, защита кадров и роуминг": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device filter, isolation, WMM, frame protection, and roaming"
+          }
+        }
+      }
+    },
+    "Фильтр по устройствам": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device filter"
+          }
+        }
+      }
+    },
+    "Выключен": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off"
+          }
+        }
+      }
+    },
+    "Пускать только выбранные": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow only selected devices"
+          }
+        }
+      }
+    },
+    "Не пускать выбранные": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Block selected devices"
+          }
+        }
+      }
+    },
+    "Убрать из списка": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove from the list"
+          }
+        }
+      }
+    },
+    "Добавить известное устройство": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a known device"
+          }
+        }
+      }
+    },
+    "Список пуст: в режиме «только выбранные» никто не подключится.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The list is empty: in allow-only mode nobody will be able to connect."
+          }
+        }
+      }
+    },
+    "Подключатся только устройства из списка. Удобно для узкой сети, но новый телефон придётся добавить вручную.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only devices on the list can connect. Useful for a tight network, but a new phone must be added by hand."
+          }
+        }
+      }
+    },
+    "Устройства из списка не смогут подключиться. Остальные работают как обычно.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Devices on the list cannot connect. Everyone else works as usual."
+          }
+        }
+      }
+    },
+    "Фильтр выключен: к сети может подключиться любое устройство с верным паролем.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The filter is off: any device with the correct password can join."
+          }
+        }
+      }
+    },
+    "Код страны должен состоять из двух латинских букв.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The country code must be two Latin letters."
+          }
+        }
+      }
+    },
+    "Идентификатор группы роуминга — ровно 4 шестнадцатеричные цифры.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The roaming group identifier must be exactly 4 hexadecimal digits."
+          }
+        }
+      }
+    },
+    "В списке фильтра есть неверный MAC-адрес.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The filter list contains an invalid MAC address."
+          }
+        }
+      }
+    },
+    "На 2,4 ГГц ширина %@ МГц недоступна. Выберите 20 или 40 МГц.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Width %@ MHz is not available on 2.4 GHz. Choose 20 or 40 MHz."
+          }
+        }
+      }
+    },
+    "Канал %@ не поддерживает ширину %@ МГц. Для 160 МГц нужны каналы 36–64 или 100–128.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel %@ does not support width %@ MHz. 160 MHz needs channels 36–64 or 100–128."
+          }
+        }
+      }
+    },
+    "Канал %@ не сочетается с шириной %@ МГц. Выберите другую ширину или канал.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel %@ does not work with width %@ MHz. Choose another width or channel."
+          }
+        }
+      }
+    },
+    "%@ МГц": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ MHz"
+          }
+        }
+      }
+    },
+    "шум %@ дБм": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "noise %@ dBm"
+          }
+        }
+      }
+    },
+    "нет данных": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "no data"
+          }
+        }
+      }
+    },
+    "Wi‑Fi 7 (BE)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi 7 (BE)"
+          }
+        }
+      }
+    },
+    "Wi‑Fi 6 (AX)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi 6 (AX)"
+          }
+        }
+      }
+    },
+    "Wi‑Fi 5 (AC)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi 5 (AC)"
+          }
+        }
+      }
+    },
+    "Wi‑Fi 4 (N)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi 4 (N)"
+          }
+        }
+      }
+    },
+    "Список каналов уже показан для новой страны. Точный набор драйвер подтвердит после применения.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The channel list already follows the new country. The driver will confirm the exact set after apply."
+          }
+        }
+      }
+    },
+    "Прежний канал в этой стране недоступен, выбран автоматический режим.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The previous channel is not available in this country, so automatic mode is selected."
+          }
+        }
+      }
+    },
+    "В этой стране диапазон 6 ГГц для Wi‑Fi не выделен.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This country has not allocated the 6 GHz band for Wi‑Fi."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
