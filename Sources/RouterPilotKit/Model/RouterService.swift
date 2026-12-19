@@ -657,6 +657,11 @@ public final class RouterService {
         sessionHostKeyFingerprint = nil
         answerApply(false)
         isBusy = false; busyText = ""
+        endProgressCreep()
+        canCancelCommand = false
+        downloadFraction = nil
+        downloadPercent = -1
+        downloadEpoch += 1
         isInitialStatusLoading = false
         connection = .disconnected
     }

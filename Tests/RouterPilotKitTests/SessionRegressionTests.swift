@@ -935,6 +935,21 @@ final class SessionRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testDisconnectClearsCatalogDownloadProgress() {
+        let service = RouterService()
+        service.commandRunner = { _, _, _ in SSHResult(code: 0, out: "", err: "") }
+        service.downloadFraction = 0.42
+        service.canCancelCommand = true
+        service.beginProgressCreep(upTo: 0.9)
+
+        service.disconnect()
+
+        XCTAssertNil(service.downloadFraction)
+        XCTAssertFalse(service.canCancelCommand)
+        XCTAssertFalse(service.isBusy)
+    }
+
+    @MainActor
     func testNewRouterHostKeyRegistrationAndApproval() {
         let service = RouterService()
         let host = "audit-register-\(UUID().uuidString).invalid"
