@@ -477,6 +477,26 @@ elif name=='iwinfo':
     if 'phyname' in args:
         print('phy0')
         sys.exit(0)
+    if 'freqlist' in args:
+        fixture=root/'iwinfo_freqlist.txt'
+        if fixture.exists():
+            sys.stdout.write(fixture.read_text())
+        else:
+            print('* 2412 MHz [Channel 1]\n  2437 MHz [Channel 6]\n  5180 MHz [Channel 36]\n  5200 MHz [Channel 40]\n  5260 MHz [Channel 52] (radar detection)\n  5745 MHz [Channel 149]')
+        sys.exit(0)
+    if 'htmodelist' in args:
+        print('HT20 HT40 VHT20 VHT40 VHT80 VHT160 HE20 HE40 HE80 HE160')
+        sys.exit(0)
+    if 'info' in args:
+        fixture=root/'iwinfo_info.txt'
+        if fixture.exists():
+            sys.stdout.write(fixture.read_text())
+        else:
+            print('phy0-ap0  ESSID: "Home"\n          Mode: Master  Channel: 36 (5.180 GHz)\n          Tx-Power: 20 dBm  Link Quality: 70/70\n          Signal: -40 dBm  Noise: -95 dBm\n          HW Mode(s): 802.11ax/ac/n')
+        sys.exit(0)
+    if 'txpower' in args:
+        print('20 dBm')
+        sys.exit(0)
 elif name=='iw':
     if 'station' in args and 'dump' in args:
         sta_file = root / 'iw_station_dump.txt'
@@ -1159,6 +1179,92 @@ class HelperTests(unittest.TestCase):
         data = json.loads((self.root / 'uci.json').read_text())
         self.assertEqual(data.get('wireless.default_radio0.ssid'), special_ssid)
         self.assertEqual(data.get('wireless.default_radio0.key'), special_key)
+
+    def test_wifi_settings_caps_and_set_wifi_advanced_options(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'wireless.radio0': 'wifi-device',
+            'wireless.radio0.band': '5g',
+            'wireless.radio0.channel': '36',
+            'wireless.radio0.htmode': 'HE80',
+            'wireless.radio0.country': 'DE',
+            'wireless.radio0.txpower': '20',
+            'wireless.default_radio0': 'wifi-iface',
+            'wireless.default_radio0.ssid': 'Home',
+            'wireless.default_radio0.encryption': 'sae-mixed',
+            'wireless.default_radio0.wmm': '1',
+            'wireless.default_radio0.isolate': '1',
+            'wireless.default_radio0.macfilter': 'allow',
+            'wireless.default_radio0.maclist': ['00:11:22:33:44:55'],
+            'wireless.default_radio0.ieee80211r': '1',
+            'wireless.default_radio0.ieee80211k': '1',
+            'wireless.default_radio0.bss_transition': '1',
+            'wireless.default_radio0.mobility_domain': '4f57',
+            'wireless.default_radio0.ieee80211w': '1',
+            'wireless.default_radio0.disassoc_low_ack': '0',
+        }))
+        settings = self.run_helper('settings').stdout
+        self.assertIn('wifi0_country=DE\n', settings)
+        self.assertIn('wifi0_wmm=1\n', settings)
+        self.assertIn('wifi0_isolate=1\n', settings)
+        self.assertIn('wifi0_macfilter=allow\n', settings)
+        self.assertIn('wifi0_maclist=00:11:22:33:44:55\n', settings)
+        self.assertIn('wifi0_ieee80211r=1\n', settings)
+        self.assertIn('wifi0_ieee80211w=1\n', settings)
+        self.assertIn('wifi0_disassoc_low_ack=0\n', settings)
+        self.assertIn('wifi0_live_txpower=20\n', settings)
+        self.assertIn('wifi0_live_mode=AX\n', settings)
+        self.assertIn('wifi0_live_freq=5180\n', settings)
+        self.assertIn('wifi0_live_noise=-95\n', settings)
+
+        caps = self.run_helper('caps').stdout
+        self.assertIn('wifi0_channels=', caps)
+        self.assertRegex(caps, r'wifi0_channels=.*\b36\b')
+        self.assertNotRegex(caps.split('wifi0_channels=', 1)[1].split('\n', 1)[0], r'\b52\b')
+        self.assertRegex(caps, r'wifi0_dfs_channels=.*\b52\b')
+
+        res = self.run_helper(
+            'set-wifi', '0',
+            stdin=(
+                'country=us\n'
+                'wmm=0\n'
+                'isolate=0\n'
+                'macfilter=deny\n'
+                'maclist=00:11:22:33:44:55 00:11:22:33:44:66\n'
+                'ieee80211r=1\n'
+                'ieee80211k=0\n'
+                'bss_transition=1\n'
+                'mobility_domain=a1b2\n'
+                'ieee80211w=2\n'
+                'disassoc_low_ack=1\n'
+                'multicast_to_unicast=1\n'
+                'noscan=1\n'
+                'channel=36\n'
+                'htmode=HE80\n'
+            ),
+        )
+        self.assertIn('ok', res.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('wireless.radio0.country'), 'US')
+        self.assertEqual(data.get('wireless.default_radio0.wmm'), '0')
+        self.assertEqual(data.get('wireless.default_radio0.isolate'), '0')
+        self.assertEqual(data.get('wireless.default_radio0.macfilter'), 'deny')
+        self.assertEqual(data.get('wireless.default_radio0.maclist'), ['00:11:22:33:44:55', '00:11:22:33:44:66'])
+        self.assertEqual(data.get('wireless.default_radio0.ieee80211k'), '0')
+        self.assertEqual(data.get('wireless.default_radio0.mobility_domain'), 'a1b2')
+        self.assertEqual(data.get('wireless.default_radio0.ieee80211w'), '2')
+        self.assertEqual(data.get('wireless.default_radio0.multicast_to_unicast'), '1')
+        self.assertEqual(data.get('wireless.radio0.noscan'), '1')
+
+        bad_country = self.run_helper('set-wifi', '0', stdin='country=USA\n', ok=False)
+        self.assertIn('bad country', bad_country.stderr)
+        bad_mac = self.run_helper('set-wifi', '0', stdin='maclist=not-a-mac\n', ok=False)
+        self.assertIn('bad mac', bad_mac.stderr)
+        bad_md = self.run_helper('set-wifi', '0', stdin='mobility_domain=xyz\n', ok=False)
+        self.assertIn('bad mobility domain', bad_md.stderr)
+        bad_width = self.run_helper('set-wifi', '0', stdin='channel=149\nhtmode=HE160\n', ok=False)
+        self.assertIn('channel and width do not match', bad_width.stderr)
+        injected = self.run_helper('set-wifi', '0', stdin='maclist=00:11:22:33:44:55;reboot\n', ok=False)
+        self.assertIn('bad mac', injected.stderr)
 
     def test_set_block_rejects_invalid_ipv4(self):
         touch_target = self.root / 'pwned_id'

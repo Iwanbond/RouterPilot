@@ -4483,14 +4483,7 @@ public final class RouterService {
 
     func saveWiFi(_ radio: WiFiRadio) async {
         rememberSecret(radio.key)
-        var body = "on=\(radio.on ? 1 : 0)\n"
-        body += "ssid=\(radio.ssid)\n"
-        if !radio.key.isEmpty { body += "key=\(radio.key)\n" }
-        if !radio.channel.isEmpty { body += "channel=\(radio.channel)\n" }
-        if !radio.htmode.isEmpty { body += "htmode=\(radio.htmode)\n" }
-        if !radio.encryption.isEmpty { body += "encryption=\(radio.encryption)\n" }
-        body += "hidden=\(radio.hidden ? 1 : 0)\n"
-        body += "txpower=\(radio.txpower)\n"
+        let body = radio.setWiFiBody()
         let stateLabel = radio.on ? L("включена") : L("выключена")
         _ = await guarded(["wireless"], L("Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(stateLabel)"), L("Применяю настройки Wi‑Fi…")) {
             _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))

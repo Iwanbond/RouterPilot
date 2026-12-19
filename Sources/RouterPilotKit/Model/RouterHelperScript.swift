@@ -111,6 +111,90 @@ valid_mac() {
 	echo "$1" | grep -qE '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$'
 }
 
+# AP netdev for radio N. Prefer the live phy from iwinfo; fall back to phyN-ap0.
+wifi_ap_iface() {
+	_wai_r=$1
+	_wai_p=$(iwinfo nl80211 phyname radio$_wai_r 2>/dev/null)
+	if [ -n "$_wai_p" ] && { [ -d "/sys/class/net/${_wai_p}-ap0" ] || [ -e "/sys/class/net/${_wai_p}-ap0" ]; }; then
+		echo "${_wai_p}-ap0"
+		return
+	fi
+	echo "phy${_wai_r}-ap0"
+}
+
+wifi_flag_or() {
+	_wfo=$(uci -q get "$1")
+	if [ -z "$_wfo" ]; then echo "$2"; else echo "$_wfo"; fi
+}
+
+# Live radio readings. Empty values stay empty so the app can show unknown.
+wifi_live_status() {
+	_wls_r=$1
+	_wls_if=$(wifi_ap_iface "$_wls_r")
+	_wls_info=$(iwinfo "$_wls_if" info 2>/dev/null)
+	_wls_tx=$(printf '%s\n' "$_wls_info" | awk '/Tx-Power:/ { for (i=1;i<=NF;i++) if ($i ~ /dBm/) { v=$(i-1); gsub(/[^0-9.-]/, "", v); print v; exit } }')
+	_wls_freq=$(printf '%s\n' "$_wls_info" | awk '/Channel:/ {
+		for (i=1;i<=NF;i++) if ($i ~ /GHz/) {
+			v=$i; gsub(/[^0-9.]/, "", v)
+			if (v+0>0) { printf "%d", v*1000; exit }
+		}
+	}')
+	_wls_noise=$(printf '%s\n' "$_wls_info" | awk '/Noise:/ { for (i=1;i<=NF;i++) if ($i=="Noise:") { v=$(i+1); gsub(/[^0-9.-]/, "", v); print v; exit } }')
+	_wls_mode=$(printf '%s\n' "$_wls_info" | awk '
+		BEGIN { m="" }
+		/HW Mode/ {
+			line=tolower($0)
+			if (line ~ /be/) m="BE"
+			else if (line ~ /ax/) m="AX"
+			else if (line ~ /ac/) m="AC"
+			else if (line ~ /802.11n/ || line ~ /\/n/) m="N"
+			else if (line ~ /802.11g/) m="G"
+			else if (line ~ /802.11a/) m="A"
+		}
+		END { print m }
+	')
+	if [ -z "$_wls_tx" ]; then
+		_wls_tx=$(iwinfo "$_wls_if" txpower 2>/dev/null | awk '{ for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+$/) { print $i; exit } }')
+	fi
+	if [ -z "$_wls_freq" ] || [ -z "$_wls_noise" ]; then
+		_wls_iw=$(iw dev "$_wls_if" info 2>/dev/null)
+		[ -z "$_wls_freq" ] && _wls_freq=$(printf '%s\n' "$_wls_iw" | awk '/channel/ { for (i=1;i<=NF;i++) if ($i ~ /^[0-9]+$/ && $(i+1)=="MHz") { print $i; exit } }')
+	fi
+	if [ -z "$_wls_noise" ]; then
+		_wls_noise=$(iw dev "$_wls_if" survey dump 2>/dev/null | awk '/in use/ { u=1 } u && /noise:/ { print $2; exit }')
+	fi
+	echo "wifi${_wls_r}_live_txpower=${_wls_tx}"
+	echo "wifi${_wls_r}_live_mode=${_wls_mode}"
+	echo "wifi${_wls_r}_live_freq=${_wls_freq}"
+	echo "wifi${_wls_r}_live_noise=${_wls_noise}"
+}
+
+wifi_width_ok() {
+	_wwo_ch=$1
+	_wwo_ht=$2
+	_wwo_band=$3
+	[ -z "$_wwo_ht" ] && return 0
+	[ -z "$_wwo_ch" ] || [ "$_wwo_ch" = auto ] && return 0
+	_wwo_w=$(printf '%s' "$_wwo_ht" | sed 's/^[A-Z]*//')
+	case "$_wwo_w" in ""|*[!0-9]*) return 0 ;; esac
+	if [ "$_wwo_band" = 2g ]; then
+		[ "$_wwo_w" -le 40 ] || return 1
+		return 0
+	fi
+	if [ "$_wwo_w" -ge 160 ]; then
+		case "$_wwo_ch" in
+			36|40|44|48|52|56|60|64|100|104|108|112|116|120|124|128) return 0 ;;
+			*) return 1 ;;
+		esac
+	fi
+	if [ "$_wwo_w" -ge 80 ]; then
+		case "$_wwo_ch" in
+			165) return 1 ;;
+		esac
+	fi
+	return 0
+}
+
 valid_ipv6() {
 	case "$1" in
 		""|*[!0-9a-fA-F:]*) return 1 ;;
@@ -11053,6 +11137,24 @@ settings)
 		echo "wifi${r}_htmode=$(uci -q get wireless.radio$r.htmode)"
 		echo "wifi${r}_hidden=$(uci -q get wireless.default_radio$r.hidden)"
 		echo "wifi${r}_txpower=$(uci -q get wireless.radio$r.txpower)"
+		echo "wifi${r}_country=$(uci -q get wireless.radio$r.country)"
+		echo "wifi${r}_wmm=$(wifi_flag_or wireless.default_radio$r.wmm 1)"
+		echo "wifi${r}_isolate=$(wifi_flag_or wireless.default_radio$r.isolate 0)"
+		_mf=$(uci -q get wireless.default_radio$r.macfilter)
+		[ -n "$_mf" ] || _mf=disable
+		echo "wifi${r}_macfilter=$_mf"
+		echo "wifi${r}_maclist=$(uci -q get wireless.default_radio$r.maclist)"
+		echo "wifi${r}_ieee80211r=$(wifi_flag_or wireless.default_radio$r.ieee80211r 0)"
+		echo "wifi${r}_ieee80211k=$(wifi_flag_or wireless.default_radio$r.ieee80211k 0)"
+		echo "wifi${r}_bss_transition=$(wifi_flag_or wireless.default_radio$r.bss_transition 0)"
+		echo "wifi${r}_mobility_domain=$(uci -q get wireless.default_radio$r.mobility_domain)"
+		echo "wifi${r}_ft_over_ds=$(wifi_flag_or wireless.default_radio$r.ft_over_ds 0)"
+		echo "wifi${r}_ft_psk_generate_local=$(wifi_flag_or wireless.default_radio$r.ft_psk_generate_local 1)"
+		echo "wifi${r}_ieee80211w=$(uci -q get wireless.default_radio$r.ieee80211w)"
+		echo "wifi${r}_disassoc_low_ack=$(wifi_flag_or wireless.default_radio$r.disassoc_low_ack 1)"
+		echo "wifi${r}_mcast_to_ucast=$(wifi_flag_or wireless.default_radio$r.multicast_to_unicast 0)"
+		echo "wifi${r}_noscan=$(wifi_flag_or wireless.radio$r.noscan 0)"
+		wifi_live_status "$r"
 	done
 	echo "upnp=$(uci -q get upnpd.config.enabled)"
 	[ -f /etc/vpnsplit/leds-off ] && echo "leds=0" || echo "leds=1"
@@ -11080,7 +11182,9 @@ caps)
 		p=$(iwinfo nl80211 phyname radio$r 2>/dev/null)
 		[ -n "$p" ] || continue
 		echo "wifi${r}_htmodes=$(iwinfo $p-ap0 htmodelist 2>/dev/null)"
-		echo "wifi${r}_channels=$(iwinfo $p-ap0 freqlist 2>/dev/null | grep -v RADAR | sed -n 's/.*Channel \([0-9]*\)).*/\1/p' | tr '\n' ' ')"
+		_freq=$(iwinfo $p-ap0 freqlist 2>/dev/null)
+		echo "wifi${r}_channels=$(printf '%s\n' "$_freq" | grep -viE 'radar|RADAR' | sed -n 's/.*Channel[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tr '\n' ' ')"
+		echo "wifi${r}_dfs_channels=$(printf '%s\n' "$_freq" | grep -iE 'radar|RADAR' | sed -n 's/.*Channel[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tr '\n' ' ')"
 	done
 	;;
 
@@ -11681,6 +11785,9 @@ set-wifi)
 	[ -n "$(uci -q get wireless.radio$r)" ] || { echo "radio$r not found" >&2; exit 1; }
 	W_ON=""; W_SSID=""; W_KEY=""; HAS_SSID=0; HAS_KEY=0
 	W_CH=""; W_HT=""; W_HID=""; W_ENC=""; W_TX=""; HAS_TX=0
+	W_CC=""; HAS_CC=0; W_WMM=""; W_ISO=""; W_MF=""; HAS_MF=0; W_ML=""; HAS_ML=0
+	W_11R=""; W_11K=""; W_11V=""; W_MD=""; HAS_MD=0; W_FTDS=""; W_FTPSK=""
+	W_11W=""; HAS_11W=0; W_DLA=""; W_M2U=""; W_NOSCAN=""
 	CR=$(printf '\r')
 	NL='
 '
@@ -11697,6 +11804,21 @@ set-wifi)
 			hidden) W_HID=$v ;;
 			encryption) W_ENC=$v ;;
 			txpower) W_TX=$v; HAS_TX=1 ;;
+			country) W_CC=$v; HAS_CC=1 ;;
+			wmm) W_WMM=$v ;;
+			isolate) W_ISO=$v ;;
+			macfilter) W_MF=$v; HAS_MF=1 ;;
+			maclist) W_ML=$v; HAS_ML=1 ;;
+			ieee80211r) W_11R=$v ;;
+			ieee80211k) W_11K=$v ;;
+			bss_transition) W_11V=$v ;;
+			mobility_domain) W_MD=$v; HAS_MD=1 ;;
+			ft_over_ds) W_FTDS=$v ;;
+			ft_psk_generate_local) W_FTPSK=$v ;;
+			ieee80211w) W_11W=$v; HAS_11W=1 ;;
+			disassoc_low_ack) W_DLA=$v ;;
+			multicast_to_unicast) W_M2U=$v ;;
+			noscan) W_NOSCAN=$v ;;
 		esac
 	done
 	# Validate everything before touching uci, so a bad value leaves nothing staged.
@@ -11719,6 +11841,46 @@ set-wifi)
 	case "$W_HID" in ""|0|1) ;; *) echo "bad hidden flag" >&2; exit 1 ;; esac
 	case "$W_ENC" in ""|psk2|psk-mixed|sae-mixed|sae) ;; *) echo "bad encryption" >&2; exit 1 ;; esac
 	case "$W_TX" in ""|[0-9]|[12][0-9]|30) ;; *) echo "bad tx power" >&2; exit 1 ;; esac
+	if [ "$HAS_CC" = 1 ]; then
+		W_CC=$(printf '%s' "$W_CC" | tr 'a-z' 'A-Z')
+		case "$W_CC" in
+			""|00|[A-Z][A-Z]) ;;
+			*) echo "bad country" >&2; exit 1 ;;
+		esac
+	fi
+	case "$W_WMM" in ""|0|1) ;; *) echo "bad wmm flag" >&2; exit 1 ;; esac
+	case "$W_ISO" in ""|0|1) ;; *) echo "bad isolate flag" >&2; exit 1 ;; esac
+	if [ "$HAS_MF" = 1 ]; then
+		case "$W_MF" in disable|allow|deny|"") ;; *) echo "bad macfilter" >&2; exit 1 ;; esac
+	fi
+	if [ "$HAS_ML" = 1 ]; then
+		for _wm in $W_ML; do
+			valid_mac "$_wm" || { echo "bad mac" >&2; exit 1; }
+		done
+	fi
+	case "$W_11R" in ""|0|1) ;; *) echo "bad ieee80211r flag" >&2; exit 1 ;; esac
+	case "$W_11K" in ""|0|1) ;; *) echo "bad ieee80211k flag" >&2; exit 1 ;; esac
+	case "$W_11V" in ""|0|1) ;; *) echo "bad bss_transition flag" >&2; exit 1 ;; esac
+	if [ "$HAS_MD" = 1 ] && [ -n "$W_MD" ]; then
+		case "$W_MD" in
+			[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;;
+			*) echo "bad mobility domain" >&2; exit 1 ;;
+		esac
+	fi
+	case "$W_FTDS" in ""|0|1) ;; *) echo "bad ft_over_ds flag" >&2; exit 1 ;; esac
+	case "$W_FTPSK" in ""|0|1) ;; *) echo "bad ft_psk_generate_local flag" >&2; exit 1 ;; esac
+	if [ "$HAS_11W" = 1 ]; then
+		case "$W_11W" in ""|0|1|2) ;; *) echo "bad ieee80211w" >&2; exit 1 ;; esac
+	fi
+	case "$W_DLA" in ""|0|1) ;; *) echo "bad disassoc_low_ack flag" >&2; exit 1 ;; esac
+	case "$W_M2U" in ""|0|1) ;; *) echo "bad multicast_to_unicast flag" >&2; exit 1 ;; esac
+	case "$W_NOSCAN" in ""|0|1) ;; *) echo "bad noscan flag" >&2; exit 1 ;; esac
+	_wifi_band=$(uci -q get wireless.radio$r.band)
+	_wifi_ch=$W_CH
+	[ -n "$_wifi_ch" ] || _wifi_ch=$(uci -q get wireless.radio$r.channel)
+	_wifi_ht=$W_HT
+	[ -n "$_wifi_ht" ] || _wifi_ht=$(uci -q get wireless.radio$r.htmode)
+	wifi_width_ok "$_wifi_ch" "$_wifi_ht" "$_wifi_band" || { echo "channel and width do not match" >&2; exit 1; }
 	case "$W_ON" in
 		1) uci set wireless.radio$r.disabled=0 ;;
 		0) uci set wireless.radio$r.disabled=1 ;;
@@ -11736,6 +11898,38 @@ set-wifi)
 	if [ "$HAS_TX" = 1 ]; then
 		if [ -n "$W_TX" ]; then uci set wireless.radio$r.txpower="$W_TX"; else uci -q delete wireless.radio$r.txpower; fi
 	fi
+	if [ "$HAS_CC" = 1 ]; then
+		if [ -n "$W_CC" ]; then uci set wireless.radio$r.country="$W_CC"; else uci -q delete wireless.radio$r.country; fi
+	fi
+	[ -n "$W_WMM" ] && uci set wireless.default_radio$r.wmm="$W_WMM"
+	[ -n "$W_ISO" ] && uci set wireless.default_radio$r.isolate="$W_ISO"
+	if [ "$HAS_MF" = 1 ]; then
+		if [ -z "$W_MF" ] || [ "$W_MF" = disable ]; then
+			uci -q delete wireless.default_radio$r.macfilter
+		else
+			uci set wireless.default_radio$r.macfilter="$W_MF"
+		fi
+	fi
+	if [ "$HAS_ML" = 1 ]; then
+		uci -q delete wireless.default_radio$r.maclist
+		for _wm in $W_ML; do
+			uci add_list wireless.default_radio$r.maclist="$_wm"
+		done
+	fi
+	[ -n "$W_11R" ] && uci set wireless.default_radio$r.ieee80211r="$W_11R"
+	[ -n "$W_11K" ] && uci set wireless.default_radio$r.ieee80211k="$W_11K"
+	[ -n "$W_11V" ] && uci set wireless.default_radio$r.bss_transition="$W_11V"
+	if [ "$HAS_MD" = 1 ]; then
+		if [ -n "$W_MD" ]; then uci set wireless.default_radio$r.mobility_domain="$W_MD"; else uci -q delete wireless.default_radio$r.mobility_domain; fi
+	fi
+	[ -n "$W_FTDS" ] && uci set wireless.default_radio$r.ft_over_ds="$W_FTDS"
+	[ -n "$W_FTPSK" ] && uci set wireless.default_radio$r.ft_psk_generate_local="$W_FTPSK"
+	if [ "$HAS_11W" = 1 ]; then
+		if [ -n "$W_11W" ]; then uci set wireless.default_radio$r.ieee80211w="$W_11W"; else uci -q delete wireless.default_radio$r.ieee80211w; fi
+	fi
+	[ -n "$W_DLA" ] && uci set wireless.default_radio$r.disassoc_low_ack="$W_DLA"
+	[ -n "$W_M2U" ] && uci set wireless.default_radio$r.multicast_to_unicast="$W_M2U"
+	[ -n "$W_NOSCAN" ] && uci set wireless.radio$r.noscan="$W_NOSCAN"
 	save_backup_uci wireless
 	uci commit wireless
 	wifi reload >/dev/null 2>&1
