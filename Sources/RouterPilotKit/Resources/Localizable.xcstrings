@@ -23754,6 +23754,16 @@
           }
         }
       }
+    },
+    "Янтарное дерево": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amber Wood"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

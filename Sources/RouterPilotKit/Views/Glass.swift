@@ -275,13 +275,78 @@ private struct PagePadding: ViewModifier {
     }
 }
 
+/// Motion contract for the subtle live ambient background canvas.
+enum AmbientBackgroundMotion {
+    static let cycleDuration: Double = 11.0
+
+    static func shouldAnimate(isAmbientGlass: Bool, reduceMotion: Bool) -> Bool {
+        isAmbientGlass && !reduceMotion
+    }
+}
+
+/// Full-bleed dark-to-glow ambient canvas with a slow, low-power breathing light drift
+/// anchored in the lower half so the deep black top stays crisp.
+/// Automatically falls back to a static gradient when Reduce Motion is enabled.
+struct AmbientBackgroundView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let theme: AppDesignTheme
+    @State private var phase = false
+
+    var body: some View {
+        ZStack {
+            theme.backgroundGradient
+
+            if AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: theme.isAmbientGlass, reduceMotion: reduceMotion) {
+                GeometryReader { proxy in
+                    let span = max(proxy.size.width, proxy.size.height)
+                    ZStack {
+                        RadialGradient(
+                            colors: [theme.ambientGlowColor.opacity(0.22), .clear],
+                            center: UnitPoint(x: phase ? 0.22 : 0.78, y: phase ? 0.88 : 0.74),
+                            startRadius: span * 0.04,
+                            endRadius: span * 0.62
+                        )
+                        RadialGradient(
+                            colors: [theme.ambientGlowColor.opacity(0.14), .clear],
+                            center: UnitPoint(x: phase ? 0.80 : 0.26, y: phase ? 0.68 : 0.94),
+                            startRadius: span * 0.02,
+                            endRadius: span * 0.52
+                        )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+        }
+        .onAppear {
+            guard AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: theme.isAmbientGlass, reduceMotion: reduceMotion) else {
+                phase = false
+                return
+            }
+            withAnimation(.easeInOut(duration: AmbientBackgroundMotion.cycleDuration).repeatForever(autoreverses: true)) {
+                phase = true
+            }
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced {
+                withAnimation(nil) { phase = false }
+            } else if theme.isAmbientGlass {
+                withAnimation(.easeInOut(duration: AmbientBackgroundMotion.cycleDuration).repeatForever(autoreverses: true)) {
+                    phase = true
+                }
+            }
+        }
+    }
+}
+
 private struct PageBackgroundModifier: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
 
     func body(content: Content) -> some View {
         #if os(iOS)
         if theme.isAmbientGlass {
-            content.containerBackground(theme.backgroundGradient, for: .navigation)
+            content.containerBackground(for: .navigation) {
+                AmbientBackgroundView(theme: theme)
+            }
         } else {
             content.containerBackground(Color(uiColor: .systemGroupedBackground), for: .navigation)
         }
@@ -305,11 +370,13 @@ private struct FloatingGlassModifier<S: Shape>: ViewModifier {
             } else {
                 #if os(iOS)
                 content
-                    .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                    .glassEffect(.regular.tint(theme.floatingGlassTint), in: shape)
+                    .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.65))
                 #else
                 if #available(macOS 26.0, *) {
                     content
-                        .glassEffect(.regular.tint(Color.white.opacity(0.05)), in: shape)
+                        .glassEffect(.regular.tint(theme.floatingGlassTint), in: shape)
+                        .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.65))
                 } else {
                     content
                         .background(.ultraThinMaterial, in: shape)
@@ -380,7 +447,8 @@ private struct GlassCardModifier: ViewModifier {
                     .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.75 : 0))
             } else {
                 content
-                    .glassEffect(isEnabled ? .clear.tint(Color.white.opacity(0.06)) : .identity, in: shape)
+                    .glassEffect(isEnabled ? .clear.tint(theme.cardGlassTint) : .identity, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.65 : 0))
             }
             #else
             let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
@@ -390,7 +458,8 @@ private struct GlassCardModifier: ViewModifier {
                     .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.75 : 0))
             } else if #available(macOS 26.0, *) {
                 content
-                    .glassEffect(isEnabled ? .clear.tint(Color.white.opacity(0.06)) : .identity, in: shape)
+                    .glassEffect(isEnabled ? .clear.tint(theme.cardGlassTint) : .identity, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.65 : 0))
             } else {
                 content
                     .background {

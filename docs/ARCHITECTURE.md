@@ -207,7 +207,7 @@ flowchart TD
 - `DeviceLimits.swift`: Per-device speed, daily time, and schedule models (`ctl-list` / `ctl-set`).
 - `ScheduleClock.swift`: Phone wall-clock + IANA timezone semantics and legacy-rule migration.
 - `Localization.swift`: `RouterPilotLocalization` (`L(_:)`, `LR(_:)`) resolving Russian source strings and US English translations from `Bundle.module` (`Resources/Localizable.xcstrings`), with `@TaskLocal` locale override for unit tests.
-- `AppDesignTheme.swift`: Persisted `"appDesignTheme"` visual design theme (`standard`, `cobalt`, `emerald`, `indigo`, `slate`), ambient dark-to-glow gradient palettes, translucent glass card/list tokens, and bundled SIL OFL 1.1 `Manrope` (`Resources/Fonts/Manrope.ttf`) CoreText registration bound strictly to the four ambient glass themes.
+- `AppDesignTheme.swift`: Persisted `"appDesignTheme"` visual design theme (`standard`, `cobalt`, `emerald`, `indigo`, `slate`, `amberWood`), deep-black-top ambient dark-to-glow gradient palettes with subtle `AmbientBackgroundView` breathing animation (respecting Reduce Motion), smoked dark Liquid Glass card/list tokens (`cardGlassTint`, `floatingGlassTint`, `cardFillColor`, `listRowFillColor`), and bundled SIL OFL 1.1 `Manrope` (`Resources/Fonts/Manrope.ttf`) CoreText registration bound strictly to the five ambient glass themes.
 - `AddressPrivacy.swift`: Persisted `"hideSensitiveAddresses"` privacy setting, copy-blocking policy, and `@MainActor @Observable AddressRevealController` tap-to-reveal timer.
 
 ### `Sources/RouterPilotKit/Intents/`
