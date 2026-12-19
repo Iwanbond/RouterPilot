@@ -110,11 +110,10 @@ struct WindowChrome: NSViewRepresentable {
 #endif
 
 extension View {
-    /// Card chrome shared by every page. One flat fill and a hairline, no
-    /// material and no shadow: the glass behind the window is the only
-    /// "texture" on screen.
-    func glassCard(cornerRadius: CGFloat = 12) -> some View {
-        modifier(GlassCardModifier(cornerRadius: cornerRadius))
+    /// Card chrome shared by every page. Pass `isEnabled: false` to suppress
+    /// card chrome while keeping structural view identity intact (e.g. offscreen pager slides).
+    func glassCard(cornerRadius: CGFloat = 12, isEnabled: Bool = true) -> some View {
+        modifier(GlassCardModifier(cornerRadius: cornerRadius, isEnabled: isEnabled))
     }
 
     /// Insets inside a card: a little roomier on a touch screen.
@@ -301,7 +300,7 @@ private struct FloatingGlassModifier<S: Shape>: ViewModifier {
         if theme.isAmbientGlass {
             if reduceTransparency {
                 content
-                    .background(Color(white: 0.12, opacity: 0.92), in: shape)
+                    .background(theme.reducedTransparencyCardFillColor, in: shape)
                     .overlay(shape.stroke(theme.cardBorderGradient, lineWidth: 0.75))
             } else {
                 #if os(iOS)
@@ -344,15 +343,15 @@ private struct ThemedInsetGroupedListModifier: ViewModifier {
 
 private struct ThemedListRowBackgroundModifier: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
             content
-                .listRowBackground(Color.white.opacity(0.095))
+                .listRowBackground(theme.listRowFillColor(reduceTransparency: reduceTransparency))
                 .listRowSeparator(.hidden)
         } else {
             content
-                .listRowSeparator(.hidden)
         }
     }
 }
@@ -360,10 +359,12 @@ private struct ThemedListRowBackgroundModifier: ViewModifier {
 private struct GlassCardModifier: ViewModifier {
     @Environment(\.appDesignTheme) private var theme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    #if os(macOS)
     @AppStorage(GlassLevel.key) private var levelRaw = GlassLevel.clear.rawValue
-    let cornerRadius: CGFloat
-
     private var level: GlassLevel { GlassLevel(rawValue: levelRaw) ?? .clear }
+    #endif
+    let cornerRadius: CGFloat
+    var isEnabled: Bool = true
 
     func body(content: Content) -> some View {
         if theme.isAmbientGlass {
@@ -371,45 +372,51 @@ private struct GlassCardModifier: ViewModifier {
             let shape = RoundedRectangle(cornerRadius: cornerRadius + 8, style: .continuous)
             if reduceTransparency {
                 content
-                    .background(theme.cardFillColor, in: shape)
-                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+                    .background(isEnabled ? theme.reducedTransparencyCardFillColor : Color.clear, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.75 : 0))
             } else {
                 content
-                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
+                    .glassEffect(isEnabled ? .clear.tint(Color.white.opacity(0.06)) : .identity, in: shape)
             }
             #else
             let shape = RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
             if reduceTransparency {
                 content
-                    .background(theme.cardFillColor, in: shape)
-                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+                    .background(isEnabled ? theme.reducedTransparencyCardFillColor : Color.clear, in: shape)
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.75 : 0))
             } else if #available(macOS 26.0, *) {
                 content
-                    .glassEffect(.clear.tint(Color.white.opacity(0.06)), in: shape)
+                    .glassEffect(isEnabled ? .clear.tint(Color.white.opacity(0.06)) : .identity, in: shape)
             } else {
                 content
-                    .background(.ultraThinMaterial, in: shape)
-                    .background(theme.cardFillColor, in: shape)
-                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: 0.75))
+                    .background {
+                        if isEnabled {
+                            shape.fill(.ultraThinMaterial)
+                            shape.fill(theme.cardFillColor)
+                        }
+                    }
+                    .overlay(shape.strokeBorder(theme.cardBorderGradient, lineWidth: isEnabled ? 0.75 : 0))
             }
             #endif
         } else {
             #if os(iOS)
             content.background(
-                Color(uiColor: .secondarySystemGroupedBackground),
+                isEnabled ? Color(uiColor: .secondarySystemGroupedBackground) : Color.clear,
                 in: RoundedRectangle(cornerRadius: cornerRadius + 6, style: .continuous)
             )
             #else
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             content
                 .background {
-                    if level == .solid {
-                        shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
-                    } else {
-                        shape.fill(Color.primary.opacity(level.cardFill))
+                    if isEnabled {
+                        if level == .solid {
+                            shape.fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+                        } else {
+                            shape.fill(Color.primary.opacity(level.cardFill))
+                        }
                     }
                 }
-                .overlay(shape.strokeBorder(Color.primary.opacity(level.cardStroke), lineWidth: 0.5))
+                .overlay(shape.strokeBorder(Color.primary.opacity(isEnabled ? level.cardStroke : 0), lineWidth: 0.5))
             #endif
         }
     }

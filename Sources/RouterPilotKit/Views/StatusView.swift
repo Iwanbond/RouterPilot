@@ -8,22 +8,24 @@ struct StatusView: View {
     var body: some View {
         ScrollView {
             if let s = service.status {
-                VStack(alignment: .leading, spacing: 16) {
-                    pathCard(s)
-                    if s.hasUpVPNs {
-                        AdaptiveStack {
-                            ForEach(s.vpns.filter { $0.present }) { t in
-                                vpnCard(t, active: s.shownVPN?.id == t.id)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        pathCard(s)
+                        if s.hasUpVPNs {
+                            AdaptiveStack {
+                                ForEach(s.vpns.filter { $0.present }) { t in
+                                    vpnCard(t, active: s.shownVPN?.id == t.id)
+                                }
                             }
                         }
+                        routerCard(s)
+                        AdaptiveStack {
+                            NowCard(page: $page)
+                            dnsCard(s)
+                        }
                     }
-                    routerCard(s)
-                    AdaptiveStack {
-                        NowCard(page: $page)
-                        dnsCard(s)
-                    }
+                    .padding(compact ? 16 : 20)
                 }
-                .padding(compact ? 16 : 20)
             } else {
                 ContentUnavailableView(
                     service.connection == .connecting ? L("Подключаюсь к Wi‑Fi роутеру…") : L("Нет данных"),

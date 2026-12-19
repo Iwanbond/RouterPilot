@@ -175,9 +175,14 @@ struct AutoConnectConnectingView: View {
                     .accessibilityLabel(L("Подключение к Wi‑Fi роутеру"))
 
                 VStack(spacing: 6) {
-                    Text(L("Подключение к \(service.host)…"))
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.primary)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(L("Подключение к"))
+                        Text(service.host)
+                            .monospacedDigit()
+                            .sensitiveAddress(service.host)
+                    }
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
 
                     Text(service.hasAuthorizedConnection(for: service.host)
                         ? L("Восстановление сохранённого подключения")
@@ -229,10 +234,15 @@ struct AutoConnectFailedView: View {
                     .foregroundStyle(.orange)
 
                 VStack(spacing: 6) {
-                    Text(L("Не удалось подключиться к \(service.host)"))
-                        .font(.title3.weight(.semibold))
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.primary)
+                    VStack(spacing: 2) {
+                        Text(L("Не удалось подключиться к"))
+                        Text(service.host)
+                            .monospacedDigit()
+                            .sensitiveAddress(service.host)
+                    }
+                    .font(.title3.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.primary)
 
                     if !message.isEmpty {
                         Text(message)

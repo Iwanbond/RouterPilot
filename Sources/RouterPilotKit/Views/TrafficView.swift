@@ -11,12 +11,14 @@ struct TrafficView: View {
         let refreshing = isRefreshing || isPullingToRefresh
         ScrollView {
             if service.connection == .connected || !service.rates.isEmpty {
-                VStack(alignment: .leading, spacing: 16) {
-                    SpeedChart(isRefreshing: refreshing)
-                    LoadChart(isRefreshing: refreshing)
-                    UsageChart(isRefreshing: refreshing)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        SpeedChart(isRefreshing: refreshing)
+                        LoadChart(isRefreshing: refreshing)
+                        UsageChart(isRefreshing: refreshing)
+                    }
+                    .pagePadding()
                 }
-                .pagePadding()
             } else {
                 PagePlaceholder(icon: "chart.xyaxis.line")
             }

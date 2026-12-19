@@ -226,6 +226,7 @@ public struct InterfaceCreateView: View {
                 } header: {
                     Text(L("Сценарий"))
                 }
+                .themedListRowBackground()
 
                 Section {
                     TextField(L("Имя интерфейса"), text: $name)
@@ -273,14 +274,19 @@ public struct InterfaceCreateView: View {
                         }
                     }
                 }
+                .themedListRowBackground()
 
                 deviceSection
+                    .themedListRowBackground()
 
                 protocolParametersSection
+                    .themedListRowBackground()
 
                 firewallZoneSection
+                    .themedListRowBackground()
 
                 advancedOpenWrtSection
+                    .themedListRowBackground()
 
                 if let validationError, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
@@ -295,8 +301,11 @@ public struct InterfaceCreateView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                     }
+                    .themedListRowBackground()
                 }
             }
+            .themedInsetGroupedList()
+            .pageBackground()
             .navigationTitle(L("Новый интерфейс"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

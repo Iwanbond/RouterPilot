@@ -41,6 +41,7 @@ struct RouterPilotApp: App {
                         Text(l.title).tag(l.rawValue)
                     }
                 }
+                .disabled(AppDesignTheme.resolve(themeRaw).isAmbientGlass)
                 Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
                     ForEach(SpeedDisplayUnit.allCases) { unit in
                         Text(unit.title).tag(unit.rawValue)

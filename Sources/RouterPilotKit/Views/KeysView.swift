@@ -52,7 +52,8 @@ struct KeysView: View {
     var body: some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                     if let readError {
                         readErrorBanner(readError)
                             .id("keys.readError")
@@ -112,11 +113,9 @@ struct KeysView: View {
                     if showAWG {
                         savedCard
                     }
+                    }
+                    .pagePadding()
                 }
-                .pagePadding()
-                #if os(iOS)
-                .padding(.bottom, 88)
-                #endif
             }
             .onChange(of: readError) { _, newValue in
                 if newValue != nil {
@@ -562,6 +561,7 @@ private struct ConfirmDeleteAssignedKeySheet: View {
     let confirm: (SavedKey?) -> Void
     let cancel: () -> Void
 
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     @State private var selectedReplacementID: String = ""
 
     private var selectedReplacement: SavedKey? {
@@ -609,7 +609,8 @@ private struct ConfirmDeleteAssignedKeySheet: View {
                         Picker(L("После снятия поставить"), selection: $selectedReplacementID) {
                             Text(L("Не заменять (снять со слота)")).tag("")
                             ForEach(replacements) { candidate in
-                                Text("\(candidate.title) (\(candidate.endpoint))").tag(candidate.file)
+                                Text(hideAddresses ? candidate.title : "\(candidate.title) (\(candidate.endpoint))")
+                                    .tag(candidate.file)
                             }
                         }
                     }

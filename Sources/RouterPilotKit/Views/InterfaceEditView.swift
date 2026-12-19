@@ -4,6 +4,7 @@ public struct InterfaceEditView: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isCompactWidth) private var compact
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
@@ -746,14 +747,14 @@ public struct InterfaceEditView: View {
             FlowRow(spacing: 6) {
                 ForEach(dnsAddresses, id: \.self) { ip in
                     HStack(spacing: 4) {
-                        Text(ip).font(.callout.monospaced())
+                        Text(ip).font(.callout.monospaced()).sensitiveAddress(ip)
                         Button {
                             dnsAddresses.removeAll { $0 == ip }
                         } label: {
                             Image(systemName: "xmark.circle.fill").font(.caption)
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
-                        .accessibilityLabel(L("Удалить \(ip)"))
+                        .accessibilityLabel(hideAddresses ? L("Удалить DNS-сервер") : L("Удалить \(ip)"))
                     }
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.quaternary.opacity(0.6), in: Capsule())

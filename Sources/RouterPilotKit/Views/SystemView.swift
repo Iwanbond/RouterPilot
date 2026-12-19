@@ -15,30 +15,32 @@ struct SystemView: View {
     var body: some View {
         ScrollView {
             if let s = service.settings {
-                VStack(alignment: .leading, spacing: 16) {
-                    AdaptiveStack {
-                        RouterIdentityCard(settings: s)
-                        DeviceInfoCard(settings: s)
-                    }
-                    LocalAlertsCard()
-                    #if os(macOS)
-                    HStack(alignment: .top, spacing: 16) {
-                        AdminCard(settings: s)
-                        VStack(spacing: 16) {
-                            LEDsCard(settings: s)
-                            RebootScheduleCard(settings: s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AdaptiveStack {
+                            RouterIdentityCard(settings: s)
+                            DeviceInfoCard(settings: s)
                         }
-                    }
-                    HStack(alignment: .top, spacing: 16) {
-                        BackupCard()
+                        LocalAlertsCard()
+                        #if os(macOS)
+                        HStack(alignment: .top, spacing: 16) {
+                            AdminCard(settings: s)
+                            VStack(spacing: 16) {
+                                LEDsCard(settings: s)
+                                RebootScheduleCard(settings: s)
+                            }
+                        }
+                        HStack(alignment: .top, spacing: 16) {
+                            BackupCard()
+                            MaintenanceCard()
+                        }
+                        #else
                         MaintenanceCard()
+                        #endif
+                        AppBuildCard()
                     }
-                    #else
-                    MaintenanceCard()
-                    #endif
-                    AppBuildCard()
+                    .padding(compact ? 16 : 20)
                 }
-                .padding(compact ? 16 : 20)
             } else {
                 PagePlaceholder(icon: "gear.circle")
             }

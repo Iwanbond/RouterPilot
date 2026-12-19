@@ -62,7 +62,9 @@ extension Array where Element == LANDevice {
 /// One line of a device list: the name and, at most, a small status mark.
 struct DeviceNameRow: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     let device: LANDevice
 
     private var speedUnit: SpeedDisplayUnit {
@@ -112,7 +114,7 @@ struct DeviceNameRow: View {
                         Text(L("Без имени ·"))
                         Text(device.ip)
                             .monospacedDigit()
-                            .sensitiveAddress(device.ip)
+                            .sensitiveAddress(device.ip, interactive: false)
                     }
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -122,7 +124,7 @@ struct DeviceNameRow: View {
                         .lineLimit(1)
                 }
                 if let sub = rowSubtitle {
-                    Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(sub).font(theme.font(.caption2)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -133,9 +135,9 @@ struct DeviceNameRow: View {
                     .accessibilityLabel(L("исключение"))
             }
         }
-        .font(.body)
+        .font(theme.font(.body))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(rowTitle)
+        .accessibilityLabel(hideAddresses && isUnnamedIP ? L("Без имени · скрытый адрес") : rowTitle)
         .accessibilityValue(accessibilityState)
     }
 
@@ -397,23 +399,25 @@ struct DeviceScreen: View {
             // ScrollView + matching horizontal insets matches TrafficView so ScreenEdgeSlide lets
             // the usage pager cards slide cleanly to both screen edges without List row clipping.
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    header(d)
-                    nameSection(d)
-                    connectionSection(d)
-                    speedSection(d)
-                    DeviceUsageSection(deviceID: d.id, mac: d.mac)
-                        .equatable()
-                    internetSection(d)
-                    if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
-                    if !d.mac.isEmpty { limitsSection(d) }
-                    if !d.online { forgetSection(d) }
+                ThemedGlassContainer(spacing: 12) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        header(d)
+                        nameSection(d)
+                        connectionSection(d)
+                        speedSection(d)
+                        DeviceUsageSection(deviceID: d.id, mac: d.mac)
+                            .equatable()
+                        internetSection(d)
+                        if !d.mac.isEmpty, LocalAlerts.shared.devicePresenceEnabled { notificationsSection(d) }
+                        if !d.mac.isEmpty { limitsSection(d) }
+                        if !d.online { forgetSection(d) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, PageMetrics.inset(compact: compact))
+                    .padding(.top, 4)
+                    .padding(.bottom, PageMetrics.inset(compact: compact))
+                    .containerRelativeFrame(.horizontal, alignment: .top)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, PageMetrics.inset(compact: compact))
-                .padding(.top, 4)
-                .padding(.bottom, PageMetrics.inset(compact: compact))
-                .containerRelativeFrame(.horizontal, alignment: .top)
             }
             .background {
                 if !theme.isAmbientGlass {

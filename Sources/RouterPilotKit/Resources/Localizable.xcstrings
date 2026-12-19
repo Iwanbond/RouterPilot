@@ -22954,6 +22954,116 @@
           }
         }
       }
+    },
+    "%@: MAC неизвестен, останется по IP": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: MAC unknown, will stay on IP"
+          }
+        }
+      }
+    },
+    "%@: перевод на MAC": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: move to MAC"
+          }
+        }
+      }
+    },
+    "%lld, до": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld, up to"
+          }
+        }
+      }
+    },
+    "Без имени · скрытый адрес": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unnamed · hidden address"
+          }
+        }
+      }
+    },
+    "Интернет выключен по IP-адресу:": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Internet is blocked by IP address:"
+          }
+        }
+      }
+    },
+    "Не удалось подключиться к": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not connect to"
+          }
+        }
+      }
+    },
+    "Подключение к": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to"
+          }
+        }
+      }
+    },
+    "Показать адрес временно": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Temporarily reveal address"
+          }
+        }
+      }
+    },
+    "Скрыть адрес": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide address"
+          }
+        }
+      }
+    },
+    "Текущее подключение ·": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Current connection ·"
+          }
+        }
+      }
+    },
+    "Удалить DNS-сервер": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove DNS server"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -693,18 +693,24 @@ private struct RouterHome: View {
                             Text(L("Отключиться"))
                                 .font(.body)
                                 .foregroundStyle(.red)
-                            HStack(spacing: 4) {
-                                Text(L("Завершить сессию ·"))
-                                Text(service.host)
-                                    .monospacedDigit()
-                                    .sensitiveAddress(service.host)
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            Text(L("Завершить сессию"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
                 .accessibilityIdentifier("router.disconnect")
+            } footer: {
+                if !service.host.isEmpty {
+                    HStack(spacing: 4) {
+                        Text(L("Текущее подключение ·"))
+                        Text(service.host)
+                            .monospacedDigit()
+                            .sensitiveAddress(service.host)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
             .themedListRowBackground()
             Section {

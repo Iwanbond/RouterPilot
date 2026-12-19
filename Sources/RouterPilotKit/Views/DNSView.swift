@@ -8,11 +8,13 @@ struct DNSView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                DNSCard()
-                AdblockCard()
+            ThemedGlassContainer(spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                    DNSCard()
+                    AdblockCard()
+                }
+                .padding(compact ? 16 : 20)
             }
-            .padding(compact ? 16 : 20)
         }
         .screenRefreshable()
         .task(id: service.connection) {

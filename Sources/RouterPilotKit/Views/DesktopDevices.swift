@@ -672,6 +672,7 @@ struct DesktopDeviceDetail: View {
 private struct DesktopDeviceRow: View {
     @Environment(RouterService.self) private var service
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     let device: LANDevice
 
     private var speedUnit: SpeedDisplayUnit {
@@ -697,7 +698,7 @@ private struct DesktopDeviceRow: View {
                         Text(L("Без имени ·"))
                         Text(device.ip)
                             .monospacedDigit()
-                            .sensitiveAddress(device.ip)
+                            .sensitiveAddress(device.ip, interactive: false)
                     }
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -749,7 +750,7 @@ private struct DesktopDeviceRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
+        .accessibilityLabel(hideAddresses && isUnnamedIP ? L("Без имени · скрытый адрес") : title)
         .accessibilityValue(DevicePath.sentence(device: device, status: service.status, modeApply: service.modeApply))
         .accessibilityIdentifier("device.\(device.ip.isEmpty ? device.id : device.ip)")
     }

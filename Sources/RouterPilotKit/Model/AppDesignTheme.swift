@@ -95,13 +95,33 @@ public enum AppDesignTheme: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Subtle translucent card fill over the ambient gradient.
-    var cardFillColor: Color {
+    public var cardFillColor: Color {
         Color.white.opacity(0.09)
     }
 
+    /// High-contrast opaque dark card fill when Reduce Transparency is enabled.
+    public var reducedTransparencyCardFillColor: Color {
+        Color(white: 0.12, opacity: 0.94)
+    }
+
+    /// Resolves the ambient card fill color accounting for Reduce Transparency.
+    public func cardFillColor(reduceTransparency: Bool) -> Color {
+        reduceTransparency ? reducedTransparencyCardFillColor : cardFillColor
+    }
+
     /// Translucent list row fill matching `cardFillColor` on inset-grouped lists.
-    var listRowFillColor: Color {
-        Color.white.opacity(0.09)
+    public var listRowFillColor: Color {
+        Color.white.opacity(0.095)
+    }
+
+    /// High-contrast dark list row fill when Reduce Transparency is enabled.
+    public var reducedTransparencyListRowFillColor: Color {
+        Color(white: 0.12, opacity: 0.94)
+    }
+
+    /// Resolves the ambient list row fill color accounting for Reduce Transparency.
+    public func listRowFillColor(reduceTransparency: Bool) -> Color {
+        reduceTransparency ? reducedTransparencyListRowFillColor : listRowFillColor
     }
 
     /// High-contrast accent tint for interactive icons, links, and pickers over each gradient.
@@ -389,5 +409,22 @@ extension EnvironmentValues {
     public var appDesignTheme: AppDesignTheme {
         get { self[AppDesignThemeKey.self] }
         set { self[AppDesignThemeKey.self] = newValue }
+    }
+}
+
+private struct ThemedFontModifier: ViewModifier {
+    @Environment(\.appDesignTheme) private var theme
+    let style: Font.TextStyle
+    let weight: Font.Weight
+
+    func body(content: Content) -> some View {
+        content.font(theme.font(style, weight: weight))
+    }
+}
+
+extension View {
+    /// Applies Manrope with Dynamic Type scaling in ambient themes and native SF Pro in `.standard`.
+    func themedFont(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> some View {
+        modifier(ThemedFontModifier(style: style, weight: weight))
     }
 }

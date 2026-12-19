@@ -25,7 +25,7 @@ struct MobileOverview: View {
                         freshness
                         if let d = service.lastRefresh {
                             Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
-                                .font(.footnote)
+                                .themedFont(.footnote)
                                 .foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                         }
@@ -56,25 +56,26 @@ struct MobileOverview: View {
     @ViewBuilder private var freshness: some View {
         if service.statusFromCache {
             Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
-                .font(.footnote)
+                .themedFont(.footnote)
                 .foregroundStyle(.orange)
         }
         if let note = service.linkNote {
-            Text(note).font(.footnote).foregroundStyle(.orange)
+            Text(note).themedFont(.footnote).foregroundStyle(.orange)
         }
     }
 
     private func vpnsCard(_ s: RouterStatus) -> some View {
         Card(title: L("VPN")) {
             if s.vpns.isEmpty {
-                Text(s.vpnsMissingTitle).font(.callout).foregroundStyle(.secondary)
+                Text(s.vpnsMissingTitle).themedFont(.callout).foregroundStyle(.secondary)
             }
             ForEach(s.vpns) { t in
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     StatusDot(ok: t.alive, neutral: !t.present || !t.probeAnswered)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(t.role) · \(t.id)")
-                        Text(vpnDetail(t)).font(.footnote).foregroundStyle(.secondary)
+                            .themedFont(.body)
+                        Text(vpnDetail(t)).themedFont(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     if s.shownVPN?.id == t.id {
@@ -122,7 +123,7 @@ struct MobileOverview: View {
                         .sensitiveAddress(globalText)
                 }
             }
-            .font(.callout)
+            .themedFont(.callout)
             .accessibilityElement(children: .contain)
             Button(L("DNS и блокировка рекламы…")) { open(.dns) }
                 .buttonStyle(.link)
@@ -171,27 +172,37 @@ private struct RouterVPNCard: View {
             stats
 
             if status.vpnCardMode == .visible {
-                Button(action: openVPN) {
-                    HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Button(action: openVPN) {
                         Image(systemName: icon)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(tint)
                             .frame(width: badge, height: badge)
                             .background(tint.opacity(0.15), in: Circle())
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(headline).font(theme.font(.subheadline, weight: .semibold))
-                            Text(pathLine).font(theme.font(.footnote)).foregroundStyle(.secondary)
-                            pingAndExitRow
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Button(action: openVPN) {
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(headline).font(theme.font(.subheadline, weight: .semibold))
+                                    Text(pathLine).font(theme.font(.footnote)).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Chevron()
+                                    .padding(.top, 2)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Chevron()
-                            .padding(.top, 2)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("overview.vpnStatus")
+
+                        pingAndExitRow
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("overview.vpnStatus")
 
                 if let vpnName = service.unconfiguredSplitRoutesVPNName {
                     UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: openRules)
@@ -223,7 +234,7 @@ private struct RouterVPNCard: View {
                     StatusDot(ok: status.internetState == .ok, neutral: status.internetState == .unknown)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L("Интернет: \(status.internetState.title)"))
-                            .font(.subheadline)
+                            .font(theme.font(.subheadline))
                         if let primary {
                             HStack(spacing: 4) {
                                 Text(primary.title)
@@ -234,13 +245,13 @@ private struct RouterVPNCard: View {
                                         .sensitiveAddress(detail)
                                 }
                             }
-                            .font(.footnote)
+                            .font(theme.font(.footnote))
                             .foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("overview.internetStatus")
 
                 ForEach(connections.dropFirst()) { conn in
@@ -255,7 +266,7 @@ private struct RouterVPNCard: View {
                                     .sensitiveAddress(detail)
                             }
                         }
-                        .font(.footnote)
+                        .font(theme.font(.footnote))
                         .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
@@ -286,10 +297,10 @@ private struct RouterVPNCard: View {
 
     private var titles: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(model.isEmpty ? L("Wi‑Fi Роутер") : model).font(.headline)
-            Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+            Text(model.isEmpty ? L("Wi‑Fi Роутер") : model).font(theme.font(.headline, weight: .semibold))
+            Text(subtitle).font(theme.font(.subheadline)).foregroundStyle(.secondary)
             Label(L("работает \(Format.age(status.uptimeSeconds))"), systemImage: "clock")
-                .font(.footnote)
+                .font(theme.font(.footnote))
                 .foregroundStyle(.secondary)
         }
     }
@@ -334,23 +345,23 @@ private struct RouterVPNCard: View {
         if service.modeApply != .none {
             EmptyView()
         } else if case .unknown = status.reading.shown {
-            Text(L("путь неизвестен")).font(.footnote).foregroundStyle(.secondary)
+            Text(L("путь неизвестен")).font(theme.font(.footnote)).foregroundStyle(.secondary)
         } else if status.isDirect {
-            Text(L("Пинг: VPN отключён")).font(.footnote).foregroundStyle(.secondary)
+            Text(L("Пинг: VPN отключён")).font(theme.font(.footnote)).foregroundStyle(.secondary)
         } else if let id = status.shownVPN?.id, status.vpnProbePending(id) {
-            Text(L("зонд ещё не обновлён")).font(.footnote).foregroundStyle(.secondary)
+            Text(L("зонд ещё не обновлён")).font(theme.font(.footnote)).foregroundStyle(.secondary)
         } else if let ms = activeVPN?.pingText {
-            Text(L("Пинг \(ms)")).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+            Text(L("Пинг \(ms)")).font(theme.font(.footnote)).monospacedDigit().foregroundStyle(.secondary)
         } else if activeVPN?.probeOK == true {
-            Text(L("Пинг: нет данных")).font(.footnote).foregroundStyle(.tertiary)
+            Text(L("Пинг: нет данных")).font(theme.font(.footnote)).foregroundStyle(.tertiary)
         } else {
-            Text(L("Пинг: недоступен")).font(.footnote).foregroundStyle(.secondary)
+            Text(L("Пинг: недоступен")).font(theme.font(.footnote)).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder private var exitLine: some View {
         ExternalAddressLineView(status: status, countryName: country?.name, flag: country?.flag)
-            .font(.footnote)
+            .font(theme.font(.footnote))
             .foregroundStyle(.secondary)
     }
 
@@ -412,12 +423,13 @@ struct LinkCard: View {
 }
 
 struct Pill: View {
+    @Environment(\.appDesignTheme) private var theme
     let text: String
     var tint: Color = .secondary
 
     var body: some View {
         Text(text)
-            .font(.caption.weight(.semibold))
+            .font(theme.font(.caption, weight: .semibold))
             .foregroundStyle(tint)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)

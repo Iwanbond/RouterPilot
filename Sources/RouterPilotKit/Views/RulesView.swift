@@ -126,41 +126,43 @@ struct RulesView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if service.connection != .connected,
-                   service.domains.isEmpty,
-                   service.vpnDomains.isEmpty,
-                   service.builtinDomains.isEmpty,
-                   service.routingZoneFiles.isEmpty {
-                    PagePlaceholder(icon: "list.bullet.rectangle")
-                } else {
-                    modeContextCard
-                    if service.status?.domainRulesDisabled == true {
-                        DnsmasqDisabledBanner()
-                    } else if service.dnsmasqSupportsNftset == false {
-                        dnsmasqFullHintCard
-                    }
-                    if totalRulesCount >= 6 || !filteredSearch.isEmpty {
-                        searchFieldCard
-                    }
-                    let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
-                    ruleListCard(.direct, draft: $directDraft, field: $newDirect)
-                    if vpnState == .raised {
-                        ruleListCard(.vpn, draft: $vpnDraft, field: $newVPN)
+            ThemedGlassContainer(spacing: 14) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if service.connection != .connected,
+                       service.domains.isEmpty,
+                       service.vpnDomains.isEmpty,
+                       service.builtinDomains.isEmpty,
+                       service.routingZoneFiles.isEmpty {
+                        PagePlaceholder(icon: "list.bullet.rectangle")
                     } else {
-                        vpnUnavailableCard(for: vpnState)
+                        modeContextCard
+                        if service.status?.domainRulesDisabled == true {
+                            DnsmasqDisabledBanner()
+                        } else if service.dnsmasqSupportsNftset == false {
+                            dnsmasqFullHintCard
+                        }
+                        if totalRulesCount >= 6 || !filteredSearch.isEmpty {
+                            searchFieldCard
+                        }
+                        let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
+                        ruleListCard(.direct, draft: $directDraft, field: $newDirect)
+                        if vpnState == .raised {
+                            ruleListCard(.vpn, draft: $vpnDraft, field: $newVPN)
+                        } else {
+                            vpnUnavailableCard(for: vpnState)
+                        }
+                        ruleListCard(.builtin, draft: $builtinDraft, field: $newBuiltin)
+                        if !bypassDevices.isEmpty {
+                            bypassDevicesCard
+                        }
+                        if hasChanges {
+                            unsavedChangesCard
+                        }
+                        howItWorksCard
                     }
-                    ruleListCard(.builtin, draft: $builtinDraft, field: $newBuiltin)
-                    if !bypassDevices.isEmpty {
-                        bypassDevicesCard
-                    }
-                    if hasChanges {
-                        unsavedChangesCard
-                    }
-                    howItWorksCard
                 }
+                .pagePadding()
             }
-            .pagePadding()
         }
         .screenRefreshable()
         .loadWhenConnected { await service.loadSplit() }
@@ -663,6 +665,7 @@ struct RulesView: View {
                         Text(d.ip)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
+                            .sensitiveAddress(d.ip)
                     }
                 }
             }
@@ -1351,13 +1354,30 @@ struct RulesView: View {
 /// Old blocks keyed by IP, and the button that moves them onto MACs.
 struct BlockMigrationBanner: View {
     @Environment(RouterService.self) private var service
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     @State private var confirm = false
 
     var body: some View {
         let list = service.devicesBlockedByIP
         VStack(alignment: .leading, spacing: 6) {
             Label {
-                Text(L("Интернет выключен по IP-адресу: \(list.map { "\($0.displayName) (\($0.ip))" }.joined(separator: ", "))"))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(L("Интернет выключен по IP-адресу:"))
+                    FlowRow(spacing: 6) {
+                        ForEach(list) { d in
+                            HStack(spacing: 3) {
+                                Text(d.displayName)
+                                Text("(")
+                                    .foregroundStyle(.secondary)
+                                Text(d.ip)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(d.ip)
+                                Text(")")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
@@ -1374,13 +1394,18 @@ struct BlockMigrationBanner: View {
                 .accessibilityIdentifier("devices.migrateBlocks.confirm")
             Button(L("Отмена"), role: .cancel) {}
         } message: {
-            Text(Self.summary(list))
+            Text(Self.summary(list, hideAddresses: hideAddresses))
         }
     }
 
-    static func summary(_ list: [LANDevice]) -> String {
+    static func summary(_ list: [LANDevice], hideAddresses: Bool = false) -> String {
         let lines = list.map { d in
-            d.mac.isEmpty
+            if hideAddresses {
+                return d.mac.isEmpty
+                    ? "• " + L("\(d.displayName): MAC неизвестен, останется по IP")
+                    : "• " + L("\(d.displayName): перевод на MAC")
+            }
+            return d.mac.isEmpty
                 ? "• " + L("\(d.displayName) (\(d.ip)): MAC неизвестен, останется по IP")
                 : "• \(d.displayName): \(d.ip) → \(d.mac)"
         }

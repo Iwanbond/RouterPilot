@@ -373,7 +373,7 @@ public struct InterfacesListView: View {
                     Text(formatted)
                         .font(.footnote)
                         .foregroundStyle(.primary)
-                        .sensitiveAddress(formatted)
+                        .sensitiveAddress(formatted, interactive: false)
                 }
             } else if iface.hasMissingRuntimeAddress {
                 let label = iface.kind == .vpn ? L("Адрес в VPN:") : L("IP:")

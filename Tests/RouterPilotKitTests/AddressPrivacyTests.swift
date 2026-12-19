@@ -118,6 +118,33 @@ struct AddressPrivacyTests {
         controller.hide()
         #expect(controller.isRevealed == false)
     }
+
+    @Test("BlockMigrationBanner summary hides IP and MAC when address hiding is enabled")
+    func blockMigrationSummaryRespectsPrivacy() {
+        let device = LANDevice(
+            ip: "198.51.100.42",
+            mac: "aa:bb:cc:dd:ee:ff",
+            hostname: "Laptop",
+            bypass: false,
+            blocked: true,
+            online: true
+        )
+        let hidden = BlockMigrationBanner.summary([device], hideAddresses: true)
+        #expect(!hidden.contains("198.51.100.42"))
+        #expect(!hidden.contains("aa:bb:cc:dd:ee:ff"))
+        #expect(hidden.contains("Laptop"))
+
+        let visible = BlockMigrationBanner.summary([device], hideAddresses: false)
+        #expect(visible.contains("198.51.100.42"))
+        #expect(visible.contains("aa:bb:cc:dd:ee:ff"))
+    }
+
+    @Test("InvisibleInkOverlay uses battery-friendly cadence and bounded particle count")
+    func invisibleInkParticleBounds() {
+        #expect(abs(InvisibleInkOverlay.frameInterval - (1.0 / 12.0)) < 0.0001)
+        #expect(InvisibleInkOverlay.particleCount(for: CGSize(width: 20, height: 12)) == 12)
+        #expect(InvisibleInkOverlay.particleCount(for: CGSize(width: 400, height: 80)) == 28)
+    }
 }
 
 /// Deterministic stand-in for `Task.sleep` so reveal-timer tests do not depend on wall-clock delays.

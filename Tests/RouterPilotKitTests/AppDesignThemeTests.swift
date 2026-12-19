@@ -83,4 +83,52 @@ struct AppDesignThemeTests {
             #expect(AppDesignTheme.slate.title == "Slate")
         }
     }
+
+    @Test("Reduce Transparency resolves opaque high-contrast fills distinct from translucent glass fills")
+    func reduceTransparencyFills() {
+        for theme in AppDesignTheme.allCases where theme.isAmbientGlass {
+            #expect(theme.cardFillColor(reduceTransparency: false) == theme.cardFillColor)
+            #expect(theme.cardFillColor(reduceTransparency: true) == theme.reducedTransparencyCardFillColor)
+            #expect(theme.cardFillColor(reduceTransparency: true) != theme.cardFillColor)
+            #expect(theme.listRowFillColor(reduceTransparency: false) == theme.listRowFillColor)
+            #expect(theme.listRowFillColor(reduceTransparency: true) == theme.reducedTransparencyListRowFillColor)
+            #expect(theme.listRowFillColor(reduceTransparency: true) != theme.listRowFillColor)
+        }
+    }
+
+    @Test("FlowRowLayoutMath avoids hardcoded 400 width and clamps oversized children under trailing alignment")
+    func flowRowLayoutMath() {
+        // Empty returns zero.
+        #expect(FlowRowLayoutMath.measure(sizes: [], maxWidth: nil, spacing: 6) == .zero)
+
+        // Unspecified width returns actual natural width (not hardcoded 400).
+        let natural = FlowRowLayoutMath.measure(
+            sizes: [CGSize(width: 60, height: 24), CGSize(width: 50, height: 24)],
+            maxWidth: nil,
+            spacing: 6
+        )
+        #expect(natural == CGSize(width: 116, height: 24))
+
+        // Wrapping respects finite maxWidth and returns actual max row width.
+        let wrapped = FlowRowLayoutMath.measure(
+            sizes: [CGSize(width: 80, height: 24), CGSize(width: 70, height: 24), CGSize(width: 90, height: 24)],
+            maxWidth: 160,
+            spacing: 6
+        )
+        #expect(wrapped == CGSize(width: 156, height: 54))
+
+        // Oversized child (e.g. Dynamic Type) is clamped to bounds.width and trailing alignment stays >= bounds.minX.
+        let bounds = CGRect(x: 20, y: 10, width: 120, height: 100)
+        let placements = FlowRowLayoutMath.place(
+            sizes: [CGSize(width: 240, height: 32), CGSize(width: 40, height: 24)],
+            in: bounds,
+            spacing: 6,
+            alignment: .trailing
+        )
+        #expect(placements.count == 2)
+        #expect(placements[0].size.width == 120)
+        #expect(placements[0].origin.x == bounds.minX)
+        #expect(placements[1].origin.x == bounds.maxX - 40)
+        #expect(placements.allSatisfy { $0.origin.x >= bounds.minX })
+    }
 }

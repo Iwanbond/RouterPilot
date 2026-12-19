@@ -10,13 +10,15 @@ struct ModeView: View {
     var body: some View {
         ScrollView {
             if let s = service.settings {
-                VStack(alignment: .leading, spacing: 16) {
-                    LegacyModeBanner()
-                    CustomScriptsBanner()
-                    DnsmasqDisabledBanner()
-                    modeCard(s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        LegacyModeBanner()
+                        CustomScriptsBanner()
+                        DnsmasqDisabledBanner()
+                        modeCard(s)
+                    }
+                    .padding(compact ? 16 : 20)
                 }
-                .padding(compact ? 16 : 20)
             } else {
                 PagePlaceholder(icon: "point.3.connected.trianglepath.dotted")
             }
