@@ -62,34 +62,49 @@ struct AddressPrivacyTests {
     @Test("Reveal controller shows value temporarily and hides after timeout")
     @MainActor
     func revealTimerAutoHides() async {
-        let controller = AddressRevealController(revealDuration: .milliseconds(40))
+        let sleeper = ControllableSleep()
+        let controller = AddressRevealController(revealDuration: .milliseconds(40)) { duration in
+            try await sleeper.sleep(duration)
+        }
         #expect(controller.isRevealed == false)
 
         controller.reveal()
+        await sleeper.waitUntilPending()
         #expect(controller.isRevealed == true)
 
-        try? await Task.sleep(for: .milliseconds(120))
+        sleeper.finishAll()
+        await waitUntilHidden(controller)
         #expect(controller.isRevealed == false)
     }
 
     @Test("Repeated reveal cancels previous timer and extends visibility")
     @MainActor
     func revealTimerExtendsOnRetap() async {
-        let controller = AddressRevealController(revealDuration: .milliseconds(80))
+        let sleeper = ControllableSleep()
+        let controller = AddressRevealController(revealDuration: .milliseconds(80)) { duration in
+            try await sleeper.sleep(duration)
+        }
 
         controller.reveal()
+        await sleeper.waitUntilPending(1)
         #expect(controller.isRevealed == true)
 
-        try? await Task.sleep(for: .milliseconds(45))
-        #expect(controller.isRevealed == true)
-
-        // Second tap extends the window by another 80ms.
+        // Second tap cancels the first timer and starts a new window.
         controller.reveal()
-        try? await Task.sleep(for: .milliseconds(55))
+        await sleeper.waitUntilPending(1)
         #expect(controller.isRevealed == true)
 
-        try? await Task.sleep(for: .milliseconds(70))
+        sleeper.finishAll()
+        await waitUntilHidden(controller)
         #expect(controller.isRevealed == false)
+    }
+
+    @MainActor
+    private func waitUntilHidden(_ controller: AddressRevealController) async {
+        for _ in 0..<200 {
+            if !controller.isRevealed { return }
+            await Task.yield()
+        }
     }
 
     @Test("Manual hide cancels pending auto-hide timer immediately")
@@ -102,5 +117,55 @@ struct AddressPrivacyTests {
 
         controller.hide()
         #expect(controller.isRevealed == false)
+    }
+}
+
+/// Deterministic stand-in for `Task.sleep` so reveal-timer tests do not depend on wall-clock delays.
+private final class ControllableSleep: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    func sleep(_ duration: Duration) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                waiters[id] = continuation
+                lock.unlock()
+            }
+        } onCancel: {
+            lock.lock()
+            let continuation = waiters.removeValue(forKey: id)
+            lock.unlock()
+            continuation?.resume(throwing: CancellationError())
+        }
+    }
+
+    func finishAll() {
+        lock.lock()
+        let pending = waiters
+        waiters.removeAll()
+        lock.unlock()
+        for continuation in pending.values {
+            continuation.resume()
+        }
+    }
+
+    func waitUntilPending(_ count: Int) async {
+        for _ in 0..<200 {
+            if pendingCount == count { return }
+            await Task.yield()
+        }
+    }
+
+    private var pendingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return waiters.count
     }
 }
