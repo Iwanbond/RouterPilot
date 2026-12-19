@@ -163,4 +163,28 @@ final class UIStateRegressionTests: XCTestCase {
         let omitted = RouterStatus.parse("hostname=Router\nvpns=\nvpns_missing=1\n")
         XCTAssertFalse(omitted.domainRulesDisabled)
     }
+
+    func testImportedFileCleanupIgnoresMacOSAndForeignInboxPaths() throws {
+        let fm = FileManager.default
+        let docsInbox = fm.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Inbox/test.conf")
+            ?? URL(fileURLWithPath: "/Users/example/Documents/Inbox/test.conf")
+        let foreignInbox = URL(fileURLWithPath: "/Volumes/Share/Inbox/router.conf")
+        let tempCopy = fm.temporaryDirectory.appendingPathComponent("picked-\(UUID().uuidString).conf")
+
+        #if os(macOS)
+        XCTAssertFalse(ImportedFileCleanup.isTemporaryCopy(docsInbox))
+        XCTAssertFalse(ImportedFileCleanup.isTemporaryCopy(foreignInbox))
+        XCTAssertFalse(ImportedFileCleanup.isTemporaryCopy(tempCopy))
+
+        try Data("keep".utf8).write(to: tempCopy)
+        defer { try? fm.removeItem(at: tempCopy) }
+        ImportedFileCleanup.removeTemporaryCopy(at: tempCopy)
+        XCTAssertTrue(fm.fileExists(atPath: tempCopy.path), "macOS cleanup must leave the original file")
+        #else
+        XCTAssertTrue(ImportedFileCleanup.isTemporaryCopy(tempCopy))
+        XCTAssertTrue(ImportedFileCleanup.isTemporaryCopy(docsInbox))
+        XCTAssertFalse(ImportedFileCleanup.isTemporaryCopy(foreignInbox))
+        #endif
+    }
 }

@@ -126,14 +126,18 @@ enum FileImportContentTypes {
 }
 
 /// Deletes a document-picker copy that lives in the process temporary directory
-/// or the iOS Inbox. User-selected files on macOS stay untouched.
+/// or the app-owned iOS Inbox. On macOS `fileImporter` opens the original file,
+/// so cleanup is a no-op and user-selected files stay untouched.
 enum ImportedFileCleanup {
     static func removeTemporaryCopy(at url: URL) {
+        #if os(iOS)
         guard isTemporaryCopy(url) else { return }
         try? FileManager.default.removeItem(at: url)
+        #endif
     }
 
     static func isTemporaryCopy(_ url: URL) -> Bool {
+        #if os(iOS)
         let fm = FileManager.default
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         var roots = [
@@ -151,7 +155,11 @@ enum ImportedFileCleanup {
             let prefix = root.hasSuffix("/") ? root : root + "/"
             if path == root || path.hasPrefix(prefix) { return true }
         }
-        return path.contains("/Inbox/")
+        return false
+        #else
+        _ = url
+        return false
+        #endif
     }
 }
 
