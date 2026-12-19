@@ -51,7 +51,10 @@ struct WiFiCard: View {
     @Environment(\.isCompactWidth) private var compact
     let radio: WiFiRadio
     @State private var draft: WiFiRadio
-    @State private var showKey = false
+    @State private var showCurrentKey = false
+    @State private var changingPassword = false
+    @State private var newPassword = ""
+    @State private var showNewKey = false
     @State private var showDFS = false
     @State private var showAdvanced = false
     @State private var channelResetAfterCountry = false
@@ -84,12 +87,9 @@ struct WiFiCard: View {
                 TextField(L("Название"), text: $draft.ssid).inputField(.ssid)
                     .accessibilityIdentifier("wifi.ssid")
             }
-            VStack(alignment: .leading, spacing: 4) {
-                FieldLabel(L("Пароль"))
-                SecretField(prompt: L("Не меньше 8 символов"), text: $draft.key, kind: .newPassword, revealed: $showKey, id: "wifi.key")
-                if let p = problem {
-                    Text(p).font(.caption).foregroundStyle(.red)
-                }
+            passwordSection
+            if let p = problem {
+                Text(p).font(.caption).foregroundStyle(.red)
             }
             WiFiToggleRow(title: L("Скрытая сеть (не видна в списке)"), isOn: $draft.hidden, checkboxOnMac: true)
 
@@ -178,9 +178,12 @@ struct WiFiCard: View {
                     Text(L("Канал выбирается сам")).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if draft != radio {
+                if hasChanges {
                     Button(L("Отменить")) {
                         draft = radio
+                        changingPassword = false
+                        newPassword = ""
+                        showNewKey = false
                         channelResetAfterCountry = false
                         channelResetAfterDFS = false
                         showDFS = radio.currentChannelIsDFS && radio.hasDFSChannels(reportedCountry: radio.country)
@@ -188,21 +191,31 @@ struct WiFiCard: View {
                     .cancelActionButtonStyle()
                 }
                 Button(L("Применить")) {
-                    let r = draft
-                    service.requestApply(description: L("Wi‑Fi \(r.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)")) {
-                        await service.saveWiFi(r)
+                    var payload = draft
+                    // Never send `key=` unless the user explicitly chose to change the password;
+                    // `pilot.sh set-wifi` preserves the router's existing password when omitted.
+                    payload.key = changingPassword ? newPassword : ""
+                    let applyNote = changingPassword
+                        ? L("Wi‑Fi \(payload.bandTitle): будет изменён пароль, все устройства (включая умный дом) отключатся и потребуют новый пароль. \(service.applyRollbackNote)")
+                        : L("Wi‑Fi \(payload.bandTitle): новые настройки, устройства могут переподключиться. \(service.applyRollbackNote)")
+                    service.requestApply(description: applyNote) {
+                        await service.saveWiFi(payload)
                     }
                 }
                 .primaryActionButtonStyle()
-                .disabled(draft == radio || problem != nil || service.isBusy)
+                .disabled(!hasChanges || problem != nil || service.isBusy)
             }
-            if draft != radio {
+            if hasChanges {
                 Text(changeNote)
                     .font(.caption).foregroundStyle(.orange)
             }
         }
         .onChange(of: radio) { _, new in
             draft = new
+            changingPassword = false
+            newPassword = ""
+            showCurrentKey = false
+            showNewKey = false
             channelResetAfterCountry = false
             channelResetAfterDFS = false
             showDFS = new.currentChannelIsDFS && new.hasDFSChannels(reportedCountry: new.country)
@@ -333,9 +346,76 @@ struct WiFiCard: View {
         WiFiChannelPlan.warning(channel: draft.channel, htmode: draft.htmode, band: draft.band)
     }
 
+    @ViewBuilder
+    private var passwordSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                FieldLabel(L("Пароль"))
+                Spacer()
+                if changingPassword {
+                    Button(L("Не менять")) {
+                        changingPassword = false
+                        newPassword = ""
+                        showNewKey = false
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("wifi.key.cancelChange")
+                } else {
+                    Button(L("Изменить пароль")) {
+                        changingPassword = true
+                        newPassword = ""
+                        showNewKey = false
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("wifi.key.change")
+                }
+            }
+
+            if changingPassword {
+                SecretField(
+                    prompt: L("Новый пароль (не меньше 8 символов)"),
+                    text: $newPassword,
+                    kind: .newPassword,
+                    revealed: $showNewKey,
+                    id: "wifi.key"
+                )
+                Text(L("После смены пароля все подключённые устройства (включая умный дом) отключатся — новый пароль придётся ввести на каждом из них."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if !radio.key.isEmpty {
+                HStack(spacing: 8) {
+                    Text(showCurrentKey ? radio.key : "••••••••••••")
+                        .font(.callout.monospaced())
+                        .foregroundStyle(showCurrentKey ? .primary : .secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button {
+                        showCurrentKey.toggle()
+                    } label: {
+                        Image(systemName: showCurrentKey ? "eye.slash" : "eye")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(showCurrentKey ? L("Скрыть пароль") : L("Показать пароль"))
+                }
+            } else {
+                Text(L("Текущий пароль сохранён на роутере и не изменится, пока вы не нажмёте «Изменить пароль»."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var hasChanges: Bool {
+        draft != radio || (changingPassword && !newPassword.isEmpty)
+    }
+
     private var changeNote: String {
         let base: String
-        if draft.key != radio.key || draft.ssid != radio.ssid {
+        if changingPassword || draft.ssid != radio.ssid {
             base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами, если не менялись название и пароль. Иначе на каждом устройстве сеть надо выбрать заново.")
         } else {
             base = L("После применения Wi‑Fi перезапустится, устройства переподключатся сами.")
@@ -351,7 +431,7 @@ struct WiFiCard: View {
     }
 
     private var problem: String? {
-        WiFiValidator.problem(radio: draft)
+        WiFiValidator.problem(radio: draft, newPassword: changingPassword ? newPassword : nil)
     }
 }
 
@@ -632,10 +712,14 @@ struct WiFiMACFilterEditor: View {
 }
 
 public enum WiFiValidator {
-    public static func problem(ssid: String, key: String) -> String? {
+    public static func problem(ssid: String) -> String? {
         if ssid.trimmingCharacters(in: .whitespaces).isEmpty { return L("Название не может быть пустым.") }
         if ssid.utf8.count > 32 { return L("Название сети не может превышать 32 байта (в UTF-8).") }
         if ssid.contains(where: { $0.isNewline || ($0.isASCII && ($0.asciiValue! < 0x20 || $0.asciiValue! == 0x7F)) }) { return L("Название сети не может содержать управляющие символы и переводы строк.") }
+        return nil
+    }
+
+    public static func problem(key: String) -> String? {
         let isPrintableASCII = key.allSatisfy { $0.isASCII && $0.asciiValue! >= 0x20 && $0.asciiValue! <= 0x7E }
         let is64Hex = key.count == 64 && key.allSatisfy { $0.isHexDigit }
         if !isPrintableASCII {
@@ -650,8 +734,18 @@ public enum WiFiValidator {
         return nil
     }
 
-    static func problem(radio: WiFiRadio) -> String? {
-        if let basic = problem(ssid: radio.ssid, key: radio.key) { return basic }
+    public static func problem(ssid: String, key: String) -> String? {
+        if let s = problem(ssid: ssid) { return s }
+        return problem(key: key)
+    }
+
+    static func problem(radio: WiFiRadio, newPassword: String? = nil) -> String? {
+        if let basic = problem(ssid: radio.ssid) { return basic }
+        if let newPassword {
+            if let keyProblem = problem(key: newPassword) { return keyProblem }
+        } else if !radio.key.isEmpty {
+            if let keyProblem = problem(key: radio.key) { return keyProblem }
+        }
         if !WiFiCountry.isValidCode(radio.country) {
             return L("Код страны должен состоять из двух латинских букв.")
         }

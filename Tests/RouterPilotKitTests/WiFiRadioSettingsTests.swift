@@ -280,4 +280,27 @@ final class WiFiRadioSettingsTests: XCTestCase {
     func testMobileScreenBottomScrollClearanceIsComfortable() {
         XCTAssertGreaterThanOrEqual(MobileScreenMetrics.bottomScrollClearance, 44)
     }
+
+    func testEmptyCachedPasswordDoesNotBlockNonPasswordEditsAndExplicitPasswordChangeValidates() {
+        var radio = WiFiRadio(
+            id: 1, on: true, band: "5g", channel: "36", ssid: "Home5",
+            key: "", encryption: "sae-mixed", clients: 0, htmode: "HE80"
+        )
+        // Cached or hidden password stays empty: saving other settings must succeed without forcing a new password.
+        XCTAssertNil(WiFiValidator.problem(radio: radio, newPassword: nil))
+        XCTAssertFalse(radio.setWiFiBody().contains("key="))
+
+        // Explicit password change requires a valid password.
+        XCTAssertEqual(WiFiValidator.problem(radio: radio, newPassword: ""), "Пароль короче 8 символов.")
+        XCTAssertEqual(WiFiValidator.problem(radio: radio, newPassword: "short"), "Пароль короче 8 символов.")
+        XCTAssertNil(WiFiValidator.problem(radio: radio, newPassword: "newPass123"))
+
+        radio.key = "newPass123"
+        XCTAssertTrue(radio.setWiFiBody().contains("key=newPass123\n"))
+
+        RouterPilotLocalization.withLocale(Locale(identifier: "en")) {
+            XCTAssertEqual(L("Изменить пароль"), "Change password")
+            XCTAssertEqual(L("Не менять"), "Keep current")
+        }
+    }
 }
