@@ -3238,12 +3238,13 @@ public final class RouterService {
         downloadPercent = -1
         let startedEpoch = downloadEpoch
         defer {
-            guard generation == sessionID else { return }
-            endProgressCreep()
-            canCancelCommand = false
-            downloadFraction = nil
-            downloadPercent = -1
-            if downloadEpoch == startedEpoch { downloadEpoch += 1 }
+            if generation == sessionID {
+                endProgressCreep()
+                canCancelCommand = false
+                downloadFraction = nil
+                downloadPercent = -1
+                if downloadEpoch == startedEpoch { downloadEpoch += 1 }
+            }
         }
         isBusy = true
         busyText = L("Скачиваю список…")
