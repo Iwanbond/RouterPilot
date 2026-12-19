@@ -15,30 +15,32 @@ struct SystemView: View {
     var body: some View {
         ScrollView {
             if let s = service.settings {
-                VStack(alignment: .leading, spacing: 16) {
-                    AdaptiveStack {
-                        RouterIdentityCard(settings: s)
-                        DeviceInfoCard(settings: s)
-                    }
-                    LocalAlertsCard()
-                    #if os(macOS)
-                    HStack(alignment: .top, spacing: 16) {
-                        AdminCard(settings: s)
-                        VStack(spacing: 16) {
-                            LEDsCard(settings: s)
-                            RebootScheduleCard(settings: s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AdaptiveStack {
+                            RouterIdentityCard(settings: s)
+                            DeviceInfoCard(settings: s)
                         }
-                    }
-                    HStack(alignment: .top, spacing: 16) {
-                        BackupCard()
+                        LocalAlertsCard()
+                        #if os(macOS)
+                        HStack(alignment: .top, spacing: 16) {
+                            AdminCard(settings: s)
+                            VStack(spacing: 16) {
+                                LEDsCard(settings: s)
+                                RebootScheduleCard(settings: s)
+                            }
+                        }
+                        HStack(alignment: .top, spacing: 16) {
+                            BackupCard()
+                            MaintenanceCard()
+                        }
+                        #else
                         MaintenanceCard()
+                        #endif
+                        AppBuildCard()
                     }
-                    #else
-                    MaintenanceCard()
-                    #endif
-                    AppBuildCard()
+                    .padding(compact ? 16 : 20)
                 }
-                .padding(compact ? 16 : 20)
             } else {
                 PagePlaceholder(icon: "gear.circle")
             }
@@ -114,16 +116,32 @@ struct LocalAlertsCard: View {
 
 /// App version / CFBundleVersion and display unit settings at the bottom of System settings.
 struct AppBuildCard: View {
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 
     var body: some View {
         Card(title: L("Приложение")) {
+            Picker(L("Оформление"), selection: $themeRaw) {
+                ForEach(AppDesignTheme.allCases) { theme in
+                    Label {
+                        Text(theme.title)
+                    } icon: {
+                        theme.menuSwatch
+                    }
+                    .tag(theme.rawValue)
+                }
+            }
+            .accessibilityIdentifier("system.designTheme")
             Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
                 ForEach(SpeedDisplayUnit.allCases) { unit in
                     Text(unit.title).tag(unit.rawValue)
                 }
             }
             .accessibilityIdentifier("system.speedUnit")
+            Toggle(L("Скрывать адреса"), isOn: $hideAddresses)
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("system.hideAddresses")
             Divider()
             InfoRow(L("Версия"), AppBuildInfo.version)
             InfoRow(L("Сборка"), AppBuildInfo.build)
@@ -449,11 +467,13 @@ struct BackupCard: View {
     @State private var restorePassword = ""
     @State private var showRestoreSecret = false
     @State private var restoreStatus: String?
+    @State private var restoreReadTask: Task<Void, Never>?
 
     #if os(iOS)
     @State private var archive: BackupArchive?
     @State private var exporting = false
     @State private var importing = false
+    @State private var restoreHandoff = ImportSheetHandoff<(Data, String)>()
     #endif
 
     var body: some View {
@@ -507,22 +527,20 @@ struct BackupCard: View {
             restoreSheetView
         }
         #if os(iOS)
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .item]) { result in
+        .fileCopyImporter(
+            isPresented: $importing,
+            allowedContentTypes: FileImportContentTypes.backupArchive,
+            onDismiss: {
+                if let (data, filename) = restoreHandoff.pickerDidDismiss(hasActiveSheet: showRestoreSheet) {
+                    presentRestoreSheet(data: data, filename: filename)
+                }
+            }
+        ) { result in
             switch result {
             case .success(let url):
-                guard url.startAccessingSecurityScopedResource() else { return }
-                defer { url.stopAccessingSecurityScopedResource() }
-                do {
-                    let data = try Data(contentsOf: url)
-                    pendingRestoreData = data
-                    let base = url.deletingPathExtension().lastPathComponent
-                    pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
-                    restorePassword = ""
-                    showRestoreSheet = true
-                } catch {
-                    service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
-                }
+                readBackupForRestore(url)
             case .failure(let error):
+                restoreHandoff.cancel()
                 service.lastError = L("Ошибка выбора файла: \(error.localizedDescription)")
             }
         }
@@ -539,7 +557,15 @@ struct BackupCard: View {
             }
         }
         .onDisappear {
+            restoreReadTask?.cancel()
+            restoreReadTask = nil
+            restoreHandoff.cancel()
             archive?.cleanup()
+        }
+        #else
+        .onDisappear {
+            restoreReadTask?.cancel()
+            restoreReadTask = nil
         }
         #endif
     }
@@ -634,6 +660,53 @@ struct BackupCard: View {
         }
     }
 
+    private func presentRestoreSheet(data: Data, filename: String) {
+        pendingRestoreData = data
+        pendingRestoreFilename = filename
+        restorePassword = ""
+        showRestoreSheet = true
+    }
+
+    private static func restoredArchiveFilename(for url: URL) -> String {
+        let base = url.deletingPathExtension().lastPathComponent
+        return base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+    }
+
+    private func readBackupForRestore(_ url: URL) {
+        restoreReadTask?.cancel()
+        let filename = Self.restoredArchiveFilename(for: url)
+        restoreReadTask = Task { @MainActor in
+            defer { restoreReadTask = nil }
+            let data: Data
+            do {
+                data = try await ImportedFileReader.readData(
+                    from: url,
+                    maxBytes: ImportedFileReader.maxBackupBytes
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                #if os(iOS)
+                restoreHandoff.cancel()
+                #endif
+                service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            #if os(iOS)
+            if let (readyData, readyFilename) = restoreHandoff.deliver(
+                (data, filename),
+                hasActiveSheet: showRestoreSheet
+            ) {
+                presentRestoreSheet(data: readyData, filename: readyFilename)
+            }
+            #else
+            guard !showRestoreSheet else { return }
+            presentRestoreSheet(data: data, filename: filename)
+            #endif
+        }
+    }
+
     #if os(macOS)
     private func save() async {
         guard let (data, name) = await prepareBackupData() else { return }
@@ -656,17 +729,9 @@ struct BackupCard: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = FileImportContentTypes.backupArchive
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try Data(contentsOf: url)
-            pendingRestoreData = data
-            let base = url.deletingPathExtension().lastPathComponent
-            pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
-            restorePassword = ""
-            showRestoreSheet = true
-        } catch {
-            service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
-        }
+        readBackupForRestore(url)
     }
     #else
     @ViewBuilder private var iosButtons: some View {
@@ -686,6 +751,7 @@ struct BackupCard: View {
             }
         }
         Button {
+            restoreHandoff.beginPick()
             importing = true
         } label: {
             Label(L("Восстановить из .rpbackup…"), systemImage: "lock.open.fill")

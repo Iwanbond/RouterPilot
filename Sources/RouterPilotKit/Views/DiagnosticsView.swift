@@ -7,12 +7,14 @@ struct DiagnosticsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                PathCheckCard()
-                NetToolsCard()
-                DiagnosticReportCard()
+            ThemedGlassContainer(spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                    PathCheckCard()
+                    NetToolsCard()
+                    DiagnosticReportCard()
+                }
+                .padding(compact ? 16 : 20)
             }
-            .padding(compact ? 16 : 20)
         }
         .screenRefreshable()
     }
@@ -82,13 +84,16 @@ private struct PathCheckCard: View {
                                 ForEach(r.hits) { h in
                                     Text(h.ip)
                                         .font(.callout.monospaced())
-                                        .textSelection(.enabled)
+                                        .sensitiveAddress(h.ip)
                                 }
                             }
                         } else {
                             ForEach(Array(zip(r.hits, reasons)), id: \.0.id) { h, reason in
                                 HStack(alignment: .firstTextBaseline) {
-                                    Text(h.ip).font(.callout.monospaced()).frame(width: 130, alignment: .leading)
+                                    Text(h.ip)
+                                        .font(.callout.monospaced())
+                                        .sensitiveAddress(h.ip)
+                                        .frame(minWidth: 130, alignment: .leading)
                                     Text(reason).font(.callout).foregroundStyle(.secondary)
                                 }
                             }
@@ -100,7 +105,7 @@ private struct PathCheckCard: View {
                             ForEach(r.hits) { h in
                                 Text(h.ip)
                                     .font(.callout.monospaced())
-                                    .textSelection(.enabled)
+                                    .sensitiveAddress(h.ip)
                             }
                         }
                         Text(L("Изменить путь сайта можно в разделе «\(rulesPlace)»."))

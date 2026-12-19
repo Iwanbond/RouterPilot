@@ -195,6 +195,116 @@ elif name=='conntrack':
         sys.exit(0)
     sys.exit(1)
 elif name=='nft':
+    if os.environ.get('PILOT_PREFIX_NFT'):
+        st_path = root / 'nft_prefix_state.json'
+        def load_px():
+            if st_path.exists():
+                return json.loads(st_path.read_text())
+            return {'table': True, 'chains': {}, 'sets': {'direct4': [], 'vpn4': []}, 'next_handle': 1}
+        def save_px(st):
+            st_path.write_text(json.dumps(st))
+        st = load_px()
+        if args[:4]==['list','table','inet','fw4'] or args[:5]==['-a','list','table','inet','fw4']:
+            annotated = args[0]=='-a'
+            print('table inet fw4 {')
+            for sname, elems in st.get('sets', {}).items():
+                body = ', '.join(elems)
+                print(f'    set {sname} {{')
+                if body:
+                    print(f'        elements = {{ {body} }}')
+                print('    }')
+            for cname, chain in st.get('chains', {}).items():
+                print(f'    chain {cname} {{')
+                for rule in chain.get('rules', []):
+                    extra = f' # handle {rule["handle"]}' if annotated else ''
+                    print(f'        {rule["text"]}{extra}')
+                print('    }')
+            print('}')
+            sys.exit(0)
+        if args[:4]==['list','chain','inet','fw4'] and len(args)>=5:
+            cname = args[4]
+            chain = st.get('chains', {}).get(cname)
+            if not chain:
+                sys.exit(1)
+            print('table inet fw4 {')
+            print(f'    chain {cname} {{')
+            for rule in chain.get('rules', []):
+                print(f'        {rule["text"]}')
+            print('    }')
+            print('}')
+            sys.exit(0)
+        if args[:4]==['list','set','inet','fw4'] and len(args)>=5:
+            sname = args[4]
+            if sname not in st.get('sets', {}):
+                sys.exit(1)
+            elems = ', '.join(st['sets'][sname])
+            print(f'table inet fw4 {{ set {sname} {{ elements = {{ {elems} }} }} }}')
+            sys.exit(0)
+        if args[:2]==['get','element'] and len(args)>=6 and args[2:4]==['inet','fw4']:
+            sname = args[4]
+            elem = args[5].strip('{} ').strip()
+            if elem in st.get('sets', {}).get(sname, []):
+                sys.exit(0)
+            sys.exit(1)
+        if args[:2]==['add','table'] and len(args)>=4 and args[3]=='fw4':
+            st['table'] = True
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('sets', {}).setdefault(args[4], [])
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['flush','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('sets', {})[args[4]] = []
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['delete','set'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.get('sets', {}).pop(args[4], None)
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','chain'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            st.setdefault('chains', {}).setdefault(args[4], {'rules': []})
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['add','rule'] and len(args)>=5 and args[2:4]==['inet','fw4']:
+            cname = args[4]
+            text = ' '.join(args[5:])
+            chain = st.setdefault('chains', {}).setdefault(cname, {'rules': []})
+            handle = int(st.get('next_handle', 1))
+            st['next_handle'] = handle + 1
+            chain.setdefault('rules', []).append({'text': text, 'handle': handle})
+            save_px(st)
+            sys.exit(0)
+        if args[:2]==['delete','rule'] and 'handle' in args and len(args)>=5:
+            cname = args[4]
+            handle = int(args[args.index('handle')+1])
+            chain = st.get('chains', {}).get(cname)
+            if chain:
+                chain['rules'] = [r for r in chain.get('rules', []) if r.get('handle') != handle]
+            save_px(st)
+            sys.exit(0)
+        if args and args[0]=='-f' and len(args)>=2 and args[1] != '-':
+            body = Path(args[1]).read_text()
+            for line in body.splitlines():
+                line=line.strip()
+                if not line.startswith('add element'):
+                    continue
+                parts=line.split(None, 5)
+                if len(parts) < 6:
+                    continue
+                sname=parts[4]
+                blob=parts[5].strip()
+                if blob.startswith('{'):
+                    blob=blob[1:]
+                if blob.endswith('}'):
+                    blob=blob[:-1]
+                elems=[e.strip() for e in blob.split(',') if e.strip()]
+                cur=st.setdefault('sets', {}).setdefault(sname, [])
+                for elem in elems:
+                    if elem not in cur:
+                        cur.append(elem)
+            save_px(st)
+            sys.exit(0)
     if args[:4]==['list','table','inet','fw4']:
         fw4 = root / 'nft_fw4.txt'
         if fw4.exists():
@@ -467,7 +577,8 @@ class HelperTests(unittest.TestCase):
                       '/tmp/vpnsplit.dns-mode':str(self.root/'dns-mode'),
                       '/sys/class/net':str(self.root/'sys-net'),'/etc/hotplug.d':str(self.root/'hotplug'),
                       '/etc/dnsmasq.d':str(self.root/'dnsmasq.d'),'/etc/config':str(self.root/'config'),
-                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray')}
+                      '/proc/uptime':str(self.root/'proc'/'uptime'),'/etc/xray':str(self.root/'xray'),
+                      '/etc/sysupgrade.conf':str(self.root/'sysupgrade.conf')}
         for before,after in replacements.items(): helper=helper.replace(before,after)
         self.helper=self.root/'helper.sh'; self.helper.write_text(helper)
         self.env=dict(os.environ,PATH=str(self.bin)+os.pathsep+os.environ['PATH'],FIXTURE_ROOT=str(self.root))
@@ -3620,6 +3731,166 @@ echo "wan=$w"
         self.assertFalse(stored.exists())
         self.assertNotIn('blocks.zone', self.run_helper('domains').stdout)
 
+    def test_prefix_rules_return_after_firewall_reload(self):
+        self.env['PILOT_PREFIX_NFT'] = '1'
+        created = self.run_helper(
+            'zone-put', 'telegram', 'vpn',
+            stdin='203.0.113.0/24\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', created.stdout)
+        named = self.run_helper(
+            'name-put', 'telegram', 'vpn',
+            stdin='telegram.org\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', named.stdout)
+        direct = self.run_helper(
+            'zone-put', 'directs', 'direct',
+            stdin='203.0.113.0/24\n#pilot-end 1\n',
+        )
+        self.assertIn('ok ', direct.stdout)
+
+        def rules():
+            state = json.loads((self.root / 'nft_prefix_state.json').read_text())
+            return state['chains']['pilot_prefix']['rules']
+
+        self.assertEqual(len(rules()), 2)
+        listed = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|1', listed)
+        self.assertIn('zone_file:directs|direct|1|1', listed)
+        self.assertIn('name_file:telegram|vpn|1|1', listed)
+
+        state_path = self.root / 'nft_prefix_state.json'
+        state = json.loads(state_path.read_text())
+        kept_sets = state['sets']
+        state['chains'].pop('pilot_prefix', None)
+        state_path.write_text(json.dumps(state))
+
+        wiped = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|0', wiped)
+        self.assertIn('zone_file:directs|direct|1|0', wiped)
+        self.assertIn('name_file:telegram|vpn|1|1', wiped)
+        self.assertEqual(json.loads(state_path.read_text())['sets'].keys(), kept_sets.keys())
+
+        self.run_helper('probe')
+        restored = self.run_helper('domains').stdout
+        self.assertIn('zone_file:telegram|vpn|1|1', restored)
+        self.assertIn('zone_file:directs|direct|1|1', restored)
+        self.assertIn('name_file:telegram|vpn|1|1', restored)
+        once = rules()
+        self.assertEqual(len(once), 2)
+        handles = sorted(rule['handle'] for rule in once)
+        marks = sorted(rule['text'] for rule in once)
+        self.assertTrue(any('0x100' in mark for mark in marks))
+        self.assertTrue(any('0x200' in mark for mark in marks))
+
+        self.run_helper('ctl-tick')
+        self.run_helper('ctl-tick')
+        again = rules()
+        self.assertEqual(len(again), 2)
+        self.assertEqual(sorted(rule['handle'] for rule in again), handles)
+
+    def test_prefix_lock_prevents_race_recovers_stale_and_firewall_rollback_restores_immediately(self):
+        self.env['PILOT_PREFIX_NFT'] = '1'
+        self.run_helper('zone-put', 'telegram', 'vpn', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        self.run_helper('zone-put', 'directs', 'direct', stdin='198.51.100.0/24\n#pilot-end 1\n')
+
+        state_path = self.root / 'nft_prefix_state.json'
+        def wipe_chain():
+            st = json.loads(state_path.read_text())
+            st['chains'].pop('pilot_prefix', None)
+            state_path.write_text(json.dumps(st))
+
+        # 1) Active fresh lock causes periodic probe to skip without racing.
+        now_ts = int(subprocess.run(['date', '+%s'], capture_output=True, text=True, env=self.env, check=True).stdout.strip())
+        wipe_chain()
+        lock_dir = self.root / 'pilot-prefix.lock'
+        lock_dir.mkdir()
+        (lock_dir / 'pid').write_text('999999\n')
+        (lock_dir / 'ts').write_text(f'{now_ts}\n')
+        self.run_helper('probe')
+        st_locked = json.loads(state_path.read_text())
+        self.assertNotIn('pilot_prefix', st_locked.get('chains', {}),
+                         'probe must not mutate pilot_prefix while lock is actively held')
+        self.assertTrue(lock_dir.exists(), 'fresh lock must not be removed by non-owner')
+
+        # 2) Stale lock (> 30s) is recovered and prefix rules are restored cleanly.
+        (lock_dir / 'ts').write_text(f'{now_ts - 120}\n')
+        self.run_helper('probe')
+        self.assertFalse(lock_dir.exists(), 'stale lock must be released after recovery')
+        restored = json.loads(state_path.read_text())['chains']['pilot_prefix']['rules']
+        self.assertEqual(len(restored), 2)
+
+        # 3) Firewall safe-rollback restores pilot_prefix immediately (no wait for cron).
+        fw_cfg = self.root / 'config' / 'firewall'
+        fw_cfg.parent.mkdir(parents=True, exist_ok=True)
+        fw_cfg.write_text("config defaults\n\toption input 'ACCEPT'\n")
+        self.run_helper('safe-arm', '60', 'firewall', stdin='FW edit\n')
+        fw_cfg.write_text("config defaults\n\toption input 'REJECT'\n")
+        wipe_chain()
+        self.run_helper('safe-rollback')
+        after_rb = json.loads(state_path.read_text())['chains'].get('pilot_prefix', {}).get('rules', [])
+        self.assertEqual(len(after_rb), 2, 'safe-rollback of firewall must immediately restore pilot_prefix rules')
+        self.assertFalse(lock_dir.exists())
+
+    def test_prefix_restore_single_nft_list_exact_token_and_direct_missing_set_resilience(self):
+        self.env['PILOT_PREFIX_NFT'] = '1'
+        r_a = self.run_helper('zone-put', 'svc_a', 'vpn', stdin='203.0.113.0/24\n#pilot-end 1\n')
+        r_b = self.run_helper('zone-put', 'svc_b', 'direct', stdin='198.51.100.0/24\n#pilot-end 1\n')
+        r_c = self.run_helper('zone-put', 'svc_c', 'direct', stdin='192.0.2.0/24\n#pilot-end 1\n')
+        self.assertIn('ok ', r_a.stdout)
+        self.assertIn('ok ', r_b.stdout)
+        self.assertIn('ok ', r_c.stdout)
+
+        def parse_set(out):
+            for tok in out.split():
+                if tok.startswith('set='):
+                    return tok.split('=', 1)[1]
+            self.fail(f'missing set= in {out!r}')
+
+        set_b = parse_set(r_b.stdout)
+        set_c = parse_set(r_c.stdout)
+
+        # 1) When all 3 rules are already present, probe calls `nft list chain inet fw4 pilot_prefix` ONCE.
+        log_path = self.root / 'commands.jsonl'
+        before_lines = len(log_path.read_text().splitlines()) if log_path.exists() else 0
+        self.run_helper('probe')
+        entries = [json.loads(line) for line in log_path.read_text().splitlines()[before_lines:] if line.strip()]
+        chain_lists = [
+            e for e in entries
+            if isinstance(e, list) and len(e) == 2 and e[0] == 'nft' and e[1][:5] == ['list', 'chain', 'inet', 'fw4', 'pilot_prefix']
+        ]
+        self.assertEqual(len(chain_lists), 1, f'expected exactly 1 chain list for 3 sets, got {len(chain_lists)}')
+        add_rules = [e for e in entries if isinstance(e, list) and len(e) == 2 and e[0] == 'nft' and e[1][:2] == ['add', 'rule']]
+        self.assertEqual(add_rules, [], 'healthy rules must not trigger nft add rule')
+
+        # 2) Exact @<set> token check: a rule referencing @<set_b>_extra must NOT mask missing @<set_b>.
+        state_path = self.root / 'nft_prefix_state.json'
+        st = json.loads(state_path.read_text())
+        st['chains']['pilot_prefix']['rules'] = [
+            r for r in st['chains']['pilot_prefix']['rules'] if f'@{set_b}' not in r['text'].split()
+        ]
+        st['chains']['pilot_prefix']['rules'].append({
+            'handle': 999,
+            'text': f'iifname "br-lan" ip daddr @{set_b}_extra meta mark set 0x200',
+        })
+        state_path.write_text(json.dumps(st))
+        self.run_helper('probe')
+        st_after = json.loads(state_path.read_text())
+        exact_b = [r for r in st_after['chains']['pilot_prefix']['rules'] if f'@{set_b}' in r['text'].split()]
+        self.assertEqual(len(exact_b), 1, 'prefix-overlapping set name must not prevent restoring exact @set rule')
+
+        # 3) Missing direct set in kernel must be skipped so remaining direct sets still move after vpn sets.
+        st = json.loads(state_path.read_text())
+        st['sets'].pop(set_b, None)
+        state_path.write_text(json.dumps(st))
+        r_d = self.run_helper('zone-put', 'svc_d', 'vpn', stdin='203.0.113.128/25\n#pilot-end 1\n')
+        self.assertIn('ok ', r_d.stdout)
+        set_d = parse_set(r_d.stdout)
+        rules_now = json.loads(state_path.read_text())['chains']['pilot_prefix']['rules']
+        idx_d = next(i for i, r in enumerate(rules_now) if f'@{set_d}' in r['text'].split())
+        idx_c = next(i for i, r in enumerate(rules_now) if f'@{set_c}' in r['text'].split())
+        self.assertGreater(idx_c, idx_d, 'surviving direct rule must still be moved after vpn rules')
+
     def test_zone_put_keeps_the_old_file_when_the_upload_is_cut(self):
         self.run_helper('zone-put', 'blocks.zone', 'direct', stdin='203.0.113.0/24\n#pilot-end 1\n')
         rejected = self.run_helper(
@@ -5434,6 +5705,153 @@ echo "wan=$w"
         ]
         for path in forbidden:
             self.assertFalse(path.exists(), f'{path} must not be deployed by read-only polls or non-VPN iface-set')
+        self.assertFalse((self.root / 'sysupgrade.conf').exists(), 'read-only polls must not create sysupgrade.conf')
+
+    def test_sysupgrade_conf_registers_routing_paths_and_keeps_user_lines(self):
+        conf = self.root / 'sysupgrade.conf'
+        vpnsplit = str(self.router) + '/'
+        hook = self.root / 'hotplug' / 'iface'
+        bypass = hook / '30-pc-bypass'
+        owned = [
+            hook / '31-vpnsplit',
+            hook / '40-vpnsplit-routes',
+            hook / '41-awg-restart',
+            self.root / 'hotplug' / 'net' / '99-vpnsplit-routes',
+            self.root / 'services' / 'vpnfailover',
+        ]
+        foreign = str(hook / '99-user-hook')
+        note = '/etc/my-notes.conf'
+
+        # Direct mode installs dns-mode.sh only. The directory is recorded;
+        # iface scripts that were not installed are not.
+        self.routes.unlink(missing_ok=True)
+        self.run_helper('set-mode', 'direct')
+        created = '# RouterPilot paths preserved across sysupgrade\n' + vpnsplit + '\n'
+        self.assertEqual(conf.read_text(), created)
+        self.assertFalse(bypass.exists())
+        for path in owned:
+            self.assertFalse(path.exists(), path)
+
+        before = conf.stat()
+        self.run_helper('set-mode', 'direct')
+        after = conf.stat()
+        self.assertEqual(conf.read_text(), created)
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        self.assertEqual(before.st_ino, after.st_ino)
+
+        # An existing file keeps comments, blanks, and foreign paths, and does
+        # not gain a second copy of a path that is already listed.
+        conf.write_text(
+            '## keep me\n'
+            '# /etc/vpnsplit/\n'
+            f'{vpnsplit}\n'
+            f'{str(self.router)}\n'
+            '\n'
+            f'{note}\n'
+            f'{foreign}\n'
+            f'{note}\n'
+        )
+        conf.chmod(0o640)
+        self.env['TEST_FULL'] = '1'
+        self.env['PS_OUTPUT'] = '/bin/sh /etc/vpnsplit/failover.sh\n'
+        (self.root / 'sys-net' / 'wg0').mkdir(parents=True, exist_ok=True)
+        (self.root / 'active').write_text('wg0\n')
+        result = self.run_helper('set-mode', 'wg0')
+        self.assertIn('mode=wg0\n', result.stdout)
+        text = conf.read_text()
+        self.assertTrue(text.startswith('## keep me\n# /etc/vpnsplit/\n'))
+        self.assertIn('\n\n' + note + '\n', text)
+        self.assertEqual(text.count(note + '\n'), 2)
+        self.assertIn(foreign + '\n', text)
+        self.assertEqual(text.count(vpnsplit + '\n'), 1)
+        self.assertNotIn(str(self.router) + '\n', text.replace(vpnsplit + '\n', ''))
+        for path in owned:
+            self.assertTrue(path.exists(), path)
+            self.assertEqual(text.count(str(path) + '\n'), 1)
+        self.assertFalse(bypass.exists())
+        self.assertNotIn(str(bypass), text)
+        self.assertEqual(conf.stat().st_mode & 0o777, 0o640)
+
+        stamped = conf.stat()
+        self.run_helper('set-mode', 'wg0')
+        again = conf.stat()
+        self.assertEqual(conf.read_text(), text)
+        self.assertEqual(stamped.st_mtime_ns, again.st_mtime_ns)
+        self.assertEqual(stamped.st_ino, again.st_ino)
+        self.assertEqual(again.st_mode & 0o777, 0o640)
+
+    def test_sysupgrade_conf_drops_removed_script_and_keeps_foreign_lines(self):
+        conf = self.root / 'sysupgrade.conf'
+        bypass = self.root / 'hotplug' / 'iface' / '30-pc-bypass'
+        vpnsplit = str(self.router) + '/'
+        note = '/etc/my-notes.conf'
+        conf.write_text(
+            '## keep me\n'
+            f'{note}\n'
+            f'{vpnsplit}\n'
+            f'{bypass}\n'
+            f'{note}\n'
+        )
+        self.run_helper('safe-arm', '90', 'scripts', stdin='Routing scripts\n')
+        on = self.run_helper('set-bypass', '192.0.2.50', 'on')
+        self.assertIn('bypass=on', on.stdout)
+        self.assertTrue(bypass.exists())
+        merged = conf.read_text()
+        self.assertEqual(merged.count(str(bypass) + '\n'), 1)
+        self.assertEqual(merged.count(vpnsplit + '\n'), 1)
+        self.assertEqual(merged.count(note + '\n'), 2)
+        self.assertIn('## keep me\n', merged)
+
+        self.run_helper('safe-rollback')
+        self.assertFalse(bypass.exists())
+        dropped = conf.read_text()
+        self.assertNotIn(str(bypass), dropped)
+        self.assertEqual(dropped.count(vpnsplit + '\n'), 1)
+        self.assertEqual(dropped.count(note + '\n'), 2)
+        self.assertIn('## keep me\n', dropped)
+        self.assertTrue(dropped.startswith('## keep me\n'))
+
+    def test_sysupgrade_conf_tracks_vendor_hook_leds_and_skips_unrelated_rollback(self):
+        conf = self.root / 'sysupgrade.conf'
+        vendor_hook = self.root / 'hotplug' / 'dhcp' / '40-pilot-vendor'
+        leds_init = self.root / 'services' / 'pilot-leds'
+
+        # Unrelated Safe Apply rollback (wireless) must not create or touch sysupgrade.conf.
+        wifi_cfg = self.root / 'config' / 'wireless'
+        wifi_cfg.parent.mkdir(parents=True, exist_ok=True)
+        wifi_cfg.write_text("config wifi-device 'radio0'\n\toption channel '1'\n")
+        self.run_helper('safe-arm', '60', 'wireless', stdin='Wi-Fi edit\n')
+        wifi_cfg.write_text("config wifi-device 'radio0'\n\toption channel '6'\n")
+        self.run_helper('safe-rollback')
+        self.assertFalse(conf.exists(), 'wireless rollback must not call sync_sysupgrade_conf')
+
+        # set-vendor-hook on/off registers and removes 40-pilot-vendor.
+        self.run_helper('set-vendor-hook', 'on')
+        self.assertTrue(vendor_hook.exists())
+        self.assertIn(str(vendor_hook) + '\n', conf.read_text())
+        self.assertEqual(list(self.root.glob('sysupgrade.conf.*')), [], 'no temp files left alongside sysupgrade.conf')
+
+        # set-leds off creates /etc/init.d/pilot-leds and registers it.
+        self.run_helper('set-leds', 'off')
+        self.assertTrue(leds_init.exists())
+        text = conf.read_text()
+        self.assertIn(str(leds_init) + '\n', text)
+        self.assertIn(str(vendor_hook) + '\n', text)
+
+        # Unchanged sync causes zero writes to flash (/etc/sysupgrade.conf).
+        before = conf.stat()
+        self.run_helper('set-vendor-hook', 'on')
+        after = conf.stat()
+        self.assertEqual(before.st_ino, after.st_ino)
+        self.assertEqual(before.st_mtime_ns, after.st_mtime_ns)
+        self.assertEqual(list(self.root.glob('sysupgrade.conf.*')), [])
+
+        # Turning vendor hook off drops only its line while preserving pilot-leds.
+        self.run_helper('set-vendor-hook', 'off')
+        self.assertFalse(vendor_hook.exists())
+        after_off = conf.read_text()
+        self.assertNotIn(str(vendor_hook), after_off)
+        self.assertIn(str(leds_init) + '\n', after_off)
 
     def test_clean_router_vpn_creation_and_routing_deploys_on_demand_and_canonical_calls(self):
         self.routes.unlink(missing_ok=True)

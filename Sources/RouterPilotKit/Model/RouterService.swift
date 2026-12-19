@@ -657,6 +657,11 @@ public final class RouterService {
         sessionHostKeyFingerprint = nil
         answerApply(false)
         isBusy = false; busyText = ""
+        endProgressCreep()
+        canCancelCommand = false
+        downloadFraction = nil
+        downloadPercent = -1
+        downloadEpoch += 1
         isInitialStatusLoading = false
         connection = .disconnected
     }
@@ -3148,6 +3153,103 @@ public final class RouterService {
         }
     }
 
+    /// Writes an existing list again through Safe Apply. Used when a firewall reload
+    /// dropped subnet rules while the files themselves are still on the router.
+    /// Reads both existing halves strictly (never falling back to partial data) under
+    /// `isBusy` and `sessionID` guards so a transient SSH error cannot delete the other half.
+    @discardableResult
+    func reapplyRouteList(name: String, target: String) async -> Bool {
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty, target == "direct" || target == "vpn" else {
+            fail(L("Файл списка"), SSHError.failed(L("Имя файла списка не подходит.")))
+            return false
+        }
+        let generation = sessionID
+        let title = L("Файл списка \(fileName)")
+        guard !isBusy else {
+            let msg = L("уже выполняется другая команда")
+            lastError = msg
+            commandStage = .error(description: msg)
+            note(.fail, title, msg)
+            return false
+        }
+        canCancelCommand = true
+        downloadFraction = 0.06
+        beginProgressCreep(upTo: 0.42)
+        isBusy = true
+        busyText = L("Читаю файл списка…")
+        commandStage = .executing(description: L("Читаю файл списка…"))
+        lastError = nil
+        var handedOffToSave = false
+        defer {
+            if !handedOffToSave, generation == sessionID {
+                endProgressCreep()
+                canCancelCommand = false
+                downloadFraction = nil
+                isBusy = false
+                busyText = ""
+                if case .executing = commandStage {
+                    commandStage = .idle
+                }
+            }
+        }
+        let lines: [String]
+        do {
+            lines = try await RouterOperation.$session.withValue(generation) {
+                try await fetchRouteLinesStrict(fileName: fileName)
+            }
+            guard generation == sessionID else { return false }
+            endProgressCreep()
+            isBusy = false
+            busyText = ""
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+        } catch is CancellationError {
+            guard generation == sessionID else { return false }
+            return false
+        } catch {
+            guard generation == sessionID else { return false }
+            endProgressCreep()
+            isBusy = false
+            busyText = ""
+            fail(title, error)
+            return false
+        }
+        handedOffToSave = true
+        return await saveRouteList(name: fileName, target: target, lines: lines)
+    }
+
+    /// Reads both subnet and domain halves of a router list strictly, failing on any
+    /// SSH error or missing expected half so callers never overwrite with partial data.
+    private func fetchRouteLinesStrict(fileName: String) async throws -> [String] {
+        let hadPrefixes = routingZoneFiles.contains { $0.name == fileName }
+        let hadNames = routingNameFiles.contains { $0.name == fileName }
+        guard hadPrefixes || hadNames else {
+            throw SSHError.failed(L("Файл списка не найден на роутере."))
+        }
+        var lines: [String] = []
+        if hadPrefixes {
+            let out = try await ssh.helper("zone-lines", fileName, timeout: 180)
+            lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        if hadNames {
+            let out = try await ssh.helper("name-lines", fileName, timeout: 180)
+            lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        let split = RouteCatalog.split(lines.joined(separator: "\n"))
+        if hadPrefixes && split.prefixes.isEmpty {
+            throw SSHError.failed(L("Не удалось прочитать подсети списка с роутера."))
+        }
+        if hadNames && split.names.isEmpty {
+            throw SSHError.failed(L("Не удалось прочитать имена сайтов списка с роутера."))
+        }
+        guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+            throw SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4."))
+        }
+        return split.prefixes + split.names
+    }
+
     /// Lines of one list file, names and prefixes together, for editing.
     func loadRouteLines(name: String) async -> [String] {
         let fileName = Self.zoneFileName(name)
@@ -3211,47 +3313,82 @@ public final class RouterService {
     }
 
     /// Downloads one catalog list on this device and stores it as files on `target`.
+    /// An empty parse is rejected before Safe Apply is armed.
     @discardableResult
     func installCatalogList(_ item: RouteCatalog.Item, target: String) async -> Bool {
         guard target == "direct" || target == "vpn" else { return false }
+        let generation = sessionID
+        let title = L("Список \(item.displayTitle)")
+        guard !isBusy else {
+            let msg = L("уже выполняется другая команда")
+            lastError = msg
+            commandStage = .error(description: msg)
+            note(.fail, title, msg)
+            return false
+        }
         canCancelCommand = true
         downloadFraction = 0.04
         downloadPercent = -1
         let startedEpoch = downloadEpoch
         defer {
-            endProgressCreep()
-            canCancelCommand = false
-            downloadFraction = nil
-            downloadPercent = -1
-            if downloadEpoch == startedEpoch { downloadEpoch += 1 }
-        }
-        let ok = await guarded(["rules"], L("Список \(item.displayTitle)"), L("Скачиваю список…")) {
-            let text: String
-            do {
-                text = try await RouteCatalog.fetch(item) { fraction in
-                    let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
-                    let epoch = startedEpoch
-                    Task { @MainActor in
-                        guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
-                        self.noteListProgress(0.08 + 0.62 * fraction)
-                        guard percent != self.downloadPercent else { return }
-                        self.downloadPercent = percent
-                        guard epoch == self.downloadEpoch else { return }
-                        self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
-                    }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                throw SSHError.failed(L("Не удалось скачать список."))
+            if generation == sessionID {
+                endProgressCreep()
+                canCancelCommand = false
+                downloadFraction = nil
+                downloadPercent = -1
+                if downloadEpoch == startedEpoch { downloadEpoch += 1 }
             }
+        }
+        isBusy = true
+        busyText = L("Скачиваю список…")
+        commandStage = .executing(description: L("Скачиваю список…"))
+        lastError = nil
+        let split: RouteCatalog.Split
+        do {
+            split = try await RouteCatalog.split(item: item) { fraction in
+                let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+                let epoch = startedEpoch
+                Task { @MainActor in
+                    guard generation == self.sessionID else { return }
+                    guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
+                    self.noteListProgress(0.08 + 0.62 * fraction)
+                    guard percent != self.downloadPercent else { return }
+                    self.downloadPercent = percent
+                    guard epoch == self.downloadEpoch else { return }
+                    self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
+                }
+            }
+            guard generation == sessionID else { return false }
+            isBusy = false
+            busyText = ""
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+        } catch is CancellationError {
+            guard generation == sessionID else { return false }
+            isBusy = false
+            busyText = ""
+            downloadFraction = nil
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+            return false
+        } catch {
+            guard generation == sessionID else { return false }
+            isBusy = false
+            busyText = ""
+            fail(title, SSHError.failed(catalogFetchMessage(error)))
+            return false
+        }
+        guard generation == sessionID else { return false }
+        guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+            fail(title, SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4.")))
+            return false
+        }
+        let ok = await guarded(["rules"], title, L("Сохраняю список…")) {
             noteListProgress(0.72)
             beginProgressCreep(upTo: 0.93)
             setCommandStage(.executing(description: L("Сохраняю список…")))
-            let split = RouteCatalog.split(text)
-            guard !split.names.isEmpty || !split.prefixes.isEmpty else {
-                throw SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4."))
-            }
             let hadPrefixes = routingZoneFiles.contains { $0.name == item.fileName }
             let hadNames = routingNameFiles.contains { $0.name == item.fileName }
             if split.prefixes.isEmpty {
@@ -3276,6 +3413,7 @@ public final class RouterService {
             noteListProgress(0.96)
             await loadSplit(force: true)
         }
+        guard generation == sessionID else { return false }
         if !ok && suppressingNftsetFailureReport {
             suppressingNftsetFailureReport = false
             requestDnsmasqFullInstall { [weak self] in
@@ -3284,6 +3422,24 @@ public final class RouterService {
             }
         }
         return ok
+    }
+
+    /// User-facing download failure. A list that the index still names but the host no longer has
+    /// is distinct from a transport failure.
+    private func catalogFetchMessage(_ error: Error) -> String {
+        guard let catalog = error as? RouteCatalog.CatalogError else {
+            return L("Не удалось скачать список.")
+        }
+        switch catalog {
+        case .badResponse:
+            return L("Этого списка больше нет в каталоге.")
+        case .tooLarge:
+            return L("Список слишком большой.")
+        case .empty:
+            return L("В этом списке нет обычных имён и подсетей IPv4.")
+        case .includeFailed(let name):
+            return L("Не удалось скачать вложенный список «\(name)».")
+        }
     }
 
     /// Presents the explicit confirmation dialog asking whether to install `dnsmasq-full`.
@@ -5862,6 +6018,12 @@ public final class RouterService {
 
     public func dismissPendingFailure() {
         pendingActionFailure = nil
+        // The failure report and `lastError` describe the same failure. Clearing only the
+        // report would open a second «Не получилось» alert for that text.
+        if case .error = commandStage {
+            lastError = nil
+            commandStage = .idle
+        }
     }
 
     func savedPassword(for targetHost: String? = nil) -> String? {

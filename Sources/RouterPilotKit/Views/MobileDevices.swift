@@ -62,11 +62,17 @@ extension Array where Element == LANDevice {
 /// One line of a device list: the name and, at most, a small status mark.
 struct DeviceNameRow: View {
     @Environment(RouterService.self) private var service
+    @Environment(\.appDesignTheme) private var theme
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     let device: LANDevice
 
     private var speedUnit: SpeedDisplayUnit {
         SpeedDisplayUnit.resolve(rawValue: speedUnitRaw)
+    }
+
+    private var isUnnamedIP: Bool {
+        device.name.isEmpty && !device.ip.isEmpty && (service.identity(for: device).announcedName?.isEmpty ?? true)
     }
 
     private var rowTitle: String {
@@ -103,11 +109,22 @@ struct DeviceNameRow: View {
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 1) {
-                Text(rowTitle)
-                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                if isUnnamedIP {
+                    HStack(spacing: 4) {
+                        Text(L("Без имени ·"))
+                        Text(device.ip)
+                            .monospacedDigit()
+                            .sensitiveAddress(device.ip, interactive: false)
+                    }
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                } else {
+                    Text(rowTitle)
+                        .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                }
                 if let sub = rowSubtitle {
-                    Text(sub).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    Text(sub).font(theme.font(.caption2)).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
@@ -118,9 +135,9 @@ struct DeviceNameRow: View {
                     .accessibilityLabel(L("исключение"))
             }
         }
-        .font(.body)
+        .font(theme.font(.body))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(rowTitle)
+        .accessibilityLabel(hideAddresses && isUnnamedIP ? L("Без имени · скрытый адрес") : rowTitle)
         .accessibilityValue(accessibilityState)
     }
 
@@ -170,12 +187,14 @@ struct DeviceListScreen: View {
         List {
             if group == .all, !service.devicesBlockedByIP.isEmpty {
                 Section { BlockMigrationBanner() }
+                    .themedListRowBackground()
             }
             if group == .all {
                 let online = shown.filter(\.online)
                 let offline = shown.filter { !$0.online }
                 if !online.isEmpty {
                     Section(L("В сети · \(online.count)")) { ForEach(online) { DeviceLink(device: $0) } }
+                        .themedListRowBackground()
                 }
                 if !offline.isEmpty {
                     Section {
@@ -185,6 +204,7 @@ struct DeviceListScreen: View {
                     } footer: {
                         Text(listLegend)
                     }
+                    .themedListRowBackground()
                 }
             } else if group == .wired {
                 let sections = LANPort.sections(devices: shown, ports: service.lanPorts)
@@ -203,6 +223,7 @@ struct DeviceListScreen: View {
                             Text(L("Wi‑Fi роутер не видит порты свитча за этим кабелем.") + " " + listLegend)
                         }
                     }
+                    .themedListRowBackground()
                 }
             } else if !shown.isEmpty {
                 Section {
@@ -212,9 +233,11 @@ struct DeviceListScreen: View {
                 } footer: {
                     Text(footer)
                 }
+                .themedListRowBackground()
             }
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .screenRefreshable()
         .modifier(SearchIfAll(enabled: group == .all, text: $filter))
         .overlay {
@@ -308,6 +331,7 @@ struct WiFiNetworkScreen: View {
                     .padding(.vertical, 4)
                     .accessibilityElement(children: .combine)
                 }
+                .themedListRowBackground()
                 if r.on {
                     let list = service.devices(on: r).byName
                     Section {
@@ -321,6 +345,7 @@ struct WiFiNetworkScreen: View {
                     } footer: {
                         if !list.isEmpty { Text(listLegend) }
                     }
+                    .themedListRowBackground()
                 }
                 Section {
                     NavigationLink(value: MobileRoute.wifiSettings(id)) {
@@ -329,12 +354,14 @@ struct WiFiNetworkScreen: View {
                     }
                     .accessibilityIdentifier("network.band.settings")
                 }
+                .themedListRowBackground()
             } else {
                 PagePlaceholder(icon: "wifi")
                     .listRowBackground(Color.clear)
             }
         }
         .listStyle(.insetGrouped)
+        .themedInsetGroupedList()
         .screenRefreshable()
         .loadWhenConnected {
             if service.settings == nil { await service.loadSettings() }
@@ -348,6 +375,7 @@ struct DeviceScreen: View {
     @Environment(RouterService.self) private var service
     @Environment(\.dismiss) private var dismiss
     @Environment(\.isCompactWidth) private var compact
+    @Environment(\.appDesignTheme) private var theme
     let ip: String
     @State private var renaming = false
     @State private var nameDraft = ""
@@ -370,8 +398,10 @@ struct DeviceScreen: View {
         if let d = device {
             // ScrollView + matching horizontal insets matches TrafficView so ScreenEdgeSlide lets
             // the usage pager cards slide cleanly to both screen edges without List row clipping.
+            // Do NOT wrap this LazyVStack in `ThemedGlassContainer`: `GlassEffectContainer` breaks
+            // `DeviceUsageSection`'s horizontal `ScreenEdgeSlide` clipping/offset (#77).
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     header(d)
                     nameSection(d)
                     connectionSection(d)
@@ -389,7 +419,11 @@ struct DeviceScreen: View {
                 .padding(.bottom, PageMetrics.inset(compact: compact))
                 .containerRelativeFrame(.horizontal, alignment: .top)
             }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+            .background {
+                if !theme.isAmbientGlass {
+                    Color(UIColor.systemGroupedBackground).ignoresSafeArea()
+                }
+            }
             .screenRefreshable()
             .loadWhenConnected { await service.loadLimits() }
             .onAppear {
@@ -447,7 +481,7 @@ struct DeviceScreen: View {
 
     private func header(_ d: LANDevice) -> some View {
         let id = service.identity(for: d)
-        let tint = d.online ? Color.accentColor : Color.secondary
+        let tint = d.online ? (theme.accentTint ?? Color.accentColor) : Color.secondary
         return VStack(spacing: 4) {
             Group {
                 if let img = id.productPicture {
@@ -463,18 +497,18 @@ struct DeviceScreen: View {
                 }
             }
             Text(d.displayName)
-                .font(.title3.weight(.semibold))
+                .font(theme.font(.title3, weight: .semibold))
                 .multilineTextAlignment(.center)
             Text(id.summary)
-                .font(.subheadline.weight(.medium))
+                .font(theme.font(.subheadline, weight: .medium))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .accessibilityIdentifier("device.model")
             if let sys = id.system {
-                Text(sys).font(.caption).foregroundStyle(.tertiary)
+                Text(sys).font(theme.font(.caption)).foregroundStyle(.tertiary)
             }
             Text(statusLine(d))
-                .font(.footnote)
+                .font(theme.font(.footnote))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
@@ -562,13 +596,17 @@ struct DeviceScreen: View {
                 }
                 DeviceListRow {
                     LabeledContent(L("IP-адрес")) {
-                        Text(d.ip).monospacedDigit().textSelection(.enabled)
+                        Text(d.ip).monospacedDigit().sensitiveAddress(d.ip)
                     }
                 }
                 DeviceListDivider()
                 DeviceListRow {
                     LabeledContent(L("MAC-адрес")) {
-                        Text(d.mac.isEmpty ? L("неизвестен") : d.mac).font(.body.monospaced()).textSelection(.enabled)
+                        if d.mac.isEmpty {
+                            Text(L("неизвестен")).font(.body.monospaced())
+                        } else {
+                            Text(d.mac).font(.body.monospaced()).sensitiveAddress(d.mac)
+                        }
                     }
                 }
             }
@@ -724,13 +762,13 @@ private struct DeviceListRow<Content: View>: View {
 
 private struct DeviceListDivider: View {
     var body: some View {
-        Divider()
-            .padding(.leading, 16)
+        EmptyView()
     }
 }
 
 /// Inset-grouped section visual container for `ScrollView`-based iPhone `DeviceScreen`.
 private struct DeviceGroupedSection<Content: View, Footer: View>: View {
+    @Environment(\.appDesignTheme) private var theme
     let header: String?
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
@@ -739,20 +777,26 @@ private struct DeviceGroupedSection<Content: View, Footer: View>: View {
         VStack(alignment: .leading, spacing: 5) {
             if let header, !header.isEmpty {
                 Text(header.uppercased())
-                    .font(.footnote)
+                    .font(theme.font(.footnote))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16)
                     .padding(.top, 2)
             }
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Color(UIColor.secondarySystemGroupedBackground))
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            if theme.isAmbientGlass {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .glassCard(cornerRadius: 12)
+            } else {
+                content()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Color(UIColor.secondarySystemGroupedBackground))
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
             footer()
-                .font(.footnote)
+                .font(theme.font(.footnote))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
         }

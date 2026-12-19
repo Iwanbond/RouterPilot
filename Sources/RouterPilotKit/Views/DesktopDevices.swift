@@ -532,8 +532,8 @@ struct DesktopDeviceDetail: View {
             if d.online, let rate = d.rateMbps, rate > 0 {
                 InfoRow(d.isWired ? L("скорость соединения порта") : L("Скорость связи"), Self.rateText(rate))
             }
-            monoRow(L("IP-адрес"), d.ip)
-            monoRow(L("MAC-адрес"), d.mac.isEmpty ? L("неизвестен") : d.mac)
+            monoRow(L("IP-адрес"), d.ip, sensitive: true)
+            monoRow(L("MAC-адрес"), d.mac.isEmpty ? L("неизвестен") : d.mac, sensitive: !d.mac.isEmpty)
             if d.randomMAC {
                 Text(L("Случайный MAC: телефон или ноутбук придумал этот адрес для вашей сети сам. Если он его сменит, устройство появится в списке заново."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -559,11 +559,15 @@ struct DesktopDeviceDetail: View {
             .equatable()
     }
 
-    private func monoRow(_ key: String, _ value: String) -> some View {
+    private func monoRow(_ key: String, _ value: String, sensitive: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(key).foregroundStyle(.secondary)
             Spacer()
-            Text(value).monospaced().textSelection(.enabled)
+            if sensitive {
+                Text(value).monospaced().sensitiveAddress(value)
+            } else {
+                Text(value).monospaced().textSelection(.enabled)
+            }
         }
         .font(.callout)
     }
@@ -668,6 +672,7 @@ struct DesktopDeviceDetail: View {
 private struct DesktopDeviceRow: View {
     @Environment(RouterService.self) private var service
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     let device: LANDevice
 
     private var speedUnit: SpeedDisplayUnit {
@@ -676,6 +681,7 @@ private struct DesktopDeviceRow: View {
 
     var body: some View {
         let id = service.identity(for: device)
+        let isUnnamedIP = device.name.isEmpty && !device.ip.isEmpty && (id.announcedName?.isEmpty ?? true)
         let title: String = {
             if !device.name.isEmpty || device.ip.isEmpty { return device.displayName }
             if let announced = id.announcedName, !announced.isEmpty { return announced }
@@ -687,9 +693,20 @@ private struct DesktopDeviceRow: View {
                 .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
                 .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                if isUnnamedIP {
+                    HStack(spacing: 4) {
+                        Text(L("Без имени ·"))
+                        Text(device.ip)
+                            .monospacedDigit()
+                            .sensitiveAddress(device.ip, interactive: false)
+                    }
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                } else {
+                    Text(title)
+                        .foregroundStyle(device.name.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                }
                 if id.kind != .unknown || id.manufacturer != nil {
                     Text(id.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -733,7 +750,7 @@ private struct DesktopDeviceRow: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
+        .accessibilityLabel(hideAddresses && isUnnamedIP ? L("Без имени · скрытый адрес") : title)
         .accessibilityValue(DevicePath.sentence(device: device, status: service.status, modeApply: service.modeApply))
         .accessibilityIdentifier("device.\(device.ip.isEmpty ? device.id : device.ip)")
     }

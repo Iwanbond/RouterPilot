@@ -8,11 +8,13 @@ struct DNSView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                DNSCard()
-                AdblockCard()
+            ThemedGlassContainer(spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                    DNSCard()
+                    AdblockCard()
+                }
+                .padding(compact ? 16 : 20)
             }
-            .padding(compact ? 16 : 20)
         }
         .screenRefreshable()
         .task(id: service.connection) {
@@ -161,7 +163,7 @@ private struct DNSCard: View {
             FlowRow(spacing: 6) {
                 ForEach(items.wrappedValue, id: \.self) { ip in
                     HStack(spacing: 4) {
-                        Text(ip).font(.callout.monospaced())
+                        Text(ip).font(.callout.monospaced()).sensitiveAddress(ip)
                         Button {
                             items.wrappedValue.removeAll { $0 == ip }
                         } label: {

@@ -14,7 +14,7 @@ For the full architecture narrative and data flows, see [docs/ARCHITECTURE.md](d
 | `RouterPilotKit` | Shared SwiftUI screens and `RouterService`: polling, commands, parsing, on-disk cache, discovery of SSH on the LAN, local alerts, widget snapshot. |
 | `RouterPilotSSH` | SSH sessions (Citadel / swift-nio-ssh), connection pool, Keychain password storage. |
 | Widget extensions | `iOS/RouterPilotWidget` and `Mac/RouterPilotWidget`. Read the App Group snapshot only. |
-| Helper script | BusyBox shell embedded in `RouterPilotKit`. The app uploads it on connect so the router runs the matching version. Status, settings, and changes go through its commands, and missing routing (`tunnel-routes.sh`, `route.sh`), DNS (`dns-mode.sh`), hotplug, nftables split-set (`direct4`/`vpn4`), device-bypass, and watchdog (`failover.sh`/`vpnfailover`) scripts are deployed on demand during explicit user actions without overwriting existing router files. If the router has older or custom routing scripts, the app shows a banner with «Обновить» (Update) and «Оставить мои» (Keep mine): «Обновить» replaces them with the current version through Safe Apply, automatically carrying over your bypass devices and vpn server addresses, and saves a copy of your previous scripts; «Оставить мои» keeps your scripts unchanged and hides the banner until they change. |
+| Helper script | BusyBox shell embedded in `RouterPilotKit`. The app uploads it on connect so the router runs the matching version. Status, settings, and changes go through its commands, and missing routing (`tunnel-routes.sh`, `route.sh`), DNS (`dns-mode.sh`), hotplug, nftables split-set (`direct4`/`vpn4`), device-bypass, and watchdog (`failover.sh`/`vpnfailover`) scripts are deployed on demand during explicit user actions without overwriting existing router files. If the router has older or custom routing scripts, the app shows a banner with «Обновить» (Update) and «Оставить мои» (Keep mine): «Обновить» replaces them with the current version through Safe Apply, automatically carrying over your bypass devices and vpn server addresses, and saves a copy of your previous scripts; «Оставить мои» keeps your scripts unchanged and hides the banner until they change. Installing, upgrading, or removing those scripts also updates `/etc/sysupgrade.conf`, so `/etc/vpnsplit/` and RouterPilot's `/etc/hotplug.d/iface/` scripts (including the bypass-device list) survive an OpenWrt firmware upgrade that keeps settings. Other lines in that file are left as they are. |
 
 iOS is an Xcode app (`iOS/RouterPilot`) that links the same Swift package. It registers a background refresh that rechecks health.
 
@@ -34,7 +34,7 @@ LAN discovery only checks whether TCP port 22 is open. It does not log in.
 - macOS 15 or later for the Mac app (`Package.swift`).
 - iOS 27 for the Xcode app and widget.
 - Swift 6.4 toolchain. SwiftUI macros need a full Xcode install (release or beta). Command Line Tools alone are not enough. `scripts/build-app.sh` sets `DEVELOPER_DIR` to Xcode when it is unset.
-- An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`). Subnet routing lists work with standard `dnsmasq`; domain-based routing lists (`nftset=`) require `dnsmasq-full`, which the app checks proactively and can install on explicit user confirmation via Safe Apply (`opkg` or `apk`). If `dnsmasq-full` is removed or rolled back later, the router automatically stashes domain `nftset=` configs aside so `dnsmasq` stays running, keeps IP/subnet lists working, surfaces a reinstall banner in the app, and restores them automatically once `dnsmasq-full` returns.
+- An OpenWrt router with SSH. The helper uses BusyBox `sh` and the usual OpenWrt tools (`uci`, `nft`, `sysupgrade`). Subnet routing lists work with standard `dnsmasq`; domain-based routing lists (`nftset=`) require `dnsmasq-full`, which the app checks proactively and can install on explicit user confirmation via Safe Apply (`opkg` or `apk`). If `dnsmasq-full` is removed or rolled back later, the router automatically stashes domain `nftset=` configs aside so `dnsmasq` stays running, keeps IP/subnet lists working, surfaces a reinstall banner in the app, and restores them automatically once `dnsmasq-full` returns. Site-name catalog lists that use `include:` are expanded on the phone (depth limit 10, cycle guard, `@attr` / `@-attr` filters) before they are saved. A list that parses empty is reported before Safe Apply is armed, and that error is shown once. Subnet marks live in the runtime `pilot_prefix` chain; after a firewall reload removes them, `probe` and `ctl-tick` restore the missing rules from `prefix-files/*.meta` without duplicating them. The list row shows names and subnets separately and offers «Применить снова» when a part is not applied.
 
 ## Build and run
 
@@ -99,6 +99,14 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 - `LICENSE` — GNU General Public License v3.0.
 - `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)), device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)), and third-party notices ([THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
+
+## Settings
+
+App-level display preferences are persisted locally across launches and available in **Настройки → Отображение** on iOS, in **Система → Приложение** on both platforms, and in the **Вид** menu on macOS:
+
+- **Единицы скорости (Speed units)** — switches live throughput readouts and charts between Mbit/s and MB/s.
+- **Скрывать адреса (Hide addresses)** — off by default. When enabled, sensitive network addresses (device IP/MAC, external/WAN IP, gateway, DNS servers, router host, and VPN endpoints/addresses) stay in place but are masked with an iMessage-style invisible-ink effect for safe screenshots and screen sharing (falling back to a static blur/fill when **Reduce Motion** is enabled). Tapping a hidden field temporarily reveals it for a few seconds before hiding it again. While the toggle is on, text selection and the «Скопировать» context menu are disabled for masked values.
+- **Оформление (Appearance)** — five themes: Стандартный, Кобальт, Изумруд, Индиго, and Графит. The four ambient themes use Liquid Glass surfaces and the bundled Manrope typeface.
 
 ## Connection security
 

@@ -8,14 +8,16 @@ struct LANView: View {
     var body: some View {
         ScrollView {
             if let s = service.settings {
-                VStack(alignment: .leading, spacing: 16) {
-                    AdaptiveStack {
-                        DHCPCard(settings: s)
-                        UPnPCard(settings: s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AdaptiveStack {
+                            DHCPCard(settings: s)
+                            UPnPCard(settings: s)
+                        }
+                        LeasesCard(settings: s)
                     }
-                    LeasesCard(settings: s)
+                    .padding(compact ? 16 : 20)
                 }
-                .padding(compact ? 16 : 20)
             } else {
                 PagePlaceholder(icon: "network")
             }
@@ -56,13 +58,15 @@ private struct DHCPCard: View {
 
     var body: some View {
         let prefix = lanPrefix(settings)
+        let firstIP = "\(prefix).\(start)"
+        let lastIP = "\(prefix).\(start + limit - 1)"
         Card(title: L("Раздача адресов (DHCP)")) {
-            InfoRow(L("Адрес Wi‑Fi роутера"), settings.lanIP)
+            InfoRow(L("Адрес Wi‑Fi роутера"), settings.lanIP, monospaced: true, sensitive: true)
             Stepper(value: $start, in: 2...253) {
-                row(L("Первый адрес"), "\(prefix).\(start)")
+                sensitiveRow(L("Первый адрес"), address: firstIP)
             }
             Stepper(value: $limit, in: 1...max(1, 254 - start + 1)) {
-                row(L("Сколько адресов"), L("\(limit), до \(prefix).\(start + limit - 1)"))
+                sensitiveRow(L("Сколько адресов"), prefixText: L("\(limit), до"), address: lastIP)
             }
             HStack {
                 Text(L("Срок аренды")).foregroundStyle(.secondary)
@@ -116,16 +120,24 @@ private struct DHCPCard: View {
         lease = settings.dhcpLease.isEmpty ? "12h" : settings.dhcpLease
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
-        ViewThatFits(in: .horizontal) {
+    private func sensitiveRow(_ k: String, prefixText: String? = nil, address: String) -> some View {
+        let value = HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if let prefixText {
+                Text(prefixText)
+            }
+            Text(address)
+                .monospacedDigit()
+                .sensitiveAddress(address)
+        }
+        return ViewThatFits(in: .horizontal) {
             HStack {
                 Text(k).foregroundStyle(.secondary)
                 Spacer()
-                Text(v).monospacedDigit()
+                value
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(k).foregroundStyle(.secondary)
-                Text(v).monospacedDigit()
+                value
             }
         }
         .font(.callout)
@@ -166,6 +178,7 @@ private struct UPnPCard: View {
 private struct LeasesCard: View {
     @Environment(RouterService.self) private var service
     @Environment(\.isCompactWidth) private var compact
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     let settings: RouterSettings
     @State private var pickMAC = ""
     @State private var name = ""
@@ -186,10 +199,12 @@ private struct LeasesCard: View {
                         Text(l.name.isEmpty ? L("Без имени") : l.name)
                         Text(l.mac).font(.caption.monospaced()).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.8)
+                            .sensitiveAddress(l.mac)
                     }
                     Spacer()
                     // An address broken over two lines reads as two numbers.
                     Text(l.ip).font(.callout.monospaced()).fixedSize()
+                        .sensitiveAddress(l.ip)
                     Button {
                         confirmDelete = l
                     } label: {
@@ -255,7 +270,8 @@ private struct LeasesCard: View {
         Picker("", selection: $pickMAC) {
             Text(L("Выберите…")).tag("")
             ForEach(candidates) { d in
-                Text("\(d.displayName) — \(d.ip)").tag(d.mac.lowercased())
+                Text(hideAddresses ? d.displayName : "\(d.displayName) — \(d.ip)")
+                    .tag(d.mac.lowercased())
             }
         }
         .labelsHidden()
@@ -266,7 +282,7 @@ private struct LeasesCard: View {
     }
 
     private var ipField: some View {
-        TextField("\(lanPrefix(settings)).50", text: $ip).inputField(.address)
+        TextField(hideAddresses ? L("IP-адрес") : "\(lanPrefix(settings)).50", text: $ip).inputField(.address)
     }
 
     private var addButton: some View {

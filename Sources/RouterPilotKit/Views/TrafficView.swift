@@ -11,9 +11,15 @@ struct TrafficView: View {
         let refreshing = isRefreshing || isPullingToRefresh
         ScrollView {
             if service.connection == .connected || !service.rates.isEmpty {
+                // Keep `UsageChart` outside `ThemedGlassContainer` (`GlassEffectContainer`):
+                // `GlassEffectContainer` breaks `ScreenEdgeSlide` clipping/offset on the pager (#77).
                 VStack(alignment: .leading, spacing: 16) {
-                    SpeedChart(isRefreshing: refreshing)
-                    LoadChart(isRefreshing: refreshing)
+                    ThemedGlassContainer(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 16) {
+                            SpeedChart(isRefreshing: refreshing)
+                            LoadChart(isRefreshing: refreshing)
+                        }
+                    }
                     UsageChart(isRefreshing: refreshing)
                 }
                 .pagePadding()

@@ -298,11 +298,16 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
         .overlay(alignment: .topLeading) {
             if pageWidth > 1 {
                 let travel = pageWidth + UsageCardSlide.gap
+                // Do NOT wrap this HStack in `ThemedGlassContainer` (`GlassEffectContainer`):
+                // `GlassEffectContainer` alters child sizing/alignment and composites sibling
+                // Liquid Glass plates across `ScreenEdgeSlide`'s offset and clip bounds (#77).
                 HStack(alignment: .top, spacing: UsageCardSlide.gap) {
                     ForEach(0..<3, id: \.self) { index in
+                        let isOffscreen = drag == 0 && abs(CGFloat(index) - page) >= 0.99
                         UsagePagerPeriodCard(
                             data: pageData(for: index),
                             scrolls: true,
+                            showsGlassChrome: !isOffscreen,
                             plotWidth: estimatedPlotWidth,
                             hold: barHold,
                             refreshDisabled: refreshDisabled,
@@ -311,6 +316,7 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
                             onRetry: onRetry
                         )
                         .equatable()
+                        .opacity(isOffscreen ? 0 : 1)
                         .frame(width: pageWidth, alignment: .topLeading)
                         .geometryGroup()
                     }
@@ -477,6 +483,7 @@ extension UsagePagerChart where TrailingPickerControl == EmptyView {
 private struct UsagePagerPeriodCard: View, Equatable {
     let data: UsagePagerPageData
     let scrolls: Bool
+    var showsGlassChrome: Bool = false
     let plotWidth: CGFloat?
     let hold: UsageBarHold
     let refreshDisabled: Bool
@@ -487,12 +494,14 @@ private struct UsagePagerPeriodCard: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.data == rhs.data
             && lhs.scrolls == rhs.scrolls
+            && lhs.showsGlassChrome == rhs.showsGlassChrome
             && lhs.plotWidth == rhs.plotWidth
             && lhs.refreshDisabled == rhs.refreshDisabled
             && lhs.isRefreshing == rhs.isRefreshing
     }
 
     @Environment(\.isCompactWidth) private var compact
+    @Environment(\.appDesignTheme) private var theme
     @State private var selectedDate: Date?
     @State private var scrollDate: Date = .now
 
@@ -588,7 +597,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
         }
         .cardPadding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard()
+        .modifier(PagerCardGlassChrome(isSizingProxy: !scrolls, isEnabled: showsGlassChrome))
     }
 
     private var cardHeader: some View {
@@ -617,9 +626,9 @@ private struct UsagePagerPeriodCard: View, Equatable {
     private var titleText: some View {
         Text(data.cardTitle.uppercased())
             #if os(iOS)
-            .font(.footnote.weight(.semibold))
+            .font(theme.font(.footnote, weight: .semibold))
             #else
-            .font(.caption.weight(.semibold))
+            .font(theme.font(.caption, weight: .semibold))
             #endif
             .tracking(0.5)
             .foregroundStyle(.secondary)
@@ -646,7 +655,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : Color.accentColor)
+        .foregroundStyle(refreshDisabled ? Color.secondary.opacity(0.5) : (theme.accentTint ?? Color.accentColor))
         .disabled(refreshDisabled)
         .accessibilityLabel(L("Обновить"))
     }
@@ -888,6 +897,23 @@ private struct UsagePagerPeriodCard: View, Equatable {
         .animation(.easeInOut(duration: 0.25), value: arrow)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
+    }
+}
+
+/// Omits `.glassCard` completely on the static hidden sizing proxy (`isSizingProxy == true`,
+/// which never changes) while keeping live pager slides on a single stable `.glassCard(isEnabled:)`
+/// branch so `Chart` and `@State var scrollDate` identity never reset on swipe or picker switch.
+private struct PagerCardGlassChrome: ViewModifier {
+    let isSizingProxy: Bool
+    let isEnabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isSizingProxy {
+            content
+        } else {
+            content.glassCard(isEnabled: isEnabled)
+        }
     }
 }
 

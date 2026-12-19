@@ -26,16 +26,28 @@ struct RouterPilotApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandMenu(L("Вид")) {
+                Picker(L("Оформление"), selection: $themeRaw) {
+                    ForEach(AppDesignTheme.allCases) { theme in
+                        Label {
+                            Text(theme.title)
+                        } icon: {
+                            theme.menuSwatch
+                        }
+                        .tag(theme.rawValue)
+                    }
+                }
                 Picker(L("Прозрачность"), selection: $glassRaw) {
                     ForEach(GlassLevel.allCases) { l in
                         Text(l.title).tag(l.rawValue)
                     }
                 }
+                .disabled(AppDesignTheme.resolve(themeRaw).isAmbientGlass)
                 Picker(L("Единицы скорости"), selection: $speedUnitRaw) {
                     ForEach(SpeedDisplayUnit.allCases) { unit in
                         Text(unit.title).tag(unit.rawValue)
                     }
                 }
+                Toggle(L("Скрывать адреса"), isOn: $hideAddresses)
             }
         }
 
@@ -46,8 +58,10 @@ struct RouterPilotApp: App {
         .menuBarExtraStyle(.window)
     }
 
+    @AppStorage(AppDesignTheme.storageKey) private var themeRaw = AppDesignTheme.standard.rawValue
     @AppStorage(GlassLevel.key) private var glassRaw = GlassLevel.clear.rawValue
     @AppStorage(SpeedDisplayUnit.storageKey) private var speedUnitRaw = SpeedDisplayUnit.mbps.rawValue
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
 }
 
 @MainActor

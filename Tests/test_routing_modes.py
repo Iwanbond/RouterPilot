@@ -60,6 +60,7 @@ class RoutingModeTests(unittest.TestCase):
             '/tmp/pilot': str(self.root / 'pilot'),
             '/sys/class/net': str(self.root / 'sys-net'),
             '/etc/TZ': str(self.root / 'TZ'),
+            '/etc/sysupgrade.conf': str(self.root / 'sysupgrade.conf'),
         }.items():
             script = script.replace(before, after)
         self.helper = self.root / 'helper.sh'

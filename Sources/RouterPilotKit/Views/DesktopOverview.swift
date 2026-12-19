@@ -10,34 +10,36 @@ struct DesktopOverview: View {
     var body: some View {
         ScrollView {
             if let s = service.status {
-                VStack(alignment: .leading, spacing: 16) {
-                    RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode }, openRules: { page = .rules })
-                    CustomScriptsBanner()
-                    DnsmasqDisabledBanner()
-                    OverviewSpeedCard(openTraffic: { page = .traffic })
-                    LoadCard { page = .traffic }
-                    AdaptiveStack {
-                        if s.hasUpVPNs {
-                            vpnsCard(s)
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        RouterVPNHeroCard(status: s, openRouter: { page = .system }, openVPN: { page = .mode }, openRules: { page = .rules })
+                        CustomScriptsBanner()
+                        DnsmasqDisabledBanner()
+                        OverviewSpeedCard(openTraffic: { page = .traffic })
+                        LoadCard { page = .traffic }
+                        AdaptiveStack {
+                            if s.hasUpVPNs {
+                                vpnsCard(s)
+                            }
+                            dnsCard(s)
                         }
-                        dnsCard(s)
+                        if service.statusFromCache {
+                            Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
+                                .themedFont(.caption).foregroundStyle(.orange)
+                        }
+                        if let note = service.linkNote {
+                            Text(note).themedFont(.caption).foregroundStyle(.orange)
+                        }
+                        if let d = service.lastRefresh {
+                            Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
+                                .themedFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
-                    if service.statusFromCache {
-                        Text(L("из кэша, Wi‑Fi роутер ещё не подтвердил"))
-                            .font(.caption).foregroundStyle(.orange)
-                    }
-                    if let note = service.linkNote {
-                        Text(note).font(.caption).foregroundStyle(.orange)
-                    }
-                    if let d = service.lastRefresh {
-                        Text(L("Обновлено в \(d.formatted(date: .omitted, time: .standard))"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity)
-                    }
+                    .padding(20)
+                    .padding(.top, 8)
                 }
-                .padding(20)
-                .padding(.top, 8)
             } else {
                 ContentUnavailableView(
                     service.connection == .connecting ? L("Подключаюсь к Wi‑Fi роутеру…") : L("Нет данных"),
@@ -89,8 +91,9 @@ struct DesktopOverview: View {
         Card(title: "DNS") {
             let ru = s.dnsServers.filter { $0.hasPrefix("/") }
             let global = s.dnsServers.filter { !$0.hasPrefix("/") }
+            let globalText = global.isEmpty ? "—" : global.joined(separator: ", ")
             InfoRow(L("Прямой доступ"), ru.isEmpty ? "—" : L("через провайдера"))
-            InfoRow(L("Остальное"), global.isEmpty ? "—" : global.joined(separator: ", "))
+            InfoRow(L("Остальное"), globalText, monospaced: true, sensitive: !global.isEmpty)
             Button(L("DNS и блокировка рекламы…")) { page = .dns }
                 .buttonStyle(.link).font(.callout)
         }
@@ -174,37 +177,47 @@ private struct RouterVPNHeroCard: View {
             Divider().opacity(0.35)
 
             if status.vpnCardMode == .visible {
-                Button(action: openVPN) {
-                    HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: 14) {
+                    Button(action: openVPN) {
                         Image(systemName: icon)
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(tint)
                             .frame(width: 46, height: 46)
                             .background(tint.opacity(0.15), in: Circle())
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(headline).font(.headline)
-                            Text(pathLine).foregroundStyle(.secondary)
-                            pingAndExitRow
-                            if service.modeApply == .none {
-                                Text(StatusView.pathDetail(status))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button(action: openVPN) {
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(headline).themedFont(.headline, weight: .semibold)
+                                    Text(pathLine).themedFont(.body).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.right")
+                                    .font(.callout.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .padding(.top, 4)
                             }
+                            .contentShape(Rectangle())
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Image(systemName: "chevron.right")
-                            .font(.callout.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 4)
+                        .buttonStyle(.plain)
+                        .help(L("Режим работы"))
+                        .accessibilityIdentifier("overview.vpnStatus")
+
+                        pingAndExitRow
+                        if service.modeApply == .none {
+                            Text(StatusView.pathDetail(status))
+                                .themedFont(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help(L("Режим работы"))
-                .accessibilityIdentifier("overview.vpnStatus")
 
                 if let vpnName = service.unconfiguredSplitRoutesVPNName {
                     UnconfiguredSplitRoutesHint(vpnName: vpnName, openRules: openRules)
@@ -240,24 +253,38 @@ private struct RouterVPNHeroCard: View {
                         Text(L("Интернет: \(status.internetState.title)"))
                             .font(.callout.weight(.medium))
                         if let primary {
-                            let detail = primary.detailAddress.map { " · \($0)" } ?? ""
-                            Text("\(primary.title)\(detail)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 4) {
+                                Text(primary.title)
+                                if let detail = primary.detailAddress, !detail.isEmpty {
+                                    Text("·")
+                                    Text(detail)
+                                        .monospacedDigit()
+                                        .sensitiveAddress(detail)
+                                }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
                     }
                     Spacer(minLength: 0)
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("overview.internetStatus")
 
                 ForEach(connections.dropFirst()) { conn in
                     HStack(alignment: .center, spacing: 10) {
                         StatusDot(ok: conn.isUp, neutral: !conn.isUpKnown)
-                        let detail = conn.detailAddress.map { " · \($0)" } ?? ""
-                        Text("\(conn.title) · \(conn.statusText)\(detail)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Text("\(conn.title) · \(conn.statusText)")
+                            if let detail = conn.detailAddress, !detail.isEmpty {
+                                Text("·")
+                                Text(detail)
+                                    .monospacedDigit()
+                                    .sensitiveAddress(detail)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                         Spacer(minLength: 0)
                     }
                 }
@@ -352,10 +379,9 @@ private struct RouterVPNHeroCard: View {
     }
 
     @ViewBuilder private var exitLine: some View {
-        Text(status.externalAddressLine(countryName: country?.name, flag: country?.flag))
+        ExternalAddressLineView(status: status, countryName: country?.name, flag: country?.flag)
             .font(.callout)
             .foregroundStyle(.secondary)
-            .textSelection(.enabled)
     }
 
     private var activeVPN: VPNStatus? { status.shownVPN }

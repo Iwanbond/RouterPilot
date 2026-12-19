@@ -9,18 +9,33 @@ struct KeysView: View {
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .store
-    @State private var pending: PendingImport?
+    @State private var importHandoff = ImportSheetHandoff<PendingImport>()
+    @State private var readTask: Task<Void, Never>?
+    @State private var activeSheet: ActiveSheet?
     @State private var readError: String?
-    @State private var confirmUse: PendingUse?
     @State private var confirmDelete: SavedKey?
-    @State private var confirmDeleteAssigned: SavedKey?
     @State private var pendingSheetAction: (@MainActor () async -> Void)?
     @State private var loaded = false
+
+    enum ActiveSheet: Identifiable {
+        case confirmImport(PendingImport)
+        case confirmUse(PendingUse)
+        case confirmDeleteAssigned(SavedKey)
+
+        var id: String {
+            switch self {
+            case .confirmImport(let p): return "import-\(p.id.uuidString)"
+            case .confirmUse(let c): return "use-\(c.id.uuidString)"
+            case .confirmDeleteAssigned(let k): return "delete-\(k.id)"
+            }
+        }
+    }
 
     struct PendingImport: Identifiable {
         let id = UUID()
         let config: AWGConfig
         let name: String
+        let mode: ImportMode
     }
 
     struct PendingUse: Identifiable {
@@ -35,68 +50,80 @@ struct KeysView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                let mode = service.status?.vpnTabDisplayMode ?? .none
-                let tunnelIfaces = (service.status?.interfaces ?? []).filter { iface in
-                    let p = iface.proto.lowercased()
-                    return p == "pptp" || p == "l2tp" || (p == "none" && iface.error?.uppercased() == "NO_DEVICE")
-                }
-                let tunnelIDs = Set(tunnelIfaces.map(\.name))
-                let visibleVPNs = (service.status?.vpnTabCards ?? []).filter {
-                    !tunnelIDs.contains($0.uciInterface ?? $0.id) && $0.type != .pptp && $0.type != .l2tp
-                }
-                let showXray = mode == .xray || mode == .mixed
-                let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                    if let readError {
+                        readErrorBanner(readError)
+                            .id("keys.readError")
+                    }
 
-                AdaptiveStack {
-                    if visibleVPNs.isEmpty && tunnelIfaces.isEmpty {
-                        let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
-                        Card(title: L("VPN")) {
-                            switch vpnState {
-                            case .noneConfigured:
-                                Text(L("VPN не настроены"))
-                                    .foregroundStyle(.secondary)
-                            case .configuredDown:
-                                Text(L("VPN настроен, но сейчас не поднят"))
-                                    .foregroundStyle(.secondary)
-                            case .unknown, .raised:
-                                Text(L("Состояние VPN неизвестно"))
-                                    .foregroundStyle(.secondary)
+                    let mode = service.status?.vpnTabDisplayMode ?? .none
+                    let tunnelIfaces = (service.status?.interfaces ?? []).filter { iface in
+                        let p = iface.proto.lowercased()
+                        return p == "pptp" || p == "l2tp" || (p == "none" && iface.error?.uppercased() == "NO_DEVICE")
+                    }
+                    let tunnelIDs = Set(tunnelIfaces.map(\.name))
+                    let visibleVPNs = (service.status?.vpnTabCards ?? []).filter {
+                        !tunnelIDs.contains($0.uciInterface ?? $0.id) && $0.type != .pptp && $0.type != .l2tp
+                    }
+                    let showXray = mode == .xray || mode == .mixed
+                    let showAWG = (mode == .awg || mode == .mixed) && visibleVPNs.contains { $0.type.isAWGOrWireGuard }
+
+                    AdaptiveStack {
+                        if visibleVPNs.isEmpty && tunnelIfaces.isEmpty {
+                            let vpnState = RouterStatus.vpnPresenceState(for: service.status, fromCache: service.statusFromCache)
+                            Card(title: L("VPN")) {
+                                switch vpnState {
+                                case .noneConfigured:
+                                    Text(L("VPN не настроены"))
+                                        .foregroundStyle(.secondary)
+                                case .configuredDown:
+                                    Text(L("VPN настроен, но сейчас не поднят"))
+                                        .foregroundStyle(.secondary)
+                                case .unknown, .raised:
+                                    Text(L("Состояние VPN неизвестно"))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            ForEach(visibleVPNs) { t in
+                                if t.type == .xray {
+                                    xrayVPNCard(t)
+                                } else {
+                                    vpnCard(t)
+                                }
+                            }
+                            ForEach(tunnelIfaces) { iface in
+                                TunnelVPNCard(iface: iface)
                             }
                         }
-                    } else {
-                        ForEach(visibleVPNs) { t in
-                            if t.type == .xray {
-                                xrayVPNCard(t)
-                            } else {
-                                vpnCard(t)
-                            }
-                        }
-                        ForEach(tunnelIfaces) { iface in
-                            TunnelVPNCard(iface: iface)
+                    }
+
+                    if showXray {
+                        ForEach(visibleVPNs.filter { $0.type == .xray }) { t in
+                            XraySubscriptionCard(
+                                interfaceName: t.uciInterface ?? t.id,
+                                vpnStatus: t
+                            )
                         }
                     }
-                }
 
-                if showXray {
-                    ForEach(visibleVPNs.filter { $0.type == .xray }) { t in
-                        XraySubscriptionCard(
-                            interfaceName: t.uciInterface ?? t.id,
-                            vpnStatus: t
-                        )
+                    if showAWG {
+                        savedCard
                     }
-                }
-
-                if showAWG {
-                    savedCard
-                }
-
-                if let readError {
-                    Label(readError, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    .pagePadding()
                 }
             }
-            .pagePadding()
+            .onChange(of: readError) { _, newValue in
+                if newValue != nil {
+                    withAnimation {
+                        scrollProxy.scrollTo("keys.readError", anchor: .top)
+                    }
+                }
+            }
         }
         .screenRefreshable()
         .task {
@@ -115,56 +142,86 @@ struct KeysView: View {
                 }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+        .fileCopyImporter(
+            isPresented: $importing,
+            allowedContentTypes: FileImportContentTypes.awgConfig,
+            onDismiss: {
+                if let item = importHandoff.pickerDidDismiss(hasActiveSheet: activeSheet != nil) {
+                    activeSheet = .confirmImport(item)
+                }
+            }
+        ) { result in
             switch result {
             case .success(let url): readConfig(url)
-            case .failure(let e): readError = e.localizedDescription
+            case .failure(let e):
+                importHandoff.cancel()
+                readError = e.localizedDescription
             }
         }
-        .sheet(item: $pending, onDismiss: { runPendingSheetAction() }) { p in
-            switch importMode {
-            case .apply(let iface):
-                let vpn = L("\(ifaceName(iface)) VPN")
+        .onDisappear {
+            readTask?.cancel()
+            readTask = nil
+            importHandoff.cancel()
+        }
+        .sheet(item: $activeSheet, onDismiss: { runPendingSheetAction() }) { sheet in
+            switch sheet {
+            case .confirmImport(let p):
+                switch p.mode {
+                case .apply(let iface):
+                    let vpn = L("\(ifaceName(iface)) VPN")
+                    ConfirmKeySheet(
+                        title: L("Поставить эту конфигурацию на \(vpn)?"),
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: isPrimary(iface),
+                        vpnName: vpn,
+                        action: L("Поставить")
+                    ) {
+                        let cfg = p.config, name = p.name
+                        let service = self.service
+                        pendingSheetAction = { await service.applyKey(cfg, to: iface, originalName: name) }
+                        activeSheet = nil
+                    } cancel: { activeSheet = nil }
+                case .store:
+                    ConfirmKeySheet(
+                        title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
+                        rows: rows(for: p.config, file: p.name),
+                        isPrimary: false,
+                        action: L("Сохранить")
+                    ) {
+                        let cfg = p.config, name = p.name
+                        let service = self.service
+                        pendingSheetAction = { await service.saveKeyOnly(cfg, originalName: name) }
+                        activeSheet = nil
+                    } cancel: { activeSheet = nil }
+                }
+            case .confirmUse(let c):
+                let vpn = L("\(ifaceName(c.iface)) VPN")
                 ConfirmKeySheet(
-                    title: L("Поставить эту конфигурацию на \(vpn)?"),
-                    rows: rows(for: p.config, file: p.name),
-                    isPrimary: isPrimary(iface),
+                    title: L("Переключить \(vpn) на «\(c.key.title)»?"),
+                    rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в VPN"), c.key.address)],
+                    isPrimary: isPrimary(c.iface),
                     vpnName: vpn,
-                    action: L("Поставить")
+                    action: L("Переключить")
                 ) {
-                    let cfg = p.config, name = p.name
+                    let k = c.key, i = c.iface
                     let service = self.service
-                    pendingSheetAction = { await service.applyKey(cfg, to: iface, originalName: name) }
-                    pending = nil
-                } cancel: { pending = nil }
-            case .store:
-                ConfirmKeySheet(
-                    title: L("Сохранить конфигурацию на Wi‑Fi роутере?"),
-                    rows: rows(for: p.config, file: p.name),
-                    isPrimary: false,
-                    action: L("Сохранить")
-                ) {
-                    let cfg = p.config, name = p.name
+                    pendingSheetAction = { await service.useKey(k, on: i) }
+                    activeSheet = nil
+                } cancel: { activeSheet = nil }
+            case .confirmDeleteAssigned(let key):
+                ConfirmDeleteAssignedKeySheet(
+                    key: key,
+                    assignment: key.slotAssignment(in: service.status),
+                    replacements: key.replacementCandidates(in: service.savedKeys),
+                    ifaceLabel: ifaceName
+                ) { replacement in
                     let service = self.service
-                    pendingSheetAction = { await service.saveKeyOnly(cfg, originalName: name) }
-                    pending = nil
-                } cancel: { pending = nil }
+                    pendingSheetAction = { await service.deleteKey(key, replacement: replacement) }
+                    activeSheet = nil
+                } cancel: {
+                    activeSheet = nil
+                }
             }
-        }
-        .sheet(item: $confirmUse, onDismiss: { runPendingSheetAction() }) { c in
-            let vpn = L("\(ifaceName(c.iface)) VPN")
-            ConfirmKeySheet(
-                title: L("Переключить \(vpn) на «\(c.key.title)»?"),
-                rows: [(L("Сервер"), c.key.endpoint), (L("Адрес в VPN"), c.key.address)],
-                isPrimary: isPrimary(c.iface),
-                vpnName: vpn,
-                action: L("Переключить")
-            ) {
-                let k = c.key, i = c.iface
-                let service = self.service
-                pendingSheetAction = { await service.useKey(k, on: i) }
-                confirmUse = nil
-            } cancel: { confirmUse = nil }
         }
         .confirmationDialog(
             confirmDelete.map { L("Удалить «\($0.title)» с Wi‑Fi роутера?") } ?? "",
@@ -178,20 +235,36 @@ struct KeysView: View {
         } message: { _ in
             Text(L("Файл конфигурации будет удалён. Если понадобится снова — придётся добавить его заново."))
         }
-        .sheet(item: $confirmDeleteAssigned, onDismiss: { runPendingSheetAction() }) { key in
-            ConfirmDeleteAssignedKeySheet(
-                key: key,
-                assignment: key.slotAssignment(in: service.status),
-                replacements: key.replacementCandidates(in: service.savedKeys),
-                ifaceLabel: ifaceName
-            ) { replacement in
-                let service = self.service
-                pendingSheetAction = { await service.deleteKey(key, replacement: replacement) }
-                confirmDeleteAssigned = nil
-            } cancel: {
-                confirmDeleteAssigned = nil
+    }
+
+    private func readErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button {
+                readError = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(6)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L("Закрыть"))
         }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.75)
+        )
     }
 
     private func runPendingSheetAction() {
@@ -223,7 +296,7 @@ struct KeysView: View {
             }
             row(L("Сервер"), service.activeXrayProfileName(for: ifaceName) ?? L("не выбран"))
             if !t.address.isEmpty {
-                row(L("Адрес в VPN"), t.address)
+                row(L("Адрес в VPN"), t.address, sensitive: true)
             }
             row(L("Сервис"), t.handshakeText)
             if let hwid = service.xrayHWIDMasked, !hwid.isEmpty {
@@ -258,8 +331,8 @@ struct KeysView: View {
                     Spacer()
                 }
                 row(L("Конфигурация"), current?.title ?? L("не из сохранённых"))
-                row(L("Сервер"), t.endpoint)
-                row(L("Адрес"), t.address)
+                row(L("Сервер"), t.endpoint, sensitive: true)
+                row(L("Адрес"), t.address, sensitive: true)
                 row(L("Рукопожатие"), t.handshakeAge.map { L("\(Format.age($0)) назад") } ?? L("не было"))
             } else {
                 Text(L("Не настроен")).foregroundStyle(.secondary)
@@ -267,6 +340,7 @@ struct KeysView: View {
             HStack {
                 Button {
                     importMode = .apply(t.id)
+                    importHandoff.beginPick()
                     importing = true
                 } label: {
                     Label(L("Из файла…"), systemImage: "doc.badge.plus")
@@ -323,6 +397,7 @@ struct KeysView: View {
             }
             Button {
                 importMode = .store
+                importHandoff.beginPick()
                 importing = true
             } label: {
                 Label(L("Добавить конфигурацию…"), systemImage: "plus")
@@ -363,14 +438,18 @@ struct KeysView: View {
                 }
             }
             ViewThatFits(in: .horizontal) {
-                Text("\(k.endpoint)  ·  \(k.address)").fixedSize()
+                HStack(spacing: 4) {
+                    Text(k.endpoint).sensitiveAddress(k.endpoint)
+                    Text("·")
+                    Text(k.address).sensitiveAddress(k.address)
+                }
+                .fixedSize()
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(k.endpoint)
-                    Text(k.address)
+                    Text(k.endpoint).sensitiveAddress(k.endpoint)
+                    Text(k.address).sensitiveAddress(k.address)
                 }
             }
             .font(.caption.monospaced()).foregroundStyle(.secondary)
-            .privacySensitive()
         }
     }
 
@@ -379,12 +458,12 @@ struct KeysView: View {
         let vpns = service.status?.vpns ?? []
         let active = resolvedActiveOn(k)
         ForEach(vpns) { t in
-            Button("→ \(t.role.lowercased())") { confirmUse = PendingUse(key: k, iface: t.id) }
+            Button("→ \(t.role.lowercased())") { activeSheet = .confirmUse(PendingUse(key: k, iface: t.id)) }
                 .disabled(active.contains(t.id))
         }
         Button {
             if !active.isEmpty {
-                confirmDeleteAssigned = k
+                activeSheet = .confirmDeleteAssigned(k)
             } else {
                 confirmDelete = k
             }
@@ -404,18 +483,40 @@ struct KeysView: View {
 
     private func readConfig(_ url: URL) {
         readError = nil
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
-            readError = L("Не удалось прочитать файл.")
-            return
+        readTask?.cancel()
+        let selectedMode = importMode
+        readTask = Task { @MainActor in
+            defer { readTask = nil }
+            let data: Data
+            do {
+                data = try await ImportedFileReader.readData(
+                    from: url,
+                    maxBytes: ImportedFileReader.maxConfigBytes
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                importHandoff.cancel()
+                readError = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard let text = AWGConfig.decodeText(from: data) else {
+                importHandoff.cancel()
+                readError = L("Не удалось прочитать файл.")
+                return
+            }
+            let cfg = AWGConfig.parse(text)
+            guard cfg.isComplete else {
+                importHandoff.cancel()
+                readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
+                return
+            }
+            let item = PendingImport(config: cfg, name: url.lastPathComponent, mode: selectedMode)
+            if let ready = importHandoff.deliver(item, hasActiveSheet: activeSheet != nil) {
+                activeSheet = .confirmImport(ready)
+            }
         }
-        let cfg = AWGConfig.parse(text)
-        guard cfg.isComplete else {
-            readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
-            return
-        }
-        pending = PendingImport(config: cfg, name: url.lastPathComponent)
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {
@@ -438,11 +539,15 @@ struct KeysView: View {
         return i
     }
 
-    private func row(_ k: String, _ v: String) -> some View {
+    private func row(_ k: String, _ v: String, sensitive: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(k).foregroundStyle(.secondary)
             Spacer()
-            Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            if sensitive {
+                Text(v).multilineTextAlignment(.trailing).sensitiveAddress(v)
+            } else {
+                Text(v).textSelection(.enabled).multilineTextAlignment(.trailing)
+            }
         }
         .font(.callout)
     }
@@ -456,6 +561,7 @@ private struct ConfirmDeleteAssignedKeySheet: View {
     let confirm: (SavedKey?) -> Void
     let cancel: () -> Void
 
+    @AppStorage(AddressPrivacy.storageKey) private var hideAddresses = false
     @State private var selectedReplacementID: String = ""
 
     private var selectedReplacement: SavedKey? {
@@ -503,7 +609,8 @@ private struct ConfirmDeleteAssignedKeySheet: View {
                         Picker(L("После снятия поставить"), selection: $selectedReplacementID) {
                             Text(L("Не заменять (снять со слота)")).tag("")
                             ForEach(replacements) { candidate in
-                                Text("\(candidate.title) (\(candidate.endpoint))").tag(candidate.file)
+                                Text(hideAddresses ? candidate.title : "\(candidate.title) (\(candidate.endpoint))")
+                                    .tag(candidate.file)
                             }
                         }
                     }
@@ -719,11 +826,10 @@ private struct TunnelVPNCard: View {
             } else {
                 if let ip = iface.ipAddress, !ip.isEmpty {
                     let cidr = InterfacesListView.formatCIDR(ip: ip, netmask: iface.netmask)
-                    rowView(L("Адрес в VPN"), cidr)
+                    rowView(L("Адрес в VPN"), cidr, sensitive: true)
                 }
                 if let srv = iface.server, !srv.isEmpty {
-                    rowView(L("Сервер"), srv)
-                        .privacySensitive()
+                    rowView(L("Сервер"), srv, sensitive: true)
                 }
                 if let usr = iface.username, !usr.isEmpty {
                     rowView(L("Логин"), usr)
@@ -799,11 +905,15 @@ private struct TunnelVPNCard: View {
         }
     }
 
-    private func rowView(_ label: String, _ value: String) -> some View {
+    private func rowView(_ label: String, _ value: String, sensitive: Bool = false) -> some View {
         HStack {
             Text(label).foregroundStyle(.secondary)
             Spacer()
-            Text(value).textSelection(.enabled)
+            if sensitive {
+                Text(value).sensitiveAddress(value)
+            } else {
+                Text(value).textSelection(.enabled)
+            }
         }
         .font(.callout)
     }

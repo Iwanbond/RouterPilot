@@ -36,7 +36,8 @@ public struct RouterSelectionView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            ThemedGlassContainer(spacing: 16) {
+                VStack(alignment: .leading, spacing: 16) {
                 #if os(macOS)
                 Text(L("Wi‑Fi Роутеры"))
                     .font(.title2.weight(.bold))
@@ -89,6 +90,7 @@ public struct RouterSelectionView: View {
                                             Text(r.host)
                                                 .font(.body.weight(.semibold).monospaced())
                                                 .foregroundStyle(.primary)
+                                                .sensitiveAddress(r.host, interactive: false)
                                             if r.isOpenWrt {
                                                 Text("OpenWrt")
                                                     .font(.caption2.weight(.bold))
@@ -147,6 +149,7 @@ public struct RouterSelectionView: View {
                                                 Text(h)
                                                     .font(.body.weight(.semibold).monospaced())
                                                     .foregroundStyle(.primary)
+                                                    .sensitiveAddress(h, interactive: false)
                                                 if isOpenWrt {
                                                     Text("OpenWrt")
                                                         .font(.caption2.weight(.bold))
@@ -224,13 +227,14 @@ public struct RouterSelectionView: View {
                     Text(ConnectView.notFoundHint)
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                }
+                #if os(macOS)
+                .frame(maxWidth: 580)
+                .padding(.top, 36)
+                #endif
+                .pagePadding()
+                .frame(maxWidth: .infinity, alignment: .top)
             }
-            #if os(macOS)
-            .frame(maxWidth: 580)
-            .padding(.top, 36)
-            #endif
-            .pagePadding()
-            .frame(maxWidth: .infinity, alignment: .top)
         }
         .refreshable {
             if let screenRefresh {

@@ -109,6 +109,7 @@ public struct VPNEditView: View {
                 }
                 .pagePadding()
             }
+            .pageBackground()
             .navigationTitle(L("Настройки VPN \(vpn)"))
             #if os(iOS)
             .toolbarTitleDisplayMode(.inline)

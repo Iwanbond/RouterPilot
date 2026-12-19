@@ -6,18 +6,20 @@ struct WiFiView: View {
     var body: some View {
         ScrollView {
             if let s = service.settings {
-                VStack(alignment: .leading, spacing: 16) {
-                    AdaptiveStack {
-                        ForEach(s.radios) { r in
-                            VStack(alignment: .leading, spacing: 12) {
-                                WiFiCard(radio: r)
-                                if r.on { ChannelLoadCard(id: r.id) }
+                ThemedGlassContainer(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        AdaptiveStack {
+                            ForEach(s.radios) { r in
+                                VStack(alignment: .leading, spacing: 12) {
+                                    WiFiCard(radio: r)
+                                    if r.on { ChannelLoadCard(id: r.id) }
+                                }
                             }
                         }
+                        Card(title: L("Подсказки")) { WiFiHints() }
                     }
-                    Card(title: L("Подсказки")) { WiFiHints() }
+                    .pagePadding()
                 }
-                .pagePadding()
             } else {
                 PagePlaceholder(icon: "wifi")
             }

@@ -68,31 +68,163 @@ enum RouteCatalog {
 
     static let lineLimit = 50_000
     static let byteLimit = 1_000_000
+    /// How many `include:` hops `split` will follow. The next include is skipped.
+    static let includeDepthLimit = 10
+    /// Hard cap on how many distinct nested `include:` files `split(item:)` may download.
+    static let includeFileLimit = 100
+    /// Hard cap on cumulative UTF-8 bytes downloaded across root + nested `include:` files.
+    static let includeByteLimit = 8_000_000
 
-    static func split(_ text: String) -> Split {
+    /// Splits one list body. `include:` lines are expanded from `includes` (list name → body).
+    /// A missing body, a cycle, or a hop past `includeDepthLimit` is skipped.
+    /// `keyword:` and `regexp:` stay skipped. `@attr` on an include keeps only entries that
+    /// have that attribute; `@-attr` drops entries that have it.
+    static func split(_ text: String, includes: [String: String] = [:], rootName: String? = nil) -> Split {
         var names: [String] = []
         var prefixes: [String] = []
         var seenNames = Set<String>()
         var seenPrefixes = Set<String>()
         var skipped = 0
+        var stack = Set<String>()
+        if let rootName, includeNameOK(rootName) {
+            stack.insert(rootName)
+        }
+        expand(
+            text,
+            includes: includes,
+            depth: 0,
+            stack: stack,
+            must: [],
+            ban: [],
+            names: &names,
+            prefixes: &prefixes,
+            seenNames: &seenNames,
+            seenPrefixes: &seenPrefixes,
+            skipped: &skipped
+        )
+        return Split(names: names, prefixes: prefixes, skipped: skipped)
+    }
+
+    /// Downloads one catalog item and expands `include:` the same way `split` does.
+    /// Name lists follow includes through `fetch` (or `fetchOverride`). Other groups do not.
+    static func split(
+        item: Item,
+        maxIncludeFiles: Int = includeFileLimit,
+        maxIncludeBytes: Int = includeByteLimit,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Split {
+        guard item.group == .names else {
+            let text = try await fetch(item, onProgress: onProgress)
+            return split(text)
+        }
+        let text = try await fetch(item) { fraction in
+            guard let onProgress else { return }
+            onProgress(0.2 * min(max(fraction, 0), 1))
+        }
+        let root = includeNameOK(item.title) ? item.title : ""
+        let rootIncludes = includeNames(in: text)
+        guard !rootIncludes.isEmpty else {
+            onProgress?(1.0)
+            return split(text, rootName: root.isEmpty ? nil : root)
+        }
+        var state = IncludeState(totalBytes: text.utf8.count)
+        guard state.totalBytes <= maxIncludeBytes else {
+            throw CatalogError.tooLarge
+        }
+        state.discovered.formUnion(rootIncludes)
+        try await collectIncludes(
+            in: text,
+            depth: 0,
+            stack: root.isEmpty ? [] : [root],
+            maxIncludeFiles: maxIncludeFiles,
+            maxIncludeBytes: maxIncludeBytes,
+            state: &state,
+            onProgress: onProgress
+        )
+        onProgress?(1.0)
+        return split(text, includes: state.bodies, rootName: root.isEmpty ? nil : root)
+    }
+
+    private struct IncludeState: Sendable {
+        var bodies: [String: String] = [:]
+        /// Shallowest depth at which each include's children have been traversed.
+        var minDepth: [String: Int] = [:]
+        var fetchedCount = 0
+        var totalBytes = 0
+        var discovered = Set<String>()
+        var completed = 0
+    }
+
+    private struct IncludeDirective {
+        var name: String
+        var must: Set<String>
+        var ban: Set<String>
+    }
+
+    private static func expand(
+        _ text: String,
+        includes: [String: String],
+        depth: Int,
+        stack: Set<String>,
+        must: Set<String>,
+        ban: Set<String>,
+        names: inout [String],
+        prefixes: inout [String],
+        seenNames: inout Set<String>,
+        seenPrefixes: inout Set<String>,
+        skipped: inout Int
+    ) {
         for rawLine in text.split(whereSeparator: \.isNewline) {
             if names.count + prefixes.count >= lineLimit { break }
             var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
-            let lower = line.lowercased()
-            if lower.hasPrefix("include:") || lower.hasPrefix("keyword:") || lower.hasPrefix("regexp:")
-                || lower.hasPrefix("geosite:") || lower.hasPrefix("geoip:") || lower.hasPrefix("domain:") {
+            if let hash = line.firstIndex(of: "#") {
+                line = String(line[..<hash]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if line.isEmpty { continue }
+            }
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard let head = fields.first else { continue }
+            let headLower = head.lowercased()
+            if headLower.hasPrefix("keyword:") || headLower.hasPrefix("regexp:")
+                || headLower.hasPrefix("geosite:") || headLower.hasPrefix("geoip:") {
                 skipped += 1
                 continue
             }
-            if lower.hasPrefix("full:") {
-                line = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if headLower.hasPrefix("include:") {
+                guard let include = parseInclude(fields),
+                      depth < includeDepthLimit,
+                      !stack.contains(include.name),
+                      let body = includes[include.name] else {
+                    skipped += 1
+                    continue
+                }
+                var next = stack
+                next.insert(include.name)
+                expand(
+                    body,
+                    includes: includes,
+                    depth: depth + 1,
+                    stack: next,
+                    must: must.union(include.must),
+                    ban: ban.union(include.ban),
+                    names: &names,
+                    prefixes: &prefixes,
+                    seenNames: &seenNames,
+                    seenPrefixes: &seenPrefixes,
+                    skipped: &skipped
+                )
+                continue
             }
-            if lower.contains("in-addr.arpa") || lower.contains("ip6.arpa") {
+            if line.lowercased().contains("in-addr.arpa") || line.lowercased().contains("ip6.arpa") {
                 skipped += 1
                 continue
             }
-            guard let token = RoutingRuleEntry.normalize(line) else {
+            let attrs = attributes(in: fields)
+            guard must.isSubset(of: attrs), ban.isDisjoint(with: attrs) else {
+                skipped += 1
+                continue
+            }
+            guard let token = RoutingRuleEntry.normalize(head) else {
                 skipped += 1
                 continue
             }
@@ -102,7 +234,139 @@ enum RouteCatalog {
                 names.append(token)
             }
         }
-        return Split(names: names, prefixes: prefixes, skipped: skipped)
+    }
+
+    /// `@ads` requires the attribute. `@-ads` and `@-!cn` reject that attribute.
+    private static func parseInclude(_ fields: [String]) -> IncludeDirective? {
+        guard let head = fields.first else { return nil }
+        let name = String(head.dropFirst("include:".count))
+        guard includeNameOK(name) else { return nil }
+        var must = Set<String>()
+        var ban = Set<String>()
+        for field in fields.dropFirst() where field.hasPrefix("@") && field.count > 1 {
+            let body = String(field.dropFirst())
+            if body.hasPrefix("-"), body.count > 1 {
+                ban.insert(String(body.dropFirst()))
+            } else if !body.isEmpty {
+                must.insert(body)
+            }
+        }
+        return IncludeDirective(name: name, must: must, ban: ban)
+    }
+
+    private static func attributes(in fields: [String]) -> Set<String> {
+        var attrs = Set<String>()
+        for field in fields.dropFirst() where field.hasPrefix("@") && field.count > 1 {
+            let key = String(field.dropFirst())
+            if !key.isEmpty { attrs.insert(key) }
+        }
+        return attrs
+    }
+
+    private static func includeNames(in text: String) -> [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
+            if let hash = line.firstIndex(of: "#") {
+                line = String(line[..<hash]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard line.lowercased().hasPrefix("include:") else { continue }
+            let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard let include = parseInclude(fields), seen.insert(include.name).inserted else { continue }
+            names.append(include.name)
+        }
+        return names
+    }
+
+    private static func collectIncludes(
+        in text: String,
+        depth: Int,
+        stack: Set<String>,
+        maxIncludeFiles: Int,
+        maxIncludeBytes: Int,
+        state: inout IncludeState,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws {
+        guard depth < includeDepthLimit else { return }
+        let children = includeNames(in: text)
+        state.discovered.formUnion(children)
+        for name in children {
+            if stack.contains(name) { continue }
+            if let cachedBody = state.bodies[name] {
+                if let prevDepth = state.minDepth[name], prevDepth <= depth {
+                    continue
+                }
+                state.minDepth[name] = depth
+                try await collectIncludes(
+                    in: cachedBody,
+                    depth: depth + 1,
+                    stack: stack.union([name]),
+                    maxIncludeFiles: maxIncludeFiles,
+                    maxIncludeBytes: maxIncludeBytes,
+                    state: &state,
+                    onProgress: onProgress
+                )
+                continue
+            }
+            guard state.fetchedCount < maxIncludeFiles else {
+                throw CatalogError.tooLarge
+            }
+            guard let child = includeItem(name) else { continue }
+            let baseCompleted = state.completed
+            let totalKnown = max(state.discovered.count, baseCompleted + 1)
+            let body: String
+            do {
+                body = try await fetch(child) { childFraction in
+                    guard let onProgress else { return }
+                    let overall = (Double(baseCompleted) + min(max(childFraction, 0), 1)) / Double(totalKnown)
+                    onProgress(min(0.98, 0.2 + 0.78 * overall))
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch CatalogError.tooLarge {
+                throw CatalogError.tooLarge
+            } catch {
+                throw CatalogError.includeFailed(name)
+            }
+            state.fetchedCount += 1
+            state.totalBytes += body.utf8.count
+            guard state.totalBytes <= maxIncludeBytes else {
+                throw CatalogError.tooLarge
+            }
+            state.bodies[name] = body
+            state.minDepth[name] = depth
+            state.completed += 1
+            if let onProgress {
+                let denominator = max(state.discovered.count, state.completed)
+                onProgress(min(0.98, 0.2 + 0.78 * Double(state.completed) / Double(denominator)))
+            }
+            try await collectIncludes(
+                in: body,
+                depth: depth + 1,
+                stack: stack.union([name]),
+                maxIncludeFiles: maxIncludeFiles,
+                maxIncludeBytes: maxIncludeBytes,
+                state: &state,
+                onProgress: onProgress
+            )
+        }
+    }
+
+    private static func includeItem(_ name: String) -> Item? {
+        guard includeNameOK(name), let url = nameURL(name) else { return nil }
+        let safe = name.replacingOccurrences(of: "!", with: "_")
+        let fileName = routerFileName("names-" + safe) ?? "names-include"
+        return Item(id: "include-" + safe, title: name, fileName: fileName, group: .names, resources: [url])
+    }
+
+    private static func includeNameOK(_ raw: String) -> Bool {
+        guard (1...64).contains(raw.count), !raw.hasPrefix("-"), !raw.hasPrefix("."),
+              raw.range(of: #"^[A-Za-z0-9_!.-]+$"#, options: .regularExpression) != nil else {
+            return false
+        }
+        return true
     }
 
     /// Subnets share a first number (`5.…`). Names share a site (`telegram.org`).
@@ -180,10 +444,11 @@ enum RouteCatalog {
         return parts.joined(separator: "\n")
     }
 
-    enum CatalogError: Error {
+    enum CatalogError: Error, Equatable {
         case empty
         case tooLarge
         case badResponse
+        case includeFailed(String)
     }
 
     static func items(fromAllowDomains json: String) -> [Item] {

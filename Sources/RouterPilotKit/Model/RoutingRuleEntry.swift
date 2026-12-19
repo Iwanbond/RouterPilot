@@ -3,14 +3,32 @@ import Foundation
 /// User routing-policy tokens stored in `user-direct.conf` / `user-vpn.conf` and `user-*-ips` on the router.
 enum RoutingRuleEntry {
     /// Normalizes a domain, IPv4 literal, or IPv4/CIDR subnet for lists sent via `set-domains`.
+    /// Strips a trailing `#` comment, `@…` attributes, and a `domain:` / `full:` prefix.
     static func normalize(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed.lowercased().contains("://") { return nil }
-        if isIPv4OrCIDR(trimmed) {
-            return trimmed
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let hash = trimmed.firstIndex(of: "#") {
+            trimmed = String(trimmed[..<hash])
         }
-        var d = trimmed.lowercased()
+        trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fields = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard var token = fields.first else { return nil }
+        guard fields.dropFirst().allSatisfy({ $0.hasPrefix("@") && $0.count > 1 }) else {
+            return nil
+        }
+        let head = token.lowercased()
+        if head.hasPrefix("domain:") {
+            token = String(token.dropFirst("domain:".count))
+        } else if head.hasPrefix("full:") {
+            token = String(token.dropFirst("full:".count))
+        }
+        token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return nil }
+        if token.lowercased().contains("://") { return nil }
+        if isIPv4OrCIDR(token) {
+            return token
+        }
+        var d = token.lowercased()
         if d.hasPrefix("www.") { d = String(d.dropFirst(4)) }
         guard d.range(of: "^[a-z0-9.-]+\\.[a-z0-9-]+$", options: .regularExpression) != nil else {
             return nil
