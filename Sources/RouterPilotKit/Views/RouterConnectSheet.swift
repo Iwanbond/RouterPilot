@@ -184,7 +184,7 @@ struct RouterConnectSheet: View {
         @Bindable var service = service
         ZStack {
             if theme.isAmbientGlass {
-                theme.backgroundGradient
+                AmbientBackgroundView(theme: theme)
                     .ignoresSafeArea()
             } else {
                 Color(uiColor: .systemBackground)

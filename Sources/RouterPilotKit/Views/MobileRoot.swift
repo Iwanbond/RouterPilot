@@ -230,7 +230,7 @@ struct MobileRoot: View {
             case .autoConnecting:
                 AutoConnectConnectingView()
                     .background {
-                        if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                        if theme.isAmbientGlass { AmbientBackgroundView(theme: theme).ignoresSafeArea() }
                     }
                     .task { await service.start() }
                     .zIndex(0)
@@ -241,7 +241,7 @@ struct MobileRoot: View {
                     onOpenConnectSheet: { openConnectSheet(for: $0) }
                 )
                 .background {
-                    if theme.isAmbientGlass { theme.backgroundGradient.ignoresSafeArea() }
+                    if theme.isAmbientGlass { AmbientBackgroundView(theme: theme).ignoresSafeArea() }
                 }
                 .blur(radius: backdropBlurred ? CommandBackdrop.blurRadius : 0)
                 .animation(reduceMotion ? .easeInOut(duration: 0.15) : .easeInOut(duration: 0.32), value: backdropBlurred)

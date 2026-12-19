@@ -4,10 +4,10 @@ import SwiftUI
 
 @Suite("AppDesignTheme")
 struct AppDesignThemeTests {
-    @Test("All five themes are exposed in canonical order")
+    @Test("All six themes are exposed in canonical order")
     func allCasesOrder() {
-        #expect(AppDesignTheme.allCases == [.standard, .cobalt, .emerald, .indigo, .slate])
-        #expect(AppDesignTheme.allCases.count == 5)
+        #expect(AppDesignTheme.allCases == [.standard, .cobalt, .emerald, .indigo, .slate, .amberWood])
+        #expect(AppDesignTheme.allCases.count == 6)
     }
 
     @Test("Resolve falls back to standard for missing or unknown values")
@@ -34,22 +34,37 @@ struct AppDesignThemeTests {
         #expect(standard.chartTotalColor == .secondary)
     }
 
-    @Test("Ambient glass themes enable dark scheme, gradient stops, accent tint, chart colors, and custom font")
+    @Test("Ambient glass themes enable dark scheme, 5 deep-black-top gradient stops, dark glass tints, and custom font")
     func ambientGlassThemesContract() {
-        let customThemes: [AppDesignTheme] = [.cobalt, .emerald, .indigo, .slate]
+        let customThemes: [AppDesignTheme] = [.cobalt, .emerald, .indigo, .slate, .amberWood]
         for theme in customThemes {
             #expect(theme.isAmbientGlass)
             #expect(theme.usesCustomFont)
             #expect(theme.preferredColorScheme == .dark)
             #expect(theme.accentTint != nil)
-            #expect(theme.gradientStops.count == 4)
+            #expect(theme.gradientStops.count == 5)
             #expect(theme.gradientStops.first?.location == 0.0)
+            #expect(theme.gradientStops[1].location >= 0.25)
             #expect(theme.gradientStops.last?.location == 1.0)
+            #expect(theme.ambientGlowColor != .clear)
+            #expect(theme.cardGlassTint == Color.black.opacity(0.36))
+            #expect(theme.floatingGlassTint == Color.black.opacity(0.52))
+            #expect(theme.cardFillColor == Color.black.opacity(0.38))
+            #expect(theme.listRowFillColor == Color.black.opacity(0.40))
             #expect(theme.baseEnvironmentFont != nil)
             #expect(theme.chartPrimaryColor != .green)
             #expect(theme.chartSecondaryColor != .orange)
             #expect(theme.chartTotalColor != .secondary)
         }
+    }
+
+    @Test("AmbientBackgroundMotion respects Reduce Motion and skips standard theme")
+    func ambientBackgroundMotionContract() {
+        #expect(AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: true, reduceMotion: false))
+        #expect(!AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: true, reduceMotion: true))
+        #expect(!AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: false, reduceMotion: false))
+        #expect(!AmbientBackgroundMotion.shouldAnimate(isAmbientGlass: false, reduceMotion: true))
+        #expect(AmbientBackgroundMotion.cycleDuration >= 8.0)
     }
 
     @Test("Bundled Manrope font resource exists and registers with CoreText")
@@ -58,7 +73,7 @@ struct AppDesignThemeTests {
         #expect(AppThemeFont.registerIfNeeded())
     }
 
-    @Test("Menu swatch images render cleanly for all five themes")
+    @Test("Menu swatch images render cleanly for all six themes")
     func menuSwatchesRender() {
         for theme in AppDesignTheme.allCases {
             #expect(theme.swatchRGBStops.count >= 2)
@@ -74,6 +89,7 @@ struct AppDesignThemeTests {
             #expect(AppDesignTheme.emerald.title == "Изумруд")
             #expect(AppDesignTheme.indigo.title == "Индиго")
             #expect(AppDesignTheme.slate.title == "Графит")
+            #expect(AppDesignTheme.amberWood.title == "Янтарное дерево")
         }
         RouterPilotLocalization.$localeOverride.withValue(Locale(identifier: "en")) {
             #expect(AppDesignTheme.standard.title == "Standard")
@@ -81,6 +97,7 @@ struct AppDesignThemeTests {
             #expect(AppDesignTheme.emerald.title == "Emerald")
             #expect(AppDesignTheme.indigo.title == "Indigo")
             #expect(AppDesignTheme.slate.title == "Slate")
+            #expect(AppDesignTheme.amberWood.title == "Amber Wood")
         }
     }
 

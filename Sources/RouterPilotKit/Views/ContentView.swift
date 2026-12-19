@@ -398,7 +398,7 @@ private struct DesktopRoot: View {
         .commandStatusAlerts()
         .background {
             if theme.isAmbientGlass {
-                theme.backgroundGradient.ignoresSafeArea()
+                AmbientBackgroundView(theme: theme).ignoresSafeArea()
             } else {
                 GlassBackground(level: GlassLevel(rawValue: glassRaw) ?? .clear).ignoresSafeArea()
             }
