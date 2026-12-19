@@ -298,26 +298,27 @@ struct UsagePagerChart<TrailingPickerControl: View>: View {
         .overlay(alignment: .topLeading) {
             if pageWidth > 1 {
                 let travel = pageWidth + UsageCardSlide.gap
-                ThemedGlassContainer(spacing: UsageCardSlide.gap) {
-                    HStack(alignment: .top, spacing: UsageCardSlide.gap) {
-                        ForEach(0..<3, id: \.self) { index in
-                            let isOffscreen = drag == 0 && abs(CGFloat(index) - page) >= 0.99
-                            UsagePagerPeriodCard(
-                                data: pageData(for: index),
-                                scrolls: true,
-                                showsGlassChrome: !isOffscreen,
-                                plotWidth: estimatedPlotWidth,
-                                hold: barHold,
-                                refreshDisabled: refreshDisabled,
-                                isRefreshing: isRefreshing,
-                                onRefresh: onRefresh,
-                                onRetry: onRetry
-                            )
-                            .equatable()
-                            .opacity(isOffscreen ? 0 : 1)
-                            .frame(width: pageWidth, alignment: .topLeading)
-                            .geometryGroup()
-                        }
+                // Do NOT wrap this HStack in `ThemedGlassContainer` (`GlassEffectContainer`):
+                // `GlassEffectContainer` alters child sizing/alignment and composites sibling
+                // Liquid Glass plates across `ScreenEdgeSlide`'s offset and clip bounds (#77).
+                HStack(alignment: .top, spacing: UsageCardSlide.gap) {
+                    ForEach(0..<3, id: \.self) { index in
+                        let isOffscreen = drag == 0 && abs(CGFloat(index) - page) >= 0.99
+                        UsagePagerPeriodCard(
+                            data: pageData(for: index),
+                            scrolls: true,
+                            showsGlassChrome: !isOffscreen,
+                            plotWidth: estimatedPlotWidth,
+                            hold: barHold,
+                            refreshDisabled: refreshDisabled,
+                            isRefreshing: isRefreshing,
+                            onRefresh: onRefresh,
+                            onRetry: onRetry
+                        )
+                        .equatable()
+                        .opacity(isOffscreen ? 0 : 1)
+                        .frame(width: pageWidth, alignment: .topLeading)
+                        .geometryGroup()
                     }
                 }
                 .modifier(ScreenEdgeSlide(
