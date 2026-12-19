@@ -106,6 +106,7 @@ App-level display preferences are persisted locally across launches and availabl
 
 - **Единицы скорости (Speed units)** — switches live throughput readouts and charts between Mbit/s and MB/s.
 - **Скрывать адреса (Hide addresses)** — off by default. When enabled, sensitive network addresses (device IP/MAC, external/WAN IP, gateway, DNS servers, router host, and VPN endpoints/addresses) stay in place but are masked with an iMessage-style invisible-ink effect for safe screenshots and screen sharing (falling back to a static blur/fill when **Reduce Motion** is enabled). Tapping a hidden field temporarily reveals it for a few seconds before hiding it again. While the toggle is on, text selection and the «Скопировать» context menu are disabled for masked values.
+- **Оформление (Appearance)** — five themes: Стандартный, Кобальт, Изумруд, Индиго, and Графит. The four ambient themes use Liquid Glass surfaces and the bundled Manrope typeface.
 
 ## Connection security
 
