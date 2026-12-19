@@ -597,7 +597,7 @@ private struct UsagePagerPeriodCard: View, Equatable {
         }
         .cardPadding()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(isEnabled: showsGlassChrome)
+        .modifier(PagerCardGlassChrome(isSizingProxy: !scrolls, isEnabled: showsGlassChrome))
     }
 
     private var cardHeader: some View {
@@ -897,6 +897,23 @@ private struct UsagePagerPeriodCard: View, Equatable {
         .animation(.easeInOut(duration: 0.25), value: arrow)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(arrow.map { "\($0) \(text)" } ?? text)
+    }
+}
+
+/// Omits `.glassCard` completely on the static hidden sizing proxy (`isSizingProxy == true`,
+/// which never changes) while keeping live pager slides on a single stable `.glassCard(isEnabled:)`
+/// branch so `Chart` and `@State var scrollDate` identity never reset on swipe or picker switch.
+private struct PagerCardGlassChrome: ViewModifier {
+    let isSizingProxy: Bool
+    let isEnabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isSizingProxy {
+            content
+        } else {
+            content.glassCard(isEnabled: isEnabled)
+        }
     }
 }
 
