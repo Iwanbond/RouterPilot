@@ -3224,6 +3224,7 @@ public final class RouterService {
     @discardableResult
     func installCatalogList(_ item: RouteCatalog.Item, target: String) async -> Bool {
         guard target == "direct" || target == "vpn" else { return false }
+        let generation = sessionID
         let title = L("Список \(item.displayTitle)")
         guard !isBusy else {
             let msg = L("уже выполняется другая команда")
@@ -3237,6 +3238,7 @@ public final class RouterService {
         downloadPercent = -1
         let startedEpoch = downloadEpoch
         defer {
+            guard generation == sessionID else { return }
             endProgressCreep()
             canCancelCommand = false
             downloadFraction = nil
@@ -3253,6 +3255,7 @@ public final class RouterService {
                 let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
                 let epoch = startedEpoch
                 Task { @MainActor in
+                    guard generation == self.sessionID else { return }
                     guard epoch == self.downloadEpoch, self.canCancelCommand else { return }
                     self.noteListProgress(0.08 + 0.62 * fraction)
                     guard percent != self.downloadPercent else { return }
@@ -3261,12 +3264,14 @@ public final class RouterService {
                     self.setCommandStage(.executing(description: String(format: L("Скачано %lld%%"), percent)))
                 }
             }
+            guard generation == sessionID else { return false }
             isBusy = false
             busyText = ""
             if case .executing = commandStage {
                 commandStage = .idle
             }
         } catch is CancellationError {
+            guard generation == sessionID else { return false }
             isBusy = false
             busyText = ""
             downloadFraction = nil
@@ -3275,11 +3280,13 @@ public final class RouterService {
             }
             return false
         } catch {
+            guard generation == sessionID else { return false }
             isBusy = false
             busyText = ""
             fail(title, SSHError.failed(catalogFetchMessage(error)))
             return false
         }
+        guard generation == sessionID else { return false }
         guard !split.names.isEmpty || !split.prefixes.isEmpty else {
             fail(title, SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4.")))
             return false
@@ -3312,6 +3319,7 @@ public final class RouterService {
             noteListProgress(0.96)
             await loadSplit(force: true)
         }
+        guard generation == sessionID else { return false }
         if !ok && suppressingNftsetFailureReport {
             suppressingNftsetFailureReport = false
             requestDnsmasqFullInstall { [weak self] in
