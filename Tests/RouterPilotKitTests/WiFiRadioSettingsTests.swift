@@ -126,6 +126,78 @@ final class WiFiRadioSettingsTests: XCTestCase {
         XCTAssertNil(WiFiValidator.problem(radio: radio))
     }
 
+    func testChannelPlanFiltersByCountry() {
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "US", band: "2g"), (1...11).map(String.init))
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "CA", band: "2g").last, "11")
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "TW", band: "2g").last, "11")
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "DE", band: "2g").last, "13")
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "RU", band: "2g").last, "13")
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "JP", band: "2g").last, "14")
+        XCTAssertEqual(WiFiChannelPlan.nonDFSChannels(country: "00", band: "2g").last, "11")
+
+        let us5 = WiFiChannelPlan.nonDFSChannels(country: "US", band: "5g")
+        XCTAssertTrue(us5.contains("36"))
+        XCTAssertTrue(us5.contains("149"))
+        XCTAssertTrue(us5.contains("165"))
+        XCTAssertEqual(WiFiChannelPlan.dfsChannels(country: "US", band: "5g").last, "144")
+
+        let eu5 = WiFiChannelPlan.nonDFSChannels(country: "DE", band: "5g")
+        XCTAssertEqual(eu5, ["36", "40", "44", "48"])
+        XCTAssertFalse(eu5.contains("149"))
+        XCTAssertTrue(WiFiChannelPlan.dfsChannels(country: "DE", band: "5g").contains("140"))
+        XCTAssertFalse(WiFiChannelPlan.dfsChannels(country: "DE", band: "5g").contains("144"))
+
+        let ru5 = WiFiChannelPlan.nonDFSChannels(country: "RU", band: "5g")
+        XCTAssertTrue(ru5.contains("149"))
+        XCTAssertEqual(WiFiChannelPlan.dfsChannels(country: "RU", band: "5g"), ["52", "56", "60", "64", "132", "136", "140", "144"])
+        XCTAssertFalse(WiFiChannelPlan.dfsChannels(country: "RU", band: "5g").contains("100"))
+
+        XCTAssertTrue(WiFiChannelPlan.allows6GHz(country: "US"))
+        XCTAssertFalse(WiFiChannelPlan.allows6GHz(country: "RU"))
+        XCTAssertFalse(WiFiChannelPlan.nonDFSChannels(country: "US", band: "6g").isEmpty)
+        XCTAssertTrue(WiFiChannelPlan.nonDFSChannels(country: "CN", band: "6g").isEmpty)
+
+        for country in WiFiCountry.all {
+            _ = WiFiChannelPlan.channels(country: country.code, band: "2g")
+            _ = WiFiChannelPlan.channels(country: country.code, band: "5g")
+            _ = WiFiChannelPlan.channels(country: country.code, band: "6g")
+        }
+    }
+
+    func testChannelChoicesFollowDraftCountryBeforeApply() {
+        var radio = WiFiRadio(
+            id: 0, on: true, band: "5g", channel: "149", ssid: "Home",
+            key: "passphrase", encryption: "psk2", clients: 0
+        )
+        radio.country = "US"
+        radio.channels = ["36", "40", "44", "48", "149", "153", "157", "161", "165"]
+        radio.dfsChannels = ["52", "56", "60", "64"]
+
+        XCTAssertTrue(radio.channelChoices(includeDFS: false, reportedCountry: "US").contains("149"))
+        XCTAssertFalse(radio.channelChoices(includeDFS: false, reportedCountry: "US").contains("52"))
+        XCTAssertTrue(radio.channelChoices(includeDFS: true, reportedCountry: "US").contains("52"))
+
+        radio.country = "DE"
+        let euVisible = radio.channelChoices(includeDFS: false, reportedCountry: "US")
+        XCTAssertFalse(euVisible.contains("149"))
+        XCTAssertTrue(euVisible.contains("36"))
+        XCTAssertFalse(radio.channelChoices(includeDFS: true, reportedCountry: "US").contains("149"))
+        XCTAssertTrue(radio.channelChoices(includeDFS: true, reportedCountry: "US").contains("52"))
+        XCTAssertTrue(radio.resetChannelIfUnavailable(reportedCountry: "US"))
+        XCTAssertEqual(radio.channel, "auto")
+
+        radio.country = "JP"
+        radio.band = "2g"
+        radio.channel = "14"
+        radio.channels = []
+        radio.dfsChannels = []
+        XCTAssertTrue(radio.channelChoices(includeDFS: false, reportedCountry: "US").contains("14"))
+        radio.country = "US"
+        XCTAssertFalse(radio.channelChoices(includeDFS: false, reportedCountry: "JP").contains("14"))
+        XCTAssertTrue(radio.resetChannelIfUnavailable(reportedCountry: "JP"))
+        XCTAssertEqual(radio.channel, "auto")
+    }
+
     func testSetWiFiBodyIncludesAdvancedKeysAndOmitsEmptyPassword() {
         var radio = WiFiRadio(
             id: 1, on: true, band: "5g", channel: "36", ssid: "Home",

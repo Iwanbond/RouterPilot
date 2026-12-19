@@ -23724,6 +23724,36 @@
           }
         }
       }
+    },
+    "Список каналов уже показан для новой страны. Точный набор драйвер подтвердит после применения.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The channel list already follows the new country. The driver will confirm the exact set after apply."
+          }
+        }
+      }
+    },
+    "Прежний канал в этой стране недоступен, выбран автоматический режим.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The previous channel is not available in this country, so automatic mode is selected."
+          }
+        }
+      }
+    },
+    "В этой стране диапазон 6 ГГц для Wi‑Fi не выделен.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This country has not allocated the 6 GHz band for Wi‑Fi."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -126,10 +126,70 @@ enum WiFiMAC {
 enum WiFiChannelPlan {
     static let dfs5: Set<Int> = [52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144]
 
+    /// Regulatory region used to pick default channels before the driver
+    /// reports the live list for a newly chosen country.
+    enum Region: String {
+        case world, fcc, etsi, russia, japan, china, india, israel, indonesia
+    }
+
+    static func region(for country: String) -> Region {
+        switch country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "", "00": return .world
+        case "US", "CA", "TW", "MX", "AU", "NZ", "KR", "BR", "AR", "CL", "CO",
+             "HK", "MY", "SG", "PH", "TH", "SA", "AE":
+            return .fcc
+        case "JP": return .japan
+        case "CN": return .china
+        case "RU", "BY", "KZ", "UZ", "KG": return .russia
+        case "IN": return .india
+        case "IL": return .israel
+        case "ID": return .indonesia
+        default: return .etsi
+        }
+    }
+
+    static func allows6GHz(country: String) -> Bool {
+        sixGHzPSC(country: country).isEmpty == false
+    }
+
+    static func nonDFSChannels(country: String, band: String) -> [String] {
+        channels(country: country, band: band).nonDFS.map(String.init)
+    }
+
+    static func dfsChannels(country: String, band: String) -> [String] {
+        channels(country: country, band: band).dfs.map(String.init)
+    }
+
+    static func allowedChannels(country: String, band: String, includeDFS: Bool) -> [String] {
+        let plan = channels(country: country, band: band)
+        let list = includeDFS ? plan.nonDFS + plan.dfs : plan.nonDFS
+        return list.map(String.init)
+    }
+
+    static func channels(country: String, band: String) -> (nonDFS: [Int], dfs: [Int]) {
+        let region = region(for: country)
+        switch band {
+        case "2g":
+            switch region {
+            case .world, .fcc: return (Array(1...11), [])
+            case .japan: return (Array(1...14), [])
+            default: return (Array(1...13), [])
+            }
+        case "6g":
+            return (sixGHzPSC(country: country), [])
+        default:
+            return fiveGHz(region)
+        }
+    }
+
     static func isDFS(channel: String, band: String) -> Bool {
         guard let n = Int(channel) else { return false }
-        if band == "6g" { return n >= 1 }
+        if band == "6g" { return false }
         return dfs5.contains(n)
+    }
+
+    static func isDFS(channel: String, band: String, country: String) -> Bool {
+        dfsChannels(country: country, band: band).contains(channel)
     }
 
     static func widthMHz(_ htmode: String) -> Int? {
@@ -191,6 +251,56 @@ enum WiFiChannelPlan {
         36, 40, 44, 48, 52, 56, 60, 64,
         100, 104, 108, 112, 116, 120, 124, 128,
     ]
+
+    private static let unii1 = [36, 40, 44, 48]
+    private static let unii3 = [149, 153, 157, 161, 165]
+    private static let dfsUNII2A = [52, 56, 60, 64]
+    private static let dfsUNII2C = [100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144]
+    private static let dfsUNII2CNo144 = [100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140]
+    private static let dfsRussia = [132, 136, 140, 144]
+
+    private static func fiveGHz(_ region: Region) -> (nonDFS: [Int], dfs: [Int]) {
+        switch region {
+        case .world:
+            return (unii1, [])
+        case .fcc:
+            return (unii1 + unii3, dfsUNII2A + dfsUNII2C)
+        case .etsi:
+            return (unii1, dfsUNII2A + dfsUNII2CNo144)
+        case .russia:
+            return (unii1 + unii3, dfsUNII2A + dfsRussia)
+        case .japan:
+            return (unii1, dfsUNII2A + dfsUNII2C)
+        case .china:
+            return (unii1 + unii3, dfsUNII2A)
+        case .india:
+            return (unii1 + unii3, dfsUNII2A)
+        case .israel:
+            return (unii1 + unii3, dfsUNII2A)
+        case .indonesia:
+            return (unii1 + [149, 153, 157, 161], dfsUNII2A)
+        }
+    }
+
+    /// Preferred Scanning Channels. Empty when the regulatory domain has not
+    /// opened 6 GHz for Wi‑Fi.
+    private static func sixGHzPSC(country: String) -> [Int] {
+        let code = country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let full = [5, 21, 37, 53, 69, 85, 101, 117, 133, 149, 165, 181, 197, 213, 229]
+        let lower = [5, 21, 37, 53, 69, 85]
+        switch code {
+        case "US", "CA", "KR", "BR", "AU", "NZ", "SA", "AE", "TW", "HK", "SG", "MY":
+            return full
+        case "JP":
+            return lower
+        case "AT", "BE", "BG", "CH", "CY", "CZ", "DE", "DK", "EE", "ES", "FI",
+             "FR", "GB", "GR", "HR", "HU", "IE", "IS", "IT", "LT", "LU", "LV",
+             "NL", "NO", "PL", "PT", "RO", "SE", "SI", "SK":
+            return lower
+        default:
+            return []
+        }
+    }
 }
 
 extension WiFiRadio {
@@ -242,28 +352,42 @@ extension WiFiRadio {
 
     /// Channels shown in the picker. DFS stays hidden until the user asks,
     /// except when the radio is already sitting on a DFS channel.
-    func channelChoices(includeDFS: Bool) -> [String] {
-        var list = channels
-        if list.isEmpty {
-            if band == "2g" {
-                list = (1...11).map(String.init)
-            } else if band == "6g" {
-                list = ["1", "5", "9", "13", "17", "21", "25", "29"]
-            } else {
-                list = ["36", "40", "44", "48", "149", "153", "157", "161", "165"]
-            }
+    /// When `reportedCountry` matches `country` and the driver listed channels,
+    /// those live lists win. After a country change the regulatory table for
+    /// the newly chosen country is used immediately.
+    func channelChoices(includeDFS: Bool, reportedCountry: String? = nil) -> [String] {
+        let reported = (reportedCountry ?? country).uppercased()
+        let selected = country.uppercased()
+        let driverAvailable = !channels.isEmpty || !dfsChannels.isEmpty
+        var list: [String]
+        var dfs: [String]
+        if selected == reported, driverAvailable {
+            list = channels
+            dfs = dfsChannels
+            if list.isEmpty { list = WiFiChannelPlan.nonDFSChannels(country: selected, band: band) }
+            if dfs.isEmpty { dfs = WiFiChannelPlan.dfsChannels(country: selected, band: band) }
+        } else {
+            list = WiFiChannelPlan.nonDFSChannels(country: selected, band: band)
+            dfs = WiFiChannelPlan.dfsChannels(country: selected, band: band)
         }
         if includeDFS {
-            for c in dfsChannels where !list.contains(c) { list.append(c) }
-            if dfsChannels.isEmpty, band != "2g" {
-                for n in WiFiChannelPlan.dfs5.sorted() where !list.contains(String(n)) {
-                    list.append(String(n))
-                }
-            }
+            for c in dfs where !list.contains(c) { list.append(c) }
         }
         list.sort { (Int($0) ?? 0) < (Int($1) ?? 0) }
-        if channel != "auto", !channel.isEmpty, !list.contains(channel) { list.insert(channel, at: 0) }
+        if selected == reported, channel != "auto", !channel.isEmpty, !list.contains(channel) {
+            list.insert(channel, at: 0)
+        }
         return list
+    }
+
+    /// After a country change, drop a fixed channel the new domain does not allow.
+    @discardableResult
+    mutating func resetChannelIfUnavailable(reportedCountry: String) -> Bool {
+        guard channel != "auto", !channel.isEmpty else { return false }
+        let allowed = channelChoices(includeDFS: true, reportedCountry: reportedCountry)
+        guard !allowed.contains(channel) else { return false }
+        channel = "auto"
+        return true
     }
 
     var currentChannelIsDFS: Bool {

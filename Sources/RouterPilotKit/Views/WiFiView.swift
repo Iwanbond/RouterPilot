@@ -54,6 +54,7 @@ struct WiFiCard: View {
     @State private var showKey = false
     @State private var showDFS = false
     @State private var showAdvanced = false
+    @State private var channelResetAfterCountry = false
 
     init(radio: WiFiRadio) {
         self.radio = radio
@@ -123,8 +124,16 @@ struct WiFiCard: View {
             Text(L("Страна задаёт, какие каналы, ширина и мощность разрешены и увидят ли сеть ваши устройства. Меняйте её, только если роутер привезён из другой страны или клиенты не видят сеть."))
                 .font(.caption).foregroundStyle(.secondary)
             if draft.country != radio.country {
-                Text(L("После смены страны список каналов обновится, когда настройки применятся."))
+                Text(L("Список каналов уже показан для новой страны. Точный набор драйвер подтвердит после применения."))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if channelResetAfterCountry {
+                Text(L("Прежний канал в этой стране недоступен, выбран автоматический режим."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if draft.band == "6g", !WiFiChannelPlan.allows6GHz(country: draft.country) {
+                Text(L("В этой стране диапазон 6 ГГц для Wi‑Fi не выделен."))
+                    .font(.caption).foregroundStyle(.orange)
             }
 
             Toggle(L("Показать каналы DFS"), isOn: $showDFS)
@@ -135,7 +144,7 @@ struct WiFiCard: View {
                 #endif
             Text(L("DFS — каналы, которые делят эфир с радарами. Их меньше занимают соседи, но после включения роутер около минуты слушает эфир и сеть в это время недоступна."))
                 .font(.caption).foregroundStyle(.secondary)
-            if WiFiChannelPlan.isDFS(channel: draft.channel, band: draft.band) || draft.dfsChannels.contains(draft.channel) {
+            if channelIsDFS(draft.channel) {
                 Text(L("Выбран канал DFS: после применения сеть может пропасть примерно на минуту."))
                     .font(.caption).foregroundStyle(.orange)
             }
@@ -153,7 +162,10 @@ struct WiFiCard: View {
                 }
                 Spacer()
                 if draft != radio {
-                    Button(L("Отменить")) { draft = radio }
+                    Button(L("Отменить")) {
+                        draft = radio
+                        channelResetAfterCountry = false
+                    }
                         .cancelActionButtonStyle()
                 }
                 Button(L("Применить")) {
@@ -172,7 +184,12 @@ struct WiFiCard: View {
         }
         .onChange(of: radio) { _, new in
             draft = new
+            channelResetAfterCountry = false
             if new.currentChannelIsDFS { showDFS = true }
+        }
+        .onChange(of: draft.country) { _, _ in
+            channelResetAfterCountry = draft.resetChannelIfUnavailable(reportedCountry: radio.country)
+            if draft.currentChannelIsDFS { showDFS = true }
         }
     }
 
@@ -200,7 +217,7 @@ struct WiFiCard: View {
     private var channelPicker: some View {
         Picker("", selection: $draft.channel) {
             Text(L("Автоматически")).tag("auto")
-            ForEach(draft.channelChoices(includeDFS: showDFS), id: \.self) { c in
+            ForEach(draft.channelChoices(includeDFS: showDFS, reportedCountry: radio.country), id: \.self) { c in
                 Text(channelTitle(c)).tag(c)
             }
         }
@@ -246,10 +263,18 @@ struct WiFiCard: View {
     }
 
     private func channelTitle(_ channel: String) -> String {
-        if WiFiChannelPlan.isDFS(channel: channel, band: draft.band) || draft.dfsChannels.contains(channel) {
+        if channelIsDFS(channel) {
             return L("\(channel) · DFS")
         }
         return channel
+    }
+
+    private func channelIsDFS(_ channel: String) -> Bool {
+        if draft.country.uppercased() == radio.country.uppercased(), draft.dfsChannels.contains(channel) {
+            return true
+        }
+        return WiFiChannelPlan.isDFS(channel: channel, band: draft.band, country: draft.country)
+            || WiFiChannelPlan.isDFS(channel: channel, band: draft.band)
     }
 
     private var widthWarning: String? {
@@ -502,7 +527,7 @@ public enum WiFiValidator {
         return nil
     }
 
-    public static func problem(radio: WiFiRadio) -> String? {
+    static func problem(radio: WiFiRadio) -> String? {
         if let basic = problem(ssid: radio.ssid, key: radio.key) { return basic }
         if !WiFiCountry.isValidCode(radio.country) {
             return L("Код страны должен состоять из двух латинских букв.")
