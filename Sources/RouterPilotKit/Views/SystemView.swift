@@ -531,7 +531,10 @@ struct BackupCard: View {
             switch result {
             case .success(let url):
                 let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                defer {
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    ImportedFileCleanup.removeTemporaryCopy(at: url)
+                }
                 do {
                     let data = try Data(contentsOf: url)
                     pendingRestoreData = data

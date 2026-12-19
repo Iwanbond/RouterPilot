@@ -484,7 +484,10 @@ struct KeysView: View {
     private func readConfig(_ url: URL) {
         readError = nil
         let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            ImportedFileCleanup.removeTemporaryCopy(at: url)
+        }
         guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
             readError = L("Не удалось прочитать файл.")
             return
