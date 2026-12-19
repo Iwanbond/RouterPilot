@@ -358,6 +358,23 @@ private struct MobileScreen: ViewModifier {
             // title: at rest it sits in that row, and on scroll it collapses
             // to the centered inline title. Pushed screens stay inline.
             .toolbarTitleDisplayMode(root ? .inlineLarge : .inline)
+            .toolbar {
+                if service.isDemoMode {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Text(L("Демо-режим · \(DemoMode.routerModel)"))
+                            Button(role: .destructive) {
+                                service.exitDemoMode()
+                            } label: {
+                                Label(L("Выйти из демо"), systemImage: "rectangle.portrait.and.arrow.right")
+                            }
+                        } label: {
+                            DemoModeBadge()
+                        }
+                        .accessibilityIdentifier("demo.toolbarMenu")
+                    }
+                }
+            }
     }
 }
 
@@ -690,10 +707,10 @@ private struct RouterHome: View {
                             .foregroundStyle(.red)
                             .frame(width: 24)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Отключиться"))
+                            Text(service.isDemoMode ? L("Выйти из демо") : L("Отключиться"))
                                 .font(.body)
                                 .foregroundStyle(.red)
-                            Text(L("Завершить сессию"))
+                            Text(service.isDemoMode ? L("Вернуться к выбору роутера") : L("Завершить сессию"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -701,7 +718,15 @@ private struct RouterHome: View {
                 }
                 .accessibilityIdentifier("router.disconnect")
             } footer: {
-                if !service.host.isEmpty {
+                if service.isDemoMode {
+                    HStack(spacing: 4) {
+                        Text(L("Демо-режим ·"))
+                        Text(service.host)
+                            .monospacedDigit()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else if !service.host.isEmpty {
                     HStack(spacing: 4) {
                         Text(L("Текущее подключение ·"))
                         Text(service.host)

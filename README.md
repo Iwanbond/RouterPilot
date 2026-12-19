@@ -100,6 +100,10 @@ For end-to-end acceptance, reproducible OpenWrt VM setup instructions, and the v
 - `docs/` — architecture overview ([ARCHITECTURE.md](docs/ARCHITECTURE.md)), acceptance verification matrix ([ACCEPTANCE_MATRIX_PR4.md](docs/ACCEPTANCE_MATRIX_PR4.md)), device icons specification ([DEVICE_ICONS_SPEC.md](docs/DEVICE_ICONS_SPEC.md)), and third-party notices ([THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md)).
 - `Resources/` — Mac entitlements, app icon, container-migration plist.
 
+## Demo Mode
+
+You can explore RouterPilot interactively without a physical router by entering address `10.1.1.300` and password `Trevor` on the connection screen. Demo Mode runs an isolated in-memory OpenWrt 25.12 emulator (GL.iNet Flint 2 / GL-MT6000) with two Wi-Fi bands, wired and wireless home devices, 6 months of pre-populated traffic history, live-updating speed and load charts, and full in-memory mutations (VPNs, modes, interfaces, Wi-Fi, rules, DNS, diagnostics, simulated reboot, and backup) without making any network requests or writing anything to Keychain, `UserDefaults`, or real router profiles.
+
 ## Settings
 
 App-level display preferences are persisted locally across launches and available in **Настройки → Отображение** on iOS, in **Система → Приложение** on both platforms, and in the **Вид** menu on macOS:

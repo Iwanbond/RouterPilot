@@ -297,7 +297,12 @@ private struct RouterVPNCard: View {
 
     private var titles: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(model.isEmpty ? L("Wi‑Fi Роутер") : model).font(theme.font(.headline, weight: .semibold))
+            HStack(spacing: 6) {
+                Text(model.isEmpty ? L("Wi‑Fi Роутер") : model).font(theme.font(.headline, weight: .semibold))
+                if service.isDemoMode {
+                    DemoModeBadge()
+                }
+            }
             Text(subtitle).font(theme.font(.subheadline)).foregroundStyle(.secondary)
             Label(L("работает \(Format.age(status.uptimeSeconds))"), systemImage: "clock")
                 .font(theme.font(.footnote))

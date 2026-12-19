@@ -38,7 +38,9 @@ enum ExitCountry {
     private static var inFlight: [String: Task<String?, Never>] = [:]
 
     static func cached(_ ip: String) -> Info? {
-        cache[ip].map(Info.init(code:))
+        if let demo = DemoMode.offlineCountryInfo(for: ip) { return demo }
+        if DemoMode.isOfflineActive { return nil }
+        return cache[ip].map(Info.init(code:))
     }
 
     private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, Sendable {
@@ -55,6 +57,8 @@ enum ExitCountry {
 
     static func lookup(_ ip: String) async -> Info? {
         guard !ip.isEmpty, ip.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == ":" }) else { return nil }
+        if let demo = DemoMode.offlineCountryInfo(for: ip) { return demo }
+        if DemoMode.isOfflineActive { return nil }
         if let c = cache[ip] { return Info(code: c) }
         let isOwner = inFlight[ip] == nil
         let task = inFlight[ip] ?? Task.detached(priority: .utility) { await fetch(ip) }

@@ -301,8 +301,13 @@ private struct RouterVPNHeroCard: View {
 
     private var titles: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(model.isEmpty ? L("Wi‑Fi Роутер") : model)
-                .font(.title2.weight(.semibold))
+            HStack(spacing: 8) {
+                Text(model.isEmpty ? L("Wi‑Fi Роутер") : model)
+                    .font(.title2.weight(.semibold))
+                if service.isDemoMode {
+                    DemoModeBadge()
+                }
+            }
             if !subtitle.isEmpty {
                 Text(subtitle).foregroundStyle(.secondary)
             }

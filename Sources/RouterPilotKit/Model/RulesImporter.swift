@@ -416,6 +416,9 @@ public struct RulesImporter {
         guard let url = URL(string: trimmed), isAllowedRemoteURL(url) else {
             throw RulesImportError.invalidProtocol
         }
+        if DemoMode.isOfflineActive && session == nil {
+            throw RulesImportError.downloadFailed(L("В демо-режиме загрузка по сети отключена"))
+        }
 
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.httpShouldHandleCookies = false

@@ -415,6 +415,9 @@ enum RouteCatalog {
     }
 
     static func loadIndex() async throws -> [Item] {
+        if DemoMode.isOfflineActive {
+            return DemoMode.routeCatalogItems
+        }
         async let services = fetchText(serviceIndex)
         async let categories = fetchText(nameIndex)
         async let zones = fetchText(prefixIndex)
@@ -429,6 +432,11 @@ enum RouteCatalog {
     static func fetch(_ item: Item, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
         if let fetchOverride {
             return try await fetchOverride(item, onProgress)
+        }
+        if DemoMode.isOfflineActive {
+            onProgress?(1)
+            let split = DemoMode.routeCatalogSplit(for: item)
+            return (split.names + split.prefixes).joined(separator: "\n")
         }
         var parts: [String] = []
         let total = max(item.resources.count, 1)

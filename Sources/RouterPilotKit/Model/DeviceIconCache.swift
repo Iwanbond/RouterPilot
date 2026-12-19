@@ -87,6 +87,7 @@ enum DeviceIconCache {
     }
 
     static func prefetch(_ remote: String, deviceIP: String) {
+        guard !DemoMode.isOfflineActive else { return }
         guard let canonical = IconURLPolicy.canonical(remote, deviceIP: deviceIP),
               let remoteURL = URL(string: canonical),
               let dest = fileURL(for: canonical) else { return }

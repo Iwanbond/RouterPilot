@@ -31,12 +31,20 @@ public struct ConnectView: View {
         return service.hostStatus(for: currentHost)
     }
 
-    static func canConnect(hostStatus: HostKeyState, password: String, connection: ConnectionState = .disconnected) -> Bool {
-        hostStatus == .verified && !password.isEmpty && connection != .connecting
+    private var isDemoTarget: Bool {
+        DemoMode.isDemoHost(currentHost)
+    }
+
+    private var isCurrentHostValid: Bool {
+        DemoMode.isValidRouterAddress(currentHost)
+    }
+
+    static func canConnect(hostStatus: HostKeyState, password: String, connection: ConnectionState = .disconnected, host: String = "192.168.1.1") -> Bool {
+        DemoMode.isValidRouterAddress(host) && hostStatus == .verified && !password.isEmpty && connection != .connecting
     }
 
     var canConnect: Bool {
-        Self.canConnect(hostStatus: hostStatus, password: passwordField, connection: service.connection)
+        Self.canConnect(hostStatus: hostStatus, password: passwordField, connection: service.connection, host: currentHost)
     }
 
     public var body: some View {
@@ -60,7 +68,18 @@ public struct ConnectView: View {
                 .padding(.bottom, 2)
                 #endif
 
-                HostKeyVerificationCard(service: service, host: currentHost, status: hostStatus, passwordField: $passwordField)
+                if isDemoTarget {
+                    Card(title: L("Демо-режим")) {
+                        HStack(spacing: 10) {
+                            DemoModeBadge()
+                            Text(L("Локальная эмуляция роутера без подключения к сети и без сохранения данных."))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    HostKeyVerificationCard(service: service, host: currentHost, status: hostStatus, passwordField: $passwordField)
+                }
 
                 Card(title: L("Вход на Wi‑Fi роутер")) {
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
@@ -85,7 +104,9 @@ public struct ConnectView: View {
                     }
 
                     #if os(iOS)
-                    Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
+                    if !isDemoTarget {
+                        Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
+                    }
                     Button(service.needsPassword ? L("Войти") : L("Подключиться")) { connect() }
                         .buttonStyle(.borderedProminent)
                         .disabled(!canConnect)
@@ -94,13 +115,19 @@ public struct ConnectView: View {
                         Button(service.needsPassword ? L("Войти") : L("Подключиться")) { connect() }
                             .buttonStyle(.borderedProminent)
                             .disabled(!canConnect)
-                        Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
-                            .toggleStyle(.checkbox)
+                        if !isDemoTarget {
+                            Toggle(L("Запомнить пароль"), isOn: $service.rememberPassword)
+                                .toggleStyle(.checkbox)
+                        }
                         Spacer()
                     }
                     #endif
 
-                    if hostStatus != .verified {
+                    if !currentHost.isEmpty && !isCurrentHostValid {
+                        Label(L("Введите корректный IP-адрес или имя хоста."), systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    } else if hostStatus != .verified {
                         Label(L("Подтвердите ключ безопасности выше для продолжения."), systemImage: "info.circle")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -115,7 +142,9 @@ public struct ConnectView: View {
                         Label(why, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.orange).font(.callout)
                     } else {
-                        Text(L("Введите пароль root (тот же, что для веб‑интерфейса Wi‑Fi роутера)."))
+                        Text(isDemoTarget
+                             ? L("Введите пароль для входа в демо-режим.")
+                             : L("Введите пароль root (тот же, что для веб‑интерфейса Wi‑Fi роутера)."))
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -159,7 +188,9 @@ public struct ConnectView: View {
             // right after a successful connect() transition.
             if service.connection != .connected || service.host != currentHost {
                 service.cancelHostKeyProbe(for: currentHost)
-                if service.connection != .connected && !service.hasAuthorizedConnection(for: currentHost) {
+                if DemoMode.isDemoHost(currentHost) {
+                    service.cancelDemoHostSelectionIfNeeded()
+                } else if service.connection != .connected && !service.hasAuthorizedConnection(for: currentHost) {
                     service.forgetUntrustedHostKey(for: currentHost)
                 }
             }
@@ -187,7 +218,7 @@ public struct ConnectView: View {
                 service.cancelHostKeyProbe(for: oldTrimmed)
             }
             let target = currentHost
-            guard !target.isEmpty else { return }
+            guard !target.isEmpty, DemoMode.isValidRouterAddress(target) else { return }
             probeTask = Task {
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 guard !Task.isCancelled else { return }

@@ -554,21 +554,31 @@ struct ConnectionBadge: View {
     var body: some View {
         HStack(spacing: 8) {
             Circle().fill(service.connection.color).frame(width: 7, height: 7)
-            VStack(alignment: .leading, spacing: 1) {
-                if service.host.isEmpty {
-                    Text(L("Wi‑Fi Роутер"))
-                        .font(.caption.weight(.medium))
+            VStack(alignment: .leading, spacing: 2) {
+                if service.isDemoMode {
+                    HStack(spacing: 5) {
+                        DemoModeBadge()
+                    }
+                    Text(service.host)
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text(service.host)
-                        .font(.caption.weight(.medium))
+                    if service.host.isEmpty {
+                        Text(L("Wi‑Fi Роутер"))
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    } else {
+                        Text(service.host)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .sensitiveAddress(service.host)
+                    }
+                    Text(service.connection.title)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .sensitiveAddress(service.host)
                 }
-                Text(service.connection.title)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
             Spacer(minLength: 4)
             Button {
@@ -585,7 +595,7 @@ struct ConnectionBadge: View {
             }
             .buttonStyle(.plain)
             .onHover { hoveringDisconnect = $0 }
-            .help(L("Завершить сессию"))
+            .help(service.isDemoMode ? L("Выйти из демо") : L("Завершить сессию"))
             .accessibilityIdentifier("router.disconnect")
         }
     }

@@ -206,6 +206,8 @@ public struct RouterSelectionView: View {
                 }
 
                 Card(title: L("Подключиться по адресу")) {
+                    let trimmedManual = manualHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let manualValid = DemoMode.isValidRouterAddress(trimmedManual)
                     VStack(alignment: .leading, spacing: 12) {
                         Text(L("Если адрес Wi‑Fi роутера отличается от стандартного:"))
                             .font(.callout)
@@ -213,12 +215,19 @@ public struct RouterSelectionView: View {
                         HStack(spacing: 12) {
                             TextField("", text: $manualHost)
                                 .inputField(.address)
-                            routerAction(host: manualHost.trimmingCharacters(in: .whitespaces)) {
+                                .accessibilityIdentifier("routerSelection.manualHost")
+                            routerAction(host: trimmedManual) {
                                 Text(L("Выбрать"))
                                     .fontWeight(.semibold)
                             }
                             .primaryActionButtonStyle()
-                            .disabled(manualHost.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(!manualValid)
+                            .accessibilityIdentifier("routerSelection.manualSubmit")
+                        }
+                        if !trimmedManual.isEmpty && !manualValid {
+                            Text(L("Введите корректный IP-адрес или имя хоста."))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
                         }
                     }
                 }

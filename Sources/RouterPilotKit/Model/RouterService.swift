@@ -70,10 +70,25 @@ public final class RouterService {
 
     public var host: String {
         didSet {
-            recordKnownHost(host)
+            let isDemoTarget = DemoMode.isDemoHost(host)
+            let wasDemoTarget = DemoMode.isDemoHost(oldValue)
+            if !suppressHostPersistence && !isDemoTarget {
+                recordKnownHost(host)
+            }
             if host != oldValue {
+                if !wasDemoTarget && isDemoTarget && !oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    realHostBeforeDemo = oldValue
+                }
+                if !isDemoTarget && isDemoMode {
+                    isDemoMode = false
+                    demoEmulator = nil
+                    DemoMode.isOfflineActive = false
+                    demoInterfacePasswords.removeAll()
+                }
                 invalidateSession()
-                SSHSessionPool.shared.drop(host: oldValue)
+                if !wasDemoTarget && !suppressHostPersistence {
+                    SSHSessionPool.shared.drop(host: oldValue)
+                }
                 password = nil
                 loadedKeychainPassword = nil
                 hostKeyChanged = false
@@ -81,7 +96,9 @@ public final class RouterService {
                 autoConnectSnapshot = nil
                 clearRouterData()
             }
-            defaults.set(host, forKey: "routerHost")
+            if !suppressHostPersistence && !isDemoTarget {
+                defaults.set(host, forKey: "routerHost")
+            }
         }
     }
     public var knownHosts: [String] = [] {
@@ -111,7 +128,7 @@ public final class RouterService {
 
     public func recordKnownHost(_ h: String) {
         let trimmed = h.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, !DemoMode.isDemoHost(trimmed) else { return }
         var list = knownHosts.filter { $0 != trimmed }
         list.insert(trimmed, at: 0)
         if list.count > 10 {
@@ -123,6 +140,11 @@ public final class RouterService {
     public func selectRouter(_ targetHost: String) {
         let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        if DemoMode.isDemoHost(trimmed) {
+            self.host = trimmed
+            hostKeyProbeRevision += 1
+            return
+        }
         // Selecting a router to inspect/authenticate must never enable auto-connect;
         // preserve explicit-disconnect state until an actual connect() runs.
         let keepDisconnected = explicitlyDisconnected
@@ -133,9 +155,10 @@ public final class RouterService {
         hostKeyProbeRevision += 1
     }
 
-    /// Skips unstubbed Keychain queries when a mock `commandRunner` is active so unit tests cannot hang on macOS Keychain prompts.
+    /// Skips unstubbed Keychain queries when a mock `commandRunner` or Demo Mode is active so unit tests and demo sessions never touch Keychain.
     private var canReadKeychainInCurrentContext: Bool {
-        commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return false }
+        return commandRunner == nil || Keychain.secItemCopyMatchingOverride != nil
     }
 
     /// Current router identity tracked by SHA256 host key fingerprint (e.g. `SHA256:abcd...`).
@@ -146,6 +169,7 @@ public final class RouterService {
     /// Returns the SHA256 host key fingerprint for the given host or current router.
     public func hostKeyFingerprint(for targetHost: String? = nil) -> String? {
         let resolvedHost = targetHost ?? host
+        if DemoMode.isDemoHost(resolvedHost) { return nil }
         guard canReadKeychainInCurrentContext else {
             return SSHSessionPool.presentedHostKeyFingerprint(host: resolvedHost)
         }
@@ -155,7 +179,7 @@ public final class RouterService {
     /// True when the user has completed at least one successful authenticated root session with this router.
     public func hasAuthorizedConnection(for targetHost: String? = nil) -> Bool {
         let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
+        guard !trimmed.isEmpty, !DemoMode.isDemoHost(trimmed) else { return false }
         return defaults.bool(forKey: "authorizedHost.\(trimmed)")
     }
 
@@ -164,6 +188,7 @@ public final class RouterService {
     public func isFirstConnection(for targetHost: String? = nil) -> Bool {
         let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
+        if DemoMode.isDemoHost(trimmed) { return false }
         if !hasAuthorizedConnection(for: trimmed) {
             return true
         }
@@ -204,6 +229,9 @@ public final class RouterService {
     public func routerName(for targetHost: String? = nil) -> String? {
         let trimmed = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if DemoMode.isDemoHost(trimmed) {
+            return isDemoMode ? (settings?.model ?? DemoMode.routerModel) : nil
+        }
         if let stored = defaults.string(forKey: "routerName.\(trimmed)")?.trimmingCharacters(in: .whitespacesAndNewlines),
            !stored.isEmpty {
             if Self.isGenericRouterName(stored, host: trimmed) {
@@ -264,6 +292,9 @@ public final class RouterService {
     public func connectSheetTitle(for targetHost: String) -> String {
         let trimmed = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return L("Wi‑Fi роутер") }
+        if DemoMode.isDemoHost(trimmed) {
+            return L("Демо-режим")
+        }
         if !isFirstConnection(for: trimmed) {
             if let name = routerName(for: trimmed), !name.isEmpty {
                 let lower = name.lowercased()
@@ -279,6 +310,7 @@ public final class RouterService {
 
     private func rememberRouterName(_ candidate: String?, for targetHost: String) {
         let trimmedHost = targetHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !DemoMode.isDemoHost(trimmedHost) else { return }
         let trimmedName = (candidate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedHost.isEmpty, !trimmedName.isEmpty, trimmedName != trimmedHost else { return }
         guard !Self.isGenericRouterName(trimmedName, host: trimmedHost) else { return }
@@ -349,8 +381,25 @@ public final class RouterService {
     /// Error text on the main thread uses this copy and does not read the keychain again.
     @ObservationIgnored private var loadedKeychainPassword: String?
     @ObservationIgnored private var secretWarmupTask: Task<Void, Never>?
+    public private(set) var isDemoMode: Bool = false
+    @ObservationIgnored private var demoEmulator: DemoRouterEmulator?
+    @ObservationIgnored private var realHostBeforeDemo: String?
+    @ObservationIgnored private var demoExplicitlyDisconnected: Bool = false
+    @ObservationIgnored private var suppressHostPersistence: Bool = false
+    private var suppressAutoConnectAfterDemo: Bool = false
+    @ObservationIgnored private var demoStatsTickCounter: Int = 0
+    @ObservationIgnored private var demoInterfacePasswords: [String: String] = [:]
+
+    /// Exposed for unit tests to verify every command in Demo Mode executes against the in-memory emulator.
+    var demoExecutedCommandsCount: Int {
+        get async {
+            await demoEmulator?.executedCommandsCount ?? 0
+        }
+    }
+
     var rememberPassword: Bool {
         didSet {
+            guard !isDemoMode && !DemoMode.isDemoHost(host) else { return }
             defaults.set(rememberPassword, forKey: "rememberPassword")
             autoConnectSnapshot = nil
             if !rememberPassword {
@@ -536,8 +585,19 @@ public final class RouterService {
     private var sessionID = UUID()
     /// Set by the disconnect control. Background refresh must not open SSH again.
     var explicitlyDisconnected: Bool {
-        get { defaults.bool(forKey: "explicitlyDisconnected.\(host)") }
-        set { defaults.set(newValue, forKey: "explicitlyDisconnected.\(host)") }
+        get {
+            if isDemoMode || DemoMode.isDemoHost(host) {
+                return demoExplicitlyDisconnected
+            }
+            return defaults.bool(forKey: "explicitlyDisconnected.\(host)")
+        }
+        set {
+            if isDemoMode || DemoMode.isDemoHost(host) {
+                demoExplicitlyDisconnected = newValue
+                return
+            }
+            defaults.set(newValue, forKey: "explicitlyDisconnected.\(host)")
+        }
     }
     var isExplicitlyDisconnected: Bool {
         get { explicitlyDisconnected }
@@ -550,6 +610,20 @@ public final class RouterService {
     private var ssh: SSHClient {
         let expected = RouterOperation.session ?? sessionID
         let destination = host
+        if let demo = demoEmulator {
+            return SSHClient(host: destination, password: nil, validateSession: { [weak self] in
+                guard self?.sessionID == expected else { throw CancellationError() }
+            }, commandRunner: { command, data, _, _ in
+                await demo.execute(command: command, stdin: data)
+            })
+        }
+        if DemoMode.isDemoHost(destination) {
+            return SSHClient(host: destination, password: nil, validateSession: { [weak self] in
+                guard self?.sessionID == expected else { throw CancellationError() }
+            }, commandRunner: { _, _, _, _ in
+                SSHResult(code: 255, out: "", err: L("Демо-сессия не активна"))
+            })
+        }
         let runner = commandRunner
         return SSHClient(host: destination, password: password, validateSession: { [weak self] in
             guard self?.sessionID == expected else { throw CancellationError() }
@@ -684,11 +758,14 @@ public final class RouterService {
         sessionSecrets.removeAll()
         loadedKeychainPassword = nil
         autoConnectSnapshot = nil
-        Keychain.resetSessionCache()
-        WidgetSnapshotStore.clear()
+        if !isDemoMode && !DemoMode.isDemoHost(host) && !suppressHostPersistence {
+            Keychain.resetSessionCache()
+            WidgetSnapshotStore.clear()
+        }
     }
 
     public var canAutoConnect: Bool {
+        if isDemoMode || DemoMode.isDemoHost(host) || suppressAutoConnectAfterDemo { return false }
         if explicitlyDisconnected || hostKeyChanged || hostKeyDiffers { return false }
         guard hasAuthorizedConnection(for: host) else { return false }
         let snap = loadAutoConnectSnapshot()
@@ -779,6 +856,7 @@ public final class RouterService {
 
     /// Fills the pages from the last session with this router.
     func restoreCache() {
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return }
         guard cacheHost != host else { return }
         cacheHost = host
         cache = RouterCache.load(host: host)
@@ -852,6 +930,7 @@ public final class RouterService {
     }
 
     private func remember(_ command: String, _ text: String) {
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return }
         cache.store(command, text)
         cache.saveAsync(host: cacheHost)
     }
@@ -871,7 +950,9 @@ public final class RouterService {
         sceneInBackground = true
         breakLiveChartSegmentAfterPause()
         stopPolling()
-        LocalAlerts.schedule()
+        if !isDemoMode {
+            LocalAlerts.schedule()
+        }
     }
 
     public func didBecomeActive() async {
@@ -961,7 +1042,7 @@ public final class RouterService {
         let generation = sessionID
         switch connection {
         case .connected:
-            if dropStaleSockets && commandRunner == nil {
+            if dropStaleSockets && commandRunner == nil && !isDemoMode {
                 // Proactively close half-open sockets reclaimed during iOS suspension or macOS sleep
                 // so foreground recovery never waits for TCP retransmit timeouts.
                 await SSHSessionPool.shared.dropAndWait(host: host)
@@ -1026,6 +1107,7 @@ public final class RouterService {
     public func trustPresentedHostKey(expectedKey: String? = nil, for targetHost: String? = nil) -> Bool {
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { return false }
+        if DemoMode.isDemoHost(h) { return true }
         let currentPresented = SSHSessionPool.presentedHostKey(host: h)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let expected = expectedKey?.trimmingCharacters(in: .whitespacesAndNewlines) {
@@ -1077,7 +1159,7 @@ public final class RouterService {
     /// Forgets any pinned or presented host key and cached credentials for the router.
     public func forgetHostKey(for targetHost: String? = nil) {
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !h.isEmpty else { return }
+        guard !h.isEmpty, !DemoMode.isDemoHost(h) else { return }
         dropHostSessions(h)
         SSHSessionPool.forgetHostKey(host: h)
         purgeHostCredentialsAndCache(for: h)
@@ -1230,6 +1312,13 @@ public final class RouterService {
     public func cancelHostKeyProbe(for targetHost: String) {
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        if DemoMode.isDemoHost(h) {
+            probingHosts.remove(h)
+            probeTasks[h]?.cancel()
+            probeTasks[h] = nil
+            hostKeyProbeRevision += 1
+            return
+        }
         probeGeneration[h, default: 0] += 1
         probeTasks[h]?.cancel()
         probeTasks[h] = nil
@@ -1244,6 +1333,13 @@ public final class RouterService {
         guard !Task.isCancelled else { return }
         let h = targetHost.trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return }
+        if DemoMode.isDemoHost(h) {
+            probingHosts.remove(h)
+            hostKeyProbeFailures[h] = nil
+            self.host = h
+            hostKeyProbeRevision += 1
+            return
+        }
         probeGeneration[h, default: 0] += 1
         let generation = probeGeneration[h] ?? 1
         probeTasks[h]?.cancel()
@@ -1411,27 +1507,32 @@ public final class RouterService {
 
     func pinnedHostKey(for h: String) -> String? {
         _ = hostKeyProbeRevision
+        if DemoMode.isDemoHost(h) { return nil }
         return SSHSessionPool.pinnedHostKey(host: h)
     }
 
     func pinnedHostKeyFingerprint(for h: String) -> String? {
         _ = hostKeyProbeRevision
+        if DemoMode.isDemoHost(h) { return nil }
         guard let pinned = SSHSessionPool.pinnedHostKey(host: h) else { return nil }
         return SSHSessionPool.dropbearFingerprint(openSSHPublicKey: pinned)
     }
 
     func presentedHostKey(for h: String) -> String? {
         _ = hostKeyProbeRevision
+        if DemoMode.isDemoHost(h) { return nil }
         return SSHSessionPool.presentedHostKey(host: h)
     }
 
     func presentedHostKeyFingerprint(for h: String) -> String? {
         _ = hostKeyProbeRevision
+        if DemoMode.isDemoHost(h) { return nil }
         return SSHSessionPool.presentedHostKeyFingerprint(host: h)
     }
 
     func hostKeyVerdict(for h: String) -> SSHHostKeyVerdict {
         _ = hostKeyProbeRevision
+        if DemoMode.isDemoHost(h) { return .matches }
         return SSHSessionPool.hostKeyVerdict(host: h)
     }
 
@@ -1439,6 +1540,7 @@ public final class RouterService {
         _ = hostKeyProbeRevision
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespaces)
         guard !h.isEmpty else { return .awaitingResponse }
+        if DemoMode.isDemoHost(h) { return .verified }
         if isProbingHostKey(for: h) { return .awaitingResponse }
         if connection == .connected && h == host {
             switch Self.hostKeyGate(for: h) {
@@ -1500,6 +1602,11 @@ public final class RouterService {
     }
 
     private func connectSession(with typed: String?, generation: UUID) async {
+        suppressAutoConnectAfterDemo = false
+        if DemoMode.isDemoHost(host) {
+            await connectDemoSession(with: typed, generation: generation)
+            return
+        }
         if cacheHost != host {
             status = nil; settings = nil; devices = []; leases = []; dns = nil; adblock = nil; air = nil
             deviceInfo = [:]; vendorHook = false; deviceRates = [:]; deviceRateHistory = [:]
@@ -1685,6 +1792,123 @@ public final class RouterService {
         }
     }
 
+    /// Connects to the in-memory GL.iNet Flint 2 (GL-MT6000) Demo Router without touching network, Keychain, or UserDefaults.
+    private func connectDemoSession(with typed: String?, generation: UUID) async {
+        connection = .connecting
+        lastError = nil
+        needsPassword = false
+        pollFailures = 0
+
+        let entered = (typed ?? password ?? "").trimmingCharacters(in: .newlines)
+        guard !entered.isEmpty else {
+            needsPassword = true
+            password = nil
+            connection = .failed(L("Wi‑Fi Роутер требует пароль."))
+            note(.info, L("Wi‑Fi Роутер \(host) требует пароль"), L("введите его на странице «Подключение»"))
+            stopPolling()
+            return
+        }
+        guard DemoMode.matchesCredentials(host: host, password: entered) else {
+            needsPassword = true
+            password = nil
+            status = nil
+            settings = nil
+            isDemoMode = false
+            demoEmulator = nil
+            DemoMode.isOfflineActive = false
+            connection = .failed(L("Неверный пароль"))
+            lastError = L("Неверный пароль")
+            note(.fail, L("Подключение к \(host)"), L("Неверный пароль"))
+            stopPolling()
+            return
+        }
+
+        // Start every demo session with a completely clean in-memory router instance.
+        clearRouterData()
+        demoInterfacePasswords.removeAll()
+        let emulator = DemoRouterEmulator()
+        demoEmulator = emulator
+        isDemoMode = true
+        DemoMode.isOfflineActive = true
+        password = nil
+        loadedKeychainPassword = nil
+        hostKeyChanged = false
+        hostKeyDiffers = false
+        isInitialStatusLoading = true
+        connection = .connected
+        lastActiveAt = Date()
+        demoStatsTickCounter = 0
+
+        note(.info, L("Запущен демо-режим"), DemoMode.routerModel)
+
+        // Seed live 60 s speed/load curves and per-device sparklines right away.
+        let seed = await emulator.initialLiveChartSeed()
+        guard generation == sessionID else { return }
+        rates = seed.rates
+        deviceRates = seed.deviceRates
+        deviceRateHistory = seed.deviceHistory
+        lastStatsReceivedAt = Date()
+
+        // Prime initial router state concurrently against the in-memory emulator.
+        async let pendingSync: Bool = syncPending(attempts: 1)
+        async let statusRefresh: Void = refresh()
+        async let settingsRefresh: Void = loadSettings(force: true)
+        async let usageRefresh: Void = loadUsage()
+        async let splitRefresh: Void = loadSplit(force: true)
+        async let dnsRefresh: Void = loadDNS(reportError: false)
+        async let adblockRefresh: Void = loadAdblock()
+        async let keysRefresh: Void = loadKeys()
+        async let leasesRefresh: Void = loadLeases()
+        async let limitsRefresh: Void = loadLimits()
+        async let airRefresh: Void = loadAir(seconds: 1)
+        async let packagesRefresh: Void = loadPackages()
+        async let journalRefresh: Void = loadJournal()
+        _ = await (pendingSync, statusRefresh, settingsRefresh, usageRefresh, splitRefresh)
+        _ = await (dnsRefresh, adblockRefresh, keysRefresh, leasesRefresh, limitsRefresh, airRefresh, packagesRefresh, journalRefresh)
+        guard generation == sessionID else { return }
+
+        // Establish stats baseline so the very first 3 s tick smoothly appends live points.
+        await sampleStats()
+        guard generation == sessionID else { return }
+
+        isInitialStatusLoading = false
+        startStats()
+        startPolling(skipInitialHealth: true)
+    }
+
+    /// Exits Demo Mode cleanly, resets all in-memory state, and returns to router selection without altering real profiles.
+    public func exitDemoMode() {
+        let restoreHost = realHostBeforeDemo ?? defaults.string(forKey: "routerHost") ?? ""
+        invalidateSession()
+        isDemoMode = false
+        demoEmulator = nil
+        DemoMode.isOfflineActive = false
+        demoExplicitlyDisconnected = true
+        suppressAutoConnectAfterDemo = true
+        demoInterfacePasswords.removeAll()
+        clearRouterData()
+        password = nil
+        loadedKeychainPassword = nil
+        suppressHostPersistence = true
+        host = restoreHost
+        suppressHostPersistence = false
+        realHostBeforeDemo = nil
+        connection = .disconnected
+        note(.info, L("Демо-режим завершён"), "")
+    }
+
+    /// Restores the previously selected real host if the user cancels out of a `10.1.1.300` login sheet without connecting.
+    public func cancelDemoHostSelectionIfNeeded() {
+        guard !isDemoMode, DemoMode.isDemoHost(host) else { return }
+        let restoreHost = realHostBeforeDemo ?? defaults.string(forKey: "routerHost") ?? ""
+        suppressHostPersistence = true
+        host = restoreHost
+        suppressHostPersistence = false
+        realHostBeforeDemo = nil
+        connection = .disconnected
+        lastError = nil
+    }
+
     /// Sets the router's root password. If a password is already set, `old`
     /// must match it. After changing the password, the current session is
     /// terminated so the user must sign in again with the new password.
@@ -1708,6 +1932,10 @@ public final class RouterService {
             _ = try await ssh.helper("set-password", stdin: Data(payload.utf8))
         }
         guard ok else { return false }
+        if isDemoMode {
+            note(.info, title, L("изменено в демо-режиме"))
+            return true
+        }
         if commandRunner == nil {
             ssh.dropMaster()
             SSHClient.dropAllConnections()
@@ -1724,6 +1952,10 @@ public final class RouterService {
     }
 
     public func disconnect() {
+        if isDemoMode || DemoMode.isDemoHost(host) {
+            exitDemoMode()
+            return
+        }
         explicitlyDisconnected = true
         invalidateSession()
         if commandRunner == nil {
@@ -1738,6 +1970,7 @@ public final class RouterService {
 
     /// The widget's time is the last live status or health reading, not the moment the file was written.
     private func publishWidgetSnapshot() {
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return }
         lastWidgetPublishAt = Date()
         let firmware = settings?.firmware.split(separator: " ").prefix(2).joined(separator: " ") ?? ""
         WidgetSnapshotStore.publish(
@@ -1968,6 +2201,41 @@ public final class RouterService {
         updateDeviceRates(sample: s, previous: p, dt: dt, timestamp: sampleTime)
         previousStats = s
         if rates.count > maxRatePoints { rates.removeFirst(rates.count - maxRatePoints) }
+        if isDemoMode, generation == sessionID {
+            demoStatsTickCounter += 1
+            // Keep today's consumption counters and loaded per-device usage bars visibly growing in real time.
+            await refreshDemoUsageQuietly(generation: generation)
+        }
+    }
+
+    private func refreshDemoUsageQuietly(generation: UUID) async {
+        guard isDemoMode, generation == sessionID, connection == .connected else { return }
+        if let out = try? await ssh.helper("usage") {
+            let parts = out.components(separatedBy: "\n---\n")
+            if parts.count == 2 {
+                let d1 = Data(parts[0].utf8)
+                let d2 = Data(parts[1].utf8)
+                let parsed = UsageReport.parse(daily: d1, monthly: d2)
+                guard generation == sessionID else { return }
+                usage = parsed
+                usageLoadedAt = Date()
+            }
+        }
+        // Also refresh any per-device usage currently loaded in memory so open device screens grow live.
+        let loadedMACs: [(id: String, mac: String)] = devices.compactMap { dev in
+            let mac = dev.mac.lowercased()
+            guard !mac.isEmpty, deviceUsage[dev.id] != nil || deviceUsage["mac:\(mac)"] != nil else { return nil }
+            return (dev.id, mac)
+        }
+        for item in loadedMACs {
+            guard generation == sessionID else { return }
+            if let out = try? await ssh.helper("client-usage", item.mac, timeout: 4, lane: "poll"),
+               let parsed = ClientUsageResponse.parse(out) {
+                deviceUsage[item.id] = parsed
+                deviceUsage["mac:\(item.mac)"] = parsed
+                setClientUsageState(.loaded(parsed), deviceID: item.id, mac: item.mac)
+            }
+        }
     }
 
     private func appendDeviceRateHistory(id: String, rxRate: Double, txRate: Double, at timestamp: Date, forceNewSegment: Bool = false) {
@@ -2150,7 +2418,9 @@ public final class RouterService {
         pollTask?.cancel(); pollTask = nil
         statusTask?.cancel(); statusTask = nil
         devicePollTask?.cancel(); devicePollTask = nil
-        LocalAlerts.shared.requestOnce()
+        if !isDemoMode {
+            LocalAlerts.shared.requestOnce()
+        }
         pollTask = Task { [weak self] in
             var firstTick = skipInitialHealth
             while !Task.isCancelled {
@@ -2231,7 +2501,7 @@ public final class RouterService {
     // MARK: Discovery
 
     public func scan() async {
-        guard !isScanning else { return }
+        guard !isScanning, !isDemoMode else { return }
         isScanning = true
         defer { isScanning = false }
         discovered = await RouterDiscovery.scan(extra: [host] + knownHosts)
@@ -2406,7 +2676,7 @@ public final class RouterService {
                 parsed.interfaces = merged
                 status = parsed
                 remember("iface-list", ifaceOut)
-                if let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
+                if !isDemoMode, let fp = currentHostKeyFingerprint ?? hostKeyFingerprint(for: host) {
                     InterfaceCache.saveAsync(merged, forFingerprint: fp)
                 }
             } else if generation == sessionID, !Task.isCancelled {
@@ -2682,6 +2952,7 @@ public final class RouterService {
     }
 
     private func deliverAlerts() {
+        if isDemoMode { return }
         if healthFailures < 2 {
             guard status != nil else { return }
         }
@@ -2704,6 +2975,12 @@ public final class RouterService {
         countryIP = ip
         exitCountryName = L("страна неизвестна")
         guard !ip.isEmpty else { publishWidgetSnapshot(); return }
+        if isDemoMode {
+            if let demo = DemoMode.offlineCountryInfo(for: ip) {
+                exitCountryName = demo.name
+            }
+            return
+        }
         if let cached = ExitCountry.cached(ip) {
             exitCountryName = cached.name
             return
@@ -2763,13 +3040,15 @@ public final class RouterService {
             lanPorts = LANPort.parse(devText)
             devicesRefreshedAt = Date()
             devicesConfirmed = true
-            LocalAlerts.shared.considerDevices(
-                host: host,
-                hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
-                devices: devices,
-                fromCache: statusFromCache,
-                confirmed: devicesConfirmed
-            )
+            if !isDemoMode {
+                LocalAlerts.shared.considerDevices(
+                    host: host,
+                    hostKey: canReadKeychainInCurrentContext ? SSHSessionPool.pinnedHostKey(host: host) : nil,
+                    devices: devices,
+                    fromCache: statusFromCache,
+                    confirmed: devicesConfirmed
+                )
+            }
             applyDomains(domText)
             remember("devices", devText)
             remember("domains", domText)
@@ -3852,6 +4131,7 @@ public final class RouterService {
 
     func activeXrayProfileName(for interface: String) -> String? {
         if let name = xraySelectedProfileName[interface], !name.isEmpty { return name }
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return nil }
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { return nil }
         return defaults.string(forKey: "xrayActiveProfile.\(h).\(interface)")
@@ -3859,6 +4139,7 @@ public final class RouterService {
 
     func clearXrayActiveProfile(for interface: String) {
         xraySelectedProfileName.removeValue(forKey: interface)
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return }
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         if !h.isEmpty {
             defaults.removeObject(forKey: "xrayActiveProfile.\(h).\(interface)")
@@ -3867,6 +4148,7 @@ public final class RouterService {
 
     func lastXrayUpdateDate(for interface: String) -> Date? {
         if let d = xrayLastUpdated[interface] { return d }
+        guard !isDemoMode, !DemoMode.isDemoHost(host) else { return nil }
         let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty else { return nil }
         let ts = defaults.double(forKey: "xrayUpdatedAt.\(h).\(interface)")
@@ -4487,7 +4769,10 @@ public final class RouterService {
         let stateLabel = radio.on ? L("включена") : L("выключена")
         _ = await guarded(["wireless"], L("Wi‑Fi \(radio.bandTitle): «\(radio.ssid)», \(stateLabel)"), L("Применяю настройки Wi‑Fi…")) {
             _ = try await ssh.helper("set-wifi", String(radio.id), stdin: Data(body.utf8))
-            try? await Task.sleep(for: .seconds(3))
+            let pause: Duration = isDemoMode ? (RouterConnectFlow.isRunningTests ? .zero : .milliseconds(350)) : .seconds(3)
+            if pause > .zero {
+                try? await Task.sleep(for: pause)
+            }
             // The pause and the settings reload swallow cancellation. The
             // change is already armed, so a cancel here must still fail the
             // command and roll it back.
@@ -4538,7 +4823,10 @@ public final class RouterService {
         }
         _ = await guarded(["wireless"], title, L("Переключаю канал… устройства на миг отключатся от Wi‑Fi")) {
             _ = try await ssh.helper("set-wifi", String(radio), stdin: Data(body.utf8))
-            try? await Task.sleep(for: .seconds(3))
+            let pause: Duration = isDemoMode ? (RouterConnectFlow.isRunningTests ? .zero : .milliseconds(350)) : .seconds(3)
+            if pause > .zero {
+                try? await Task.sleep(for: pause)
+            }
             try Task.checkCancellation()
             await loadSettings(force: true)
             try Task.checkCancellation()
@@ -4748,6 +5036,20 @@ public final class RouterService {
     }
 
     func rebootRouter() async {
+        if isDemoMode {
+            let ok = await busy(L("Wi‑Fi Роутер перезагружен (демо)"), L("Перезагружаю Wi‑Fi роутер…")) {
+                _ = try await ssh.helper("reboot")
+                if !RouterConnectFlow.isRunningTests {
+                    try? await Task.sleep(for: .milliseconds(900))
+                }
+                await refresh()
+                await loadJournal()
+            }
+            if ok {
+                note(.info, L("Перезагрузка Wi‑Fi роутера"), L("симуляция в демо-режиме"))
+            }
+            return
+        }
         let generation = sessionID
         guard await sendRebootCommand() == nil else { return }
         await waitForRouterAfterReboot(generation: generation)
@@ -5146,11 +5448,18 @@ public final class RouterService {
     public func saveInterfacePassword(_ password: String, interface: String) -> Bool {
         guard !host.isEmpty else { return false }
         rememberSecret(password)
+        if isDemoMode || DemoMode.isDemoHost(host) {
+            demoInterfacePasswords[interface] = password
+            return true
+        }
         return Keychain.saveInterfacePassword(password, host: host, interface: interface)
     }
 
     public func interfacePassword(interface: String) -> String? {
         guard !host.isEmpty else { return nil }
+        if isDemoMode || DemoMode.isDemoHost(host) {
+            return demoInterfacePasswords[interface]
+        }
         let pw = Keychain.interfacePassword(host: host, interface: interface)
         if let pw, !pw.isEmpty { rememberSecret(pw) }
         return pw
@@ -5162,6 +5471,10 @@ public final class RouterService {
 
     public func removeInterfacePassword(interface: String) {
         guard !host.isEmpty else { return }
+        if isDemoMode || DemoMode.isDemoHost(host) {
+            demoInterfacePasswords.removeValue(forKey: interface)
+            return
+        }
         Keychain.removeInterfacePassword(host: host, interface: interface)
     }
 
@@ -5232,7 +5545,7 @@ public final class RouterService {
         )
         status?.interfaces = merged
         remember("iface-list", out)
-        if let fp = currentHostKeyFingerprint {
+        if !isDemoMode, let fp = currentHostKeyFingerprint {
             InterfaceCache.saveAsync(merged, forFingerprint: fp)
         }
     }
@@ -5268,7 +5581,7 @@ public final class RouterService {
                 xrayUserAgent = XraySubscriptionFetch.defaultUserAgent
             }
             let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !h.isEmpty {
+            if !h.isEmpty && !isDemoMode && !DemoMode.isDemoHost(h) {
                 Keychain.removeXraySubscriptionURL(host: h, interface: name)
             }
         }
@@ -5670,7 +5983,10 @@ public final class RouterService {
     }
 
     private func holdInterfaceProgress(since start: Date) async throws {
-        let left = interfaceApplyProgressHold - Date().timeIntervalSince(start)
+        let targetHold: TimeInterval = isDemoMode
+            ? min(interfaceApplyProgressHold, RouterConnectFlow.isRunningTests ? 0 : 1.2)
+            : interfaceApplyProgressHold
+        let left = targetHold - Date().timeIntervalSince(start)
         if left > 0 {
             try? await Task.sleep(for: .seconds(left))
         }
@@ -6023,6 +6339,7 @@ public final class RouterService {
         let h = (targetHost ?? host).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !h.isEmpty, canReadKeychainInCurrentContext else { return nil }
         let current = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if DemoMode.isDemoHost(h) { return nil }
         if h == current, let loaded = loadedKeychainPassword, !loaded.isEmpty {
             return loaded
         }
@@ -6045,7 +6362,7 @@ public final class RouterService {
             for radio in radios where !radio.key.isEmpty { list.append(radio.key) }
         }
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedHost.isEmpty {
+        if !trimmedHost.isEmpty && !isDemoMode && !DemoMode.isDemoHost(trimmedHost) {
             list.append(contentsOf: Keychain.cachedSecrets(for: trimmedHost, includeRouterPassword: rememberPassword))
         }
         return list
@@ -6062,7 +6379,7 @@ public final class RouterService {
     @discardableResult
     func warmKnownSecrets() -> Task<Void, Never>? {
         let targetHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !targetHost.isEmpty else { return nil }
+        guard !targetHost.isEmpty, !isDemoMode, !DemoMode.isDemoHost(targetHost) else { return nil }
         if Keychain.hasCachedPassword(for: targetHost), (loadedKeychainPassword?.isEmpty ?? true) {
             noteLoadedPassword(Keychain.password(for: targetHost))
         }

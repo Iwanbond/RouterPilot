@@ -20,7 +20,12 @@ public struct MenuBarStatus: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let status = service.status {
-                Text(status.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                HStack(spacing: 6) {
+                    Text(status.cardHeadline(modeApply: service.modeApply)).font(.headline)
+                    if service.isDemoMode {
+                        DemoModeBadge()
+                    }
+                }
                 Text(status.cardPathLine(modeApply: service.modeApply))
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -44,6 +49,11 @@ public struct MenuBarStatus: View {
                 Button(L("Открыть окно")) {
                     openWindow(id: "main")
                     NSApp.activate(ignoringOtherApps: true)
+                }
+                if service.isDemoMode {
+                    Button(L("Выйти из демо")) {
+                        service.exitDemoMode()
+                    }
                 }
                 Spacer()
                 Button(L("Выйти")) { NSApp.terminate(nil) }

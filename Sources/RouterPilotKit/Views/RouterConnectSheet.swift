@@ -105,7 +105,14 @@ struct RouterConnectSheet: View {
         isFirstConnectionSession ?? service.isFirstConnection(for: host)
     }
 
+    private var isDemoTarget: Bool {
+        DemoMode.isDemoHost(host)
+    }
+
     private var sheetTitle: String {
+        if isDemoTarget {
+            return L("Демо-режим")
+        }
         if isFirstConnection {
             return host.isEmpty ? L("Wi‑Fi роутер") : L("Wi‑Fi роутер: \(host)")
         }
@@ -113,6 +120,9 @@ struct RouterConnectSheet: View {
     }
 
     private var sheetSubtitle: String? {
+        if isDemoTarget {
+            return host
+        }
         guard !isFirstConnection else { return nil }
         guard let remembered = service.routerName(for: host),
               !remembered.isEmpty,
@@ -162,7 +172,7 @@ struct RouterConnectSheet: View {
     private var sheetDetents: Set<PresentationDetent> {
         switch step {
         case .password:
-            return [.height(failureMessage == nil ? 312 : 352)]
+            return [.height(failureMessage == nil ? (isDemoTarget ? 276 : 312) : (isDemoTarget ? 316 : 352))]
         case .newKey, .keyCompare:
             return [.medium, .large]
         default:
@@ -264,13 +274,17 @@ struct RouterConnectSheet: View {
             }
             if !didConfigureRememberPassword {
                 didConfigureRememberPassword = true
-                let isFirst = isFirstConnectionSession ?? service.isFirstConnection(for: host)
-                if isFirst {
-                    service.rememberPassword = false
+                if isDemoTarget {
+                    // Never read or mutate rememberPassword defaults for Demo Mode.
                 } else {
-                    service.rememberPassword = service.defaults.object(forKey: "rememberPassword.\(host)") as? Bool
-                        ?? service.defaults.object(forKey: "rememberPassword") as? Bool
-                        ?? true
+                    let isFirst = isFirstConnectionSession ?? service.isFirstConnection(for: host)
+                    if isFirst {
+                        service.rememberPassword = false
+                    } else {
+                        service.rememberPassword = service.defaults.object(forKey: "rememberPassword.\(host)") as? Bool
+                            ?? service.defaults.object(forKey: "rememberPassword") as? Bool
+                            ?? true
+                    }
                 }
             }
         }
@@ -284,7 +298,9 @@ struct RouterConnectSheet: View {
             if service.connection != .connected || service.host != host {
                 passwordField = ""
                 service.cancelHostKeyProbe(for: host)
-                if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
+                if isDemoTarget {
+                    service.cancelDemoHostSelectionIfNeeded()
+                } else if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
                     service.forgetUntrustedHostKey(for: host)
                 }
                 service.clearPresentedLoginFailure()
@@ -335,11 +351,13 @@ struct RouterConnectSheet: View {
                 passwordField: $passwordField,
                 showPassword: $showPassword,
                 rememberPassword: rememberPassword,
+                showsRememberPassword: !isDemoTarget,
                 isPasswordFocused: $isPasswordFocused,
                 canConnect: ConnectView.canConnect(
                     hostStatus: hostStatus,
                     password: passwordField,
-                    connection: service.connection
+                    connection: service.connection,
+                    host: host
                 ),
                 failureMessage: failureMessage,
                 onSubmit: submitLogin,
@@ -378,6 +396,15 @@ struct RouterConnectSheet: View {
     }
 
     private func runHostKeyProbe() async {
+        if isDemoTarget {
+            passwordField = ""
+            isOrbExiting = false
+            service.selectRouter(host)
+            await service.probeHostKey(for: host, force: true)
+            guard !Task.isCancelled else { return }
+            step = .password
+            return
+        }
         let clock = ContinuousClock()
         let started = clock.now
         passwordField = ""
@@ -444,7 +471,13 @@ struct RouterConnectSheet: View {
             let started = clock.now
             service.host = host
 
-            let fixedDuration = RouterConnectFlow.isRunningTests ? Duration.zero : RouterConnectFlow.postPasswordAnimationDuration
+            let fixedDuration: Duration = if RouterConnectFlow.isRunningTests {
+                .zero
+            } else if isDemoTarget {
+                .milliseconds(350)
+            } else {
+                RouterConnectFlow.postPasswordAnimationDuration
+            }
 
             async let connectAction: Void = service.connect(with: entered)
             async let timerAction: Void = {
@@ -460,7 +493,7 @@ struct RouterConnectSheet: View {
                 await transitionFromOrb(to: .connected)
                 guard !Task.isCancelled else { return }
                 if !RouterConnectFlow.isRunningTests {
-                    try? await Task.sleep(for: RouterConnectFlow.connectedCheckmarkHoldDuration)
+                    try? await Task.sleep(for: isDemoTarget ? .milliseconds(550) : RouterConnectFlow.connectedCheckmarkHoldDuration)
                 }
                 guard !Task.isCancelled else { return }
                 dismiss()
@@ -479,7 +512,13 @@ struct RouterConnectSheet: View {
                 // Always spin the connecting animation for at least 3 seconds,
                 // then return to the password step with error.
                 let elapsed = clock.now - started
-                let wrongPasswordSpinDuration: Duration = RouterConnectFlow.isRunningTests ? .zero : .seconds(3)
+                let wrongPasswordSpinDuration: Duration = if RouterConnectFlow.isRunningTests {
+                    .zero
+                } else if isDemoTarget {
+                    .milliseconds(350)
+                } else {
+                    .seconds(3)
+                }
                 if elapsed < wrongPasswordSpinDuration {
                     try? await Task.sleep(for: wrongPasswordSpinDuration - elapsed)
                 }
@@ -498,7 +537,9 @@ struct RouterConnectSheet: View {
         isPasswordFocused = false
         passwordField = ""
         service.cancelHostKeyProbe(for: host)
-        if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
+        if isDemoTarget {
+            service.cancelDemoHostSelectionIfNeeded()
+        } else if service.connection != .connected && !service.hasAuthorizedConnection(for: host) {
             service.forgetUntrustedHostKey(for: host)
         }
         service.clearPresentedLoginFailure()
@@ -827,6 +868,7 @@ private struct PasswordStepView: View {
     @Binding var passwordField: String
     @Binding var showPassword: Bool
     @Binding var rememberPassword: Bool
+    var showsRememberPassword: Bool = true
     var isPasswordFocused: FocusState<Bool>.Binding
     let canConnect: Bool
     let failureMessage: String?
@@ -851,14 +893,16 @@ private struct PasswordStepView: View {
                     .focused(isPasswordFocused)
                     .onSubmit(onSubmit)
                     .onChange(of: passwordField) { oldValue, newValue in
-                        if oldValue.isEmpty && newValue.count >= 4 && !showPassword {
+                        if showsRememberPassword && oldValue.isEmpty && newValue.count >= 4 && !showPassword {
                             onSubmit()
                         }
                     }
 
-                    Toggle(L("Запомнить пароль"), isOn: $rememberPassword)
-                        .font(.subheadline)
-                        .padding(.top, 2)
+                    if showsRememberPassword {
+                        Toggle(L("Запомнить пароль"), isOn: $rememberPassword)
+                            .font(.subheadline)
+                            .padding(.top, 2)
+                    }
 
                     if let failureMessage {
                         Label(failureMessage, systemImage: "exclamationmark.triangle.fill")

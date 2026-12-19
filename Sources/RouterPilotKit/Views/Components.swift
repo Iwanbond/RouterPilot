@@ -303,3 +303,22 @@ struct FlowRow: Layout {
         }
     }
 }
+
+/// Compact badge shown while Demo Mode is active.
+struct DemoModeBadge: View {
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "sparkles")
+                .font(.caption2.weight(.semibold))
+            Text(L("Демо"))
+                .font(.caption2.weight(.bold))
+        }
+        .foregroundStyle(.orange)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Color.orange.opacity(0.16), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.orange.opacity(0.32), lineWidth: 0.5))
+        .accessibilityLabel(L("Демо-режим"))
+        .accessibilityIdentifier("demo.badge")
+    }
+}

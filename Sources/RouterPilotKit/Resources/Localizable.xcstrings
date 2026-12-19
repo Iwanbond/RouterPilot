@@ -23764,6 +23764,176 @@
           }
         }
       }
+    },
+    "Демо": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo"
+          }
+        }
+      }
+    },
+    "Демо-режим": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Mode"
+          }
+        }
+      }
+    },
+    "Демо-режим · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Mode · %@"
+          }
+        }
+      }
+    },
+    "Демо-режим ·": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Mode ·"
+          }
+        }
+      }
+    },
+    "Выйти из демо": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Exit Demo"
+          }
+        }
+      }
+    },
+    "Вернуться к выбору роутера": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Return to router selection"
+          }
+        }
+      }
+    },
+    "Демо-сессия не активна": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo session is not active"
+          }
+        }
+      }
+    },
+    "Запущен демо-режим": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Mode started"
+          }
+        }
+      }
+    },
+    "Демо-режим завершён": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demo Mode ended"
+          }
+        }
+      }
+    },
+    "изменено в демо-режиме": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "changed in Demo Mode"
+          }
+        }
+      }
+    },
+    "Wi‑Fi Роутер перезагружен (демо)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi‑Fi Router rebooted (demo)"
+          }
+        }
+      }
+    },
+    "Перезагружаю Wi‑Fi роутер…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rebooting Wi‑Fi router…"
+          }
+        }
+      }
+    },
+    "симуляция в демо-режиме": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "simulated in Demo Mode"
+          }
+        }
+      }
+    },
+    "В демо-режиме загрузка по сети отключена": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Network downloads are disabled in Demo Mode"
+          }
+        }
+      }
+    },
+    "Введите корректный IP-адрес или имя хоста.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid IP address or hostname."
+          }
+        }
+      }
+    },
+    "Локальная эмуляция роутера без подключения к сети и без сохранения данных.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local router emulation with no network requests and no saved data."
+          }
+        }
+      }
+    },
+    "Введите пароль для входа в демо-режим.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the password to start Demo Mode."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -185,8 +185,10 @@ flowchart TD
 ### `Sources/RouterPilotKit/SSH/`
 - `SSHClient.swift`: Nonisolated retry/quoting/allowlist transport over `SSHSessionPool`, `SSHResult`, `SSHError`, `@MainActor` test/session hooks. Implements strict lane command allowlists, newline-safe POSIX shell argument escaping, idempotency checks before retry (mutating commands are rejected from retries after start), and error message secret sanitization.
 
-### `Sources/RouterPilotKit/Model/` (34 files)
-- `RouterService.swift`: `@Observable` app coordinator (sessions, host-key gate, helper deployment, polling, probe streaks & alerts, live stats, per-device `client-usage` state, interface creation discovery `loadInterfaceCreateOptions()`, interfaces & apply-watch, all mutating actions, Safe Apply & `commandDialog`, error journal & `generateDiagnosticReport`, caches, widget snapshots).
+### `Sources/RouterPilotKit/Model/` (36 files)
+- `RouterService.swift`: `@Observable` app coordinator (sessions, host-key gate, Demo Mode lifecycle & isolation, helper deployment, polling, probe streaks & alerts, live stats, per-device `client-usage` state, interface creation discovery `loadInterfaceCreateOptions()`, interfaces & apply-watch, all mutating actions, Safe Apply & `commandDialog`, error journal & `generateDiagnosticReport`, caches, widget snapshots).
+- `DemoMode.swift`: Demo Mode trigger (`10.1.1.300` / `Trevor`), router address validation (`isValidRouterAddress`, permitting `10.1.1.300` while rejecting other invalid IPv4 strings), thread-safe offline network-isolation guard (`isOfflineActive`), offline RFC 5737 exit-IP country resolution, and offline synthetic route catalog entries.
+- `DemoRouterEmulator.swift`: In-memory `actor` emulating a GL.iNet Flint 2 (`GL-MT6000`) on OpenWrt 25.12 directly at the `SSHClient` boundary — pre-populating 6 months of home traffic history (~700–1000 GB/month) across WAN, VPNs, and wired/wireless devices, advancing live counters on each `stats` tick, and supporting full in-memory mutations plus Safe Apply snapshots/rollback with zero network or storage side effects.
 - `TelemetryCoordinator.swift`: Telemetry rate calculation engine, 32-bit counter rollover handling, NTP jump smoothing, source/scope/accuracy propagation, and per-device rate history buffer.
 - `Models.swift`: Pure domain models and parsers with synthesized/custom `Equatable` implementations (`RouterStatus`, `UsageReport`, `DNSSettings`, `RouterSettings`, `VPNStatus`, `NetworkInterfaceInfo`, `ClientUsageResponse`, `ClientTrafficAccuracy`) — `InternetState`, `VPNStatus`, `CapabilityState`, `HousePath`, `ModeApply`, `PathMode`, `ChartSeriesMode`, `VPNCardMode`, `NetworkInterfaceInfo` (`InterfaceKind`, `InterfaceProtection`, `ProtectionReason`, `InterfaceOperationalState`, `InterfaceAction`), `DeviceRate`/`DeviceRatePoint`/`ClientRatesResponse`, `PendingChange`, `CommandExecutionStage`, `RouterStatus.parse`.
 - `RoutingRuleEntry.swift`: Validation and normalization for manually entered domain, IPv4, and IPv4/CIDR routing rules (`RulesView` → `set-domains`). Extra tokens after the first field must be `@` attributes; other trailing text is rejected.
@@ -425,7 +427,8 @@ iOS login (`RouterConnectSheet`) verifies the SSH host key before the password f
 
 All automated tests run completely offline without a live router or VM.
 
-### Swift XCTest suite (`swift test`, 30 files in `Tests/RouterPilotKitTests/`)
+### Swift XCTest suite (`swift test`, 31 files in `Tests/RouterPilotKitTests/`)
+- `DemoModeTests.swift`: Router address validation (`10.1.1.300` trigger vs invalid IPv4 rejection), `10.1.1.300` + `Trevor` login & wrong-password rejection, zero-network / Keychain / `UserDefaults` / real-profile isolation, 6-month pre-populated router & per-device traffic history with live counter growth, and end-to-end in-memory mutations (VPNs, configs, modes, interfaces, Wi-Fi + Safe Apply rollback + air scan, rules, DNS, LEDs, reboot schedule, diagnostics, simulated reboot, backup, journal).
 - `AddressPrivacyTests.swift`: Hide-addresses persistence, copy blocking, and tap-to-reveal timing.
 - `AppDesignThemeTests.swift`: Theme titles, ambient-glass flags, Manrope binding, and stored-value fallback.
 - `AppIntentsTests.swift`: Safe informational shortcuts, `RebootRouterIntent.authenticationPolicy == .requiresLocalDeviceAuthentication`, awaited reboot command execution and error propagation.
