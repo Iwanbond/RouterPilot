@@ -3155,11 +3155,99 @@ public final class RouterService {
 
     /// Writes an existing list again through Safe Apply. Used when a firewall reload
     /// dropped subnet rules while the files themselves are still on the router.
+    /// Reads both existing halves strictly (never falling back to partial data) under
+    /// `isBusy` and `sessionID` guards so a transient SSH error cannot delete the other half.
     @discardableResult
     func reapplyRouteList(name: String, target: String) async -> Bool {
-        let lines = await loadRouteLines(name: name)
-        guard !lines.isEmpty else { return false }
-        return await saveRouteList(name: name, target: target, lines: lines)
+        let fileName = Self.zoneFileName(name)
+        guard !fileName.isEmpty, target == "direct" || target == "vpn" else {
+            fail(L("Файл списка"), SSHError.failed(L("Имя файла списка не подходит.")))
+            return false
+        }
+        let generation = sessionID
+        let title = L("Файл списка \(fileName)")
+        guard !isBusy else {
+            let msg = L("уже выполняется другая команда")
+            lastError = msg
+            commandStage = .error(description: msg)
+            note(.fail, title, msg)
+            return false
+        }
+        canCancelCommand = true
+        downloadFraction = 0.06
+        beginProgressCreep(upTo: 0.42)
+        isBusy = true
+        busyText = L("Читаю файл списка…")
+        commandStage = .executing(description: L("Читаю файл списка…"))
+        lastError = nil
+        var handedOffToSave = false
+        defer {
+            if !handedOffToSave, generation == sessionID {
+                endProgressCreep()
+                canCancelCommand = false
+                downloadFraction = nil
+                isBusy = false
+                busyText = ""
+                if case .executing = commandStage {
+                    commandStage = .idle
+                }
+            }
+        }
+        let lines: [String]
+        do {
+            lines = try await RouterOperation.$session.withValue(generation) {
+                try await fetchRouteLinesStrict(fileName: fileName)
+            }
+            guard generation == sessionID else { return false }
+            endProgressCreep()
+            isBusy = false
+            busyText = ""
+            if case .executing = commandStage {
+                commandStage = .idle
+            }
+        } catch is CancellationError {
+            guard generation == sessionID else { return false }
+            return false
+        } catch {
+            guard generation == sessionID else { return false }
+            endProgressCreep()
+            isBusy = false
+            busyText = ""
+            fail(title, error)
+            return false
+        }
+        handedOffToSave = true
+        return await saveRouteList(name: fileName, target: target, lines: lines)
+    }
+
+    /// Reads both subnet and domain halves of a router list strictly, failing on any
+    /// SSH error or missing expected half so callers never overwrite with partial data.
+    private func fetchRouteLinesStrict(fileName: String) async throws -> [String] {
+        let hadPrefixes = routingZoneFiles.contains { $0.name == fileName }
+        let hadNames = routingNameFiles.contains { $0.name == fileName }
+        guard hadPrefixes || hadNames else {
+            throw SSHError.failed(L("Файл списка не найден на роутере."))
+        }
+        var lines: [String] = []
+        if hadPrefixes {
+            let out = try await ssh.helper("zone-lines", fileName, timeout: 180)
+            lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        if hadNames {
+            let out = try await ssh.helper("name-lines", fileName, timeout: 180)
+            lines.append(contentsOf: out.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        let split = RouteCatalog.split(lines.joined(separator: "\n"))
+        if hadPrefixes && split.prefixes.isEmpty {
+            throw SSHError.failed(L("Не удалось прочитать подсети списка с роутера."))
+        }
+        if hadNames && split.names.isEmpty {
+            throw SSHError.failed(L("Не удалось прочитать имена сайтов списка с роутера."))
+        }
+        guard !split.names.isEmpty || !split.prefixes.isEmpty else {
+            throw SSHError.failed(L("В этом списке нет обычных имён и подсетей IPv4."))
+        }
+        return split.prefixes + split.names
     }
 
     /// Lines of one list file, names and prefixes together, for editing.
@@ -3349,6 +3437,8 @@ public final class RouterService {
             return L("Список слишком большой.")
         case .empty:
             return L("В этом списке нет обычных имён и подсетей IPv4.")
+        case .includeFailed(let name):
+            return L("Не удалось скачать вложенный список «\(name)».")
         }
     }
 

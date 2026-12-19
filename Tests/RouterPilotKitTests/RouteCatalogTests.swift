@@ -240,6 +240,241 @@ final class RouteCatalogTests: XCTestCase {
         XCTAssertEqual(groups.first { $0.id == "n:telegram.org" }?.lines.count, 2)
     }
 
+    func testSplitIncludeDiamondRevisitsAtShallowerDepth() async throws {
+        // Node "shared" is first visited at depth 9 (where its child "leaf" at depth 10
+        // would stop before expanding "deep-child"), and then visited again at depth 1
+        // so its descendants must still be traversed.
+        let item = namesItem("root")
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            switch fetched.title {
+            case "root": return "include:c1\ninclude:shared\n"
+            case "c1": return "include:c2\n"
+            case "c2": return "include:c3\n"
+            case "c3": return "include:c4\n"
+            case "c4": return "include:c5\n"
+            case "c5": return "include:c6\n"
+            case "c6": return "include:c7\n"
+            case "c7": return "include:c8\n"
+            case "c8": return "include:c9\n"
+            case "c9": return "include:shared\n"
+            case "shared": return "shared.example\ninclude:leaf\n"
+            case "leaf": return "leaf.example\ninclude:deep\n"
+            case "deep": return "deep.example\n"
+            default: throw RouteCatalog.CatalogError.badResponse
+            }
+        }) {
+            try await RouteCatalog.split(item: item)
+        }
+        XCTAssertTrue(split.names.contains("shared.example"))
+        XCTAssertTrue(split.names.contains("leaf.example"))
+        XCTAssertTrue(split.names.contains("deep.example"))
+    }
+
+    func testSplitIncludeThrowsOnChildFetchFailure() async {
+        let item = namesItem("parent")
+        do {
+            _ = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+                switch fetched.title {
+                case "parent": return "keep.example\ninclude:broken\n"
+                default: throw RouteCatalog.CatalogError.badResponse
+                }
+            }) {
+                try await RouteCatalog.split(item: item)
+            }
+            XCTFail("expected child include error")
+        } catch let error as RouteCatalog.CatalogError {
+            XCTAssertEqual(error, .includeFailed("broken"))
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+    }
+
+    func testSplitIncludeEnforcesFileAndByteLimitsAndReportsProgress() async throws {
+        let item = namesItem("root")
+        // File count limit
+        do {
+            _ = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+                switch fetched.title {
+                case "root": return "include:a\ninclude:b\ninclude:c\n"
+                default: return "\(fetched.title).example\n"
+                }
+            }) {
+                try await RouteCatalog.split(item: item, maxIncludeFiles: 2)
+            }
+            XCTFail("expected tooLarge when exceeding maxIncludeFiles")
+        } catch let error as RouteCatalog.CatalogError {
+            XCTAssertEqual(error, .tooLarge)
+        }
+
+        // Cumulative byte limit
+        let bigBody = String(repeating: "a.example\n", count: 50) // 500 bytes
+        do {
+            _ = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+                switch fetched.title {
+                case "root": return "include:a\ninclude:b\n"
+                default: return bigBody
+                }
+            }) {
+                try await RouteCatalog.split(item: item, maxIncludeBytes: 600)
+            }
+            XCTFail("expected tooLarge when exceeding maxIncludeBytes")
+        } catch let error as RouteCatalog.CatalogError {
+            XCTAssertEqual(error, .tooLarge)
+        }
+
+        // Incremental progress across includes
+        final class ProgressBox: @unchecked Sendable { var values: [Double] = [] }
+        let box = ProgressBox()
+        let split = try await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            switch fetched.title {
+            case "root": return "include:a\ninclude:b\n"
+            case "a": return "a.example\n"
+            case "b": return "b.example\n"
+            default: throw RouteCatalog.CatalogError.badResponse
+            }
+        }) {
+            try await RouteCatalog.split(item: item, onProgress: { frac in
+                box.values.append(frac)
+            })
+        }
+        XCTAssertEqual(split.names, ["a.example", "b.example"])
+        XCTAssertGreaterThanOrEqual(box.values.count, 3)
+        XCTAssertEqual(box.values.last ?? 0, 1.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testInstallCatalogListFailsBeforeSafeArmWhenChildIncludeFails() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let item = namesItem("parent")
+        let ok = await RouteCatalog.$fetchOverride.withValue({ fetched, _ in
+            switch fetched.title {
+            case "parent": return "keep.example\ninclude:missing-child\n"
+            default: throw RouteCatalog.CatalogError.badResponse
+            }
+        }) {
+            await service.installCatalogList(item, target: "vpn")
+        }
+        XCTAssertFalse(ok)
+        XCTAssertFalse(log.commands.contains { $0.contains("safe-arm") })
+        XCTAssertTrue(service.lastError?.contains("missing-child") == true)
+    }
+
+    @MainActor
+    func testReapplyRouteListAbortsWhenEitherHalfFails() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.routingZoneFiles = [
+            RoutingZoneFile(name: "svc-telegram", target: "direct", count: 1, active: true),
+        ]
+        service.routingNameFiles = [
+            RoutingNameFile(name: "svc-telegram", target: "direct", count: 1, active: true),
+        ]
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            if command.contains("zone-lines") {
+                return SSHResult(code: 0, out: "203.0.113.0/24\n", err: "")
+            }
+            if command.contains("name-lines") {
+                throw SSHError.failed("connection reset")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+
+        let ok = await service.reapplyRouteList(name: "svc-telegram", target: "vpn")
+        XCTAssertFalse(ok)
+        XCTAssertFalse(service.isBusy)
+        XCTAssertEqual(service.commandStage, .error(description: "connection reset"))
+        XCTAssertEqual(service.lastError, "connection reset")
+        XCTAssertNotNil(service.pendingActionFailure)
+        XCTAssertFalse(log.commands.contains { $0.contains("safe-arm") })
+        XCTAssertFalse(log.commands.contains { $0.contains("zone-put") })
+        XCTAssertFalse(log.commands.contains { $0.contains("name-put") })
+        XCTAssertFalse(log.commands.contains { $0.contains("zone-del") })
+        XCTAssertFalse(log.commands.contains { $0.contains("name-del") })
+    }
+
+    @MainActor
+    func testReapplyRouteListRejectsWhenBusyAndGuardsSessionID() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.routingZoneFiles = [
+            RoutingZoneFile(name: "svc-telegram", target: "direct", count: 1, active: true),
+        ]
+        service.isBusy = true
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            return SSHResult(code: 0, out: "203.0.113.0/24\n", err: "")
+        }
+
+        let blocked = await service.reapplyRouteList(name: "svc-telegram", target: "vpn")
+        XCTAssertFalse(blocked)
+        XCTAssertTrue(log.commands.isEmpty, "must not run while another command is busy")
+
+        service.isBusy = false
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            if command.contains("zone-lines") {
+                await MainActor.run { service.disconnect() }
+                return SSHResult(code: 0, out: "203.0.113.0/24\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok\n", err: "")
+        }
+        let stale = await service.reapplyRouteList(name: "svc-telegram", target: "vpn")
+        XCTAssertFalse(stale)
+        XCTAssertFalse(service.isBusy)
+        XCTAssertFalse(log.commands.contains { $0.contains("safe-arm") })
+    }
+
+    @MainActor
+    func testReapplyRouteListSavesBothHalvesWhenReadSucceeds() async {
+        let service = RouterService()
+        service.host = "192.168.1.1"
+        service.connection = .connected
+        service.routingZoneFiles = [
+            RoutingZoneFile(name: "svc-telegram", target: "direct", count: 1, active: true),
+        ]
+        service.routingNameFiles = [
+            RoutingNameFile(name: "svc-telegram", target: "direct", count: 1, active: true),
+        ]
+        final class Log: @unchecked Sendable { var commands: [String] = [] }
+        let log = Log()
+        service.commandRunner = { _, command, _ in
+            log.commands.append(command)
+            if command.contains("zone-lines") {
+                return SSHResult(code: 0, out: "203.0.113.0/24\n", err: "")
+            }
+            if command.contains("name-lines") {
+                return SSHResult(code: 0, out: "telegram.org\n", err: "")
+            }
+            if command.contains("safe-status") {
+                return SSHResult(code: 0, out: "armed=1\nremaining=58\nlabel=Список\n", err: "")
+            }
+            return SSHResult(code: 0, out: "ok name=svc-telegram count=1\n", err: "")
+        }
+
+        let ok = await service.reapplyRouteList(name: "svc-telegram", target: "vpn")
+        XCTAssertTrue(ok)
+        XCTAssertFalse(service.isBusy)
+        XCTAssertTrue(log.commands.contains { $0.contains("zone-lines") })
+        XCTAssertTrue(log.commands.contains { $0.contains("name-lines") })
+        XCTAssertTrue(log.commands.contains { $0.contains("zone-put") && $0.contains("vpn") })
+        XCTAssertTrue(log.commands.contains { $0.contains("name-put") && $0.contains("vpn") })
+    }
+
     func testPackageReportIgnoresUnknownLines() {
         let parsed = RouterPackageReport.parse("""
         manager=opkg

@@ -70,6 +70,10 @@ enum RouteCatalog {
     static let byteLimit = 1_000_000
     /// How many `include:` hops `split` will follow. The next include is skipped.
     static let includeDepthLimit = 10
+    /// Hard cap on how many distinct nested `include:` files `split(item:)` may download.
+    static let includeFileLimit = 100
+    /// Hard cap on cumulative UTF-8 bytes downloaded across root + nested `include:` files.
+    static let includeByteLimit = 8_000_000
 
     /// Splits one list body. `include:` lines are expanded from `includes` (list name → body).
     /// A missing body, a cycle, or a hop past `includeDepthLimit` is skipped.
@@ -103,19 +107,52 @@ enum RouteCatalog {
 
     /// Downloads one catalog item and expands `include:` the same way `split` does.
     /// Name lists follow includes through `fetch` (or `fetchOverride`). Other groups do not.
-    static func split(item: Item, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> Split {
-        let text = try await fetch(item, onProgress: onProgress)
+    static func split(
+        item: Item,
+        maxIncludeFiles: Int = includeFileLimit,
+        maxIncludeBytes: Int = includeByteLimit,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> Split {
         guard item.group == .names else {
+            let text = try await fetch(item, onProgress: onProgress)
             return split(text)
         }
-        let cache = IncludeCache()
+        let text = try await fetch(item) { fraction in
+            guard let onProgress else { return }
+            onProgress(0.2 * min(max(fraction, 0), 1))
+        }
         let root = includeNameOK(item.title) ? item.title : ""
-        try await collectIncludes(in: text, depth: 0, stack: root.isEmpty ? [] : [root], cache: cache)
-        return split(text, includes: cache.bodies, rootName: root.isEmpty ? nil : root)
+        let rootIncludes = includeNames(in: text)
+        guard !rootIncludes.isEmpty else {
+            onProgress?(1.0)
+            return split(text, rootName: root.isEmpty ? nil : root)
+        }
+        var state = IncludeState(totalBytes: text.utf8.count)
+        guard state.totalBytes <= maxIncludeBytes else {
+            throw CatalogError.tooLarge
+        }
+        state.discovered.formUnion(rootIncludes)
+        try await collectIncludes(
+            in: text,
+            depth: 0,
+            stack: root.isEmpty ? [] : [root],
+            maxIncludeFiles: maxIncludeFiles,
+            maxIncludeBytes: maxIncludeBytes,
+            state: &state,
+            onProgress: onProgress
+        )
+        onProgress?(1.0)
+        return split(text, includes: state.bodies, rootName: root.isEmpty ? nil : root)
     }
 
-    private final class IncludeCache {
+    private struct IncludeState: Sendable {
         var bodies: [String: String] = [:]
+        /// Shallowest depth at which each include's children have been traversed.
+        var minDepth: [String: Int] = [:]
+        var fetchedCount = 0
+        var totalBytes = 0
+        var discovered = Set<String>()
+        var completed = 0
     }
 
     private struct IncludeDirective {
@@ -243,23 +280,77 @@ enum RouteCatalog {
         return names
     }
 
-    private static func collectIncludes(in text: String, depth: Int, stack: Set<String>, cache: IncludeCache) async throws {
+    private static func collectIncludes(
+        in text: String,
+        depth: Int,
+        stack: Set<String>,
+        maxIncludeFiles: Int,
+        maxIncludeBytes: Int,
+        state: inout IncludeState,
+        onProgress: (@Sendable (Double) -> Void)?
+    ) async throws {
         guard depth < includeDepthLimit else { return }
-        for name in includeNames(in: text) {
-            if stack.contains(name) || cache.bodies[name] != nil { continue }
+        let children = includeNames(in: text)
+        state.discovered.formUnion(children)
+        for name in children {
+            if stack.contains(name) { continue }
+            if let cachedBody = state.bodies[name] {
+                if let prevDepth = state.minDepth[name], prevDepth <= depth {
+                    continue
+                }
+                state.minDepth[name] = depth
+                try await collectIncludes(
+                    in: cachedBody,
+                    depth: depth + 1,
+                    stack: stack.union([name]),
+                    maxIncludeFiles: maxIncludeFiles,
+                    maxIncludeBytes: maxIncludeBytes,
+                    state: &state,
+                    onProgress: onProgress
+                )
+                continue
+            }
+            guard state.fetchedCount < maxIncludeFiles else {
+                throw CatalogError.tooLarge
+            }
             guard let child = includeItem(name) else { continue }
+            let baseCompleted = state.completed
+            let totalKnown = max(state.discovered.count, baseCompleted + 1)
             let body: String
             do {
-                body = try await fetch(child)
+                body = try await fetch(child) { childFraction in
+                    guard let onProgress else { return }
+                    let overall = (Double(baseCompleted) + min(max(childFraction, 0), 1)) / Double(totalKnown)
+                    onProgress(min(0.98, 0.2 + 0.78 * overall))
+                }
             } catch is CancellationError {
                 throw CancellationError()
             } catch CatalogError.tooLarge {
                 throw CatalogError.tooLarge
             } catch {
-                continue
+                throw CatalogError.includeFailed(name)
             }
-            cache.bodies[name] = body
-            try await collectIncludes(in: body, depth: depth + 1, stack: stack.union([name]), cache: cache)
+            state.fetchedCount += 1
+            state.totalBytes += body.utf8.count
+            guard state.totalBytes <= maxIncludeBytes else {
+                throw CatalogError.tooLarge
+            }
+            state.bodies[name] = body
+            state.minDepth[name] = depth
+            state.completed += 1
+            if let onProgress {
+                let denominator = max(state.discovered.count, state.completed)
+                onProgress(min(0.98, 0.2 + 0.78 * Double(state.completed) / Double(denominator)))
+            }
+            try await collectIncludes(
+                in: body,
+                depth: depth + 1,
+                stack: stack.union([name]),
+                maxIncludeFiles: maxIncludeFiles,
+                maxIncludeBytes: maxIncludeBytes,
+                state: &state,
+                onProgress: onProgress
+            )
         }
     }
 
@@ -353,10 +444,11 @@ enum RouteCatalog {
         return parts.joined(separator: "\n")
     }
 
-    enum CatalogError: Error {
+    enum CatalogError: Error, Equatable {
         case empty
         case tooLarge
         case badResponse
+        case includeFailed(String)
     }
 
     static func items(fromAllowDomains json: String) -> [Item] {

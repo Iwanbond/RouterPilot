@@ -116,12 +116,122 @@ private struct DocumentCopyPicker: UIViewControllerRepresentable {
 
 enum FileImportContentTypes {
     /// Content types for AmneziaWG / WireGuard `.conf` files.
+    /// Excludes generic `.item` (folders/bundles/arbitrary media) while keeping
+    /// `.conf`, `.plainText`, and `.data` so iOS Files/iCloud/Telegram `.conf` files remain selectable.
     static var awgConfig: [UTType] {
-        var types: [UTType] = [.data, .plainText, .item]
+        var types: [UTType] = [.plainText, .data]
         if let conf = UTType(filenameExtension: "conf") {
             types.insert(conf, at: 0)
         }
         return types
+    }
+
+    /// Content types for RouterPilot `.rpbackup` / `.tar.gz` backup archives.
+    static var backupArchive: [UTType] {
+        var types: [UTType] = [.gzip, .data]
+        if let rpbackup = UTType(filenameExtension: "rpbackup") {
+            types.insert(rpbackup, at: 0)
+        }
+        return types
+    }
+}
+
+/// Bounded off-main-actor file reader for imported configs and backup archives.
+/// Always releases security-scoped access and deletes iOS `asCopy` temporary copies.
+enum ImportedFileReader {
+    /// Maximum accepted size for a WireGuard / AmneziaWG `.conf` file (256 KiB).
+    static let maxConfigBytes = 256 * 1024
+    /// Maximum accepted size for an OpenWrt / `.rpbackup` archive (32 MiB).
+    static let maxBackupBytes = 32 * 1024 * 1024
+
+    enum ReadError: LocalizedError, Equatable, Sendable {
+        case tooLarge(maxBytes: Int)
+        case unreadable
+
+        var errorDescription: String? {
+            switch self {
+            case .tooLarge(let maxBytes):
+                let limit = ByteCountFormatter.string(fromByteCount: Int64(maxBytes), countStyle: .binary)
+                return L("Файл слишком большой (максимум \(limit)).")
+            case .unreadable:
+                return L("Не удалось прочитать файл.")
+            }
+        }
+    }
+
+    static func readData(from url: URL, maxBytes: Int) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+                ImportedFileCleanup.removeTemporaryCopy(at: url)
+            }
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+               let fileSize = values.fileSize,
+               fileSize > maxBytes {
+                throw ReadError.tooLarge(maxBytes: maxBytes)
+            }
+            let handle: FileHandle
+            do {
+                handle = try FileHandle(forReadingFrom: url)
+            } catch {
+                throw ReadError.unreadable
+            }
+            defer { try? handle.close() }
+            let data: Data
+            do {
+                data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+            } catch {
+                throw ReadError.unreadable
+            }
+            if data.count > maxBytes {
+                throw ReadError.tooLarge(maxBytes: maxBytes)
+            }
+            return data
+        }.value
+    }
+}
+
+/// Deterministic handoff between a file-picker sheet and a follow-up confirmation sheet.
+/// Ensures the confirmation sheet never races picker dismissal, never overwrites another
+/// active sheet, and never lingers after cancellation.
+struct ImportSheetHandoff<Item> {
+    private(set) var pickerOpen = false
+    private(set) var staged: Item?
+
+    mutating func beginPick() {
+        pickerOpen = true
+        staged = nil
+    }
+
+    /// Delivers a parsed import. Returns it immediately when the picker has already
+    /// dismissed and no other sheet is open; otherwise stages it for `pickerDidDismiss`
+    /// (or drops it when another sheet is already presented).
+    mutating func deliver(_ item: Item, hasActiveSheet: Bool) -> Item? {
+        if hasActiveSheet {
+            staged = nil
+            return nil
+        }
+        if pickerOpen {
+            staged = item
+            return nil
+        }
+        staged = nil
+        return item
+    }
+
+    /// Called from `fileCopyImporter`'s `onDismiss`. Returns any staged item only when
+    /// no other sheet is active, and always clears `staged`.
+    mutating func pickerDidDismiss(hasActiveSheet: Bool) -> Item? {
+        pickerOpen = false
+        defer { staged = nil }
+        guard !hasActiveSheet else { return nil }
+        return staged
+    }
+
+    mutating func cancel() {
+        pickerOpen = false
+        staged = nil
     }
 }
 
@@ -269,9 +379,16 @@ extension View {
         #else
         self.fileImporter(
             isPresented: isPresented,
-            allowedContentTypes: allowedContentTypes,
-            onCompletion: onCompletion
-        )
+            allowedContentTypes: allowedContentTypes
+        ) { result in
+            onCompletion(result)
+            onDismiss?()
+        }
+        .onChange(of: isPresented.wrappedValue) { wasPresented, nowPresented in
+            if wasPresented && !nowPresented {
+                onDismiss?()
+            }
+        }
         #endif
     }
 }

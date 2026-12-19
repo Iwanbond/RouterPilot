@@ -469,6 +469,7 @@ struct RulesView: View {
                                     onDelete: { pendingZoneDelete = file },
                                     onEdit: { Task { await openZoneEditor(file) } },
                                     onReapply: {
+                                        guard !service.isBusy else { return }
                                         let listName = file.name
                                         let listTarget = file.target
                                         service.runCancellable {

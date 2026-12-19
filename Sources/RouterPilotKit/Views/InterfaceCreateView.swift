@@ -77,6 +77,7 @@ public struct InterfaceCreateView: View {
     @State private var isLoadingOptions = false
     @State private var isSaving = false
     @State private var isClosing = false
+    @State private var confReadTask: Task<Void, Never>?
     @State private var pendingCreateAction: (@MainActor () async -> Void)?
     @State private var dangerousCreateWarning: InterfaceEditWarningReport?
     @State private var pendingCreateConfirmation: (() -> Void)?
@@ -359,6 +360,10 @@ public struct InterfaceCreateView: View {
             .task {
                 applyPresetDefaults(forceName: true, forceZone: true)
                 await loadOptions()
+            }
+            .onDisappear {
+                confReadTask?.cancel()
+                confReadTask = nil
             }
             .onChange(of: name) { _, newValue in
                 if newValue != lastSuggestedName {
@@ -1029,31 +1034,45 @@ public struct InterfaceCreateView: View {
 
     private func readConfFile(_ url: URL) {
         confReadError = nil
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            ImportedFileCleanup.removeTemporaryCopy(at: url)
-        }
-        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
-            confReadError = L("Не удалось прочитать файл.")
-            return
-        }
-        let cfg = AWGConfig.parse(text)
-        guard cfg.isComplete else {
-            parsedConf = nil
+        confReadTask?.cancel()
+        confReadTask = Task { @MainActor in
+            defer { confReadTask = nil }
+            let data: Data
+            do {
+                data = try await ImportedFileReader.readData(
+                    from: url,
+                    maxBytes: ImportedFileReader.maxConfigBytes
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                parsedConf = nil
+                pickedConfName = url.lastPathComponent
+                confReadError = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard let text = AWGConfig.decodeText(from: data) else {
+                confReadError = L("Не удалось прочитать файл.")
+                return
+            }
+            let cfg = AWGConfig.parse(text)
+            guard cfg.isComplete else {
+                parsedConf = nil
+                pickedConfName = url.lastPathComponent
+                confReadError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
+                return
+            }
+            parsedConf = cfg
             pickedConfName = url.lastPathComponent
-            confReadError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
-            return
-        }
-        parsedConf = cfg
-        pickedConfName = url.lastPathComponent
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            var idx = 0
-            while existingNames.contains("awg\(idx)") { idx += 1 }
-            let suggested = "awg\(idx)"
-            lastSuggestedName = suggested
-            name = suggested
-            userEditedName = false
+            if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                var idx = 0
+                while existingNames.contains("awg\(idx)") { idx += 1 }
+                let suggested = "awg\(idx)"
+                lastSuggestedName = suggested
+                name = suggested
+                userEditedName = false
+            }
         }
     }
 

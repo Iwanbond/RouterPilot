@@ -22894,6 +22894,66 @@
           }
         }
       }
+    },
+    "Читаю файл списка…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading list file…"
+          }
+        }
+      }
+    },
+    "Файл списка не найден на роутере.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List file was not found on the router."
+          }
+        }
+      }
+    },
+    "Не удалось прочитать подсети списка с роутера.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the list's subnets from the router."
+          }
+        }
+      }
+    },
+    "Не удалось прочитать имена сайтов списка с роутера.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not read the list's site names from the router."
+          }
+        }
+      }
+    },
+    "Файл слишком большой (максимум %@).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "File is too large (maximum %@)."
+          }
+        }
+      }
+    },
+    "Не удалось скачать вложенный список «%@».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not download nested list \"%@\"."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

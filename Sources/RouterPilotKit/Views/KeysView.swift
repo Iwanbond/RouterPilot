@@ -9,9 +9,8 @@ struct KeysView: View {
     @Environment(\.isCompactWidth) private var compact
     @State private var importing = false
     @State private var importMode: ImportMode = .store
-    #if os(iOS)
-    @State private var stagedImport: PendingImport?
-    #endif
+    @State private var importHandoff = ImportSheetHandoff<PendingImport>()
+    @State private var readTask: Task<Void, Never>?
     @State private var activeSheet: ActiveSheet?
     @State private var readError: String?
     @State private var confirmDelete: SavedKey?
@@ -146,25 +145,25 @@ struct KeysView: View {
         }
         .fileCopyImporter(
             isPresented: $importing,
-            allowedContentTypes: FileImportContentTypes.awgConfig
+            allowedContentTypes: FileImportContentTypes.awgConfig,
+            onDismiss: {
+                if let item = importHandoff.pickerDidDismiss(hasActiveSheet: activeSheet != nil) {
+                    activeSheet = .confirmImport(item)
+                }
+            }
         ) { result in
             switch result {
             case .success(let url): readConfig(url)
-            case .failure(let e): readError = e.localizedDescription
+            case .failure(let e):
+                importHandoff.cancel()
+                readError = e.localizedDescription
             }
         }
-        #if os(iOS)
-        .task(id: stagedImport?.id) {
-            guard let item = stagedImport else { return }
-            while importing && !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            stagedImport = nil
-            activeSheet = .confirmImport(item)
+        .onDisappear {
+            readTask?.cancel()
+            readTask = nil
+            importHandoff.cancel()
         }
-        #endif
         .sheet(item: $activeSheet, onDismiss: { runPendingSheetAction() }) { sheet in
             switch sheet {
             case .confirmImport(let p):
@@ -342,6 +341,7 @@ struct KeysView: View {
             HStack {
                 Button {
                     importMode = .apply(t.id)
+                    importHandoff.beginPick()
                     importing = true
                 } label: {
                     Label(L("Из файла…"), systemImage: "doc.badge.plus")
@@ -398,6 +398,7 @@ struct KeysView: View {
             }
             Button {
                 importMode = .store
+                importHandoff.beginPick()
                 importing = true
             } label: {
                 Label(L("Добавить конфигурацию…"), systemImage: "plus")
@@ -483,26 +484,40 @@ struct KeysView: View {
 
     private func readConfig(_ url: URL) {
         readError = nil
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer {
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            ImportedFileCleanup.removeTemporaryCopy(at: url)
+        readTask?.cancel()
+        let selectedMode = importMode
+        readTask = Task { @MainActor in
+            defer { readTask = nil }
+            let data: Data
+            do {
+                data = try await ImportedFileReader.readData(
+                    from: url,
+                    maxBytes: ImportedFileReader.maxConfigBytes
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                importHandoff.cancel()
+                readError = error.localizedDescription
+                return
+            }
+            guard !Task.isCancelled else { return }
+            guard let text = AWGConfig.decodeText(from: data) else {
+                importHandoff.cancel()
+                readError = L("Не удалось прочитать файл.")
+                return
+            }
+            let cfg = AWGConfig.parse(text)
+            guard cfg.isComplete else {
+                importHandoff.cancel()
+                readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
+                return
+            }
+            let item = PendingImport(config: cfg, name: url.lastPathComponent, mode: selectedMode)
+            if let ready = importHandoff.deliver(item, hasActiveSheet: activeSheet != nil) {
+                activeSheet = .confirmImport(ready)
+            }
         }
-        guard let data = try? Data(contentsOf: url), let text = AWGConfig.decodeText(from: data) else {
-            readError = L("Не удалось прочитать файл.")
-            return
-        }
-        let cfg = AWGConfig.parse(text)
-        guard cfg.isComplete else {
-            readError = L("Это не похоже на конфиг AmneziaWG: \(cfg.problems.joined(separator: ", ")).")
-            return
-        }
-        let item = PendingImport(config: cfg, name: url.lastPathComponent, mode: importMode)
-        #if os(iOS)
-        stagedImport = item
-        #else
-        activeSheet = .confirmImport(item)
-        #endif
     }
 
     private func rows(for c: AWGConfig, file: String) -> [(String, String)] {

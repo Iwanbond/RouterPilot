@@ -1,4 +1,5 @@
 import XCTest
+import UniformTypeIdentifiers
 @testable import RouterPilotKit
 
 final class UIStateRegressionTests: XCTestCase {
@@ -186,5 +187,67 @@ final class UIStateRegressionTests: XCTestCase {
         XCTAssertTrue(ImportedFileCleanup.isTemporaryCopy(docsInbox))
         XCTAssertFalse(ImportedFileCleanup.isTemporaryCopy(foreignInbox))
         #endif
+    }
+
+    func testImportSheetHandoffStagesDeliversAndProtectsActiveSheet() {
+        var handoff = ImportSheetHandoff<String>()
+
+        // Pick started: result arrives before picker finishes dismissing -> staged.
+        handoff.beginPick()
+        XCTAssertNil(handoff.deliver("picked.conf", hasActiveSheet: false))
+        XCTAssertEqual(handoff.staged, "picked.conf")
+
+        // Picker dismisses while no other sheet is open -> delivers staged item and clears.
+        XCTAssertEqual(handoff.pickerDidDismiss(hasActiveSheet: false), "picked.conf")
+        XCTAssertNil(handoff.staged)
+        XCTAssertFalse(handoff.pickerOpen)
+
+        // If user opened another sheet while picker was dismissing -> never overwrites it.
+        handoff.beginPick()
+        XCTAssertNil(handoff.deliver("second.conf", hasActiveSheet: false))
+        XCTAssertNil(handoff.pickerDidDismiss(hasActiveSheet: true))
+        XCTAssertNil(handoff.staged)
+
+        // Cancel clears staged state.
+        handoff.beginPick()
+        _ = handoff.deliver("cancelled.conf", hasActiveSheet: false)
+        handoff.cancel()
+        XCTAssertNil(handoff.staged)
+        XCTAssertFalse(handoff.pickerOpen)
+
+        // Result arriving after picker already dismissed -> immediate delivery if no sheet open.
+        XCTAssertEqual(handoff.deliver("mac.conf", hasActiveSheet: false), "mac.conf")
+        XCTAssertNil(handoff.deliver("blocked.conf", hasActiveSheet: true))
+    }
+
+    func testImportedFileReaderEnforcesSizeLimitAndReadsOffMainThread() async throws {
+        let fm = FileManager.default
+        let small = fm.temporaryDirectory.appendingPathComponent("rp-small-\(UUID().uuidString).conf")
+        let large = fm.temporaryDirectory.appendingPathComponent("rp-large-\(UUID().uuidString).conf")
+        defer {
+            try? fm.removeItem(at: small)
+            try? fm.removeItem(at: large)
+        }
+        try Data("[Interface]\nAddress = 10.0.0.2/32\n".utf8).write(to: small)
+        try Data(repeating: 0x41, count: 1024).write(to: large)
+
+        let data = try await ImportedFileReader.readData(from: small, maxBytes: 512)
+        XCTAssertEqual(String(data: data, encoding: .utf8), "[Interface]\nAddress = 10.0.0.2/32\n")
+
+        do {
+            _ = try await ImportedFileReader.readData(from: large, maxBytes: 512)
+            XCTFail("expected tooLarge error")
+        } catch let err as ImportedFileReader.ReadError {
+            XCTAssertEqual(err, .tooLarge(maxBytes: 512))
+        }
+    }
+
+    func testFileImportContentTypesExcludeBroadItemAndAllowExpectedFormats() {
+        XCTAssertFalse(FileImportContentTypes.awgConfig.contains(.item))
+        XCTAssertTrue(FileImportContentTypes.awgConfig.contains(.plainText))
+        XCTAssertTrue(FileImportContentTypes.awgConfig.contains(.data))
+        XCTAssertFalse(FileImportContentTypes.backupArchive.contains(.item))
+        XCTAssertTrue(FileImportContentTypes.backupArchive.contains(.gzip))
+        XCTAssertTrue(FileImportContentTypes.backupArchive.contains(.data))
     }
 }

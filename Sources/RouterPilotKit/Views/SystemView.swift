@@ -465,12 +465,13 @@ struct BackupCard: View {
     @State private var restorePassword = ""
     @State private var showRestoreSecret = false
     @State private var restoreStatus: String?
+    @State private var restoreReadTask: Task<Void, Never>?
 
     #if os(iOS)
     @State private var archive: BackupArchive?
     @State private var exporting = false
     @State private var importing = false
-    @State private var stagedRestoreSheetID: UUID?
+    @State private var restoreHandoff = ImportSheetHandoff<(Data, String)>()
     #endif
 
     var body: some View {
@@ -526,38 +527,20 @@ struct BackupCard: View {
         #if os(iOS)
         .fileCopyImporter(
             isPresented: $importing,
-            allowedContentTypes: [.data, .item]
+            allowedContentTypes: FileImportContentTypes.backupArchive,
+            onDismiss: {
+                if let (data, filename) = restoreHandoff.pickerDidDismiss(hasActiveSheet: showRestoreSheet) {
+                    presentRestoreSheet(data: data, filename: filename)
+                }
+            }
         ) { result in
             switch result {
             case .success(let url):
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer {
-                    if scoped { url.stopAccessingSecurityScopedResource() }
-                    ImportedFileCleanup.removeTemporaryCopy(at: url)
-                }
-                do {
-                    let data = try Data(contentsOf: url)
-                    pendingRestoreData = data
-                    let base = url.deletingPathExtension().lastPathComponent
-                    pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
-                    restorePassword = ""
-                    stagedRestoreSheetID = UUID()
-                } catch {
-                    service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
-                }
+                readBackupForRestore(url)
             case .failure(let error):
+                restoreHandoff.cancel()
                 service.lastError = L("Ошибка выбора файла: \(error.localizedDescription)")
             }
-        }
-        .task(id: stagedRestoreSheetID) {
-            guard stagedRestoreSheetID != nil else { return }
-            while importing && !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            stagedRestoreSheetID = nil
-            showRestoreSheet = true
         }
         .fileExporter(isPresented: $exporting, document: archive, contentType: .data,
                       defaultFilename: archive?.filename) { result in
@@ -572,7 +555,15 @@ struct BackupCard: View {
             }
         }
         .onDisappear {
+            restoreReadTask?.cancel()
+            restoreReadTask = nil
+            restoreHandoff.cancel()
             archive?.cleanup()
+        }
+        #else
+        .onDisappear {
+            restoreReadTask?.cancel()
+            restoreReadTask = nil
         }
         #endif
     }
@@ -667,6 +658,53 @@ struct BackupCard: View {
         }
     }
 
+    private func presentRestoreSheet(data: Data, filename: String) {
+        pendingRestoreData = data
+        pendingRestoreFilename = filename
+        restorePassword = ""
+        showRestoreSheet = true
+    }
+
+    private static func restoredArchiveFilename(for url: URL) -> String {
+        let base = url.deletingPathExtension().lastPathComponent
+        return base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
+    }
+
+    private func readBackupForRestore(_ url: URL) {
+        restoreReadTask?.cancel()
+        let filename = Self.restoredArchiveFilename(for: url)
+        restoreReadTask = Task { @MainActor in
+            defer { restoreReadTask = nil }
+            let data: Data
+            do {
+                data = try await ImportedFileReader.readData(
+                    from: url,
+                    maxBytes: ImportedFileReader.maxBackupBytes
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                #if os(iOS)
+                restoreHandoff.cancel()
+                #endif
+                service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
+                return
+            }
+            guard !Task.isCancelled else { return }
+            #if os(iOS)
+            if let (readyData, readyFilename) = restoreHandoff.deliver(
+                (data, filename),
+                hasActiveSheet: showRestoreSheet
+            ) {
+                presentRestoreSheet(data: readyData, filename: readyFilename)
+            }
+            #else
+            guard !showRestoreSheet else { return }
+            presentRestoreSheet(data: data, filename: filename)
+            #endif
+        }
+    }
+
     #if os(macOS)
     private func save() async {
         guard let (data, name) = await prepareBackupData() else { return }
@@ -689,17 +727,9 @@ struct BackupCard: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = FileImportContentTypes.backupArchive
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try Data(contentsOf: url)
-            pendingRestoreData = data
-            let base = url.deletingPathExtension().lastPathComponent
-            pendingRestoreFilename = base.hasSuffix(".tar") ? base + ".gz" : base + ".tar.gz"
-            restorePassword = ""
-            showRestoreSheet = true
-        } catch {
-            service.lastError = L("Не удалось прочитать файл: \(error.localizedDescription)")
-        }
+        readBackupForRestore(url)
     }
     #else
     @ViewBuilder private var iosButtons: some View {
@@ -719,6 +749,7 @@ struct BackupCard: View {
             }
         }
         Button {
+            restoreHandoff.beginPick()
             importing = true
         } label: {
             Label(L("Восстановить из .rpbackup…"), systemImage: "lock.open.fill")

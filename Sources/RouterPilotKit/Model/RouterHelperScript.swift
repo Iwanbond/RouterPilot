@@ -90,6 +90,7 @@ PROBE_FILE=/tmp/pilot-probe
 IFACE_FILE=/tmp/pilot-ifaces
 MIGRATED_FILE=/tmp/pilot-migrated-from
 PROBE_LOCK="${PROBE_FILE}.lock"
+PREFIX_LOCK=/tmp/pilot-prefix.lock
 PROBE_MAX_AGE=120
 PROBE_MAX_TARGETS=4
 HANDSHAKE_MAX_AGE=180
@@ -255,15 +256,19 @@ prefix_set_target() {
 
 prefix_drop_set_rules() {
 	_set=$1
-	nft -a list table inet fw4 2>/dev/null | awk -v set="$_set" '
+	nft -a list table inet fw4 2>/dev/null | awk -v set="@${_set}" '
 		/^[[:space:]]*chain / {
 			chain = $2
 			sub(/\{$/, "", chain)
 		}
-		$0 ~ ("daddr @" set) && $0 ~ /handle / {
-			for (i = 1; i <= NF; i++) if ($i == "handle" && $(i + 1) ~ /^[0-9]+$/) {
-				print chain " " $(i + 1)
+		{
+			has_set = 0
+			h = ""
+			for (i = 1; i <= NF; i++) {
+				if ($i == "daddr" && $(i + 1) == set) has_set = 1
+				if ($i == "handle" && $(i + 1) ~ /^[0-9]+$/) h = $(i + 1)
 			}
+			if (has_set && h != "") print chain " " h
 		}
 	' | while read -r _chain _handle; do
 		case "$_chain" in
@@ -274,6 +279,39 @@ prefix_drop_set_rules() {
 		esac
 		nft delete rule inet fw4 "$_chain" handle "$_handle" >/dev/null 2>&1 || true
 	done
+}
+
+# Serialize pilot_prefix mutations and periodic restoration across probe, ctl-tick,
+# zone-put, zone-del, and safe-rollback using a BusyBox-compatible mkdir lock.
+acquire_prefix_lock() {
+	_pl_max=${1:-10}
+	_pl_i=0
+	while ! mkdir "$PREFIX_LOCK" 2>/dev/null; do
+		_pl_now=$(date +%s)
+		_pl_then=$(cat "$PREFIX_LOCK/ts" 2>/dev/null || true)
+		case "$_pl_then" in
+			""|*[!0-9]*) _pl_then=$(date -r "$PREFIX_LOCK" +%s 2>/dev/null || echo "$_pl_now") ;;
+		esac
+		if [ $((_pl_now - _pl_then)) -gt 30 ]; then
+			rm -rf "$PREFIX_LOCK" 2>/dev/null || true
+			if mkdir "$PREFIX_LOCK" 2>/dev/null; then
+				break
+			fi
+		fi
+		_pl_i=$((_pl_i + 1))
+		[ "$_pl_i" -ge "$_pl_max" ] && return 1
+		sleep 1
+	done
+	printf '%s\n' "$$" > "$PREFIX_LOCK/pid" 2>/dev/null || true
+	date +%s > "$PREFIX_LOCK/ts" 2>/dev/null || true
+	return 0
+}
+
+release_prefix_lock() {
+	_pl_owner=$(cat "$PREFIX_LOCK/pid" 2>/dev/null || true)
+	if [ -z "$_pl_owner" ] || [ "$_pl_owner" = "$$" ]; then
+		rm -rf "$PREFIX_LOCK" 2>/dev/null || true
+	fi
 }
 
 # Load a prefix file into its own interval set and one mark rule.
@@ -369,6 +407,7 @@ prefix_direct_rules_last() {
 	_dr_noglob=0
 	case "$-" in *f*) _dr_noglob=1 ;; esac
 	set +f
+	_dr_err=0
 	for _dr_meta in /etc/vpnsplit/prefix-files/*.meta; do
 		[ -f "$_dr_meta" ] || continue
 		_dr_target=$(sed -n 's/^target=//p' "$_dr_meta" | head -n 1)
@@ -378,20 +417,27 @@ prefix_direct_rules_last() {
 			pf_[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
 			*) continue ;;
 		esac
+		nft list set inet fw4 "$_dr_set" >/dev/null 2>&1 || continue
 		prefix_drop_set_rules "$_dr_set"
-		nft add rule inet fw4 pilot_prefix iifname "br-lan" ip daddr @"$_dr_set" meta mark set 0x200 >/dev/null 2>&1 || {
-			[ "$_dr_noglob" = 1 ] && set -f || set +f
-			return 1
-		}
+		if ! nft add rule inet fw4 pilot_prefix iifname "br-lan" ip daddr @"$_dr_set" meta mark set 0x200 >/dev/null 2>&1; then
+			_dr_err=1
+		fi
 	done
 	[ "$_dr_noglob" = 1 ] && set -f || set +f
+	return "$_dr_err"
 }
 
 # 0 when pilot_prefix already marks this set with the expected mark.
+# Optional 3rd arg: pre-fetched output of `nft list chain inet fw4 pilot_prefix`.
 # nft may print 0x200 or 0x00000200. A missing chain is not present.
 prefix_rule_present() {
 	_rp_set=$1
 	_rp_mark=$2
+	_rp_have_chain=0
+	if [ "$#" -ge 3 ]; then
+		_rp_have_chain=1
+		_rp_chain=$3
+	fi
 	case "$_rp_set" in
 		""|-*|*[!A-Za-z0-9_]*) return 1 ;;
 	esac
@@ -399,7 +445,11 @@ prefix_rule_present() {
 		0x100|0x200) ;;
 		*) return 1 ;;
 	esac
-	nft list chain inet fw4 pilot_prefix 2>/dev/null | grep -F "daddr @${_rp_set}" | awk -v want="$_rp_mark" '
+	if [ "$_rp_have_chain" = 1 ]; then
+		printf '%s\n' "$_rp_chain"
+	else
+		nft list chain inet fw4 pilot_prefix 2>/dev/null
+	fi | awk -v set="@${_rp_set}" -v want="$_rp_mark" '
 		function hexval(s,    i, c, n, d) {
 			if (substr(s, 1, 2) == "0x" || substr(s, 1, 2) == "0X") s = substr(s, 3)
 			n = 0
@@ -413,12 +463,16 @@ prefix_rule_present() {
 		}
 		BEGIN { w = hexval(want); found = 0 }
 		{
+			has_set = 0
+			has_mark = 0
 			for (i = 1; i <= NF; i++) {
+				if ($i == "daddr" && $(i + 1) == set) has_set = 1
 				token = ""
 				if ($i == "mark" && $(i + 1) == "set" && $(i + 2) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 2)
 				else if ($i == "mark" && $(i + 1) ~ /^0[xX][0-9a-fA-F]+$/) token = $(i + 1)
-				if (token != "" && hexval(token) == w) found = 1
+				if (token != "" && hexval(token) == w) has_mark = 1
 			}
+			if (has_set && has_mark) found = 1
 		}
 		END { exit found ? 0 : 1 }
 	'
@@ -428,10 +482,29 @@ prefix_rule_present() {
 # The set file and .meta stay on disk. A set that already has its mark rule is left alone,
 # so a repeated probe does not add a second rule.
 prefix_restore_rules() {
+	_pr_wait=1
+	[ "$1" = wait ] && _pr_wait=10
 	_pr_noglob=0
 	case "$-" in *f*) _pr_noglob=1 ;; esac
 	set +f
+	_pr_has_meta=0
+	for _pr_meta in /etc/vpnsplit/prefix-files/*.meta; do
+		if [ -f "$_pr_meta" ]; then
+			_pr_has_meta=1
+			break
+		fi
+	done
+	if [ "$_pr_has_meta" = 0 ]; then
+		[ "$_pr_noglob" = 1 ] && set -f || set +f
+		return 0
+	fi
+	if ! acquire_prefix_lock "$_pr_wait"; then
+		[ "$_pr_noglob" = 1 ] && set -f || set +f
+		return 0
+	fi
+	_pr_chain=$(nft list chain inet fw4 pilot_prefix 2>/dev/null || true)
 	_pr_changed=0
+	_pr_rc=0
 	for _pr_meta in /etc/vpnsplit/prefix-files/*.meta; do
 		[ -f "$_pr_meta" ] || continue
 		_pr_base=${_pr_meta##*/}
@@ -451,7 +524,7 @@ prefix_restore_rules() {
 		esac
 		_pr_mark=0x200
 		[ "$_pr_target" = vpn ] && _pr_mark=0x100
-		if prefix_rule_present "$_pr_set" "$_pr_mark"; then
+		if prefix_rule_present "$_pr_set" "$_pr_mark" "$_pr_chain"; then
 			continue
 		fi
 		if prefix_apply_nft "$_pr_file" "$_pr_target" "$_pr_set"; then
@@ -460,12 +533,12 @@ prefix_restore_rules() {
 	done
 	if [ "$_pr_changed" = 1 ]; then
 		if ! prefix_direct_rules_last; then
-			[ "$_pr_noglob" = 1 ] && set -f || set +f
-			return 1
+			_pr_rc=1
 		fi
 	fi
+	release_prefix_lock
 	[ "$_pr_noglob" = 1 ] && set -f || set +f
-	return 0
+	return "$_pr_rc"
 }
 
 # A domain token safe to hand to dnsmasq. No addresses, no shell characters.
@@ -2213,15 +2286,16 @@ write_versioned_script() {
 }
 
 # Record RouterPilot paths in /etc/sysupgrade.conf so a firmware upgrade that
-# keeps settings retains /etc/vpnsplit/ and the app's iface hotplug scripts
+# keeps settings retains /etc/vpnsplit/ and the app's hotplug/init scripts
 # (including 30-pc-bypass, which holds BYPASS_IPS). Comments, blanks, and
 # every other line stay. A managed line is added when that path exists and
-# removed when the app has deleted it. A missing file is created. An
-# unchanged file is not rewritten.
+# removed when the app has deleted it. A missing file is created. Staging runs
+# in /tmp (RAM) so an unchanged file causes zero flash writes.
 sync_sysupgrade_conf() {
 	_ss_conf=/etc/sysupgrade.conf
-	_ss_tmp="${_ss_conf}.tmp.$$"
-	_ss_want="${_ss_conf}.want.$$"
+	_ss_want="/tmp/pilot-sysupgrade.want.$$"
+	_ss_stage="/tmp/pilot-sysupgrade.stage.$$"
+	_ss_flash="${_ss_conf}.tmp.$$"
 	_ss_um=$(umask)
 	umask 022
 	: > "$_ss_want" || { rm -f "$_ss_want"; umask "$_ss_um"; return 1; }
@@ -2232,7 +2306,11 @@ sync_sysupgrade_conf() {
 		/etc/hotplug.d/iface/30-pc-bypass \
 		/etc/hotplug.d/iface/31-vpnsplit \
 		/etc/hotplug.d/iface/40-vpnsplit-routes \
-		/etc/hotplug.d/iface/41-awg-restart
+		/etc/hotplug.d/iface/41-awg-restart \
+		/etc/hotplug.d/net/99-vpnsplit-routes \
+		/etc/hotplug.d/dhcp/40-pilot-vendor \
+		/etc/init.d/vpnfailover \
+		/etc/init.d/pilot-leds
 	do
 		if [ -e "$_ss_f" ]; then
 			printf '%s\n' "$_ss_f" >> "$_ss_want" || { rm -f "$_ss_want"; umask "$_ss_um"; return 1; }
@@ -2247,10 +2325,12 @@ sync_sysupgrade_conf() {
 		{
 			printf '%s\n' "# RouterPilot paths preserved across sysupgrade"
 			cat "$_ss_want"
-		} > "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_want"; umask "$_ss_um"; return 1; }
+		} > "$_ss_stage" || { rm -f "$_ss_stage" "$_ss_want"; umask "$_ss_um"; return 1; }
 		rm -f "$_ss_want"
-		chmod 644 "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
-		mv -f "$_ss_tmp" "$_ss_conf" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+		cp "$_ss_stage" "$_ss_flash" || { rm -f "$_ss_stage" "$_ss_flash"; umask "$_ss_um"; return 1; }
+		rm -f "$_ss_stage"
+		chmod 644 "$_ss_flash" || { rm -f "$_ss_flash"; umask "$_ss_um"; return 1; }
+		mv -f "$_ss_flash" "$_ss_conf" || { rm -f "$_ss_flash"; umask "$_ss_um"; return 1; }
 		umask "$_ss_um"
 		return 0
 	fi
@@ -2272,12 +2352,20 @@ sync_sysupgrade_conf() {
 		owned["/etc/hotplug.d/iface/31-vpnsplit"] = 1
 		owned["/etc/hotplug.d/iface/40-vpnsplit-routes"] = 1
 		owned["/etc/hotplug.d/iface/41-awg-restart"] = 1
+		owned["/etc/hotplug.d/net/99-vpnsplit-routes"] = 1
+		owned["/etc/hotplug.d/dhcp/40-pilot-vendor"] = 1
+		owned["/etc/init.d/vpnfailover"] = 1
+		owned["/etc/init.d/pilot-leds"] = 1
 		order[1] = "/etc/vpnsplit/"
 		order[2] = "/etc/hotplug.d/iface/30-pc-bypass"
 		order[3] = "/etc/hotplug.d/iface/31-vpnsplit"
 		order[4] = "/etc/hotplug.d/iface/40-vpnsplit-routes"
 		order[5] = "/etc/hotplug.d/iface/41-awg-restart"
-		order_n = 5
+		order[6] = "/etc/hotplug.d/net/99-vpnsplit-routes"
+		order[7] = "/etc/hotplug.d/dhcp/40-pilot-vendor"
+		order[8] = "/etc/init.d/vpnfailover"
+		order[9] = "/etc/init.d/pilot-leds"
+		order_n = 9
 		while ((getline w < wantfile) > 0) {
 			w = trim(w)
 			if (w != "") wanted[w] = 1
@@ -2303,23 +2391,18 @@ sync_sysupgrade_conf() {
 			if ((p in wanted) && !(p in seen)) print p
 		}
 	}
-	' "$_ss_conf" > "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_want"; umask "$_ss_um"; return 1; }
+	' "$_ss_conf" > "$_ss_stage" || { rm -f "$_ss_stage" "$_ss_want"; umask "$_ss_um"; return 1; }
 	rm -f "$_ss_want"
-	if cmp -s "$_ss_tmp" "$_ss_conf" 2>/dev/null; then
-		rm -f "$_ss_tmp"
+	if cmp -s "$_ss_stage" "$_ss_conf" 2>/dev/null; then
+		rm -f "$_ss_stage"
 		umask "$_ss_um"
 		return 0
 	fi
 	# Preserve the existing mode with POSIX `cp -p` (BusyBox and macOS).
-	if [ -f "$_ss_conf" ]; then
-		_ss_keep="${_ss_tmp}.keep"
-		cp -p "$_ss_conf" "$_ss_keep" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
-		cat "$_ss_tmp" > "$_ss_keep" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
-		mv -f "$_ss_keep" "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
-	else
-		chmod 644 "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
-	fi
-	mv -f "$_ss_tmp" "$_ss_conf" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
+	cp -p "$_ss_conf" "$_ss_flash" || { rm -f "$_ss_stage" "$_ss_flash"; umask "$_ss_um"; return 1; }
+	cat "$_ss_stage" > "$_ss_flash" || { rm -f "$_ss_stage" "$_ss_flash"; umask "$_ss_um"; return 1; }
+	rm -f "$_ss_stage"
+	mv -f "$_ss_flash" "$_ss_conf" || { rm -f "$_ss_flash"; umask "$_ss_um"; return 1; }
 	umask "$_ss_um"
 	return 0
 }
@@ -7660,6 +7743,13 @@ _rules_restore_lists() {
 	set +f
 	_rl_live=/etc/vpnsplit/prefix-files
 	_rl_snap="$_rl_safe/side.prefix-files"
+	_rl_locked=0
+	if [ -f "${_rl_snap}.absent" ] || [ -d "$_rl_snap" ]; then
+		if acquire_prefix_lock 10; then
+			_rl_locked=1
+		fi
+	fi
+	_rl_pf_restored=0
 	if [ -f "${_rl_snap}.absent" ]; then
 		if [ -d "$_rl_live" ]; then
 			for _rl_meta in "$_rl_live"/*.meta; do
@@ -7690,11 +7780,15 @@ _rules_restore_lists() {
 				_rl_target=$(sed -n 's/^target=//p' "$_rl_live/$_rl_base" | head -n 1)
 				_rl_set=$(sed -n 's/^set=//p' "$_rl_live/$_rl_base" | head -n 1)
 				if [ -n "$_rl_target" ] && [ -n "$_rl_set" ]; then
-					prefix_apply_nft "$_rl_live/$_rl_name" "$_rl_target" "$_rl_set" || true
+					prefix_apply_nft "$_rl_live/$_rl_name" "$_rl_target" "$_rl_set" && _rl_pf_restored=1 || true
 				fi
 			fi
 		done
 	fi
+	if [ "$_rl_pf_restored" = 1 ]; then
+		prefix_direct_rules_last || true
+	fi
+	[ "$_rl_locked" = 1 ] && release_prefix_lock
 	_rl_names=/etc/vpnsplit/name-files
 	_rl_nsnap="$_rl_safe/side.name-files"
 	if [ -f "${_rl_nsnap}.absent" ]; then
@@ -8736,6 +8830,7 @@ EOS
 	off) rm -f $VC_HOOK $DHCP_VC ;;
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
+	sync_sysupgrade_conf || true
 	echo ok
 	;;
 
@@ -9272,23 +9367,33 @@ zone-put)
 		exit 1
 	fi
 	_zp_set=$(prefix_set_name "$_zp_name")
-	mv -f "$_zp_tmp" "/etc/vpnsplit/prefix-files/$_zp_name" || { umask "$_zp_old_umask"; echo "cannot store prefix file" >&2; exit 1; }
+	if ! acquire_prefix_lock 10; then
+		rm -f "$_zp_tmp"
+		umask "$_zp_old_umask"
+		echo "prefix lock busy" >&2
+		exit 1
+	fi
+	mv -f "$_zp_tmp" "/etc/vpnsplit/prefix-files/$_zp_name" || { release_prefix_lock; umask "$_zp_old_umask"; echo "cannot store prefix file" >&2; exit 1; }
 	chmod 600 "/etc/vpnsplit/prefix-files/$_zp_name"
 	printf 'target=%s\nset=%s\n' "$_zp_target" "$_zp_set" > "/etc/vpnsplit/prefix-files/${_zp_name}.meta"
 	chmod 600 "/etc/vpnsplit/prefix-files/${_zp_name}.meta"
 	umask "$_zp_old_umask"
 	if ! ensure_nft_split_sets; then
+		release_prefix_lock
 		echo "nft rejected the split sets" >&2
 		exit 1
 	fi
 	if ! prefix_apply_nft "/etc/vpnsplit/prefix-files/$_zp_name" "$_zp_target" "$_zp_set"; then
+		release_prefix_lock
 		echo "nft rejected the prefix file" >&2
 		exit 1
 	fi
 	if ! prefix_direct_rules_last; then
+		release_prefix_lock
 		echo "nft rejected the direct prefix order" >&2
 		exit 1
 	fi
+	release_prefix_lock
 	if [ -x /etc/vpnsplit/tunnel-routes.sh ]; then
 		/etc/vpnsplit/tunnel-routes.sh >/dev/null || { echo "tunnel-routes.sh failed" >&2; exit 1; }
 		drop_lan_flows
@@ -9299,16 +9404,21 @@ zone-put)
 zone-del)
 	_zd_name=$1
 	prefix_name_ok "$_zd_name" || { echo "bad name" >&2; exit 1; }
+	if ! acquire_prefix_lock 10; then
+		echo "prefix lock busy" >&2
+		exit 1
+	fi
 	_zd_file=""
 	if [ -f "/etc/vpnsplit/prefix-files/$_zd_name" ]; then
 		_zd_file="/etc/vpnsplit/prefix-files/$_zd_name"
 	elif [ -f "/etc/vpnsplit/$_zd_name" ]; then
 		_zd_file="/etc/vpnsplit/$_zd_name"
 	else
+		release_prefix_lock
 		echo "missing file" >&2
 		exit 1
 	fi
-	_zd_info=$(prefix_file_info "$_zd_file") || { echo "not a prefix file" >&2; exit 1; }
+	_zd_info=$(prefix_file_info "$_zd_file") || { release_prefix_lock; echo "not a prefix file" >&2; exit 1; }
 	_zd_sample=${_zd_info#*|}
 	_zd_set=""
 	if [ -f "/etc/vpnsplit/prefix-files/${_zd_name}.meta" ]; then
@@ -9333,6 +9443,7 @@ zone-del)
 		fi
 	done
 	rm -f "$_zd_file" "/etc/vpnsplit/prefix-files/${_zd_name}.meta"
+	release_prefix_lock
 	if [ -x /etc/vpnsplit/tunnel-routes.sh ]; then
 		/etc/vpnsplit/tunnel-routes.sh >/dev/null || { echo "tunnel-routes.sh failed" >&2; exit 1; }
 		drop_lan_flows
@@ -11142,6 +11253,7 @@ EOS
 		;;
 	*) echo "on or off" >&2; exit 1 ;;
 	esac
+	sync_sysupgrade_conf || true
 	echo ok
 	;;
 
@@ -11868,8 +11980,10 @@ safe-rollback)
 	elif [ -f "$R/side.leases.absent" ]; then
 		rm -f "$_LEASES"
 	fi
+	_rb_sysupgrade_needed=0
 	_BYPASS_F=/etc/hotplug.d/iface/30-pc-bypass
 	if [ -f "$R/side.bypass" ]; then
+		_rb_sysupgrade_needed=1
 		if [ ! -f "$_BYPASS_F" ] || [ "$(md5sum < "$R/side.bypass")" != "$(md5sum < "$_BYPASS_F")" ]; then
 			_CUR_BY=$(_pilot_extract_bypass_ips "$_BYPASS_F")
 			_RESTORE_BY=$(_pilot_extract_bypass_ips "$R/side.bypass")
@@ -11880,6 +11994,7 @@ safe-rollback)
 			done
 		fi
 	elif [ -f "$R/side.bypass.absent" ]; then
+		_rb_sysupgrade_needed=1
 		if [ -f "$_BYPASS_F" ]; then
 			_CUR_BY=$(_pilot_extract_bypass_ips "$_BYPASS_F")
 			for _bip in $_CUR_BY; do
@@ -11903,6 +12018,7 @@ safe-rollback)
 	_rules_changed=0
 	if [ -f "$R/side.rules.flag" ]; then
 		_rules_changed=1
+		_rb_sysupgrade_needed=1
 		_sr_cdir=$(dnsmasq_confdir)
 		for _rf in \
 			"ud:${_sr_cdir}/user-direct.conf" \
@@ -11958,6 +12074,7 @@ safe-rollback)
 		changed="$changed xray"
 	fi
 	if [ -f "$R/side.scripts.flag" ]; then
+		_rb_sysupgrade_needed=1
 		for _sf in \
 			"rt:/etc/vpnsplit/route.sh" \
 			"tr:/etc/vpnsplit/tunnel-routes.sh" \
@@ -12010,9 +12127,11 @@ safe-rollback)
 	fi
 	rm -rf "$R"
 	rm -f /tmp/pilot-tuns.cache "$IFACE_FILE" 2>/dev/null
-	# Drop managed sysupgrade.conf lines for scripts this rollback removed.
+	# Drop managed sysupgrade.conf lines only when rollback touched scripts/rules/bypass.
 	_rb_sync_err=0
-	sync_sysupgrade_conf || _rb_sync_err=1
+	if [ "$_rb_sysupgrade_needed" = 1 ]; then
+		sync_sysupgrade_conf || _rb_sync_err=1
+	fi
 	# Reload services in dependency order (network before firewall/dhcp).
 	_rb_reload_err=0
 	[ "${_dnsmasq_restore_err:-0}" = 1 ] && _rb_reload_err=1
@@ -12031,7 +12150,10 @@ safe-rollback)
 				/etc/init.d/dnsmasq restart >/dev/null 2>&1
 				[ -x /etc/vpnsplit/tunnel-routes.sh ] && /etc/vpnsplit/tunnel-routes.sh >/dev/null 2>&1 || true
 				;;
-			firewall) trigger_config_change firewall || _rb_reload_err=1 ;;
+			firewall)
+				trigger_config_change firewall || _rb_reload_err=1
+				prefix_restore_rules wait || true
+				;;
 			system)
 				uci -q get system.@system[0].hostname > /proc/sys/kernel/hostname
 				uci -q get system.@system[0].timezone > /tmp/TZ
