@@ -718,6 +718,16 @@ final class RulesImportAndDNSTests: XCTestCase {
         XCTAssertNil(RoutingRuleEntry.normalize("1.2.3/24"))
     }
 
+    func testRoutingRuleEntryRejectsExtraNonAttributeTokens() {
+        XCTAssertEqual(RoutingRuleEntry.normalize("example.com @ads"), "example.com")
+        XCTAssertEqual(RoutingRuleEntry.normalize("203.0.113.10 @cn @ads"), "203.0.113.10")
+        XCTAssertNil(RoutingRuleEntry.normalize("1.2.3.4 5.6.7.8"))
+        XCTAssertNil(RoutingRuleEntry.normalize("example.com опечатка"))
+        XCTAssertNil(RoutingRuleEntry.normalize("example.com @"))
+        XCTAssertNotNil(RoutingRuleEntry.validationError(for: "1.2.3.4 5.6.7.8"))
+        XCTAssertNotNil(RoutingRuleEntry.validationError(for: "example.com опечатка"))
+    }
+
     // MARK: - 10. Unified terminology: the product name is VPN
 
     func testUnifiedTerminologyInNewViews() {

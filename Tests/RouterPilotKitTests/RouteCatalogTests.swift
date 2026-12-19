@@ -23,6 +23,8 @@ final class RouteCatalogTests: XCTestCase {
         XCTAssertEqual(RoutingRuleEntry.normalize("domain:Example.COM @ads # note"), "example.com")
         XCTAssertEqual(RoutingRuleEntry.normalize("203.0.113.0/24 @ads"), "203.0.113.0/24")
         XCTAssertNil(RoutingRuleEntry.normalize("keyword:telegram"))
+        XCTAssertNil(RoutingRuleEntry.normalize("1.2.3.4 5.6.7.8"))
+        XCTAssertNil(RoutingRuleEntry.normalize("example.com опечатка"))
     }
 
     func testSplitExpandsIncludesFromFetchOverride() async throws {
