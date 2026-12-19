@@ -69,6 +69,13 @@ extension Page {
     }
 }
 
+/// Layout metrics shared by iOS screens hosted inside `MobileRoot`.
+enum MobileScreenMetrics {
+    /// Extra bottom scroll clearance above the floating iOS tab bar so the last
+    /// card or list row can always scroll comfortably past the bar.
+    static let bottomScrollClearance: CGFloat = 56
+}
+
 /// Pure root-phase state machine shared across views and unit tests so cold-launch
 /// auto-connect never races with a manual login inside `RouterConnectSheet`.
 enum RouterRootPhase: Equatable, Sendable {
@@ -349,6 +356,7 @@ private struct MobileScreen: ViewModifier {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaPadding(.bottom, MobileScreenMetrics.bottomScrollClearance)
             .pageBackground()
             // Progressive soft blur under the status / nav bar as content scrolls.
             .scrollEdgeEffectStyle(.soft, for: .top)
