@@ -1266,6 +1266,32 @@ class HelperTests(unittest.TestCase):
         injected = self.run_helper('set-wifi', '0', stdin='maclist=00:11:22:33:44:55;reboot\n', ok=False)
         self.assertIn('bad mac', injected.stderr)
 
+    def test_set_wifi_allows_6g_160mhz_and_rejects_5g_160_on_channel_149(self):
+        (self.root / 'uci.json').write_text(json.dumps({
+            'wireless.radio0': 'wifi-device',
+            'wireless.radio0.band': '6g',
+            'wireless.radio0.channel': '5',
+            'wireless.radio0.htmode': 'HE80',
+            'wireless.default_radio0': 'wifi-iface',
+            'wireless.default_radio0.ssid': 'Home',
+        }))
+        ok_6g = self.run_helper('set-wifi', '0', stdin='channel=1\nhtmode=HE160\n')
+        self.assertIn('ok', ok_6g.stdout)
+        data = json.loads((self.root / 'uci.json').read_text())
+        self.assertEqual(data.get('wireless.radio0.channel'), '1')
+        self.assertEqual(data.get('wireless.radio0.htmode'), 'HE160')
+
+        (self.root / 'uci.json').write_text(json.dumps({
+            'wireless.radio0': 'wifi-device',
+            'wireless.radio0.band': '5g',
+            'wireless.radio0.channel': '36',
+            'wireless.radio0.htmode': 'HE80',
+            'wireless.default_radio0': 'wifi-iface',
+            'wireless.default_radio0.ssid': 'Home',
+        }))
+        bad_5g = self.run_helper('set-wifi', '0', stdin='channel=149\nhtmode=HE160\n', ok=False)
+        self.assertIn('channel and width do not match', bad_5g.stderr)
+
     def test_set_block_rejects_invalid_ipv4(self):
         touch_target = self.root / 'pwned_id'
         cmd_injection = f'1.2.3.$(touch {touch_target})'

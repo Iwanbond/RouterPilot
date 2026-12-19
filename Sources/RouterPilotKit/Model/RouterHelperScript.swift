@@ -181,6 +181,11 @@ wifi_width_ok() {
 		[ "$_wwo_w" -le 40 ] || return 1
 		return 0
 	fi
+	# 6 GHz widths are independent of the 5 GHz 160 MHz channel blocks.
+	if [ "$_wwo_band" = 6g ]; then
+		[ "$_wwo_w" -le 320 ] || return 1
+		return 0
+	fi
 	if [ "$_wwo_w" -ge 160 ]; then
 		case "$_wwo_ch" in
 			36|40|44|48|52|56|60|64|100|104|108|112|116|120|124|128) return 0 ;;
