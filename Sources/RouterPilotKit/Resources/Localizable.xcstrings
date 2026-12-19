@@ -23754,6 +23754,116 @@
           }
         }
       }
+    },
+    "Канал (включая DFS)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel (including DFS)"
+          }
+        }
+      }
+    },
+    "DFS-канал сброшен на «Автоматически».": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DFS channel reset to Automatic."
+          }
+        }
+      }
+    },
+    "В список «Канал» добавлены DFS (%lld): %@. После выбора такого канала роутер около минуты слушает радары.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Added %lld DFS channels to Channel: %@. After choosing one, the router listens for radar for about a minute."
+          }
+        }
+      }
+    },
+    "Страна задаёт разрешённые каналы, ширину и мощность. Меняйте её, только если роутер из другого региона или устройства не видят сеть.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Country sets allowed channels, width, and power. Change it only if the router is from another region or devices cannot see the network."
+          }
+        }
+      }
+    },
+    "Клиенты и совместимость": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clients and compatibility"
+          }
+        }
+      }
+    },
+    "Безопасность и доступ": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Security and access"
+          }
+        }
+      }
+    },
+    "Защита служебных кадров (802.11w)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Management frame protection (802.11w)"
+          }
+        }
+      }
+    },
+    "WMM нужен для полных скоростей Wi‑Fi. Сброс слабых клиентов и преобразование групповых пакетов улучшают стабильность и IPTV, а 40 МГц рядом с соседями стоит включать только в свободном эфире.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WMM is required for full Wi‑Fi speeds. Dropping unresponsive clients and multicast-to-unicast improve stability and IPTV; enable 40 MHz near neighbors only when the air is clear."
+          }
+        }
+      }
+    },
+    "WMM нужен для полных скоростей Wi‑Fi. Сброс слабых клиентов улучшает стабильность, а преобразование групповых пакетов помогает IPTV и обнаружению устройств.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WMM is required for full Wi‑Fi speeds. Dropping unresponsive clients improves stability, and multicast-to-unicast helps IPTV and device discovery."
+          }
+        }
+      }
+    },
+    "Изоляция скрывает устройства друг от друга, 802.11w защищает от подделки отключений (обязательна для WPA3), а фильтр по MAC ограничивает доступ по списку.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Client isolation hides devices from each other, 802.11w protects against deauthentication spoofing (required for WPA3), and the MAC filter restricts access by list."
+          }
+        }
+      }
+    },
+    "Нужно, когда дома несколько точек с одним именем сети: 802.11r ускоряет переключение (старые устройства могут не подключиться), а 802.11k/v помогают выбрать лучшую точку.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Useful when multiple access points share one network name: 802.11r speeds up handoff (some older devices may not connect), while 802.11k/v help pick the best access point."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
