@@ -13,6 +13,9 @@ enum RoutingRuleEntry {
         guard !trimmed.isEmpty else { return nil }
         let fields = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
         guard var token = fields.first else { return nil }
+        guard fields.dropFirst().allSatisfy({ $0.hasPrefix("@") && $0.count > 1 }) else {
+            return nil
+        }
         let head = token.lowercased()
         if head.hasPrefix("domain:") {
             token = String(token.dropFirst("domain:".count))

@@ -32,6 +32,10 @@ SOFTWARE.
 
 Product-appearance icons of Apple devices, exported from macOS CoreTypes through the `UTType` tag class `com.apple.device-model-code` (`scripts/export-device-art.swift`). These images and the corresponding product names and trademarks are owned by Apple Inc. The GPL-3.0 license of this repository does not apply to this directory.
 
+## Manrope (`Sources/RouterPilotKit/Resources/Fonts/Manrope.ttf`)
+
+The Manrope typeface is bundled with the app together with `Sources/RouterPilotKit/Resources/Fonts/OFL.txt`. Copyright 2018 The Manrope Project Authors (Mikhail Sharanda). The font is licensed under the SIL Open Font License, Version 1.1. The GPL-3.0 license of this repository does not apply to these files.
+
 ## IEEE MA-L registry extract (`Sources/RouterPilotKit/Resources/oui.txt`)
 
 A shortened extract of the IEEE Registration Authority MA-L (OUI) public listing, built from `https://standards-oui.ieee.org/oui/oui.csv` by `scripts/make-oui.py`. Copyright in the registry data belongs to IEEE. The GPL-3.0 license of this repository does not apply to this file.

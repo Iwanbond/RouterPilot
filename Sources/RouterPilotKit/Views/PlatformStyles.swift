@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -121,6 +122,44 @@ enum FileImportContentTypes {
             types.insert(conf, at: 0)
         }
         return types
+    }
+}
+
+/// Deletes a document-picker copy that lives in the process temporary directory
+/// or the app-owned iOS Inbox. On macOS `fileImporter` opens the original file,
+/// so cleanup is a no-op and user-selected files stay untouched.
+enum ImportedFileCleanup {
+    static func removeTemporaryCopy(at url: URL) {
+        #if os(iOS)
+        guard isTemporaryCopy(url) else { return }
+        try? FileManager.default.removeItem(at: url)
+        #endif
+    }
+
+    static func isTemporaryCopy(_ url: URL) -> Bool {
+        #if os(iOS)
+        let fm = FileManager.default
+        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+        var roots = [
+            fm.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path,
+            URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                .resolvingSymlinksInPath().standardizedFileURL.path,
+        ]
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            roots.append(
+                docs.appendingPathComponent("Inbox", isDirectory: true)
+                    .resolvingSymlinksInPath().standardizedFileURL.path
+            )
+        }
+        for root in roots {
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            if path == root || path.hasPrefix(prefix) { return true }
+        }
+        return false
+        #else
+        _ = url
+        return false
+        #endif
     }
 }
 

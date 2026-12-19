@@ -2310,12 +2310,15 @@ sync_sysupgrade_conf() {
 		umask "$_ss_um"
 		return 0
 	fi
+	# Preserve the existing mode with POSIX `cp -p` (BusyBox and macOS).
 	if [ -f "$_ss_conf" ]; then
-		_ss_mode=$(stat -c '%a' "$_ss_conf" 2>/dev/null) || _ss_mode=644
+		_ss_keep="${_ss_tmp}.keep"
+		cp -p "$_ss_conf" "$_ss_keep" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
+		cat "$_ss_tmp" > "$_ss_keep" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
+		mv -f "$_ss_keep" "$_ss_tmp" || { rm -f "$_ss_tmp" "$_ss_keep"; umask "$_ss_um"; return 1; }
 	else
-		_ss_mode=644
+		chmod 644 "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
 	fi
-	chmod "$_ss_mode" "$_ss_tmp" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
 	mv -f "$_ss_tmp" "$_ss_conf" || { rm -f "$_ss_tmp"; umask "$_ss_um"; return 1; }
 	umask "$_ss_um"
 	return 0
